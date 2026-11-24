@@ -335,6 +335,21 @@ static void popup_remove(void *arg) {
     g_pop_group = g_pop_view = g_pop_raw = NULL;
 }
 
+/* the frame's pixels into the bitmap (BGRA in memory, as the frame has them) */
+static int popup_fill(void *raw, const popup_hdr *hd) {
+    XRect area = { 0, 0, hd->w, hd->h };
+    unsigned char *lk = E.lock_bmp(raw, 0, area, 0, 1);
+    if (!lk) return -1;
+    unsigned char *px = *(unsigned char **)lk;
+    int pitch_x = *(int *)(lk + 8), pitch_y = *(int *)(lk + 12);
+    int ok = px && pitch_x == 4 && pitch_y >= hd->w * 4;
+    const unsigned char *src = (const unsigned char *)(hd + 1);
+    for (int y = 0; ok && y < hd->h; y++)
+        memcpy(px + (size_t)y * pitch_y, src + (size_t)y * hd->w * 4, (size_t)hd->w * 4);
+    E.unlock_bmp(lk);
+    return ok ? 0 : -1;
+}
+
 /* buf: a popup_hdr and its pixels, malloc'd by the worker; freed here */
 static void popup_apply(void *arg) {
     popup_hdr *hd = arg;
@@ -349,6 +364,7 @@ static void popup_apply(void *arg) {
         void *view = res ? E.new_obj(E.vmt_image, 0) : NULL;
         void *group = view ? E.new_obj(E.vmt_group, 0) : NULL;
         if (!group) { TG_LOG(H, TG_WARN, "popup: no bitmap, view or group"); free(arg); return; }
+        if (popup_fill(raw, hd) < 0) { TG_LOG(H, TG_WARN, "popup: bitmap not writable"); free(arg); return; }
         /* a ResourcesBitmap around the raw bitmap, as core.menu does for its icons */
         unsigned char *rb = raw;
         *(void **)(res + 40) = raw;
@@ -368,8 +384,9 @@ static void popup_apply(void *arg) {
         g_pop_w = hd->w; g_pop_h = hd->h;
         TG_LOG(H, TG_INFO, "popup shown (%dx%d at %d,%d)", hd->w, hd->h, hd->x, hd->y);
         popup_ack(1);
-    } else if (memcmp(&r, &g_pop_rect, sizeof r)) {
-        E.set_bounds(g_pop_group, r);
+    } else {
+        popup_fill(g_pop_raw, hd);
+        if (memcmp(&r, &g_pop_rect, sizeof r)) E.set_bounds(g_pop_group, r);
     }
     g_pop_rect = r;
     { void (*top)(void *, void *) = dlsym(RTLD_DEFAULT, "CoreGroup__RestackTop");
