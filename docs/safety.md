@@ -124,6 +124,7 @@ Hardware results are from one unit on fw 01.00.1600.
 | Key filter in core.display | host-tested (`device/core/display/test`); **not yet validated** on hardware |
 | core.menu: entries from manifests, apps started with fork/exec | **validated on hardware** |
 | UI toolkit and settings app (self-drawn frames on the video plane, buttons, screenshots, save, reload) | **validated on hardware** |
+| Popup mode (the settings card drawn by the UI itself through core.display, live GUI around it, BACK closes it) | **validated on hardware** under enforcing |
 | Settings applied through `run/reload.req` from the web app | host-tested; **not yet validated** on hardware |
 | PC Display: bridge, hardware decode, display output, BACK exit, also under enforcing | **validated on hardware** with eyepiece-pc 0.3; streaming and head tracking under enforcing **not yet tested** |
 | Background mod: uploaded picture | **validated on hardware** |
