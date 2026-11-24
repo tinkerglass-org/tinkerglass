@@ -1,0 +1,75 @@
+# Build and test everything on every push and pull request. The "bundle"
+# artifact is what `./tg push --pr=<n>` and `./tg web` (without an NDK) download;
+# "site" is what `./tg web --pr=<n>` serves locally. Artifacts expire after
+# 14 days (private repos on the free plan share 500 MB of artifact storage).
+name: ci
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      # eyepiece-pc keeps a generated copy of the PC Display protocol; the two repositories change
+      # one after the other, so a difference is a warning, not a failure
+      - name: eyepiece-pc has the same PC Display protocol
+        run: |
+          if git clone --quiet --depth 1 https://github.com/zuim/eyepiece-pc "$RUNNER_TEMP/eyepiece-pc"; then
+            TG_PC_CHECKOUT="$RUNNER_TEMP/eyepiece-pc" ./node_modules/.bin/tsx --test --test-name-pattern="eyepiece-pc" host/cli/test/proto.test.ts ||
+              echo "::warning::eyepiece-pc's proto_gen.rs differs from mods/pcdisplay/protocol.json: ./tg build --pc=<eyepiece-pc checkout>, then commit it there"
+          else echo "::warning::could not clone eyepiece-pc to compare the protocol"; fi
+      - name: Typecheck (host)
+        run: pnpm typecheck
+      - name: Tests (tgd state machine, install flow, planner, DUML)
+        run: pnpm test
+      - name: Build device code, including experimental mods (compile check)
+        run: ./tg build --experimental
+      - name: Build the release bundle
+        run: ./tg build
+      - name: Committed generated code is current (contract header, PC Display protocol; build and tests regenerate it)
+        run: git diff --exit-code device/sdk/tg_contract.h mods/pcdisplay/bridge/proto.h mods/pcdisplay/web/proto.ts
+      - name: Check the web app (and its service worker, which has a tsconfig of its own)
+        working-directory: host/web
+        run: |
+          npx svelte-kit sync && npx svelte-check --tsconfig ./tsconfig.json --fail-on-warnings
+          ../../node_modules/.bin/tsc -p src/service-worker/tsconfig.json
+      - name: Build the static site
+        run: ./tg web --build
+        env:
+          VITE_TG_SOURCE: ${{ github.event_name == 'pull_request' && 'preview' || 'official' }}
+          VITE_TG_PR: ${{ github.event.pull_request.number }}
+          VITE_TG_REPO: ${{ github.server_url }}/${{ github.repository }}
+      - name: The built site works offline (service worker precaches all of it, manifest and icons)
+        run: ./node_modules/.bin/tsx --test host/web/test/site.test.ts
+        env:
+          TG_SITE_TEST: "1"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: bundle
+          path: out/tinkerglass-*.zip
+          if-no-files-found: error
+          retention-days: 14
+      - uses: actions/upload-artifact@v7
+        with:
+          name: site
+          path: host/web/build
+          retention-days: 14
+      # for the optional preview workflow (preview.yml), which runs without the PR context
+      - name: PR number
+        if: github.event_name == 'pull_request'
+        run: mkdir -p pr && echo "${{ github.event.pull_request.number }}" > pr/number
+      - uses: actions/upload-artifact@v7
+        if: github.event_name == 'pull_request'
+        with:
+          name: pr
+          path: pr/number
+          retention-days: 14

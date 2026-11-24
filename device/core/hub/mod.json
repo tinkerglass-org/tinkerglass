@@ -1,0 +1,13 @@
+{
+  "schema": 2,
+  "id": "core.hub",
+  "name": "Hub",
+  "version": "1.0.0",
+  "summary": "Owns the hardware that has room for one user and shares it with mods: the head IMU (more to come).",
+  "license": "AGPL-3.0-or-later",
+  "build": {
+    "bins": {
+      "tinkerglass_hub": { "src": ["hub.c", "imu.c", "mcu_duss.c", "../../runtime/common/tgc.c"], "libs": ["dl"] }
+    }
+  }
+}

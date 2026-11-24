@@ -1,0 +1,37 @@
+# Tag v* → GitHub release with the bundle and the static site.
+name: release
+on:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: write
+  id-token: write       # build provenance (below)
+  attestations: write
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm test
+      - name: Version matches the tag
+        run: test "v$(node -p 'require("./package.json").version')" = "${GITHUB_REF_NAME}"
+      - run: ./tg build
+      - run: ./tg web --build && (cd host/web/build && zip -qr "$GITHUB_WORKSPACE/out/tinkerglass-site-${GITHUB_REF_NAME}.zip" .)
+      # Build provenance: links each release file to this commit and workflow run; anyone can check
+      # a download with `gh attestation verify <file> -R <owner>/<repo>`. No signing keys to keep.
+      # GitHub offers it for public repositories (private ones need Enterprise Cloud).
+      - uses: actions/attest-build-provenance@v4
+        if: ${{ !github.event.repository.private }}
+        with:
+          subject-path: out/tinkerglass-*.zip
+      - uses: softprops/action-gh-release@v3
+        with:
+          files: |
+            out/tinkerglass-*.zip
+          generate_release_notes: true

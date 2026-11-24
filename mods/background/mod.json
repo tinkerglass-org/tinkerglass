@@ -1,0 +1,66 @@
+{
+  "schema": 2,
+  "id": "background",
+  "name": "Background",
+  "version": "4.1.0",
+  "summary": "A calm background for the home screen, drawn on the goggles, or your own picture.",
+  "description": "Choose the home screen background on the goggles (More → tinkerglass → Background): the tinkerglass mark, Dusk, Aurora, Stars, Contours or Graphite, all dark and quiet behind the menus and drawn on the goggles; your own picture (pick it in the app, it is converted to a 1920×1080 JPEG in the browser); or DJI's. The stock pictures stay untouched.",
+  "authors": [
+    "grom-labs",
+    "Zuim"
+  ],
+  "license": "AGPL-3.0-or-later",
+  "firmware": [
+    "01.00.1600"
+  ],
+  "default": true,
+  "capabilities": [
+    "replaces reads of the stock background picture",
+    "draws the chosen background on the goggles and keeps it in its data folder"
+  ],
+  "build": {
+    "preload": {
+      "src": [
+        "background.c",
+        "gen.c",
+        "jpeg.c"
+      ],
+      "cflags": [
+        "-U_FORTIFY_SOURCE",
+        "-ffp-contract=off",
+        "-fno-math-errno"
+      ]
+    }
+  },
+  "config": {
+    "picture": {
+      "type": "enum",
+      "label": "Background",
+      "default": "tinkerglass",
+      "options": [
+        "tinkerglass",
+        "Dusk",
+        "Aurora",
+        "Stars",
+        "Contours",
+        "Graphite",
+        "My picture",
+        "DJI picture"
+      ],
+      "help": "Shows at once; a preset is drawn on the goggles the first time you choose it. My picture: the one you upload in the app (DJI's while there is none).",
+      "live": true
+    }
+  },
+  "data": {
+    "image": {
+      "label": "Background picture",
+      "accept": "image/*",
+      "file": "background_disconnect.jpg",
+      "max_kb": 4096,
+      "help": "Any picture; it is scaled to 1920×1080 in the browser. Uploading chooses My picture as the background."
+    }
+  },
+  "web": {
+    "panel": "web/Panel.svelte"
+  }
+}

@@ -1,0 +1,148 @@
+/// <reference types="w3c-web-usb" />
+// Enable root ADB over USB with DJI's own DUML command (ported from toolya's
+// WebUSB client). Works with navigator.usb in the browser and with the `usb`
+// package's WebUSB implementation in Node. Sends the firmware's known cmd_id
+// only; the 0x60–0x6F scan of unknown commands needs allowScan (Developer mode).
+import { device as contract, firmware, firmwareInfo, type FirmwareInfo } from "./contract.ts";
+import { enablePlan, parseHandshake, type DumlPort } from "./duml.ts";
+import { sleep } from "./device.ts";
+
+export interface EnableResult {
+  alreadyEnabled: boolean;
+  firmware: FirmwareInfo;
+  deviceName?: string | null;
+  cmdId?: number;
+}
+
+export interface EnableOpts {
+  log: (s: string) => void;
+  /** Pick the device (default: requestDevice with DJI's vendor id). */
+  pick?: () => Promise<USBDevice>;
+  /** Called after the handshake; return false to stop before enabling. */
+  confirmFirmware: (fw: FirmwareInfo) => Promise<boolean>;
+  allowScan?: boolean;
+}
+
+type Pipe = { iface: number; epOut: number; epIn: number };
+
+export function adbInterfacePresent(d: USBDevice): boolean {
+  for (const intf of d.configuration?.interfaces ?? [])
+    for (const alt of intf.alternates)
+      if (alt.interfaceClass === 0xff && alt.interfaceSubclass === 0x42 && alt.interfaceProtocol === 0x01) return true;
+  return false;
+}
+
+function resolvePipes(d: USBDevice, ports: DumlPort[]): Pipe[] {
+  const pipes: Pipe[] = [];
+  for (const p of ports) {
+    let iface: number | undefined;
+    outer: for (const intf of d.configuration?.interfaces ?? [])
+      for (const alt of intf.alternates) {
+        const outs = alt.endpoints.filter((e) => e.direction === "out").map((e) => e.endpointNumber);
+        const ins = alt.endpoints.filter((e) => e.direction === "in").map((e) => e.endpointNumber);
+        if (outs.includes(p.epOut) && ins.includes(p.epIn)) { iface = intf.interfaceNumber; break outer; }
+      }
+    const resolved = iface ?? p.iface;
+    if (!pipes.some((q) => q.iface === resolved)) pipes.push({ iface: resolved, epOut: p.epOut, epIn: p.epIn });
+  }
+  return pipes;
+}
+
+async function handshake(d: USBDevice, pipe: Pipe, packets: Uint8Array[], initCount: number): Promise<Uint8Array> {
+  const chunks: Uint8Array[] = [];
+  let done = false;
+  let reading = true;
+  const seen = () => new TextDecoder("latin1").decode(concat(chunks)).includes("</dji>");
+  const reader = (async () => {
+    while (reading) {
+      try {
+        const r = await d.transferIn(pipe.epIn, 1024);
+        if (r.data?.byteLength) {
+          chunks.push(new Uint8Array(r.data.buffer.slice(r.data.byteOffset, r.data.byteOffset + r.data.byteLength)));
+          if (seen()) { done = true; reading = false; }
+        }
+      } catch { break; }
+    }
+  })();
+  for (let i = 0; i < packets.length && !done; i++) {
+    try { await d.transferOut(pipe.epOut, packets[i] as BufferSource); } catch { break; }
+    await sleep(i < initCount ? 50 : 60);
+  }
+  for (let i = 0; i < 20 && !done; i++) await sleep(50);
+  reading = false;
+  void reader;
+  return concat(chunks);
+}
+
+function concat(parts: Uint8Array[]): Uint8Array {
+  const out = new Uint8Array(parts.reduce((s, p) => s + p.length, 0));
+  let o = 0;
+  for (const p of parts) { out.set(p, o); o += p.length; }
+  return out;
+}
+
+/** Send packets until the device disconnects (= switched to ADB). */
+async function sendUntilGone(usb: USB, d: USBDevice, pipe: Pipe, pkts: Uint8Array[], waitMs: number): Promise<number | null> {
+  let gone = false;
+  const onDisc = (e: USBConnectionEvent) => { if (e.device === d) gone = true; };
+  usb.addEventListener("disconnect", onDisc);
+  try {
+    await sleep(200);
+    for (const pkt of pkts) {
+      try { await d.transferOut(pipe.epOut, pkt as BufferSource); } catch { return pkt[10]; }
+      const end = Date.now() + (pkts.length === 1 ? waitMs : 200);
+      while (!gone && Date.now() < end) await sleep(100);
+      if (gone) return pkt[10];
+    }
+    return null;
+  } finally {
+    usb.removeEventListener("disconnect", onDisc);
+  }
+}
+
+export async function enableAdb(usb: USB, opts: EnableOpts): Promise<EnableResult> {
+  const { log } = opts;
+  const d = opts.pick ? await opts.pick() : await usb.requestDevice({ filters: [{ vendorId: contract.usb.vid }] });
+  log(`opening ${d.productName || "goggles"}…`);
+  await d.open();
+  if (d.configuration === null) await d.selectConfiguration(1);
+  if (adbInterfacePresent(d)) {
+    try { await d.close(); } catch { /* ignore */ }
+    log("ADB is already enabled");
+    return { alreadyEnabled: true, firmware: firmwareInfo(null), deviceName: d.productName };
+  }
+
+  const probe = enablePlan(firmware.unknown.adb_cmd_id, []);
+  let live: Pipe | undefined;
+  let fwVersion: string | undefined;
+  for (const pipe of resolvePipes(d, probe.ports)) {
+    try { await d.claimInterface(pipe.iface); } catch { continue; }
+    log("handshake…");
+    const hs = parseHandshake(await handshake(d, pipe, probe.handshake, probe.initCount));
+    fwVersion ??= hs.firmware;
+    if (hs.ok) { live = pipe; break; }
+    try { await d.releaseInterface(pipe.iface); } catch { /* ignore */ }
+  }
+  if (!live) {
+    try { await d.close(); } catch { /* ignore */ }
+    throw new Error("the goggles did not answer on any DUML interface — check the cable and that they are switched on");
+  }
+  const fw = firmwareInfo(fwVersion ?? null);
+  log(`firmware ${fw.version ?? "unknown"} (${fw.status})`);
+  if (!(await opts.confirmFirmware(fw))) {
+    try { await d.close(); } catch { /* ignore */ }
+    throw new Error("stopped before enabling ADB");
+  }
+
+  const plan = enablePlan(fw.adbCmdId, opts.allowScan ? firmware.unknown.scan_cmd_ids : []);
+  log(`enabling ADB (cmd_id 0x${fw.adbCmdId.toString(16)})…`);
+  let cmdId = await sendUntilGone(usb, d, live, [plan.enable], 5000);
+  if (cmdId === null && opts.allowScan && plan.candidates.length) {
+    log("no switch; scanning other cmd_ids (Developer mode)…");
+    cmdId = await sendUntilGone(usb, d, live, plan.candidates, 0);
+  }
+  try { await d.close(); } catch { /* re-enumerating */ }
+  if (cmdId === null) throw new Error("the goggles did not switch to ADB");
+  log(`ADB enabled (cmd_id 0x${cmdId.toString(16)}); the goggles reconnect in about 5 s`);
+  return { alreadyEnabled: false, firmware: fw, deviceName: d.productName, cmdId };
+}

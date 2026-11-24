@@ -1,0 +1,157 @@
+# Writing a mod
+
+A mod is a folder `mods/<id>/` with a `mod.json` and its sources. Start from
+[mods/template](../mods/template). The build compiles it with the Android NDK (bionic, API 28)
+and puts it into the bundle; the app and `./tg` install it.
+
+## What a mod can contain
+
+Mods are not typed: what a mod does follows from what it contains, and one mod can contain
+several of these.
+
+| Part | In `mod.json` | Runs / ends up |
+|---|---|---|
+| Code inside the stock UI | `build.preload` | a library preloaded into `dji_glasses` (hooks, looks, services) |
+| Programs | `build.bins` | `mods/<id>/bin/<name>`, own processes |
+| Menu entries | `menu` | entries in the goggles' More menu that start a program |
+| Settings | `config` | shown on the goggles by the tinkerglass settings app; stored in `config/<id>.conf` |
+| User data | `data` | upload slots in the app; stored in `data/<id>/` |
+| Files | `assets` | installed next to the code |
+| A web panel | `web.panel` | first-party only |
+
+A mod needs code inside the stock UI or a program (or both). Modules whose id starts with
+`core.` are first-party and always installed (display, menu, settings, hub); nothing else differs.
+
+## mod.json
+
+```json
+{
+  "schema": 2,
+  "id": "my_mod",                       // 2–32 chars, [a-z0-9_]; non-official mods: <owner>_<name>
+  "name": "My Mod",
+  "version": "1.0.0",
+  "summary": "One sentence for the install list.",
+  "description": "Longer text for the details and the mods page.",
+  "authors": ["you"],
+  "license": "AGPL-3.0-or-later",
+  "links": { "source": "…", "homepage": "…", "issues": "…",
+             "companions": [{ "label": "PC app", "url": "…" }] },
+  "firmware": ["01.00.1600"],           // tested on; the app warns elsewhere
+  "requires": ["core.menu"], "conflicts": [],
+  "default": false,                     // preselected at install
+  "experimental": false,                // hidden unless Developer mode; not in release bundles
+  "capabilities": ["what it does, in plain words"],
+  "build": {
+    "preload": { "src": ["*.c"], "libs": [], "cflags": [] },
+    "bins": { "my_tool": { "src": ["tool/*.c"], "libs": ["m"], "use": ["ui"] } }
+  },
+  "assets": ["assets/*"],               // installed to mods/<id>/assets/
+  "menu": [{ "label": "My Tool", "subtitle": "…", "icon": "assets/icon.rgba",
+             "run": "my_tool", "args": ["-x"], "priority": 300 }],
+  "config": { "enabled": { "type": "bool", "label": "On", "default": true },
+              "tone": { "type": "enum", "label": "Tone", "default": "Soft", "options": ["Soft", "Bright"], "live": true },
+              "speed": { "type": "int", "label": "Speed", "default": 3, "min": 1, "max": 10, "step": 1 },
+              "style": { "type": "enum", "label": "Style", "default": "Calm", "options": ["Calm", "Lively"] } },
+  "data": { "image": { "label": "Picture", "accept": "image/*", "file": "pic.jpg", "max_kb": 2048 } },
+  "web": { "panel": "web/Panel.svelte" } // first-party mods only
+}
+```
+
+- `int` settings are sliders on the goggles and in the app (`min`, `max`, `step`, optional
+  `unit` such as `"%"`).
+- `config` keys land in `/data/vendor/tinkerglass/config/<id>.conf` as `key=value` (`bool` →
+  `1`/`0`); read them with `host->cfg_get()`. Settings belong on the goggles (see
+  architecture.md): the planned tinkerglass settings screen renders this schema there; until it
+  exists the app shows it as a form. Changing them restarts the mods, unless every changed
+  setting is `"live": true`: then the mod promises to notice the change itself (cheaply: stat
+  the config file from its own thread and re-read it when its inode, size or mtime changed, as
+  `mods/sounds` does), and the settings app, `tg config` and the web app save without a reload.
+- A program with `"use": ["ui"]` gets the UI toolkit (`device/lib/ui/tg_ui.h`): it owns the
+  screen and the buttons while open, draws into a canvas, and gets keys by name. Preview its
+  screens on the PC: build it with `-DTG_HOST` (see `device/core/settings/test`), run it with
+  `TG_UI_KEYS=OK,DOWN,…` and `TG_UI_DUMP=/tmp/f-%02d.ppm`.
+- `data` slots appear as uploads in the app and land in `/data/vendor/tinkerglass/data/<id>/<file>`.
+- Menu entries start `mods/<id>/bin/<run>` with fork/exec (no shell), in their own session,
+  without `LD_PRELOAD`, with `TG_MOD_ID`, `TG_RUN_DIR`, `TG_DATA_DIR`, `TG_CONFIG_FILE` and
+  `TG_RUN_ROOT` set.
+
+## Code inside dji_glasses
+
+```c
+#include "tg.h"
+TG_MOD("my_mod");
+
+int tg_mod_init(const tg_host *h) {           /* called once, in preload order */
+    char v[8];
+    int on = h->cfg_get(NULL, "enabled", v, sizeof v) < 0 || v[0] == '1';
+    TG_LOG(h, TG_INFO, "ready, enabled=%d", on);
+    const tg_menu_api *menu = h->service_get(TG_SERVICE_MENU, TG_MENU_VERSION);
+    /* menu->add(&(tg_menu_item){ ... .on_select = fn }) */
+    return 0;                                  /* < 0: counts as failed, start unhealthy */
+}
+```
+
+Rules:
+
+- Everything happens in `tg_mod_init`; no constructors (their order is undefined).
+- Hooks run on the UI's threads: no blocking I/O, no sleeping, no locks the UI might hold.
+- Interposed functions (`open`, `ioctl`, …) must also work in processes where `tg_mod_init` was
+  never called: `dji_glasses`' children inherit `LD_PRELOAD`. Resolve the real function lazily.
+- Mods interposing libc functions build with `"cflags": ["-U_FORTIFY_SOURCE"]`.
+- Paths come from `h->path()`; never hard-code device paths.
+- Log with `TG_LOG`; the log is shared, rate-limited and shown in the app.
+
+Services: `menu` (`tg_menu_api`: add/remove entries with a callback) and `display`
+(`tg_display_api`: frame count, GUI plane, whether the GUI is hidden). An app that shows its own
+picture on a video plane takes the GUI-hide lease: create and `flock(LOCK_EX)` the file
+`$TG_RUN_ROOT/display/gui_hide` and keep it locked while showing (see the PC Display bridge).
+
+## Shared hardware: the hub
+
+Hardware that has room for one user belongs to the hub (`core.hub`, a core process `tgd` runs
+with every session), not to a mod. A program uses it as a client through
+[`device/sdk/tg_hub.h`](../device/sdk/tg_hub.h) (header only; include it, link `-lm` if you
+use `tg_hub_imu_ypr`). Today there is one topic, the head IMU (`TG_HUB_TOPIC_IMU`): the MCU's
+attitude at 100 Hz as a unit quaternion, no drone needed.
+
+```c
+#include "tg_hub.h"
+
+tg_hub_welcome w;
+int st, fd = tg_hub_open("my_mod", &w, &st);        /* $TG_RUN_ROOT/hub/hub.sock, HELLO */
+if (fd < 0) { /* tg_hub_strerror(st): no session, other protocol version, too many clients */ }
+tg_hub_subscribe(fd, TG_HUB_TOPIC_IMU);              /* the first subscriber starts the MCU */
+tg_hub_msg m;
+while (running && tg_hub_recv(fd, &m, 100) >= 0) {  /* 1 = message, 0 = timeout, -1 = hub gone */
+    if (m.hdr.type == TG_HUB_SAMPLE && m.hdr.topic == TG_HUB_TOPIC_IMU) {
+        float yaw, pitch, roll;                      /* degrees: + right, + up, + right ear down */
+        tg_hub_imu_ypr(&m.u.imu, &yaw, &pitch, &roll);
+    } else if (m.hdr.type == TG_HUB_EVENT) { /* unavailable now / provider failed: it retries */ }
+}
+tg_hub_close(fd);                                    /* unsubscribes; the last one stops the MCU */
+```
+
+Rules:
+
+- Subscribe only while you need the data, and keep reading: the hub never waits for a client;
+  what you don't read in time is dropped for you (the gap in `m.hdr.seq` says how much).
+- Closing the socket, also by crashing, unsubscribes. Never switch the MCU stream yourself:
+  the hub owns it and stops it on every exit path (docs/architecture.md).
+- `-1` from `tg_hub_recv` means the hub went away (it is restarted by `tgd`): open again after
+  a second. One connection per thread.
+- Yaw drifts and has no fixed zero: use it relative to a moment you choose. Pitch and roll are
+  gravity-referenced.
+- Clients started from the ADB shell (`su`) can't reach the hub's socket under enforcing SELinux
+  (a session started with `--permissive` can); programs started from the menu can.
+- Recovery by hand: `tinkerglass_hub -Z` sends the MCU stop unless a hub runs (`-f` forces it).
+
+New providers (screen grant, buttons, USB network) come through this repository as part of
+`core.hub` (`device/core/hub/hub.h`); their topics will appear in `tg_hub.h`.
+
+## Test
+
+```sh
+./tg build --only=my_mod      # compile, ELF dependency check, size budget
+./tg push my_mod              # RAM install (ask before running on someone's goggles)
+./tg logs -f --mod=my_mod
+```

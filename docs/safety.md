@@ -1,0 +1,137 @@
+# Safety
+
+The goggles have no recovery partition and no known way to reflash them. "Bricked" means they no
+longer boot. The known ways to get there: writing `/system` (dm-verity with
+`restart_on_corruption`), corrupting a boot-critical file on `/vendor` (SELinux policy, init `.rc`,
+libraries loaded at boot), raw partition writes, or touching the boot slot or bootloader.
+Everything below is designed around avoiding those, and around always getting back to the stock
+menu.
+
+## Invariants
+
+| # | Invariant | Enforced by |
+|---|---|---|
+| I1 | We write only `/vendor/tinkerglass/**` (including the fixed `boot.rc`), `/data/vendor/tinkerglass/**`, and exactly the two boot-trigger files in `/cache/upgrade_test/`. No stock file is changed, so there is nothing to back up or restore. | `tgd commit` writes only below the version dir plus `boot.rc`; index paths are validated; `boot.c` writes only the trigger pair; tests |
+| I2 | No code of ours runs in `init`, `dji_sys`, `dji_network`, `adbd`, `dji_upgrade`. | the loader does nothing outside `dji_glasses`; only `tgd` sets `LD_PRELOAD`, only for `dji_glasses`; apps get none; `core.display`'s `read`/`ioctl` interposers are inactive in any process where it was not initialised (`dji_glasses`' children may inherit `LD_PRELOAD`); the boot trigger is one fixed command line that runs in `start_dji_system`'s domain and only calls `setprop` |
+| I3 | Every failure of our code ends with the stock `dji_glasses` running. | `tgd` supervisor; tests |
+| I4 | Missing or unreadable state means "not armed" / "paused". | `tgd boot`; tests |
+| I5 | `/vendor` is read-write only inside `tgd commit`/`finalize`/`rollback`/`uninstall`, and verified read-only afterwards. | `vendor_ro()`; tests |
+| I6 | State files are written atomically (tmp, fsync, rename, fsync dir). | `tgc_write_atomic` |
+| I7 | Bounded flash writes: ring log of 2 × 256 KiB, rate-limited; no per-frame files. | `tgc_log` |
+| I8 | No kernel-memory write at boot. The SELinux "permissive" switch (devmem) is used only by the app and CLI for an install's commit (and with `--permissive`); every host operation ends enforcing again, and a reboot resets it. | design; boot start runs in the stock UI domain |
+| I9 | Every directory has the mode and label the contract gives it (`contract/device.json` `tree`), however it was created first. tgd creates and repairs them at commit and at every start, with umask 022; host code creates only the upload stage (with the same mode). Symlinks in the tree are refused, never followed. | `device/runtime/tgd/tree.c`; tests |
+| I10 | The MCU head-attitude stream is switched only by the hub's IMU helper and stopper, with only the two fixed payloads, and every way the stream ends sends the stop (a forgotten stop writes a router error per packet into `/blackbox`: unbounded flash writes). | `core.hub` (`mcu.h` has no other command; the helper stops on unsubscribe, hub exit and hub death; the hub's stopper after a helper death; the `run/hub/imu_on` marker checked at every hub start and by `tgd` at the end of a session); tests |
+
+## Recovery ladder
+
+| Level | Trigger | Needs | Result |
+|---|---|---|---|
+| 1 | `dji_glasses` crashes | nothing | restarted; 3 crashes in 120 s → stock menu |
+| 2 | the start never becomes healthy (35 s) | nothing | stock menu; the log names the suspected module |
+| 3 | 2 boots in a row that never ran stably: not healthy, a crash loop, a hang, power-cycling within 35 s, or anything that ends the boot within 2.5 min of a healthy start without an orderly shutdown (a kernel panic, a hard reset) | nothing | boot start pauses until re-armed |
+| 4 | tap BACK repeatedly from power-on until about 25 s in (the stock menu shows from ~10 s, `tgd boot` looks for BACK at ~17–20 s; under enforcing it sees key events, not a held key, since the policy blocks `EVIOCGKEY` and the keys have no autorepeat) | the goggles | stock menu for this boot |
+| 5 | the app: Stop, Pause (kill switch), Uninstall | PC/phone + USB | stock menu |
+
+**Health** = 35 s after start, the `dji_glasses` that `tgd` started is still running and the loader
+reports that every expected module initialised. Frames pushed by the UI are logged but not
+required: with the screens off (presence sensor) the UI may not render. A boot session stays counted as a boot attempt until it has run 150 s after the health check (2.5 min, shorter than DJI's 3-minute idle timeout; time asleep counts)
+(`boot_stable_s`) or the unit shuts down in order (init's SIGTERM): a failure that shows only
+minutes later still moves the ladder (a kernel panic once followed a UI kill by about two
+minutes, see Known gaps).
+
+**Suspect** = the module whose `tg_mod_init` was running when the process died (breadcrumb), else
+the library that contains the crash address (best effort, recorded by the loader's signal
+handler).
+
+## Boot start (opt-in)
+
+On fw 01.00.1600 init reads no rc from writable storage: it parses `/init.rc`,
+`/init.environ.rc`, `/init.devtmpfs.rc` and `/system/etc/init` only. It does run a caller-controlled command line, though: `product_debug_config` runs
+`start_upgrade_test.sh -r` on every boot, `upgrade_test load_cmd` reads
+`/cache/upgrade_test/upgrade_info` and `UP_INFO_BLK_UP_TEST_SAVED_CMD`, deletes both and runs the
+string as root in `u:r:start_dji_system:s0`. `tgd` plants exactly one fixed command there,
+compiled into the binary and never read from a file:
+
+```
+/system/bin/setprop ctl.loadrc /vendor/tinkerglass/boot.rc; /system/bin/setprop dji.tinkerglass.boot 1; : upgrade_test
+```
+
+`ctl.loadrc` makes init parse `/vendor/tinkerglass/boot.rc` in RAM (synchronously, in the
+property-service thread; a runtime-loaded `on property:` action matches later property changes),
+and `dji.tinkerglass.boot=1` starts `tinkerglass_boot`. `tgd` is labeled `dji_services_exec`, so init's
+existing transition runs it in `u:r:dji_services:s0`. Every failure (missing or mismatched
+trigger files, missing rc, mislabeled binary) ends with init doing nothing: the stock UI runs.
+
+`tgd boot` leaves the stock UI alone unless: armed, kill switch off, `bootmode` 0 (a charger boot
+is not ours), `/data/dji/amt/state` not an aging mode, firmware build unchanged since the
+install, BACK not held, fewer than 2 failed starts. Every early exit decides what the *next* boot
+finds, because the boot that used the trigger consumed it: retry after a bypass or an early
+error; nothing after disarm, the kill switch, a firmware change or the attempt ladder.
+
+The two files are derived state: `/cache` is wiped by the stock clean-log path, by factory/aging
+scripts, by `fs_mgr` on a mount failure and possibly by an OTA. `tgd boot` plants them before it
+touches the UI (so a crash during the start retries once), a manual `tgd start` repairs a wiped
+`/cache` while armed, and `tg boot off`, `tg uninstall` and a commit without a `boot_rc` all remove
+them. The kill switch keeps an armed trigger: the next boot still runs it and starts `tgd boot`,
+which exits before touching the UI and plants nothing (the stock reader already consumed the
+files), so the boot after that is plain stock. That lets the first boot on new hardware prove the
+handoff without taking over the stock UI.
+
+The same tag carries DJI's own saved command (upgrade_test's resume after a reboot). When the
+stock reader would run a command that is not ours on the next boot (the tag names a size, the
+block holds that many bytes with the marker, and it is not our payload), `tgd` neither overwrites
+nor removes it: `tgd arm` refuses ("power-cycle once"), a session start skips the plant and logs
+it, and that boot belongs to DJI. A missing or damaged pair runs nothing and is simply replaced.
+
+Known gaps: an interrupted charger boot can lose the trigger. Switched off on USB, the unit
+boots into charger mode, where the stock reader consumes the trigger at ~5 s and `tgd boot`
+plants it again milliseconds later; powering on within that window leaves the next boots stock
+until a host session (`tg arm`, `tg start`) plants it again. Safe, but boot start silently
+stops. Also: the unit once panicked (`hung_task`, the only panic in more than a hundred recorded
+boots) about two minutes after an install had restarted the UI twice within two seconds: DJI
+daemons hung in `optee_open_session` from 10 s after a stock `dji_glasses` was SIGKILLed 1.5 s
+into its start. Not reproduced, cause not proven. Hence the stable period above, and `tgd` never
+stops a `dji_glasses` (stock or ours) that started less than 15 s ago (`ui_settle_s`): it waits,
+except on an orderly power-off. In-process mods need the restart: `LD_PRELOAD` is read only at
+exec, and the trigger runs ~11 s after the stock UI started. If `tgd` itself dies after stopping
+the stock UI, nothing restarts the stock UI for that boot (the counter catches it on later
+boots); stop sessions with `tgd stop`, never `setprop ctl.stop tinkerglass` (init kills the whole
+process group and the UI stays down until a restart). An rc failure can't loop the unit: the
+services are not `critical`, syntax errors are skipped, a missing or mislabeled `tgd` is simply
+not started. The one write that could stop a boot is damage to `/vendor` during an rw window
+(first-stage init loads the SELinux policy from `/vendor/etc/selinux`), which is why rw windows
+stay short and verified.
+
+## Validated vs. not yet validated
+
+Hardware results are from one unit on fw 01.00.1600.
+
+| Item | Status |
+|---|---|
+| tgd install transaction, boot decisions, supervisor, fallback, RAM installs, directory tree | host tests (`device/runtime/tgd/test`, `host/core/test`) |
+| TS planner ↔ C index parser | host test |
+| ADB enable over DUML (`tg connect`) | **validated on hardware** |
+| SELinux mode detection and the permissive switch | **validated on hardware** (while enforcing, reading the mode is denied: that denial is what "enforcing" looks like) |
+| RAM install: tgd mounts the tmpfs, labels on tmpfs files, empty mount point created once | **validated on hardware** |
+| Sessions: health, stop, restart, crash fallback | **validated on hardware** |
+| Real install on `/vendor`: atomic swap, labels, `/vendor` read-only afterwards, natartos removed, `/vendor` otherwise byte-identical to stock | **validated on hardware** |
+| Mods and host sessions under SELinux enforcing, in `dji_services` | **validated on hardware** (host sessions open a short permissive window for `runcon` only) |
+| Boot start: `ctl.loadrc` of the runtime rc, its `on property:` action, `tgd boot` in `dji_services` | **validated on hardware** (kill-switch boot); a boot that takes over the UI is **not yet tested** |
+| Labels persisting across a reboot, nothing starting by itself | **not yet tested** |
+| Bypass key at boot | **not yet tested** |
+| ADB enable while the UI is stopped or crash-looping | **not yet tested** (expected to work: the handler runs in `dji_network`) |
+| core.display detour, GUI-hide lease, `EVIOCGRAB` block | **validated on hardware** |
+| Key filter in core.display | host-tested (`device/core/display/test`); **not yet validated** on hardware |
+| core.menu: entries from manifests, apps started with fork/exec | **validated on hardware** |
+| UI toolkit and settings app (self-drawn frames on the video plane, buttons, screenshots, save, reload) | **validated on hardware** |
+| Settings applied through `run/reload.req` from the web app | host-tested; **not yet validated** on hardware |
+| PC Display: bridge, hardware decode, display output, BACK exit, also under enforcing | **validated on hardware** with eyepiece-pc 0.3; streaming and head tracking under enforcing **not yet tested** |
+| Background mod: uploaded picture | **validated on hardware** |
+| Background presets drawn on the goggles, live refresh | host-tested (`mods/background/test`); **not yet validated** on hardware |
+| Sounds mod (sets, live setting with preview, volume slider) | **validated on hardware**; loudness per volume step not yet judged by ear |
+| Screenshots (`tg snap`) and buttons (`tg key`) | **validated on hardware** |
+| Hub: lifecycle under `tgd`, IMU fan-out, the MCU stop on every exit path (I10) | host-tested with a fake MCU (`device/core/hub/test`); **not yet validated** on hardware |
+| Hub socket under enforcing | expected from the policy; **not yet validated** on hardware. Clients started from the ADB shell (`su`) can't connect under enforcing |
+| PC Display head tracking through the hub | host-tested (`mods/pcdisplay/test`); **not yet validated** on hardware |
+| Web app on hardware (connect, install, remote, PC Display panel) | **not yet tested** |
+| The session's permissive switch | covers the kernel's checks only: init's property service keeps enforcing, so the shell can't change the USB mode or other protected properties |

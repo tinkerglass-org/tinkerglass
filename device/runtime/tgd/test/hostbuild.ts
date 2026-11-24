@@ -1,0 +1,85 @@
+// Host-side test fixtures for tgd: a host build (-DTG_HOST: paths under
+// $TG_ROOT, simulated properties, mounts and keys) and a fake goggles root
+// with a fake dji_glasses. Shared by the tgd, planner and install tests.
+import { execFileSync } from "node:child_process";
+import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { gen } from "../../../../host/cli/src/gen.ts";
+
+export function buildHostTgd(repo: string, out: string): void {
+  gen(repo, false);   // the contract header, as ./tg build writes it
+  execFileSync("cc", [
+    "-DTG_HOST", '-DTG_BUILD_VERSION="test"', "-O1", "-g", "-Wall", "-Wextra", "-Wno-unused-parameter",
+    "-Wno-format-truncation", "-std=gnu11", "-I", join(repo, "device/sdk"), "-I", join(repo, "device/runtime/common"),
+    "-o", out, ...["boot", "tgd", "hub", "index", "install", "plat", "session", "tree"].map((f) => join(repo, `device/runtime/tgd/${f}.c`)),
+    join(repo, "device/runtime/common/tgc.c"),
+  ], { stdio: "inherit" });
+}
+
+/** The hub (core.hub) for the host: paths under $TG_ROOT, a fake MCU instead of DJI's bus
+ *  ($TG_ROOT/mcu, mcu.log; behaviour from $TG_TEST_IMU, see device/core/hub/mcu_fake.c). */
+export function buildHostHub(repo: string, out: string): void {
+  gen(repo, false);
+  const hub = join(repo, "device/core/hub");
+  execFileSync("cc", [
+    "-DTG_HOST", '-DTG_BUILD_VERSION="test"', "-O1", "-g", "-Wall", "-Wextra", "-Wno-unused-parameter",
+    "-Wno-format-truncation", "-std=gnu11", "-I", join(repo, "device/sdk"), "-I", join(repo, "device/runtime/common"),
+    "-o", out, ...["hub", "imu", "mcu_fake"].map((f) => join(hub, `${f}.c`)), join(repo, "device/runtime/common/tgc.c"),
+    "-lm", "-lpthread",
+  ], { stdio: "inherit" });
+}
+
+// Fake UI. Behaviour from $TG_ROOT/ui.mode: ok | crash | crash-in-init | silent | late-crash
+// (reports healthy modules, then crashes after a second: fine at the early report, never healthy)
+export const FAKE_UI = `#!/bin/sh
+R="$TG_ROOT"
+echo "start pid=$$ preload=$LD_PRELOAD expect=$TG_EXPECT" >> "$R/ui.log"
+RUN="$R/data/vendor/tinkerglass/run"
+case "$(cat "$R/ui.mode" 2>/dev/null)" in
+  crash) kill -SEGV $$ ;;
+  crash-in-init) echo "init $R/vendor/tinkerglass/vX/mods/bad/bad.so" > "$RUN/breadcrumb"; kill -SEGV $$ ;;
+  silent) ;;
+  late-crash) echo "pid=$$ loaded=$TG_EXPECT expected=$TG_EXPECT frames=12 t=10" > "$RUN/health"; sleep 1; kill -SEGV $$ ;;
+  *) echo "pid=$$ loaded=$TG_EXPECT expected=$TG_EXPECT frames=12 t=30" > "$RUN/health" ;;
+esac
+trap 'echo "stop pid=$$" >> "$R/ui.log"; exit 0' TERM
+while true; do sleep 0.05; done
+`;
+
+// Fake hub (core/bin/tinkerglass_hub). Behaviour from $TG_ROOT/hub.mode: ok | crash | stubborn
+// (ignores SIGTERM and leaves the IMU marker, like a hub whose helper died with the stream on).
+// `-Z` is its stopper: logged, and it removes the marker.
+export const FAKE_HUB = `#!/bin/sh
+R="$TG_ROOT"
+M="$R/data/vendor/tinkerglass/run/hub/imu_on"
+if [ "$1" = "-Z" ]; then echo "stopper $*" >> "$R/hub.log"; rm -f "$M"; exit 0; fi
+echo "start pid=$$" >> "$R/hub.log"
+case "$(cat "$R/hub.mode" 2>/dev/null)" in
+  crash) exit 1 ;;
+  stubborn) echo "helper 1" > "$M"; trap '' TERM ;;
+  *) trap 'echo "stop pid=$$" >> "$R/hub.log"; exit 0' TERM ;;
+esac
+while true; do sleep 0.05; done
+`;
+
+/** /vendor, a fake /system/bin/dji_glasses and the build properties. */
+export function makeFakeRoot(dir: string): void {
+  mkdirSync(join(dir, "vendor/etc"), { recursive: true });   // stock; tgd never creates it
+  mkdirSync(join(dir, "data/vendor"), { recursive: true });  // created by Android's init
+  mkdirSync(join(dir, "system/bin"), { recursive: true });
+  writeFileSync(join(dir, "system/bin/dji_glasses"), FAKE_UI);
+  chmodSync(join(dir, "system/bin/dji_glasses"), 0o755);
+  mkdirSync(join(dir, "props"), { recursive: true });
+  // boot gates: a normal boot; no /data/dji/amt/state (not an aging mode)
+  const bootmode = join(dir, "sys/devices/platform/soc/soc:bootmode/bootmode");
+  mkdirSync(dirname(bootmode), { recursive: true });
+  writeFileSync(bootmode, "0\n");
+  writeFileSync(join(dir, "props/ro.dji.build.version"), "10.00.67.17");
+  writeFileSync(join(dir, "props/ro.build.display.id"), "test-build");
+  writeFileSync(join(dir, "props/init.svc.dji_glasses"), "running");
+}
+
+/** Short timers so sessions become healthy within ~1 s. */
+export function fakeEnv(dir: string): NodeJS.ProcessEnv {
+  return { ...process.env, TG_ROOT: dir, TG_TEST_HEALTH_MS: "1200", TG_TEST_BOOT_STABLE_MS: "600", TG_TEST_SETTLE_MS: "0", TG_TEST_BYPASS_MS: "200", TG_TEST_RESPAWN_MS: "50", TG_TEST_HUB_RESTART_MS: "100" };
+}

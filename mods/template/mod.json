@@ -1,0 +1,15 @@
+{
+  "schema": 2,
+  "id": "template",
+  "name": "Template",
+  "version": "1.0.0",
+  "summary": "Starting point for new mods: a setting, a libc hook and a menu entry.",
+  "license": "AGPL-3.0-or-later",
+  "experimental": true,
+  "default": false,
+  "requires": ["core.menu"],
+  "build": { "preload": { "src": ["template.c"], "cflags": ["-U_FORTIFY_SOURCE"] } },
+  "config": {
+    "watch_opens": { "type": "bool", "label": "Log opens of UI pictures", "default": false }
+  }
+}
