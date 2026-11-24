@@ -17,6 +17,10 @@ Instructions for coding agents (Claude Code, Copilot, others). Human overview: [
 5. The goggles don't reboot via `adb reboot`: ask the user to power-cycle them.
 6. Commits: the user's git identity, short imperative subject, a body saying what and why, no
    co-author trailers.
+7. **Work in branches.** Every feature or fix goes on its own branch from the current main and
+   in through a pull request; never commit to main directly, and don't merge PRs yourself. CI
+   checks every PR, and the preview workflow puts its web app on its own Cloudflare Pages
+   origin (`pr-<n>.<project>.pages.dev`), so it can be tried without a checkout.
 
 ## Map
 
