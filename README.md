@@ -2,6 +2,10 @@
 
 Mods for the DJI Goggles 3, installed and managed from the browser.
 
+![The tinkerglass settings on the goggles, over the stock home screen with the Aurora background](docs/images/settings-on-goggles.png)
+
+*More → tinkerglass on the goggles: the mods' settings as a card over the live stock menu (screenshot with `./tg snap`).*
+
 - **On the goggles:** a 50 KB launcher/supervisor (`tgd`), a loader and the mods, in their own
   directories. No stock file is changed and `/system` is never written. Any failure falls back to
   the stock menu, and the logs name the module that caused it.
