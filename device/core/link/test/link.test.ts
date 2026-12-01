@@ -10,8 +10,8 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { linuxC } from "../../../../host/testing.ts";
 import { fileURLToPath } from "node:url";
-import { buildHostLink } from "../../../runtime/tgd/test/hostbuild.ts";
-import { CODE, ControlLink, FILE_CHUNK, FRAME_HEADER, LinkError, ROLE, TOPIC, frame, type LinkEvent, type Pipe } from "../../../../host/core/src/link.ts";
+import { buildHostLink, buildHostTgd } from "../../../runtime/tgd/test/hostbuild.ts";
+import { CODE, ControlLink, FILE_CHUNK, FRAME_HEADER, LinkError, PROTOCOL, ROLE, TOPIC, frame, type LinkEvent, type Pipe } from "../../../../host/core/src/link.ts";
 import { LinkGoggles } from "../../../../host/core/src/goggles.ts";
 
 const { after, before, describe, test } = linuxC;
@@ -19,6 +19,7 @@ const { after, before, describe, test } = linuxC;
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), "../../../..");
 const BIN = mkdtempSync(join(tmpdir(), "link-bin-"));
 const LINK = join(BIN, "tinkerglass_link");
+const TGD = join(BIN, "tgd");
 // the apps: our own programs, compiled here. Not copies of sleep/true: where coreutils is one
 // multi-call binary (uutils, Ubuntu 26.04) a copy named "app" is neither.
 const APPS = { demo: join(BIN, "sleeper"), quick: join(BIN, "exiter") };
@@ -36,6 +37,7 @@ async function until(f: () => boolean, ms = 5000, what = "condition") {
 
 before(() => {
   buildHostLink(REPO, LINK);
+  buildHostTgd(REPO, TGD);
   for (const [m, out] of Object.entries(APPS)) {
     writeFileSync(`${out}.c`, APP_SRC[m as keyof typeof APPS]);
     execFileSync("cc", ["-O1", "-o", out, `${out}.c`], { stdio: "inherit" });
@@ -156,10 +158,10 @@ describe("core.link", { timeout: 60_000 }, () => {
     for (const n of [0, 1] as const) {
       const l = await connect(r, n);
       const w = await l.hello(ROLE.PC_APP, "test 1.0", 4000);
-      assert.deepEqual(w, { protocol: 1, version: "test", interface: n, capabilities: [1, 2, 3, 4, 5, 6, 7] });
+      assert.deepEqual(w, { protocol: PROTOCOL, version: "test", interface: n, capabilities: [1, 2, 3, 4, 5, 6, 7] });
       await l.close();
     }
-    assert.match(readFileSync(join(r.dir, "data/vendor/tinkerglass/log/tinkerglass.log"), "utf8"), /control 1: hello from "test 1.0" \(role 2, protocol 1\)/);
+    assert.match(readFileSync(join(r.dir, "data/vendor/tinkerglass/log/tinkerglass.log"), "utf8"), /control 1: hello from "test 1.0" \(role 2, protocol 2\)/);
   });
 
   test("status: version, session, the installed apps and which of them run", async () => {
@@ -314,23 +316,20 @@ describe("core.link", { timeout: 60_000 }, () => {
     for (const sneaky of ["//system/etc/x", "/data//x", "//vendor/tinkerglass/x", "/data/x/"])
       await assert.rejects(l.writeFile(sneaky, new Uint8Array([1])), (e: LinkError) => e.code === CODE.INVALID, sneaky);
     assert.ok(!existsSync(join(r.dir, "system/etc/x")) && !existsSync(join(r.dir, "vendor/tinkerglass/x")));
-    assert.match(await l.diskUsage(), /^Filesystem 1K-blocks Used Available Use% Mounted on\n/);
+    const disks = await l.diskUsage();
+    assert.ok(disks.every((d) => d.device.startsWith("/dev/") && d.mount.startsWith("/") && d.usedKb <= d.totalKb), JSON.stringify(disks));
     await l.close();
   });
 
   test("the web app's view: tgd's status, the log's last lines across its rotation, memory", async () => {
     const r = makeRoot();
-    const tgd = join(r.dir, "fake-tgd");
-    writeFileSync(tgd, "#!/bin/sh\necho 'tgd: noise'\necho '{\"ok\":true,\"installed\":true,\"version\":\"9.9\"}'\n");
-    execFileSync("chmod", ["755", tgd]);
-    const p = spawn(LINK, [r.version], { env: { ...r.env, TG_LINK_TGD: tgd }, stdio: "ignore" });
-    procs.push(p);
+    startLink(r);
     const log = join(r.dir, "data/vendor/tinkerglass/log/tinkerglass.log");
     await until(() => existsSync(log), 3000, "the link's first log line");
     const l = await connect(r);
     await l.hello(ROLE.WEB_APP, "test", 4000);
     const g = new LinkGoggles(l);
-    assert.equal((await g.status())?.version, "9.9", "tgd's JSON line, the noise before it skipped");
+    assert.equal(await g.status(), null, "nothing installed (no index): tgd's status says so");
     const lines = (n: number, from: number) => Array.from({ length: n }, (_, i) => `line ${from + i} ${"x".repeat(80)}`).join("\n") + "\n";
     writeFileSync(`${log}.1`, lines(300, 0));
     writeFileSync(log, lines(200, 300));
@@ -340,6 +339,28 @@ describe("core.link", { timeout: 60_000 }, () => {
     assert.match(tail.at(-1)!, /^line 499 /);
     assert.equal(await g.tail("/data/none.log", 5), "");
     assert.ok((await g.systemInfo()).memory, "/proc/meminfo over the link");
+    await l.close();
+  });
+
+  test("tgd's status arrives typed, the same as `tgd status` says", async () => {
+    const EMPTY_SHA = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+    const r = makeRoot();
+    const tgdJson = () => JSON.parse(execFileSync(TGD, ["status"], { env: r.env, encoding: "utf8" }).trim().split("\n").pop()!);
+    startLink(r);
+    const l = await connect(r);
+    await l.hello(ROLE.WEB_APP, "test", 4000);
+    assert.deepEqual((await l.status()).tgdStatus, tgdJson(), "an index that does not load");
+    // installed, a previous version, a crash, a battery below 0 °C (a negative int32)
+    writeFileSync(join(r.version, "index"), ["tinkerglass-index 1", "version 1.0", "id 0badc0de", "sdk 1",
+      ...["bin/tgd 0755 exec", "lib/loader.so 0644 lib"].map((f) => `file ${f} ${EMPTY_SHA} 0`), "preload lib/loader.so",
+      "mod core.link 1.1.0 core", "mod demo 2.0.0 mod", "dir demo", ""].join("\n"));
+    mkdirSync(join(r.dir, "vendor/tinkerglass/v0-old"));
+    writeFileSync(join(r.dir, "data/vendor/tinkerglass/state/last_crash"), "then; suspect=demo\n");
+    mkdirSync(join(r.dir, "blackbox/system"), { recursive: true });
+    writeFileSync(join(r.dir, "blackbox/system/system.log"), "I DUSS7F  : 1,10,real_soc:42,bat_on_charge:0,temperature:-15,len:43\n");
+    const json = tgdJson();
+    assert.ok(json.installed && json.other_versions.length === 1 && json.battery?.temp_c10 === -15, JSON.stringify(json));
+    assert.deepEqual((await l.status()).tgdStatus, json);
     await l.close();
   });
 

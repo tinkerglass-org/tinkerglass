@@ -6,7 +6,7 @@ import { device as contract, devPath } from "./contract.ts";
 import { shq, type Device } from "./device.ts";
 import { getConfig, setConfig } from "./install.ts";
 import { CAPABILITY, FILE_CHUNK, type ControlLink } from "./link.ts";
-import { parseSystemInfo, readSystemInfo, type SystemInfo } from "./sysinfo.ts";
+import { parseMeminfo, readSystemInfo, storageDisks, type SystemInfo } from "./sysinfo.ts";
 import { log as tgdLog, status as tgdStatus, type TgdStatus } from "./tgd.ts";
 
 export interface SetResult {
@@ -53,9 +53,9 @@ export class LinkGoggles implements Goggles {
 
   async status(): Promise<TgdStatus | null> {
     const s = await this.link.status();
-    if (!s.tgd) throw new Error("the goggles' tinkerglass is too old to report its status here: update it");
-    const j = JSON.parse(s.tgd) as TgdStatus & { ok: boolean; error?: string };
-    if (!j.ok) throw new Error(j.error ?? "tgd status failed");
+    const j = s.tgdStatus;
+    if (!j) throw new Error("tgd did not report its status");
+    if (!j.ok) throw new Error(j.error);
     return j.installed ? j : null;
   }
 
@@ -101,8 +101,8 @@ export class LinkGoggles implements Goggles {
 
   async systemInfo(): Promise<SystemInfo> {
     const mem = await this.link.readWhole("/proc/meminfo", 64 * 1024);
-    const df = this.link.can(CAPABILITY.FILES) ? await this.link.diskUsage() : "";
-    return parseSystemInfo(`${mem ? new TextDecoder().decode(mem) : ""}@@df\n${df}`);
+    const disks = this.link.can(CAPABILITY.FILES) ? await this.link.diskUsage() : [];
+    return { memory: parseMeminfo(mem ? new TextDecoder().decode(mem) : ""), disks: storageDisks(disks) };
   }
 }
 
