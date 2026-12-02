@@ -1,6 +1,7 @@
-// Mod manifest (mod.json, schema 2): types and validation. Used by the build,
+// Mod manifest (mod.json): types and validation. Used by the build,
 // the install planner and the web app. See docs/mods.md.
 
+import { valid, validRange } from "semver";
 
 export interface MenuEntry {
   label: string;
@@ -40,11 +41,17 @@ export interface BuildUnit {
   use?: ("ui" | "nanopb")[];   // SDK libraries compiled in (device/lib/<name>)
 }
 
+export interface BuildProto {
+  proto: string;
+  options: string;
+  out: string;
+  generated: string[];
+}
+
 /** SDK libraries a program can use (device/lib/<name>). */
 export const SDK_LIBS = ["ui", "nanopb"] as const;
 
-export interface Manifest {
-  schema: 2;
+interface ManifestFields {
   id: string;
   name: string;
   version: string;
@@ -54,18 +61,21 @@ export interface Manifest {
   license?: string;
   links?: { source?: string; homepage?: string; issues?: string; companions?: { label: string; url: string }[] };
   firmware?: string[];    // formal versions it was tested on; omitted = any
-  requires?: string[];
-  conflicts?: string[];
   default?: boolean;
   experimental?: boolean;
   capabilities?: string[];
-  build?: { preload?: BuildUnit; bins?: Record<string, BuildUnit> };
+  build?: { preload?: BuildUnit; bins?: Record<string, BuildUnit>; protos?: BuildProto[] };
   assets?: string[];      // globs relative to the mod directory
   menu?: MenuEntry[];
   config?: Record<string, ConfigField>;
   data?: Record<string, DataSlot>;
   web?: { panel?: string };
 }
+
+export type Manifest = ManifestFields & (
+  | { schema: 2; requires?: string[]; conflicts?: string[] }
+  | { schema: 3; tinkerglass: string; requires?: Record<string, string>; conflicts?: Record<string, string> }
+);
 
 const ID = /^(core\.)?[a-z][a-z0-9_]{1,31}$/;
 const TOKEN = /^[A-Za-z0-9._+-]{1,63}$/;
@@ -77,12 +87,63 @@ export function validateManifest(m: unknown, where = "mod.json"): Manifest {
   const fail = (msg: string): never => { throw new Error(`${where}: ${msg}`); };
   if (!m || typeof m !== "object") fail("not an object");
   const x = m as Manifest;
-  if (x.schema !== 2) fail("schema must be 2");
+  if (x.schema !== 2 && x.schema !== 3) fail("schema must be 2 or 3");
   if (typeof x.id !== "string" || !ID.test(x.id)) fail(`bad id ${JSON.stringify(x.id)}`);
   if (typeof x.name !== "string" || !x.name) fail("name missing");
   if (typeof x.version !== "string" || !TOKEN.test(x.version)) fail("bad version");
   if (typeof x.summary !== "string" || !x.summary) fail("summary missing");
+  if (x.schema === 3) {
+    if (x.capabilities !== undefined && (!Array.isArray(x.capabilities) ||
+        x.capabilities.some((capability) => typeof capability !== "string" || !capability.trim() || /[\x00-\x1f\x7f]/.test(capability))))
+      fail("capabilities must be an array of descriptions without control characters");
+    if (isCore(x.id)) fail("schema 3 is reserved for external mods");
+    if (!/^\d/.test(x.version) || !valid(x.version)) fail("version must be a SemVer version");
+    if (typeof x.tinkerglass !== "string" || !x.tinkerglass.trim() || !validRange(x.tinkerglass))
+      fail("tinkerglass must be a SemVer range");
+    if (x.web !== undefined && (!x.web || typeof x.web !== "object" || Array.isArray(x.web) ||
+        typeof x.web.panel !== "string" || !/^[A-Za-z0-9._-]+(\/[A-Za-z0-9._-]+)*$/.test(x.web.panel) ||
+        x.web.panel.split("/").some((part) => part === "." || part === "..")))
+      fail("web.panel must be a relative panel source path");
+    for (const [field, constraints] of [["requires", x.requires], ["conflicts", x.conflicts]] as const) {
+      if (constraints === undefined) continue;
+      if (!constraints || typeof constraints !== "object" || Array.isArray(constraints))
+        fail(`${field} must be a map of mod ids to SemVer ranges`);
+      for (const [id, range] of Object.entries(constraints)) {
+        if (!ID.test(id)) fail(`${field}: bad mod id ${JSON.stringify(id)}`);
+        if (typeof range !== "string" || !range.trim() || !validRange(range))
+          fail(`${field}: ${id} must have a SemVer range`);
+      }
+    }
+  } else {
+    for (const [field, ids] of [["requires", x.requires], ["conflicts", x.conflicts]] as const) {
+      if (ids !== undefined && (!Array.isArray(ids) || ids.some((id) => typeof id !== "string" || !ID.test(id))))
+        fail(`${field} must be an array of mod ids`);
+    }
+  }
   const bins = Object.keys(x.build?.bins ?? {});
+  if (x.build?.protos !== undefined) {
+    const path = (value: unknown) => typeof value === "string" &&
+      /^[A-Za-z0-9._-]+(\/[A-Za-z0-9._-]+)*$/.test(value) &&
+      !value.split("/").some((part) => part === "." || part === "..");
+    if (!Array.isArray(x.build.protos) || x.build.protos.some((proto) => {
+      if (!proto || typeof proto !== "object" || Array.isArray(proto) || !path(proto.proto) ||
+          !path(proto.options) || !path(proto.out) || !Array.isArray(proto.generated)) return true;
+      const name = proto.proto.split("/").pop()!;
+      if (!name.endsWith(".proto") || name === ".proto") return true;
+      const stem = name.slice(0, -6);
+      return proto.generated.length !== 2 ||
+        !proto.generated.includes(`${stem}.pb.c`) || !proto.generated.includes(`${stem}.pb.h`);
+    }))
+      fail("build.protos must declare relative schema, options, output and generated filenames");
+    const outputs = new Set<string>();
+    const inputs = new Set(x.build.protos.flatMap((proto) => [proto.proto, proto.options]));
+    for (const proto of x.build.protos)
+      for (const name of proto.generated) {
+        const output = `${proto.out}/${name}`;
+        if (outputs.has(output) || inputs.has(output)) fail("build.protos has overlapping input or output files");
+        outputs.add(output);
+      }
+  }
   for (const b of bins) if (!/^[a-z][a-z0-9_]{0,31}$/.test(b)) fail(`bad binary name ${b}`);
   for (const u of [x.build?.preload, ...Object.values(x.build?.bins ?? {})])
     for (const l of u?.use ?? []) if (!(SDK_LIBS as readonly string[]).includes(l)) fail(`unknown SDK library ${l}`);

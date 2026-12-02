@@ -29,6 +29,7 @@
       ndkPath = pkgs: "${ndk pkgs}/libexec/android-sdk/ndk-bundle";
     in
     {
+      nixosModules.mod-proxy = import ./nix/mod-proxy.nix { inherit self; };
       devShells = forEachSystem (
         system:
         let

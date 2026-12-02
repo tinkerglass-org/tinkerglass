@@ -3,6 +3,7 @@
 import { sha256Hex, type Bundle, type BundleMod, type FileEntry } from "./bundle.ts";
 import { device } from "./contract.ts";
 import { dirName, isCore, modRoot, preloadPath } from "./manifest.ts";
+import { satisfies, valid } from "semver";
 
 /** Core modules in preload order. */
 export const CORE_ORDER = ["core.display", "core.menu"];
@@ -20,6 +21,7 @@ export interface Resolved {
 /** Add required modules, reject conflicts and unknown ids, warn about firmware. */
 export function resolveSelection(bundle: Bundle, wanted: string[], firmware: string | null): Resolved {
   const byId = new Map(bundle.meta.mods.map((m) => [m.manifest.id, m]));
+  if (byId.size !== bundle.meta.mods.length) throw new Error("duplicate mod id in bundle");
   const chosen = new Set<string>(bundle.meta.mods.filter((m) => isCore(m.manifest.id)).map((m) => m.manifest.id));
   const warnings: string[] = [];
   const add = (id: string, why: string) => {
@@ -27,12 +29,32 @@ export function resolveSelection(bundle: Bundle, wanted: string[], firmware: str
     const m = byId.get(id);
     if (!m) throw new Error(`${why}: no mod "${id}" in this bundle`);
     chosen.add(id);
-    for (const r of m.manifest.requires ?? []) add(r, `${id} requires ${r}`);
+    if (m.manifest.schema === 2)
+      for (const r of m.manifest.requires ?? []) add(r, `${id} requires ${r}`);
   };
   for (const id of wanted) add(id, "selection");
-  for (const id of chosen)
-    for (const c of byId.get(id)!.manifest.conflicts ?? [])
-      if (chosen.has(c)) throw new Error(`${id} conflicts with ${c}; choose one`);
+  for (const id of chosen) {
+    const m = byId.get(id)!.manifest;
+    if (m.schema === 2) {
+      for (const c of m.conflicts ?? [])
+        if (chosen.has(c)) throw new Error(`${id} conflicts with ${c}; choose one`);
+      continue;
+    }
+    if (!valid(bundle.meta.version) || !satisfies(bundle.meta.version, m.tinkerglass))
+      throw new Error(`${id} requires tinkerglass ${m.tinkerglass}; selected ${bundle.meta.version}`);
+    for (const [required, range] of Object.entries(m.requires ?? {})) {
+      if (!chosen.has(required)) throw new Error(`${id} requires ${required} ${range}; select it first`);
+      const version = byId.get(required)!.manifest.version;
+      if (!valid(version) || !satisfies(version, range))
+        throw new Error(`${id} requires ${required} ${range}; selected ${version}`);
+    }
+    for (const [conflict, range] of Object.entries(m.conflicts ?? {})) {
+      if (!chosen.has(conflict)) continue;
+      const version = byId.get(conflict)!.manifest.version;
+      if (!valid(version)) throw new Error(`${conflict}: invalid SemVer version ${version}`);
+      if (satisfies(version, range)) throw new Error(`${id} conflicts with ${conflict} ${version} (${range})`);
+    }
+  }
   const mods = [...chosen].map((id) => byId.get(id)!);
   for (const m of mods) {
     const fw = m.manifest.firmware;
@@ -136,6 +158,8 @@ export async function makePlan(bundle: Bundle, sel: Selection, firmware: string 
     path: device.files.settings, data: settings,
     entry: { path: device.files.settings, sha256: await sha256Hex(settings), size: settings.length, mode: "0644", label: "file" },
   });
+  if (files.length > device.limits.max_files) throw new Error("install exceeds device file limit");
+  if (files.some((f) => f.path.length > device.limits.max_path)) throw new Error("install path exceeds device limit");
   files.sort((a, b) => a.path.localeCompare(b.path));
 
   const idHash = await sha256Hex(new TextEncoder().encode(files.map((f) => `${f.path} ${f.entry.sha256}\n`).join("")));

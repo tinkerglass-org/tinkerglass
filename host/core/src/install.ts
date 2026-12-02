@@ -27,6 +27,8 @@ export interface InstallOpts {
   /** the one-time natartos migration: look for natartos and its leftovers, remove them with a
    *  real install (the web app always; `tg` only with --replace-natartos) */
   replaceNatartos?: boolean;
+  /** Recheck a confirmed installed snapshot before changing device state. */
+  preflight?: () => Promise<void>;
   /** a running session was stopped (the stock UI is back and must settle before the mods
    *  start again); not called when the session switches to the new version in place */
   stopped?: () => void;
@@ -170,10 +172,6 @@ export async function install(dev: Device, bundle: Bundle, sel: Selection, opts:
   const { log } = opts;
   const ram = opts.target === "ram";
   opts.step?.("check");
-  await ensurePermissive(dev, opts.firmware, log);
-  const legacy = opts.replaceNatartos ? await detectLegacy(dev) : null;
-  // natartos never starts by itself (no init script); a running one was started from a shell
-  if (legacy?.running) throw new Error("natartos is running on the goggles; restart them, then try again");
   // boot start only where the contract knows a boot trigger; the rc itself is
   // installed either way and is inert until `tgd arm`
   const bootStart = sel.bootStart && !ram && opts.firmware.bootStart;
@@ -181,7 +179,14 @@ export async function install(dev: Device, bundle: Bundle, sel: Selection, opts:
     log(`this firmware has no known boot trigger (${opts.firmware.bootStartNote ?? "untested"}); installing without boot start`);
   if (ram && sel.bootStart) log("a RAM install cannot start at boot; installing without boot start");
   const plan = await makePlan(bundle, { ...sel, bootStart }, opts.firmware.version);
+  if (ram && plan.files.reduce((sum, file) => sum + file.data.length, 0) > device.limits.ram_bytes)
+    throw new Error("install exceeds RAM size limit");
   for (const w of plan.warnings) log(`warning: ${w}`);
+  await opts.preflight?.();
+  await ensurePermissive(dev, opts.firmware, log);
+  const legacy = opts.replaceNatartos ? await detectLegacy(dev) : null;
+  // natartos never starts by itself (no init script); a running one was started from a shell
+  if (legacy?.running) throw new Error("natartos is running on the goggles; restart them, then try again");
   const before = await status(dev);
 
   opts.step?.("prepare");
@@ -248,7 +253,14 @@ export async function install(dev: Device, bundle: Bundle, sel: Selection, opts:
   opts.step?.("finish");
   if (isHealthy(after)) {
     if (previous && !ram) {
-      await retrying(dev, () => tgdOk(dev, "finalize"), 4, log);
+      // tgd can tell which version tg-usbd runs from only where it may read other domains' /proc
+      await ensurePermissive(dev, opts.firmware);
+      try {
+        await retrying(dev, () => tgdOk(dev, "finalize"), 4, log);
+      } catch (e) {
+        await afterSession(dev, opts).catch(() => {});
+        throw e;
+      }
       // tgd keeps a version while a program from it still runs (tg-usbd outlives installs)
       const left = await status(dev).catch(() => null);
       log(left?.other_versions.includes(previous)
@@ -332,7 +344,7 @@ export async function uninstall(dev: Device, purge: boolean, fw: FirmwareInfo, l
   if (!s) { log("nothing installed"); return; }
   log(purge ? "removing tinkerglass, its settings and data…" : "removing tinkerglass (settings and data are kept)…");
   const r = await tgdOk(dev, `uninstall${purge ? " --purge" : ""}`);
-  log(`removed${r.ram ? " (including the RAM try)" : ""}; the stock UI is running`);
+  log(`removed${r.ram ? " (including the temporary install)" : ""}; the stock UI is running`);
   await afterSession(dev, { firmware: fw, log, permissive });
 }
 
@@ -400,7 +412,7 @@ export async function setBootMode(dev: Device, mode: BootMode, o: Omit<SessionOp
   if (mode === "never") return setSafeMode(dev, true, o);
   const s = await status(dev).catch(() => null);
   // a RAM try hides the installed boot rc: arming waits for the real install to be current again
-  if (mode === "on" && s?.ram) throw new Error("a RAM try is running: end it first (restart the goggles, or tg dev push --undo), then turn start at power-on on");
+  if (mode === "on" && s?.ram) throw new Error("a temporary install is running: end it first (restart the goggles, or tg dev push --undo), then turn start at power-on on");
   const never = s?.disabled !== false;   // unknown: lift it anyway (a no-op when it is off)
   await ensurePermissive(dev, o.firmware);
   try {
