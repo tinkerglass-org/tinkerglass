@@ -248,7 +248,14 @@ export async function install(dev: Device, bundle: Bundle, sel: Selection, opts:
   opts.step?.("finish");
   if (isHealthy(after)) {
     if (previous && !ram) {
-      await retrying(dev, () => tgdOk(dev, "finalize"), 4, log);
+      // tgd can tell which version tg-usbd runs from only where it may read other domains' /proc
+      await ensurePermissive(dev, opts.firmware);
+      try {
+        await retrying(dev, () => tgdOk(dev, "finalize"), 4, log);
+      } catch (e) {
+        await afterSession(dev, opts).catch(() => {});
+        throw e;
+      }
       // tgd keeps a version while a program from it still runs (tg-usbd outlives installs)
       const left = await status(dev).catch(() => null);
       log(left?.other_versions.includes(previous)

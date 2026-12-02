@@ -207,6 +207,7 @@ static void mount_flag(char *out, size_t n, const char *mountpoint) {
 int plat_remount(const char *mountpoint, int rw) {
     char p[TGC_PATH_MAX], dir[TGC_PATH_MAX];
     if (getenv("TG_TEST_REMOUNT_FAIL")) return -1;
+    if (!rw && getenv("TG_TEST_REMOUNT_RO_FAIL")) return -1;
     mount_flag(p, sizeof p, mountpoint);
     snprintf(dir, sizeof dir, "%s", p);
     *strrchr(dir, '/') = 0;

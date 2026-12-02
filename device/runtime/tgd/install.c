@@ -8,7 +8,8 @@
  * next to the running one, labels it, swaps `current` atomically and puts
  * /vendor back to read-only. An interruption before the swap leaves the old
  * version in place. The previous version stays until `finalize` (after the
- * new one reported healthy) or `rollback`.
+ * new one reported healthy); `rollback` swaps back to it and keeps the other
+ * one until the next install.
  *
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
@@ -210,25 +211,35 @@ static int swap_current(const char *dirname) {
 }
 
 /* Remove version dirs other than `keep1`/`keep2`, and leftovers of aborted commits. */
-/* Does tg-usbd run from this directory? It is an init service that outlives sessions and
- * installs; deleting its binary would leave an open unlinked inode, and ext4 then refuses the
- * read-only remount of /vendor. (Only tg-usbd: tgd itself runs from the old version while it
- * installs the new one, and that version must still go.) */
+/* Is any process still running from this directory? Removing its executable leaves an open
+ * unlinked inode, and ext4 then refuses the read-only remount of /vendor. This includes tg-usbd
+ * and a tgd session monitor after an in-place version switch. 1: in use; 2: unknown, because a
+ * process's exe is unreadable (SELinux enforcing hides other domains), which counts as in use. */
 static int dir_in_use(const char *dir) {
-    const char *usbd = strrchr("/" TG_FILE_USBD, '/');
     size_t dl = strlen(dir);
     DIR *pd = opendir("/proc");
-    if (!pd) return 0;
+    if (!pd) return 2;
     struct dirent *e;
     int used = 0;
-    while (!used && (e = readdir(pd))) {
+    while (used != 1 && (e = readdir(pd))) {
         if (e->d_name[0] < '1' || e->d_name[0] > '9') continue;
         char p[64], exe[TGC_PATH_MAX];
         snprintf(p, sizeof p, "/proc/%s/exe", e->d_name);
         ssize_t k = readlink(p, exe, sizeof exe - 1);
-        if (k <= 0) continue;
+#ifdef TG_HOST
+        if (getenv("TG_TEST_PROC_DENIED")) { k = -1; errno = EACCES; }
+        const char *version_in_use = getenv("TG_TEST_PROC_VERSION_IN_USE");
+        if (version_in_use && !strcmp(version_in_use, dir)) {
+            snprintf(exe, sizeof exe, "%s/bin/tgd", dir);
+            k = (ssize_t)strlen(exe);
+        }
+#endif
+        if (k <= 0) {
+            if (errno == EACCES || errno == EPERM) used = 2;
+            continue;
+        }
         exe[k] = 0;
-        used = !strncmp(exe, dir, dl) && exe[dl] == '/' && !strcmp(strrchr(exe, '/'), usbd);
+        if (!strncmp(exe, dir, dl) && exe[dl] == '/') used = 1;
     }
     closedir(pd);
     return used;
@@ -247,8 +258,10 @@ static void prune_versions(const char *keep1, const char *keep2) {
         if ((keep1 && !strcmp(e->d_name, keep1)) || (keep2 && !strcmp(e->d_name, keep2))) continue;
         char p[TGC_PATH_MAX];
         snprintf(p, sizeof p, "%s/%s", root, e->d_name);
-        if (version && dir_in_use(p)) {
-            tgc_log('I', "tgd", "kept %s: tg-usbd still runs from it (removed at a later install)", e->d_name);
+        int use = version ? dir_in_use(p) : 0;
+        if (use) {
+            tgc_log('I', "tgd", "kept %s: %s (removed at a later install)", e->d_name,
+                    use == 1 ? "a process still runs from it" : "processes are not readable, it may still be in use");
             continue;
         }
         if (tgc_rm_rf(p) == 0) tgc_log('I', "tgd", "removed %s", e->d_name);
@@ -374,18 +387,25 @@ int cmd_rollback(void) {
         if (e->d_name[0] == 'v' && strcmp(e->d_name, cur)) { snprintf(other, sizeof other, "%s", e->d_name); n++; }
     closedir(d);
     if (n != 1) return tgd_fail(n ? "more than one other version" : "no previous version to roll back to");
+    /* A session from `cur` must not keep running on files that `current` no longer names */
+    if (tgd_session_stop(TGD_STOP_WAIT_MS) < 0) return tgd_fail("session did not stop");
+    char st[32];
+    plat_service_state(TG_INIT_UI_SERVICE, st, sizeof st);
+    if (strcmp(st, "running")) plat_service(TG_INIT_UI_SERVICE, 1);
     if (vendor_rw() < 0) { vendor_ro(); return tgd_fail("cannot remount /vendor read-write"); }
     int fail = swap_current(other) < 0;
-    if (!fail) prune_versions(other, NULL);
+    /* `cur` stays: this tgd runs from it, and ext4 refuses the read-only remount while a deleted
+     * binary is still running. The next install prunes it. */
     int ro_fail = vendor_ro() < 0;
     if (fail) return tgd_fail("rollback failed%s", ro_fail ? "; /vendor is NOT read-only" : "");
-    tgc_log('I', "tgd", "rolled back from %s to %s", cur, other);
-    printf("{\"ok\":true,\"current\":\"%s\",\"removed\":\"%s\"}\n", other, cur);
-    return ro_fail;
+    tgc_log('I', "tgd", "rolled back from %s to %s (kept until the next install)", cur, other);
+    if (ro_fail) return tgd_fail("rolled back to %s, but /vendor is NOT read-only", other);
+    printf("{\"ok\":true,\"current\":\"%s\",\"previous\":\"%s\"}\n", other, cur);
+    return 0;
 }
 
-/* Remove the vendor tree, except a version directory tg-usbd still runs from: deleting its binary
- * leaves an open unlinked inode, and ext4 then refuses the read-only remount of /vendor (the
+/* Remove the vendor tree, except a version directory a process still runs from: deleting its
+ * executable leaves an open unlinked inode, and ext4 then refuses the read-only remount (the
  * uninstall would end "NOT read-only", and so would the next install). The kept directory is
  * inert (no boot rc, no `current`); an install of the same version reuses it, any other install
  * prunes it, and a restart ends tg-usbd. Returns 0 on success. */
@@ -399,7 +419,7 @@ static int rm_vendor_tree(const char *root) {
         char p[TGC_PATH_MAX];
         snprintf(p, sizeof p, "%s/%s", root, e->d_name);
         if (e->d_name[0] == 'v' && dir_in_use(p)) {
-            tgc_log('I', "tgd", "kept %s: tg-usbd still runs from it (until the goggles restart or the next install)", e->d_name);
+            tgc_log('I', "tgd", "kept %s: a process still runs from it (until the goggles restart or the next install)", e->d_name);
             kept = 1;
             continue;
         }

@@ -97,21 +97,30 @@ test("SELinux: permissive only for the switch into the boot domain; --permissive
   assert.ok(dev.klogReads.includes("Permissive"));
 });
 
-test("update: previous version removed after the new one is healthy; config kept", async () => {
+test("update: previous version stays while the old session monitor still runs; config kept", async () => {
   const dev = goggles();
-  await install(dev, await bundle("0.1.0"), { mods: ["background"], bootStart: false }, { firmware: fw, target: "vendor", log: quiet });
+  const first = await install(dev, await bundle("0.1.0"), { mods: ["background"], bootStart: false }, { firmware: fw, target: "vendor", log: quiet });
   writeFileSync(join(dev.root, "data/vendor/tinkerglass/config/background.conf"), "enabled=0\n");
+  const finalizeModes: string[] = [];
+  const sh = dev.sh.bind(dev);
+  dev.sh = (cmd) => {
+    if (/ finalize 2>&1$/.test(cmd)) finalizeModes.push(dev.selinux);
+    return sh(cmd);
+  };
   const res = await install(dev, await bundle("0.2.0"), { mods: ["background"], bootStart: false }, { firmware: fw, target: "vendor", log: quiet });
   assert.equal(res.ok, true, res.error);
+  // inspect /proc only in a permissive window; an active old tgd must keep its directory
+  assert.deepEqual(finalizeModes, ["Permissive"]);
+  assert.equal(dev.selinux, "Enforcing");
   const s = await status(dev);
   assert.equal(s?.version, "0.2.0");
-  assert.deepEqual(s?.other_versions, []);
+  assert.deepEqual(s?.other_versions, [first.plan.dir]);
   assert.equal(readFileSync(join(dev.root, "data/vendor/tinkerglass/config/background.conf"), "utf8"), "enabled=0\n");
 });
 
 test("an update switches the running session to the new version, without the stock UI in between", async () => {
   const dev = goggles();
-  await install(dev, await bundle("0.1.0"), { mods: ["background"], bootStart: false }, { firmware: fw, target: "vendor", log: quiet });
+  const first = await install(dev, await bundle("0.1.0"), { mods: ["background"], bootStart: false }, { firmware: fw, target: "vendor", log: quiet });
   const before = sessionView(await status(dev)).ui;
   const log = () => readFileSync(join(dev.root, "data/vendor/tinkerglass/log/tinkerglass.log"), "utf8");
   const stockStarts = () => (log().match(/starting the stock UI/g) ?? []).length;
@@ -126,7 +135,7 @@ test("an update switches the running session to the new version, without the sto
   const s = await status(dev);
   assert.equal(s?.version, "0.2.0");
   assert.ok(sessionView(s).ui !== before, "a new UI");
-  assert.deepEqual(s?.other_versions, [], "the previous version is removed after the new one is healthy");
+  assert.deepEqual(s?.other_versions, [first.plan.dir], "the old session monitor still runs from the previous version");
 });
 
 test("an update that never gets healthy is rolled back", async () => {
@@ -147,9 +156,16 @@ test("uninstall keeps settings, removes /vendor files", async () => {
   await install(dev, await bundle("0.1.0"), { mods: ["background"], bootStart: false }, { firmware: fw, target: "vendor", log: quiet });
   writeFileSync(join(dev.root, "data/vendor/tinkerglass/config/background.conf"), "picture=Aurora\n");
   await uninstall(dev, false, fw, quiet);
-  assert.ok(!existsSync(join(dev.root, "vendor/tinkerglass")));
+  const root = join(dev.root, "vendor/tinkerglass");
+  assert.ok(existsSync(root), "the running tgd executable's version stays until the next install");
+  assert.ok(!existsSync(join(root, "current")), "uninstall removes the current link");
+  assert.ok(!existsSync(join(root, "boot.rc")), "uninstall removes the boot rc");
   assert.ok(existsSync(join(dev.root, "data/vendor/tinkerglass/config/background.conf")));
   assert.equal(await status(dev), null);
+  const reinstalled = await install(dev, await bundle("0.2.0"), { mods: ["background"], bootStart: false },
+    { firmware: fw, target: "vendor", log: quiet });
+  assert.equal(reinstalled.ok, true, reinstalled.error);
+  assert.deepEqual((await status(dev))?.other_versions, []);
 });
 
 test("a firmware without a boot trigger installs the rc but does not arm", async () => {

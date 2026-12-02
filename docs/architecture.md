@@ -200,7 +200,8 @@ extra safety.
 An install writes the new version next to the running one and swaps `current`. The previous
 version is kept only until the new one has reported healthy once; the installer then deletes it
 (`tgd finalize`). If the new version never gets healthy, the installer swaps back
-(`tgd rollback`). There is no long-term rollback copy.
+(`tgd rollback`, which stops a running session first). The version rolled back from stays until
+the next install: the `tgd` doing the rollback runs from it. There is no long-term rollback copy.
 
 A version that a running program still comes from is kept until a later install: `tg-usbd`
 (below) runs through installs, and ext4 refuses the read-only remount while a deleted binary is

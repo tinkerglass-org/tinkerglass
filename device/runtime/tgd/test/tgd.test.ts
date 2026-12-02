@@ -164,7 +164,7 @@ describe("commit", () => {
     assert.equal(readlinkSync(join(r.dir, "vendor/tinkerglass/current")), before);
   });
 
-  test("keeps the previous version until finalize; rollback swaps back", () => {
+  test("keeps the previous version until finalize; rollback swaps back and keeps the other", () => {
     const r = makeRoot();
     tgd(r, "commit", stage(r, { version: "0.1.0" }));
     const v1 = readlinkSync(join(r.dir, "vendor/tinkerglass/current"));
@@ -174,12 +174,73 @@ describe("commit", () => {
     assert.deepEqual(tgd(r, "status").other_versions, [v1]);
     const rb = tgd(r, "rollback");
     assert.equal(rb.ok, true);
+    assert.equal(rb.previous, v2);
     assert.equal(readlinkSync(join(r.dir, "vendor/tinkerglass/current")), v1);
-    assert.ok(!existsSync(join(r.dir, "vendor/tinkerglass", v2)));
+    // the calling tgd runs from v2: deleting it would make the read-only remount fail
+    assert.ok(existsSync(join(r.dir, "vendor/tinkerglass", v2)));
+    assert.deepEqual(tgd(r, "status").other_versions, [v2]);
+    assert.ok(vendorRo(r));
     tgd(r, "commit", stage(r, { version: "0.3.0" }));
+    assert.ok(!existsSync(join(r.dir, "vendor/tinkerglass", v2)), "the next install prunes it");
     assert.equal(tgd(r, "finalize").ok, true);
     assert.deepEqual(tgd(r, "status").other_versions, []);
     assert.ok(vendorRo(r));
+  });
+
+  test("rollback stops a running session first and brings the stock UI back", async () => {
+    const r = makeRoot();
+    tgd(r, "commit", stage(r, { version: "0.1.0" }));
+    const v1 = readlinkSync(join(r.dir, "vendor/tinkerglass/current"));
+    tgd(r, "commit", stage(r, { version: "0.2.0" }));
+    const c = session(r, "start");
+    await until(() => read(r, "ui.log").includes("start"));
+    const rb = tgd(r, "rollback");
+    assert.equal(rb.ok, true, JSON.stringify(rb));
+    assert.equal(await Promise.race([exited(c).then(() => "gone"), sleep(1000).then(() => "running")]), "gone");
+    assert.equal((tgd(r, "status") as unknown as { session: { running: boolean } }).session.running, false);
+    assert.match(ctl(r), /ctl\.start dji_glasses\s*$/);
+    assert.equal(readlinkSync(join(r.dir, "vendor/tinkerglass/current")), v1);
+  });
+
+  test("rollback reports a /vendor that stays read-write", () => {
+    const r = makeRoot();
+    tgd(r, "commit", stage(r, { version: "0.1.0" }));
+    tgd(r, "commit", stage(r, { version: "0.2.0" }));
+    const p = spawnSync(TGD, ["rollback"], { env: { ...r.env, TG_TEST_REMOUNT_RO_FAIL: "1" }, encoding: "utf8" });
+    const res = JSON.parse(p.stdout.trim().split("\n").pop()!);
+    assert.equal(res.ok, false);
+    assert.match(String(res.error), /NOT read-only/);
+  });
+
+  test("finalize keeps a version when it can't read which version tg-usbd runs from", () => {
+    const r = makeRoot();
+    tgd(r, "commit", stage(r, { version: "0.1.0" }));
+    const v1 = readlinkSync(join(r.dir, "vendor/tinkerglass/current"));
+    tgd(r, "commit", stage(r, { version: "0.2.0" }));
+    const p = spawnSync(TGD, ["finalize"], { env: { ...r.env, TG_TEST_PROC_DENIED: "1" }, encoding: "utf8" });
+    assert.match(p.stdout, /"ok":true/);
+    assert.ok(existsSync(join(r.dir, "vendor/tinkerglass", v1, "bin/tgd")), "nothing of it deleted");
+    assert.match(read(r, "data/vendor/tinkerglass/log/tinkerglass.log"), new RegExp(`kept ${v1}: processes are not readable`));
+    assert.ok(vendorRo(r));
+    assert.equal(tgd(r, "finalize").ok, true);
+    assert.deepEqual(tgd(r, "status").other_versions, []);
+  });
+
+  test("finalize keeps a version while any process still runs from it", () => {
+    const r = makeRoot();
+    tgd(r, "commit", stage(r, { version: "0.1.0" }));
+    const v1 = readlinkSync(join(r.dir, "vendor/tinkerglass/current"));
+    tgd(r, "commit", stage(r, { version: "0.2.0" }));
+    const path = join(r.dir, "vendor/tinkerglass", v1);
+    const p = spawnSync(TGD, ["finalize"], {
+      env: { ...r.env, TG_TEST_PROC_VERSION_IN_USE: path }, encoding: "utf8",
+    });
+    assert.match(p.stdout, /"ok":true/);
+    assert.ok(existsSync(join(path, "bin/tgd")), "the active executable remains linked");
+    assert.match(read(r, "data/vendor/tinkerglass/log/tinkerglass.log"), new RegExp(`kept ${v1}: a process still runs`));
+    assert.ok(vendorRo(r));
+    assert.equal(tgd(r, "finalize").ok, true);
+    assert.deepEqual(tgd(r, "status").other_versions, []);
   });
 
   test("the boot rc is installed at a fixed path; a reinstall keeps it byte-identical", () => {
