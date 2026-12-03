@@ -29,6 +29,7 @@
 |---|---|
 | [PC Display](mods/pcdisplay) | Stream a PC monitor to the goggles over USB with hardware decoding and head tracking (pairs with [eyepiece-pc](https://github.com/tinkerglass-org/eyepiece-pc)). |
 | [Background](mods/background) | Replace the home screen background with bundled presets (`tinkerglass`, `Aurora`, `Stars`, `Contours`) or a custom image. |
+| [Betaflight OSD font](mods/osdfont) | Draw the Betaflight OSD with your own font, uploaded as a `.tgf` sheet; a converter turns msp-osd/Walksnail font PNGs into one *(experimental)*. |
 | [Button sounds](mods/sounds) | Customize navigation buzzer sounds (soft clicks, chimes, bubbles, wood, tick, or off) and volume while keeping stock warnings intact *(experimental)*. |
 | [template](mods/template) | Minimal starter template for authoring new mods. |
 | Core ([display](device/core/display), [menu](device/core/menu)) | Always installed: *More* menu integration, UI-hide lease, and health monitoring. |

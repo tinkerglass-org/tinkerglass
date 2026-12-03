@@ -1,0 +1,52 @@
+{
+  "schema": 2,
+  "id": "osdfont",
+  "name": "Betaflight OSD font",
+  "version": "1.0.0",
+  "summary": "Draws the Betaflight OSD with a font you upload instead of DJI's.",
+  "description": "Upload a font sheet (.tgf) for the HD and/or the Auto Betaflight OSD font in the app; the goggles use it the next time a Betaflight OSD appears after the UI starts. A font you don't upload stays DJI's. Removing the file or turning the mod off brings DJI's font back after the next UI start.",
+  "authors": [
+    "oxyp1e"
+  ],
+  "license": "AGPL-3.0-or-later",
+  "firmware": [
+    "01.00.1600"
+  ],
+  "experimental": true,
+  "default": false,
+  "capabilities": [
+    "replaces the Betaflight OSD font bitmaps as the UI loads them",
+    "keeps your font files in its data folder"
+  ],
+  "build": {
+    "preload": {
+      "src": [
+        "osdfont.c"
+      ]
+    }
+  },
+  "config": {
+    "enabled": {
+      "type": "bool",
+      "label": "Use my OSD font",
+      "default": true,
+      "help": "Off: DJI's Betaflight OSD font, also with a font uploaded."
+    }
+  },
+  "data": {
+    "font_hd": {
+      "label": "OSD font, HD",
+      "accept": ".tgf",
+      "file": "font_hd.tgf",
+      "max_kb": 1216,
+      "help": "A .tgf sheet of 576×540 (16×10 glyphs of 36×54). Shows after the next UI start."
+    },
+    "font_auto": {
+      "label": "OSD font, Auto",
+      "accept": ".tgf",
+      "file": "font_auto.tgf",
+      "max_kb": 1816,
+      "help": "A .tgf sheet of 704×660 (16×10 glyphs of 44×66). Shows after the next UI start."
+    }
+  }
+}

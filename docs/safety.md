@@ -138,6 +138,8 @@ Hardware results are on fw 01.00.1600.
 | PC Display: bridge, hardware decode, display output, BACK exit, also under enforcing | **validated on hardware** with eyepiece-pc 0.3; streaming and head tracking under enforcing **not yet tested** |
 | Background mod: uploaded picture | **validated on hardware** |
 | Background presets (shipped JPEGs served by the mod), live refresh | host-tested (`mods/background/test`); **not yet validated** on hardware |
+| Betaflight OSD font mod (`osdfont`): a `font_hd.tgf` in its data folder (placed with `adb push`) replaces DJI's HD font when the UI loads it (a created bitmap returned from the `EwLoadBitmap` hook), on the Betaflight HD canvas | **validated on hardware** on Goggles 3 with the 0.1.1 runtime in RAM (`tg dev push`), under enforcing: glyph cell = Betaflight character code, byte order BGRA, code 0x00 transparent, DJI's own OSD widgets unchanged. The same hook path, tried first in a logging-only and a test-pattern build, ran healthy with no SELinux denials. File checks, converter, slots against `mod.json`: host-tested (`mods/osdfont/test`) |
+| `osdfont`: the Auto font on screen, main's runtime, upload from the app, INAV, long flights, low memory (the sheets stay in RAM, ~1.2 MB HD and ~1.8 MB Auto) | **not yet tested**; INAV fonts are not touched |
 | Sounds mod (sets, live setting with preview, volume slider) | **validated on hardware**; loudness per volume step not yet judged by ear |
 | Screenshots (`tg dev snap`) and buttons (`tg dev key`) | **validated on hardware** |
 | Hub: lifecycle under `tgd`, IMU fan-out, the MCU stop on every exit path (I10) | host-tested with a fake MCU (`device/core/hub/test`); **not yet validated** on hardware |
