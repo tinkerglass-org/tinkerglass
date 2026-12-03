@@ -2,10 +2,10 @@
 
 **Browser-managed mod platform for the DJI Goggles 3** — install, configure, and run mods over USB without modifying stock system partitions.
 
-<h2 align="center"><a href="https://tinkerglass-org.github.io/tinkerglass/app/">Launch the Web App</a></h2>
+<h2 align="center"><a href="https://tinkerglass.org/app/">Launch the Web App</a></h2>
 
 <p align="center">
-  <code>tinkerglass-org.github.io/tinkerglass/app</code>
+  <code>tinkerglass.org/app</code>
   <br>
   <sub>Chrome or Edge over USB (desktop or Android) · nothing to download</sub>
 </p>
@@ -36,7 +36,7 @@
 ## Quick Start
 
 1. Power on the goggles (firmware `01.00.1600`) and connect them over USB.
-2. Open the [web app](https://tinkerglass-org.github.io/tinkerglass/app/) (or run `./tg web` locally).
+2. Open the [web app](https://tinkerglass.org/app/) (or run `./tg web` locally).
 3. Click **Connect**, then **Install** (or **Try** for a RAM-only session that resets on reboot).
 
 ## Development
