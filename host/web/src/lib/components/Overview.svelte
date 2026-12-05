@@ -35,7 +35,6 @@
   const hash = typeof location !== "undefined" ? location.hash.slice(1) : "";
   let tab = $state<"mods" | "logs" | "more">(hash === "logs" || hash === "more" ? hash : "mods");
   let confirmRemove = $state(false);
-  let confirmReboot = $state(false);
   const fwOk = $derived(app.fw?.status === "supported");
 
   const without = (id: string) => app.install(installedMods.map((m) => m.id).filter((x) => x !== id), { ram: false });
@@ -89,7 +88,6 @@
         {:else}
           <button onclick={app.restart} disabled={!!app.busy}><Icon name="refresh" size={18} /> Restart</button>
           <button onclick={app.stop} disabled={!!app.busy}><Icon name="stop" size={18} /> Stop</button>
-          <button onclick={() => (confirmReboot = true)} disabled={!!app.busy} title="Restarts the goggles themselves: the mods come back as they are."><Icon name="power" size={18} /> Reboot</button>
         {/if}
       </div>
     </div>
@@ -120,19 +118,6 @@
     </div>
     <BootStart />
   </div>
-
-  {#if confirmReboot}
-    <div class="note warn">
-      <Icon name="power" />
-      <strong>Reboot the goggles?</strong>
-      <span>They restart with the mods as they are now (about a minute). The connection drops in
-        the meantime; this page picks them up again by itself.</span>
-      <div class="row">
-        <button class="primary" onclick={() => { confirmReboot = false; app.reboot(); }} disabled={!!app.busy}>Reboot now</button>
-        <button class="ghost" onclick={() => (confirmReboot = false)}>Cancel</button>
-      </div>
-    </div>
-  {/if}
 
   {#if app.progress && app.op && (app.op.kind === "restart" || app.op.kind === "save")}<Working compact />{/if}
 

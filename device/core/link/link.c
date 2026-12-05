@@ -14,9 +14,9 @@
  *
  * Requests: launch, status (with tgd's), settings (through the writer every client shares,
  * tgc_cfg_*), files (read anything readable here; write anywhere but /system and /vendor, whole
- * files only: next to it, then renamed), disk usage, UI reload. Events: a subscriber hears when
- * the session's state or a mod's settings changed (an event thread per interface looks twice a
- * second).
+ * files only: next to it, then renamed), disk usage, UI reload, reboot or power-off. Events: a
+ * subscriber hears when the session's state or a mod's settings changed (an event thread per
+ * interface looks twice a second).
  *
  * One thread per interface: open the two endpoint files (ep1 host to goggles, ep2 goggles to
  * host; tg-usbd holds ep0), read one framed message per transfer, answer, repeat; reopen after
@@ -519,6 +519,26 @@ static void do_reload(response *r) {
     lg('I', "UI reload requested");
 }
 
+/* The session does it (tgc_power_request), as for `tgd power`: it stops this link on the way, after
+ * this answer is out. */
+static void do_power(const tinkerglass_control_v1_Power *q, response *r) {
+    int off = q->action == tinkerglass_control_v1_PowerAction_POWER_ACTION_OFF;
+    if (!off && q->action != tinkerglass_control_v1_PowerAction_POWER_ACTION_REBOOT) {
+        set_msg(r, tinkerglass_control_v1_Code_CODE_INVALID, "Power needs an action: reboot or off");
+        return;
+    }
+    if (tgc_power_request(off) < 0) {
+        if (errno == ESRCH)
+            set_msg(r, tinkerglass_control_v1_Code_CODE_NO_UI,
+                    "no session runs: the session %s the goggles, so the mods have to be running",
+                    off ? "switches off" : "reboots");
+        else
+            set_msg(r, tinkerglass_control_v1_Code_CODE_IO, "cannot ask the session: %s", strerror(errno));
+        return;
+    }
+    lg('I', "%s requested", off ? "power-off" : "reboot");
+}
+
 /* ---- files --------------------------------------------------------------------------------- */
 
 #define FILE_CHUNK 12288
@@ -670,6 +690,7 @@ static void handle_request(const tinkerglass_control_v1_Request *q, response *r)
     case tinkerglass_control_v1_Request_disk_usage_tag: do_disk_usage(r); break;
     case tinkerglass_control_v1_Request_reload_tag: do_reload(r); break;
     case tinkerglass_control_v1_Request_get_schema_tag: do_get_schema(&q->body.get_schema, r); break;
+    case tinkerglass_control_v1_Request_power_tag: do_power(&q->body.power, r); break;
     default:
         set_msg(r, tinkerglass_control_v1_Code_CODE_UNKNOWN_REQUEST,
                 "this tinkerglass version does not know that request (update the mods)");

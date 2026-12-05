@@ -273,6 +273,7 @@ for everything a user sees or changes; ADB stays for what needs a root shell.
 | `disk_usage` | `df -k` of the mounted block devices |
 | `reload` | a fresh UI with the mods (`run/reload.req`) |
 | `launch` | an app, as a tap in the menu starts it (below) |
+| `power` | reboot, or switch off as the power button does: the session does it, as for `tgd power` (`run/power.req`; it stops the apps, the hub and the link first, so the answer comes before the link closes; `CODE_NO_UI` when no session runs). No capability: older goggles answer `CODE_UNKNOWN_REQUEST` |
 
 A client may `Subscribe` to events: `status` (the session's run files or tgd's state changed) and
 `config` (a mod's settings changed, from any client or the goggles' menu). An event names what
@@ -298,6 +299,9 @@ What stays ADB: install, update, uninstall, start and stop, start at power-on, t
 the support report (it includes the kernel's SELinux denials), the root terminal and the remote
 screen. The web app connects ADB for such a step and releases it right after; `tg` always uses
 ADB (on Windows, libusb would open every interface of the goggles, the control interfaces too).
+The web app reboots or switches off over the link only (older goggles answer
+`CODE_UNKNOWN_REQUEST`); `tg reboot` and `tg shutdown` ask the same session through ADB's
+`tgd power` until `tg` speaks the control protocol too (#42).
 Head tracking is not part of the control link: PC Display's poses travel with its video, on the
 video interface, where they are produced and used.
 

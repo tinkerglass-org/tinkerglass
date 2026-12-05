@@ -96,3 +96,8 @@ cd host/web && npx svelte-kit sync && npx svelte-check --tsconfig ./tsconfig.jso
 - Behaviour that changes safety (boot, supervisor, install) has a host test in
   `device/runtime/tgd/test` or `host/core/test`.
 - Anything validated on hardware says so in docs/safety.md; anything not, says that too.
+- Commit message: imperative subject, ≤ 72 characters, no trailing period; body at most three
+  short sentences — *why*, plus any non-obvious *what*. No narratives, measurements or log
+  excerpts (those belong in the PR description or `docs/`). No co-author trailers.
+- Code comments say what the code cannot: why, a constraint, a measured fact, a source. Don't
+  restate the code, its arguments or the call sequence; a few lines at most, details in `docs/`.

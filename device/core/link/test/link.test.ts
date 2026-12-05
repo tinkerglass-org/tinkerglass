@@ -11,7 +11,7 @@ import { dirname, join, resolve } from "node:path";
 import { linuxC } from "../../../../host/testing.ts";
 import { fileURLToPath } from "node:url";
 import { buildHostLink } from "../../../runtime/tgd/test/hostbuild.ts";
-import { Code, ControlLink, FILE_CHUNK, FRAME_HEADER, LinkError, Role, Topic, frame, settings, type LinkEvent, type Pipe } from "../../../../host/core/src/link.ts";
+import { ClientMessage, Code, ControlLink, FILE_CHUNK, FRAME_HEADER, LinkError, PowerAction, Role, ServerMessage, Topic, frame, settings, type LinkEvent, type Pipe } from "../../../../host/core/src/link.ts";
 import { LinkGoggles } from "../../../../host/core/src/goggles.ts";
 
 const { after, before, describe, test } = linuxC;
@@ -286,6 +286,31 @@ describe("core.link", { timeout: 60_000 }, () => {
     assert.deepEqual(schema.fields[0].options, ["teal", "amber", "ink"]);
     assert.deepEqual([schema.fields[1].min, schema.fields[1].max, schema.fields[1].step, schema.fields[1].unit], [10, 200, 10, "%"]);
     await assert.rejects(l.getSchema("ghost"), (e: LinkError) => e.code === Code.NOT_FOUND);
+    await l.close();
+  });
+
+  test("power: tgd's power request for the session; an action and a session are needed", async () => {
+    const r = makeRoot();
+    startLink(r);
+    const l = await connect(r);
+    const req = join(r.run, "power.req");
+    l.fifo.raw(frame(ClientMessage.encode({ body: { $case: "request", value: { id: 9, body: { $case: "power", value: { action: PowerAction.UNSPECIFIED } } } } }).finish()));
+    const bad = ServerMessage.decode((await l.fifo.recv()).subarray(FRAME_HEADER)).body;
+    assert.ok(bad?.$case === "response" && bad.value.id === 9 && bad.value.code === Code.INVALID, "no action");
+    assert.ok(!existsSync(req));
+    await l.hello(Role.WEB_APP, "test", 4000);
+    await assert.rejects(l.power(false), (e: LinkError) => e.code === Code.NO_UI && /no session runs/.test(e.message));
+    assert.ok(!existsSync(req), "nobody would take it");
+    // the session's lock, held as tgd start holds it
+    const lock = join(r.run, "session.lock");
+    const holder = spawn("flock", ["-x", lock, "sleep", "30"], { stdio: "ignore" });
+    procs.push(holder);
+    const held = () => { try { execFileSync("flock", ["-xn", lock, "true"]); return false; } catch { return true; } };
+    await until(held, 2000, "the session lock");
+    await l.power(false);
+    assert.equal(readFileSync(req, "utf8"), "reboot\n");
+    await l.power(true);
+    assert.equal(readFileSync(req, "utf8"), "off\n", "as `tgd power off` writes it");
     await l.close();
   });
 

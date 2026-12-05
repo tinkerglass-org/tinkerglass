@@ -284,6 +284,16 @@ register("reboot", {
   },
 });
 
+register("shutdown", {
+  summary: "switch the goggles off (the running session does it, as for a reboot; the power button turns them on)",
+  usage: "tg shutdown",
+  run: async (a, out) => {
+    const r = await tgd(await connectDevice(serial(a)), "power off");
+    out(r.ok ? "the goggles are switching off" : `failed: ${r.error}`, r);
+    return r.ok ? 0 : 1;
+  },
+});
+
 register("rollback", {
   summary: "swap back to the previous version (if one is kept); tg start runs it",
   usage: "tg rollback [--permissive]",

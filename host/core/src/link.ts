@@ -8,7 +8,7 @@
 // from here; the host tests run them against core.link's nanopb code (device/core/link/test).
 import { device as contract } from "./contract.ts";
 import {
-  ClientMessage, Code, Protocol, ServerMessage,
+  ClientMessage, Code, PowerAction, Protocol, ServerMessage,
   type Capability, type Config, type ConfigSet, type Event, type FileData, type Launch, type Launched,
   type ModSchema, type Request, type Response, type Role, type Setting, type Status, type Topic, type Welcome,
 } from "./gen/tinkerglass-control.ts";
@@ -278,6 +278,12 @@ export class ControlLink {
   /** Reload the goggles' UI with the mods (as a changed setting that is not live needs). */
   async reload() {
     await this.ok({ $case: "reload", value: {} }, "the reload");
+  }
+
+  /** Reboot the goggles, or switch them off as the power button does. The session does it after
+   *  this answer; the link closes on the way. */
+  async power(off: boolean) {
+    await this.ok({ $case: "power", value: { action: off ? PowerAction.OFF : PowerAction.REBOOT } }, off ? "the power-off" : "the reboot");
   }
 
   /** Start an app as a menu tap does; resolves with its pid once it reported ready. */

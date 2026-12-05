@@ -109,13 +109,6 @@ export async function start(dev: Device, log?: (s: string) => void, enforce?: Fi
   }
 }
 
-/** Reboot the goggles: the running session does it (init refuses sys.powerctl to the ADB
- * shell), so this only asks and returns; the USB connection goes away with the reboot. */
-export async function reboot(dev: Device): Promise<void> {
-  const r = await tgd(dev, "power reboot");
-  if (!r.ok) throw new Error(r.error);
-}
-
 /** Put the goggles into the tinkerglass USB mode now, without a power-on start (the mode a boot
  * start enters by itself). `tgd usb switch` runs in the session's domain like `start` (init's
  * property service only lets that domain change the USB config), answers first and switches

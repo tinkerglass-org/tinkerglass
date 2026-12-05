@@ -12,7 +12,7 @@ import { bootStartState, type BootStartState } from "#core/bootstart.ts";
 import { readBundle, sha256Hex, type Bundle } from "#core/bundle.ts";
 import { firmwareFromBuild, firmwareInfo, type FirmwareInfo } from "#core/contract.ts";
 import { sleep, type Device } from "#core/device.ts";
-import { tgd, isHealthy, reboot as rebootGoggles, suspect, type TgdStatus } from "#core/tgd.ts";
+import { tgd, isHealthy, suspect, type TgdStatus } from "#core/tgd.ts";
 import { enterUsbMode, install, maybeEnterUsbMode, readStatus, reloadSession, setBootStart, setSafeMode, startSession, uninstall, type SessionOpts, type SessionResult } from "#core/install.ts";
 import { AdbGoggles, LinkGoggles, dataPath, type Goggles } from "#core/goggles.ts";
 import { Capability, Role, Topic, USB_CLASS, USB_PROTOCOL, USB_SUBCLASS, connectControl, type ControlLink, type LinkEvent } from "#core/link.ts";
@@ -726,13 +726,18 @@ class App {
     });
   });
 
-  /** Reboot the goggles: the running session stops (stock UI back), syncs and hands over to
-   * init, which refuses that to a shell's domain. The page loses USB with the reboot and picks
-   * the goggles up again by itself once they are back. */
-  reboot = () => this.guard("Rebooting", () => this.withAdb(async (dev) => {
-    await rebootGoggles(dev);
+  /** The running session does it, asked over the link. The page loses USB and picks the
+   *  goggles up again once they are back. */
+  reboot = () => this.guard("Rebooting", async () => {
+    await this.link!.power(false);
     this.log("the goggles are rebooting");
-  }));
+  });
+
+  /** They stay off until the power button. */
+  powerOff = () => this.guard("Switching off", async () => {
+    await this.link!.power(true);
+    this.log("the goggles are switching off");
+  });
 
   /** Start the mods (they are stopped: no link). */
   start = () => this.guard("Starting", () => this.watched("restart", "Starting the mods",
