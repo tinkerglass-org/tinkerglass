@@ -13,7 +13,9 @@ import { protoStatus } from "./genproto.ts";
 
 const API = 28;
 const ALLOWED_NEEDED = new Set(["libc.so", "libdl.so", "libm.so", "liblog.so"]);
-const BUDGET_BYTES = 1536 * 1024;   // code on /vendor per version, see docs/safety.md
+// code and assets on /vendor per version; tgd keeps the previous one too. fw 01.00.1600 has about
+// 84 MB free there, the bundled OSD font atlases are about 0.7 MB of this
+const BUDGET_BYTES = 3 * 1024 * 1024;
 
 export interface BuildResult {
   version: string;
@@ -182,8 +184,8 @@ export async function build(
   checkBootRc(readFileSync(join(root, "device/runtime/boot/boot.rc"), "utf8"));
   copyFileSync(join(root, "device/runtime/boot/boot.rc"), join(stage, rcRel));
   files.set(rcRel, { local: join(stage, rcRel), mode: "0644", label: "file" });
-  // UI toolkit fonts (device/lib/ui, pre-rendered atlases), next to the runtime
-  for (const f of readdirSync(join(root, "device/lib/ui/font")).filter((n) => n.endsWith(".tgf")).sort()) {
+  // UI toolkit fonts (device/lib/ui, pre-rendered atlases), next to the runtime, with their licence
+  for (const f of readdirSync(join(root, "device/lib/ui/font")).filter((n) => n.endsWith(".tgf") || n === "OFL.txt").sort()) {
     const rel = `${device.files.ui_fonts}/${f}`;
     mkdirSync(dirname(join(stage, rel)), { recursive: true });
     copyFileSync(join(root, "device/lib/ui/font", f), join(stage, rel));
