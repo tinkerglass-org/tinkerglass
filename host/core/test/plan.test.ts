@@ -2,7 +2,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readlinkSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { linuxC } from "../../testing.ts";
 import { fileURLToPath } from "node:url";
@@ -10,11 +9,12 @@ import { buildHostTgd } from "../../../device/runtime/tgd/test/hostbuild.ts";
 import { readBundle, sha256Hex, writeBundle, type BundleMeta, type FileEntry } from "../src/bundle.ts";
 import { validateManifest, configText, needsReload, parseConfig, type Manifest } from "../src/manifest.ts";
 import { defaultSelection, makePlan, menuText, resolveSelection, updateFor } from "../src/plan.ts";
+import { tmpDir } from "../../leftovers.ts";
 
 const { after, before, test } = linuxC;
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
-const TMP = mkdtempSync(join(tmpdir(), "plan-"));
+const TMP = tmpDir("plan-");
 const TGD = join(TMP, "tgd");
 before(() => buildHostTgd(REPO, TGD));
 after(() => rmSync(TMP, { recursive: true, force: true }));
@@ -125,6 +125,12 @@ test("config text round trip", () => {
   assert.equal(t, "on=1\nmode=b\n");
   assert.deepEqual(parseConfig(m, t), { on: true, mode: "b" });
   assert.throws(() => validateManifest({ ...m, build: {} }), /needs build\.preload .* or build\.bins/);
+});
+
+test("a mod cannot take the id of the version locks' directory (run/versions)", () => {
+  const m = { schema: 2, name: "x", version: "1", summary: "s", build: { preload: { src: ["a.c"] } } };
+  assert.equal(validateManifest({ ...m, id: "versions2" }).id, "versions2");
+  assert.throws(() => validateManifest({ ...m, id: "versions" }), /id versions is reserved/);
 });
 
 test("live settings: validated, and only a change of a non-live key needs a reload", () => {
