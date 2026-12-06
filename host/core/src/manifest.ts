@@ -144,6 +144,16 @@ export function needsReload(m: Manifest, keys: string[]): boolean {
   return keys.some((k) => !m.config?.[k]?.live);
 }
 
+/** The keys of values to hide unless the user asks for secrets. The values come from the installed
+ *  version, which this manifest (the local checkout's) may not match and the goggles do not describe:
+ *  only a key this manifest declares, and not as secret, is shown. */
+export function hiddenSettings(m: Manifest | undefined, values: Record<string, unknown>): string[] {
+  return Object.keys(values).filter((k) => {
+    const f = m?.config && Object.hasOwn(m.config, k) ? m.config[k] : undefined;
+    return !f || f.secret === true;
+  });
+}
+
 /** Serialize config values as the device-side key=value file. */
 export function configText(m: Manifest, values: Record<string, unknown>): string {
   const lines: string[] = [];

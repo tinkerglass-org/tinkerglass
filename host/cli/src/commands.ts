@@ -12,6 +12,7 @@ import { launchApp } from "../../core/src/apps.ts";
 import { BOOT_MODES, enterUsbMode, install, maybeEnterUsbMode, reloadSession, getConfig, setBootMode, setConfig, startSession, uninstall, type BootMode } from "../../core/src/install.ts";
 import { isKey, KEYS, pressKeys, type KeyName } from "../../core/src/input.ts";
 import { detectLegacy } from "../../core/src/legacy.ts";
+import { hiddenSettings } from "../../core/src/manifest.ts";
 import { defaultSelection } from "../../core/src/plan.ts";
 import { encodePng } from "../../core/src/png.ts";
 import { collectReport } from "../../core/src/report.ts";
@@ -374,7 +375,7 @@ async function config(a: Args, out: Out, mod: string, values: Record<string, str
 }
 
 register("config", {
-  summary: "show or change a mod's settings (checked by the goggles against the installed version; a change that is not live reloads the UI with the mods); passwords show only with --show-secrets",
+  summary: "show or change a mod's settings (checked by the goggles against the installed version; a change that is not live reloads the UI with the mods); passwords, and settings this checkout's mod.json does not declare, show only with --show-secrets",
   usage: "tg config <mod> [key=value ...] [--show-secrets]",
   run: async (a, out) => {
     const [mod, ...sets] = a.pos;
@@ -386,10 +387,14 @@ register("config", {
       values[s.slice(0, i)] = s.slice(i + 1);
     }
     const r = await config(a, out, mod, values);
-    const fields = discoverMods(ROOT).find((m) => m.manifest.id === mod)?.manifest.config ?? {};
-    const hidden = a.flags.has("show-secrets") ? [] : Object.keys(r.config).filter((k) => fields[k]?.secret);
+    const manifest = discoverMods(ROOT).find((m) => m.manifest.id === mod)?.manifest;
+    const hidden = a.flags.has("show-secrets") ? [] : hiddenSettings(manifest, r.config);
     const shown = Object.fromEntries(Object.entries(r.config).filter(([k]) => !hidden.includes(k)));
-    const text = Object.entries(r.config).map(([k, v]) => `${k}=${hidden.includes(k) ? "(hidden: --show-secrets shows it)" : v}`);
+    const text = Object.entries(r.config).map(([k, v]) => {
+      if (!hidden.includes(k)) return `${k}=${v}`;
+      const unknown = !(manifest?.config && Object.hasOwn(manifest.config, k));
+      return `${k}=(hidden: ${unknown ? "not in this checkout's mod.json; " : ""}--show-secrets shows it)`;
+    });
     out(text.join("\n"), { ok: true, config: shown, hidden, reload: r.reload });
     return 0;
   },
