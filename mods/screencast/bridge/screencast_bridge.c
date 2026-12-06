@@ -9,9 +9,10 @@
  *
  * Started by a launch request (tg screencast, the web panel, both through the control link)
  * or from the More menu. Arguments: "usb" serves over the USB video interface and ignores the
- * config; "toggle" stops a running bridge, or starts one when none runs; none: the network
- * mod's link when it is up or its mode is not off, else USB. A bridge that starts asks a
- * running one to exit first. USB: it takes the video interface (device/lib/usbvideo: one
+ * config (and "toggle"); "toggle" stops a running bridge, or starts one when none runs; none: the
+ * network mod's link when it is up or its mode is not off, else USB. A bridge holds
+ * $TG_RUN_DIR/bridge.lock for its lifetime; one that starts asks the holder to exit first.
+ * USB: it takes the video interface (device/lib/usbvideo: one
  * program at a time; PC Display is not asked to exit), writes its pid to $TG_RUN_DIR/ready,
  * serves one PC and exits: when that PC leaves, or when none says HELO within FIRST_CLIENT_S.
  * Network: the network mod brings its link up (net_ask.c), the bridge listens on TCP and
@@ -34,6 +35,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/file.h>
 #include <sys/socket.h>
 #include <sys/prctl.h>
 #include <sys/wait.h>
@@ -55,7 +57,7 @@
 #define CONFIG_MAX 4096
 #define NET_HELO_S 5
 #define NET_IDLE_S 1800
-#define EXIT_WAIT_S 6
+#define EXIT_WAIT_S 8                  /* covers a bridge stopped while the network program undoes a start (6 s) */
 #define KIDS_STOP_MS 2000
 #define MAX_KIDS 4
 
@@ -68,6 +70,7 @@ static int g_cfd = -1;
 static int g_live_used;                /* DJI's client library ran in this process */
 static int g_net;
 static int g_helo_s = FIRST_CLIENT_S;
+static int g_lock = -1;                /* bridge.lock, held (flock) for the bridge's lifetime */
 
 uint64_t now_us(void) {
     struct timespec ts;
@@ -610,6 +613,7 @@ static void spawn_client(int fd, int ls, int ud, const sigset_t *unblocked) {
         if (getppid() != parent) _exit(0);
         close(ls);
         if (ud >= 0) close(ud);
+        close(g_lock);
         g_cfd = fd;
         g_rx_n = 0;
         g_end[0] = 0;
@@ -753,11 +757,31 @@ int main(int argc, char **argv) {
     sigaction(SIGINT, &sa, NULL);
     signal(SIGPIPE, SIG_IGN);
 
-    int prev = take_over();
-    if (toggle && prev) {
-        fprintf(stderr, "[screencast] %s\n", prev > 0 ? "stopped the running Screen Cast bridge" : "the running Screen Cast bridge does not exit");
-        return prev > 0 ? 0 : 1;
+    /* held from before the takeover to exit: two launches cannot both find no bridge and start one */
+    g_lock = open(tmp_path("bridge.lock"), O_RDWR | O_CREAT | O_CLOEXEC, 0644);
+    if (g_lock < 0) {
+        fprintf(stderr, "[screencast] cannot open %s: %s\n", tmp_path("bridge.lock"), strerror(errno));
+        return 1;
     }
+    uint64_t deadline = now_us() + 2 * EXIT_WAIT_S * 1000000ull;
+    while (flock(g_lock, LOCK_EX | LOCK_NB) < 0) {
+        if (errno != EWOULDBLOCK && errno != EINTR) {
+            fprintf(stderr, "[screencast] cannot lock bridge.lock: %s\n", strerror(errno));
+            return 1;
+        }
+        if (g_exit) return 0;
+        int prev = take_over();         /* 0: the holder has not written bridge.pid yet */
+        if (prev < 0 || now_us() >= deadline) {
+            fprintf(stderr, "[screencast] the running Screen Cast bridge does not exit\n");
+            return 1;
+        }
+        if (toggle && prev > 0) {
+            fprintf(stderr, "[screencast] stopped the running Screen Cast bridge\n");
+            return 0;
+        }
+        if (!prev) usleep(50000);
+    }
+    pid_write(g_pidfile, sizeof g_pidfile, "bridge.pid");
     const char *log = tmp_path("bridge.log");
     char prevlog[300];
     snprintf(prevlog, sizeof prevlog, "%s.1", log);
@@ -765,8 +789,6 @@ int main(int argc, char **argv) {
     g_log = fopen(log, "we");
 
     if (!usb) g_net = net_wanted();
-    pid_write(g_pidfile, sizeof g_pidfile, "bridge.pid");
-    if (prev < 0) vlog("the earlier Screen Cast bridge does not exit");
     vlog("mode %s", usb ? "usb (asked)" : g_net ? "network" : "usb (network mode off)");
     int rc;
     if (g_net) {
