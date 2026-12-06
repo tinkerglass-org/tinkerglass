@@ -154,8 +154,7 @@ static int health_report(const char *path, int t, int last) {
     const tg_display_api *d = svc_get(TG_SERVICE_DISPLAY, TG_DISPLAY_VERSION);
     long frames = d ? (long)d->frames() : -1;
     char line[200];
-    snprintf(line, sizeof line, "pid=%d loaded=%d expected=%d frames=%ld t=%d\n", (int)getpid(), g_loaded,
-             g_expected, frames, t);
+    snprintf(line, sizeof line, TGC_HEALTH_FMT "\n", (int)getpid(), g_loaded, g_expected, frames, t);
     tgc_write_str(path, line);
     if (last) tgc_log('I', "loader", "health at %d s: loaded %d/%d, frames %ld", t, g_loaded, g_expected, frames);
     return g_loaded == g_expected && frames > 0;

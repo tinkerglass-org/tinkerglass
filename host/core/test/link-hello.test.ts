@@ -4,7 +4,7 @@
 // last status because the health poll never counted a failure.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { ControlLink, Role, frame, type Pipe } from "../src/link.ts";
+import { ControlLink, OutdatedGoggles, PROTOCOL, Protocol, Role, ServerMessage, frame, type Pipe, type Welcome } from "../src/link.ts";
 
 const never = () => new Promise<never>(() => {});
 
@@ -34,7 +34,9 @@ test("a status request gives up when nothing answers after the write", async () 
 
 // After the hello, a request is bounded the same way: a write that never completes, or a link
 // that is lost while the request waits, must not leave the caller hanging.
-const welcome = frame(Uint8Array.of(0x0a, 0x00));
+const welcomeOf = (w: Partial<Welcome>) =>
+  frame(ServerMessage.encode({ body: { $case: "welcome", value: { protocol: PROTOCOL, version: "", interface: 0, capabilities: [], ...w } } }).finish());
+const welcome = welcomeOf({});
 
 function linkWith(send: Pipe["send"], recvAfterWelcome: () => Promise<Uint8Array>) {
   let first = true;
@@ -67,4 +69,16 @@ test("a request fails as soon as the link is lost", async () => {
   lose(new Error("USB read: stall"));
   await assert.rejects(pending, /control link is gone: USB read: stall/);
   assert.ok(Date.now() - t0 < 1000, "not at the request's timeout");
+});
+
+test("goggles with an older control protocol are refused: they need an update first", async () => {
+  const old = welcomeOf({ protocol: Protocol.V1, version: "0.1.1" });   // as tinkerglass 0.1.1 answers
+  let sent = false;
+  const pipe: Pipe = {
+    send: async () => {},
+    recv: async () => { if (sent) return never(); sent = true; return old; },
+    close: async () => {},
+  };
+  await assert.rejects(new ControlLink(pipe).hello(Role.WEB_APP, "test", 1000),
+    (e: OutdatedGoggles) => e instanceof OutdatedGoggles && e.version === "0.1.1" && e.protocol === 1 && /update the goggles first/.test(e.message));
 });

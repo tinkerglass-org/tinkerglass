@@ -373,8 +373,7 @@ static pid_t spawn_ui(const char *preload, int expected) {
 static void write_session(const char *mode, pid_t tgd, pid_t ui, int64_t started, int healthy) {
     char p[TGC_PATH_MAX], line[200];
     runf(p, sizeof p, TG_FILE_SESSION);
-    snprintf(line, sizeof line, "mode=%s tgd=%d ui=%d started=%lld healthy=%d\n", mode, (int)tgd, (int)ui,
-             (long long)started, healthy);
+    snprintf(line, sizeof line, TGC_SESSION_FMT "\n", mode, (int)tgd, (int)ui, (long long)started, healthy);
     tgc_write_str(p, line);
 }
 
