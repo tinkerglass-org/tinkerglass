@@ -2,7 +2,7 @@
 // `tg screencast` see of the bridge, and the liveview refusing.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { seam, startCast, type CastOptions } from "../web/cast.ts";
+import { seam, startCast, type Cast, type CastOptions } from "../web/cast.ts";
 import { Health } from "../web/health.ts";
 import { accessUnits, replayInterface } from "../web/replay.ts";
 import { PIXFMT } from "../web/wire.ts";
@@ -29,10 +29,11 @@ test("access units of a recording keep SPS/PPS with their IDR slice", () => {
 
 test("a session starts at the first frame, learns the clock and reports live", async () => {
   seam.video = async () => replayInterface(accessUnits(stream), { fps: 60, deviceOffsetUs: 7_000_000 });
+  let cast: Cast | undefined;
   try {
     const health = new Health(false);
     const frames: { key: boolean }[] = [];
-    const cast = await startCast(opts(health, frames));
+    cast = await startCast(opts(health, frames));
     await sleep(1300);
     const s = health.snapshot();
     assert.equal(s.state, "live");
@@ -43,7 +44,27 @@ test("a session starts at the first frame, learns the clock and reports live", a
     assert.ok(s.now && s.now.fps > 20);
     await cast.stop("done");
     assert.equal(health.snapshot().state, "ended");
-  } finally { delete seam.video; }
+  } finally {
+    await cast?.stop("done");
+    delete seam.video;
+  }
+});
+
+test("a second stop waits for the shutdown already under way", async () => {
+  const iface = replayInterface(accessUnits(stream), { fps: 60 });
+  seam.video = async () => ({ ...iface, close: async () => { await sleep(300); await iface.close(); } });
+  let cast: Cast | undefined;
+  try {
+    const health = new Health(false);
+    cast = await startCast(opts(health));
+    void cast.stop("first");
+    await cast.stop("second");
+    assert.equal(health.snapshot().state, "ended");
+    assert.equal(await cast.ended, "first");
+  } finally {
+    await cast?.stop();
+    delete seam.video;
+  }
 });
 
 test("a refusing bridge fails the start with its reason", async () => {

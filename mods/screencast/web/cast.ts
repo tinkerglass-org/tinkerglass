@@ -79,8 +79,9 @@ export async function startCast(o: CastOptions): Promise<Cast> {
   let gotFrame!: () => void;
   const firstFrame = new Promise<void>((ok) => { gotFrame = ok; });
 
-  const stop = async (why = "stopped") => {
-    if (!running) return;
+  // every caller waits for the one shutdown: a retry must not start while it can still end the shared health
+  let stopping: Promise<void> | undefined;
+  const stop = (why = "stopped") => stopping ??= (async () => {
     running = false;
     clearInterval(pinger);
     send(quit());
@@ -89,7 +90,7 @@ export async function startCast(o: CastOptions): Promise<Cast> {
     await Promise.race([video.close().catch(() => {}), new Promise((ok) => setTimeout(ok, STOP_WAIT_MS))]);
     h.end(why);
     finish(why);
-  };
+  })();
   (async () => {
     try {
       while (running) {
