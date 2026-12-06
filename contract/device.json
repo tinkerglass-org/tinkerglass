@@ -251,6 +251,7 @@
     "ap_wait_ms": 5000,
     "join_assoc_ms": 20000,
     "join_dhcp_ms": 15000,
+    "dhcp_retry_ms": 10000,
     "cmd_ms": 5000,
     "down_ms": 700,
     "channel_min": 1,

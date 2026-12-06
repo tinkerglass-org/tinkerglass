@@ -23,9 +23,7 @@ static int start_hostapd(const net_cfg_t *c, const char *ifname, char *err, size
     if (sys_write_conf(conf, text, hostapd_conf(text, sizeof text, ifname, c), 1, err, n)) return -1;
     if (iface_flush(ifname, err, n)) return -1;
     const char *argv[] = { TG_WIFI_HOSTAPD, "-B", conf, NULL };
-    if (sys_step("starting hostapd", argv, TG_WIFI_CMD_MS, err, n)) return -1;
-    daemon_record("hostapd");
-    return 0;
+    return daemon_start("hostapd", argv, err, n);
 }
 
 /* state=ENABLED; when hostapd_cli never answers, carry on */
@@ -66,18 +64,17 @@ static int start_dnsmasq(const char *ifname, char *err, size_t n) {
                        ifname, TG_WIFI_DHCP_FIRST, TG_WIFI_DHCP_LAST, TG_WIFI_AP_NETMASK, TG_WIFI_DHCP_LEASE, leases, pid);
     if (sys_write_conf(conf, text, len, 0, err, n)) return -1;
     const char *argv[] = { TG_WIFI_DNSMASQ, "-C", conf, NULL };
-    if (sys_step("starting dnsmasq", argv, TG_WIFI_CMD_MS, err, n)) return -1;
-    daemon_record("dnsmasq");
-    return 0;
+    return daemon_start("dnsmasq", argv, err, n);
 }
 
-/* what the host test cannot see: dnsmasq stays up, the address is there */
+/* what the host test cannot see: hostapd and dnsmasq stay up, the address is there */
 static int check_running(const char *ifname, char *err, size_t n) {
     long long end = sys_ms() + DNSMASQ_WAIT_MS;
     while (!daemon_alive("dnsmasq")) {
         if (sys_ms() >= end) return net_fail(err, n, "dnsmasq is not running after start");
         if (sys_nap(100)) return net_fail(err, n, "interrupted");
     }
+    if (!daemon_alive("hostapd")) return net_fail(err, n, "hostapd exited during setup (its log: logcat -s hostapd)");
     char got[INET_ADDRSTRLEN];
     if (iface_addr(ifname, got, sizeof got) < 0 || strcmp(got, TG_WIFI_AP_ADDRESS))
         return net_fail(err, n, "%s does not have %s after setup", ifname, TG_WIFI_AP_ADDRESS);

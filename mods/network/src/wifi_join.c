@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 /* join: wpa_supplicant associates (scans are asked for explicitly: no auto scan), udhcpc takes an address
- * with this program as its script (wifi_dhcp.c). */
+ * with this program as its script (wifi_dhcp.c), and the holder renews it (join_keep). */
 #define _GNU_SOURCE
 #include <errno.h>
 #include <stdio.h>
@@ -28,9 +28,7 @@ static int start_wpa_supplicant(const net_cfg_t *c, const char *ifname, char *er
     if (sys_write_conf(conf, text, wpa_conf(text, sizeof text, c), 1, err, n)) return -1;
     if (iface_flush(ifname, err, n) || iface_up(ifname, err, n)) return -1;
     const char *argv[] = { TG_WIFI_WPA_SUPPLICANT, "-B", "-Dnl80211", "-i", ifname, "-c", conf, NULL };
-    if (sys_step("starting wpa_supplicant", argv, TG_WIFI_CMD_MS, err, n)) return -1;
-    daemon_record("wpa_supplicant");
-    return 0;
+    return daemon_start("wpa_supplicant", argv, err, n);
 }
 
 static int wait_associated(const net_cfg_t *c, const char *ifname, const char *sock, char *err, size_t n) {
@@ -53,17 +51,43 @@ static int wait_associated(const net_cfg_t *c, const char *ifname, const char *s
     }
 }
 
+static int self_path(char *self, size_t n, char *err, size_t en) {
+    ssize_t len = readlink("/proc/self/exe", self, n - 1);
+    if (len <= 0) return net_fail(err, en, "cannot find the network program's own path: %s", strerror(errno));
+    self[len] = 0;
+    return 0;
+}
+
 static int lease(const net_cfg_t *c, const char *ifname, char *err, size_t n) {
     char self[NET_PATH_MAX];
-    ssize_t len = readlink("/proc/self/exe", self, sizeof self - 1);
-    if (len <= 0) return net_fail(err, n, "cannot find the network program's own path: %s", strerror(errno));
-    self[len] = 0;
+    if (self_path(self, sizeof self, err, n)) return -1;
     const char *argv[] = { TG_WIFI_BUSYBOX, "udhcpc", "-n", "-q", "-t", "4", "-T", "3", "-i", ifname, "-s", self, NULL };
     char out[256], what[96];
     int rc = sys_run_stoppable(argv, TG_WIFI_JOIN_DHCP_MS, out, sizeof out);
     if (rc == 0) return 0;
     snprintf(what, sizeof what, "getting a DHCP lease from \"%s\"", c->ssid);
     return sys_failed(what, rc, TG_WIFI_JOIN_DHCP_MS, out, err, n);
+}
+
+/* udhcpc -q leaves no client behind, so the holder renews the lease (the one the script recorded) once half
+ * of it has passed, asking for the same address, and retries until it runs out: then the link is lost. 1 while
+ * the lease holds, or has no end. */
+int join_keep(void) {
+    static long long retry_at;
+    char p[NET_PATH_MAX], b[128], ifname[IFNAMSIZ], ip[INET_ADDRSTRLEN], self[NET_PATH_MAX];
+    long secs;
+    long long got;
+    sys_run_path(p, sizeof p, DHCP_LEASE_FILE);
+    if (sys_read(p, b, sizeof b) <= 0 || sscanf(b, "%15s %15s %ld %lld", ifname, ip, &secs, &got) != 4 || secs <= 0) return 1;
+    long long now = sys_ms(), end = got + secs * 1000LL;
+    if (now < got + secs * 500LL || now < retry_at) return now < end;
+    retry_at = now + TG_WIFI_DHCP_RETRY_MS;
+    if (self_path(self, sizeof self, NULL, 0)) return now < end;
+    const char *argv[] = { TG_WIFI_BUSYBOX, "udhcpc", "-n", "-q", "-t", "4", "-T", "3", "-r", ip, "-i", ifname, "-s", self, NULL };
+    setenv("TG_DHCP_RENEWING", "1", 1);
+    int rc = sys_run_stoppable(argv, TG_WIFI_JOIN_DHCP_MS, NULL, 0);
+    unsetenv("TG_DHCP_RENEWING");
+    return rc == 0 || sys_ms() < end;
 }
 
 static int wait_address(const char *ifname, char *ip, size_t ipn, char *err, size_t n) {

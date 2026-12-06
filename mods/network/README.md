@@ -136,16 +136,24 @@ daemons, because `wifi_down()` stops every daemon recorded in the run directory 
   `cfg80211.ko` and `sprdwl_ng.ko` and waits up to 10 s for the interface.
 - hostapd and wpa_supplicant run as the `wifi` user with control sockets in
   `/data/misc/wifi/sockets`: the program hands them their config and records their pids itself
-  (they cannot write a pidfile in its run directory).
+  (they cannot write a pidfile in its run directory), also when their start failed or was
+  stopped, finding the process by name and its config path on the command line. A daemon whose
+  record cannot be written is stopped and `up` fails: `down` finds only what is recorded.
+- Every bring-up command is killed by a stop (`tgd` kills the program 3 s after its SIGTERM); the
+  rollback's commands are not.
 - wpa_supplicant does not scan by itself on this driver: the program asks for a scan every 6 s
   until `wpa_state=COMPLETED`, at most 20 s ("wrong password or out of range" after that).
 - The DHCP "script" of udhcpc is this program itself (`udhcpc -s`): no shell script to ship, and
-  the leased address is set by the same code as the hotspot's.
+  the leased address is set by the same code as the hotspot's. udhcpc runs once (`-q`); the script
+  records the lease (`dhcp.lease` in the run directory) and the holder renews it once half of it
+  has passed (`udhcpc -r <address>`, the address kept in place), retrying every
+  `wifi.dhcp_retry_ms` until it runs out; then the link counts as lost and the holder takes it
+  down.
 
 ## Tests
 
 `test/network.test.ts` (Linux and a C compiler): the program built for the host with
 `-DTG_WIFI_HOST_TEST`, a fake root (`TG_WIFI_ROOT`) and a command log (`TG_WIFI_DRY_RUN`): configs,
 command order, refusals, board ini, stale daemons, down, the command runner (exit status, timeout,
-stop), udhcpc's script, and the CLI contract (state file, holder, `changed`, exit codes, toggle,
+stop), udhcpc's script and the lease renewal, the CLI contract (state file, holder, `changed`, exit codes, toggle,
 `status --json`). `test/settings.test.ts`: the checks the app and `tg network` share.

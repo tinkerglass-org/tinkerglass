@@ -55,7 +55,7 @@ void wifi_down(void) {
     int mine = g_used || ours;
     if (mine && !proc_find("hostapd") && !proc_find("wpa_supplicant") && (g_if[0] || iface_find(g_if, sizeof g_if) == 0))
         iface_reset(g_if);
-    static const char *const files[] = { "hostapd.conf", "wpa_supplicant.conf", "dnsmasq.conf", "dnsmasq.leases" };
+    static const char *const files[] = { "hostapd.conf", "wpa_supplicant.conf", "dnsmasq.conf", "dnsmasq.leases", DHCP_LEASE_FILE };
     for (size_t i = 0; i < sizeof files / sizeof *files; i++) {
         char p[NET_PATH_MAX];
         sys_run_path(p, sizeof p, files[i]);
@@ -74,7 +74,7 @@ void wifi_adopt(const char *ifname) {
     }
 }
 
-/* ap needs dnsmasq as well: without it no client gets an address */
+/* ap needs dnsmasq as well: without it no client gets an address; join needs its DHCP lease */
 int wifi_alive(net_mode_t mode) {
-    return mode == NET_AP ? daemon_alive("hostapd") && daemon_alive("dnsmasq") : daemon_alive("wpa_supplicant");
+    return mode == NET_AP ? daemon_alive("hostapd") && daemon_alive("dnsmasq") : daemon_alive("wpa_supplicant") && join_keep();
 }

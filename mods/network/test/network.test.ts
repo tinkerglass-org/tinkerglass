@@ -251,6 +251,35 @@ test("udhcpc's script: bound and renew set the leased address, deconfig clears i
   assert.deepEqual(commands(q), []);
 });
 
+test("the lease: the script records it, the holder renews the same address at half time, a renewal keeps the address", () => {
+  const e = fakeRoot();
+  driveEnv(e, { interface: "wlan0", ip: "192.168.1.50", lease: "3600" }, "dhcp", "bound");
+  const [ifname, ip, secs] = file(e, "dhcp.lease").trim().split(" ");
+  assert.deepEqual([ifname, ip, secs], ["wlan0", "192.168.1.50", "3600"]);
+  // not yet half way: nothing runs
+  assert.deepEqual(drive(e, "keep"), ["rc=1"]);
+  assert.equal(commands(e).filter((l) => l.includes("udhcpc")).length, 0);
+  // obtained at boot with a 1 s lease: past half time
+  writeFileSync(join(e.run, "dhcp.lease"), "wlan0 192.168.1.50 1 0\n");
+  assert.deepEqual(drive(e, "keep"), ["rc=1"]);
+  assert.equal(commands(e).at(-1), `/system/xbin/busybox udhcpc -n -q -t 4 -T 3 -r 192.168.1.50 -i wlan0 -s ${BIN}`);
+  const before = commands(e).length;
+  assert.deepEqual(driveEnv(e, { interface: "wlan0", TG_DHCP_RENEWING: "1" }, "dhcp", "deconfig"), ["rc=0"]);
+  assert.equal(commands(e).length, before);
+  // no lease recorded (or no end): nothing to renew
+  const none = fakeRoot();
+  assert.deepEqual(drive(none, "keep"), ["rc=1"]);
+  assert.deepEqual(commands(none), []);
+});
+
+test("a daemon whose pidfile cannot be written is stopped and the bring-up fails: teardown finds only what is recorded", () => {
+  const e = fakeRoot({ conf: "mode=ap\n", procs: { 556: { comm: "dnsmasq", start: 777, conf: true } } });
+  mkdirSync(join(e.run, "dnsmasq.pid"));
+  const [line] = drive(e, "up");
+  assert.match(line, /^rc=-1 cannot record dnsmasq \(pid 556\)/);
+  assert.ok(commands(e).includes("kill dnsmasq 556"));
+});
+
 /** alive and not a zombie: kill(pid, 0) succeeds for a zombie that nobody reaps */
 const running = (pid: number) => {
   try {
