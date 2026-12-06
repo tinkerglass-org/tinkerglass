@@ -180,12 +180,17 @@ int tgc_version_hold(const char *dir, int inherit) {
     char p[TGC_PATH_MAX];
     tgc_join(p, sizeof p, TG_PATH_VERSIONS, dir);
     for (int i = 0; i < TG_LIMIT_VERSION_HOLD_TRIES; i++) {
-        int fd = open(p, O_RDONLY | O_CREAT | (inherit ? 0 : O_CLOEXEC), 0644);
+        int fd = open(p, O_RDONLY | O_CREAT | O_CLOEXEC, 0644);
         if (fd < 0) return -1;
         struct stat a, b;
         if (flock(fd, LOCK_SH) == 0 && fstat(fd, &a) == 0 && stat(p, &b) == 0 && a.st_ino == b.st_ino &&
-            a.st_dev == b.st_dev)
-            return fd;
+            a.st_dev == b.st_dev) {
+            if (!inherit) return fd;
+            /* above the fds 3 and 4 that helpers are given (hub/imu.c); a dup is not close-on-exec */
+            int high = fcntl(fd, F_DUPFD, TGC_INHERIT_FD_MIN);
+            close(fd);
+            return high;
+        }
         close(fd);
     }
     errno = ESTALE;
