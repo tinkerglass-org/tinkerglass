@@ -261,7 +261,44 @@ static int comm_is(pid_t pid, const char *comm) {
     return !strcmp(b, comm);
 }
 
-static int alive(pid_t pid, const char *comm) { return pid > 1 && comm_is(pid, comm) && kill(pid, 0) == 0; }
+/* The start time (field 22 of /proc/<pid>/stat, in clock ticks since boot) tells a process from a later one
+ * that got its pid. 0 when the process is gone. proc is the /proc directory to read. */
+unsigned long long proc_start(const char *proc, pid_t pid) {
+    char p[NET_PATH_MAX], b[1024];
+    snprintf(p, sizeof p, "%s/%d/stat", proc, (int)pid);
+    if (sys_read(p, b, sizeof b) <= 0) return 0;
+    /* comm is in parentheses and may hold spaces and parentheses: count from the last ')' */
+    char *s = strrchr(b, ')');
+    if (!s) return 0;
+    s++;
+    for (int field = 3; field < 22; field++) {
+        s = strchr(s + 1, ' ');
+        if (!s) return 0;
+    }
+    return strtoull(s, NULL, 10);
+}
+
+/* Our config path is on its command line; DJI's daemons run from DJI's own files. */
+static int cmdline_has(pid_t pid, const char *comm) {
+    char p[NET_PATH_MAX], conf[NET_PATH_MAX], name[40], b[1024];
+    sys_path(p, sizeof p, "/proc/%d/cmdline", (int)pid);
+    int n = sys_read(p, b, sizeof b - 1);
+    if (n <= 0) return 0;
+    snprintf(name, sizeof name, "%s.conf", comm);
+    sys_run_path(conf, sizeof conf, name);
+    for (int i = 0; i < n; i++)
+        if (!b[i]) b[i] = ' ';
+    b[n] = 0;
+    return strstr(b, conf) != NULL;
+}
+
+/* The process a pidfile records is still the daemon we started: same name, same start time, our config. A
+ * pid that someone else (DJI's own hostapd) has since been given is not ours to signal. */
+static int alive(pid_t pid, unsigned long long start, const char *comm) {
+    char proc[NET_PATH_MAX];
+    sys_path(proc, sizeof proc, "/proc");
+    return pid > 1 && start && comm_is(pid, comm) && proc_start(proc, pid) == start && cmdline_has(pid, comm) && (wifi_dry_run() || kill(pid, 0) == 0);
+}
 
 static int was_stopped(pid_t pid) {
     for (size_t i = 0; i < g_nstopped; i++)
@@ -293,55 +330,73 @@ void daemon_pidfile(char *out, size_t n, const char *comm) {
     sys_run_path(out, n, name);
 }
 
-static pid_t pidfile_pid(const char *comm) {
-    char p[NET_PATH_MAX], b[32];
+/* "<pid> <start time>"; the start time is 0 for a pidfile that has none */
+static pid_t pidfile_pid(const char *comm, unsigned long long *start) {
+    char p[NET_PATH_MAX], b[64];
     daemon_pidfile(p, sizeof p, comm);
+    *start = 0;
     if (sys_read(p, b, sizeof b) < 0) return 0;
-    long pid = strtol(b, NULL, 10);
+    char *rest;
+    long pid = strtol(b, &rest, 10);
+    *start = strtoull(rest, NULL, 10);
     return pid > 1 ? (pid_t)pid : 0;
 }
 
-int daemon_alive(const char *comm) { return alive(pidfile_pid(comm), comm); }
+/* the pid of our daemon comm, or 0 when the pidfile names nothing of ours */
+static pid_t owned_pid(const char *comm) {
+    unsigned long long start;
+    pid_t pid = pidfile_pid(comm, &start);
+    return alive(pid, start, comm) ? pid : 0;
+}
 
-/* hostapd and wpa_supplicant run as the wifi user and cannot write a pidfile in our run dir */
+int daemon_alive(const char *comm) { return owned_pid(comm) != 0; }
+
+/* Records the daemon with its start time. hostapd and wpa_supplicant run as the wifi user and cannot write a
+ * pidfile in our run dir; dnsmasq writes its own (a bare pid), which this completes. */
 void daemon_record(const char *comm) {
-    pid_t pid = proc_find(comm);
+    unsigned long long start;
+    pid_t pid = pidfile_pid(comm, &start);
+    if (!pid || !comm_is(pid, comm)) pid = proc_find(comm);
     if (!pid) return;
-    char p[NET_PATH_MAX], b[24];
+    char proc[NET_PATH_MAX], p[NET_PATH_MAX], b[48];
+    sys_path(proc, sizeof proc, "/proc");
     daemon_pidfile(p, sizeof p, comm);
-    int k = snprintf(b, sizeof b, "%d\n", (int)pid);
+    int k = snprintf(b, sizeof b, "%d %llu\n", (int)pid, proc_start(proc, pid));
     sys_write(p, 0644, b, (size_t)k);
 }
 
-/* Our daemons, by pidfile: SIGTERM, SIGKILL after ms. 1 when any pidfile was there. */
+/* Our daemons, by pidfile: SIGTERM, SIGKILL after ms. A pidfile whose process is not the daemon it recorded
+ * (gone, or the pid reused) is removed and its process left alone. Returns how many daemons were ours. */
 int daemons_stop(int ms) {
     pid_t pids[NDAEMONS] = { 0 };
-    int had = 0;
+    unsigned long long starts[NDAEMONS] = { 0 };
+    int ours = 0;
     g_nstopped = 0;
     for (size_t i = 0; i < NDAEMONS; i++) {
         char p[NET_PATH_MAX];
-        pid_t pid = pidfile_pid(DAEMONS[i]);
+        pid_t pid = pidfile_pid(DAEMONS[i], &starts[i]);
         daemon_pidfile(p, sizeof p, DAEMONS[i]);
-        had |= unlink(p) == 0;
-        if (!pid || !comm_is(pid, DAEMONS[i])) continue;
+        unlink(p);
+        if (!alive(pid, starts[i], DAEMONS[i])) continue;
         pids[i] = g_stopped[g_nstopped++] = pid;
+        ours++;
         if (wifi_dry_run()) dry_log("kill %s %d", DAEMONS[i], (int)pid);
         else kill(pid, SIGTERM);
     }
-    if (wifi_dry_run()) return had;
+    if (wifi_dry_run()) return ours;
     long long end = sys_ms() + ms;
     for (;;) {
         int left = 0;
-        for (size_t i = 0; i < NDAEMONS; i++) left += alive(pids[i], DAEMONS[i]);
+        for (size_t i = 0; i < NDAEMONS; i++) left += pids[i] && alive(pids[i], starts[i], DAEMONS[i]);
         if (!left || sys_ms() >= end) break;
         usleep(20000);
     }
     int killed = 0;
     for (size_t i = 0; i < NDAEMONS; i++)
-        if (alive(pids[i], DAEMONS[i])) {
+        if (pids[i] && alive(pids[i], starts[i], DAEMONS[i])) {
             kill(pids[i], SIGKILL);
             killed = 1;
         }
     if (killed) usleep(100000);
-    return had;
+    return ours;
 }

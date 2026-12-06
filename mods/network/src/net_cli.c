@@ -8,6 +8,8 @@
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/file.h>
+#include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -22,6 +24,7 @@ typedef struct {
     char link[16];
     char mode[8];
     long pid;
+    unsigned long long start;   /* the holder's start time: a pid alone can be reused */
     char ifname[IFNAMSIZ];
     char address[INET_ADDRSTRLEN];
     char ssid[64];
@@ -57,13 +60,14 @@ static void log_open(void) {
 
 static void state_path(char *out, size_t n) { sys_run_path(out, n, TG_NETWORK_STATE_FILE); }
 
-static int proc_is_holder(long pid) {
+/* the process the state file names, not a later one that got its pid */
+static int proc_is_holder(const state_t *s) {
     char p[64], b[32];
-    snprintf(p, sizeof p, "/proc/%ld/comm", pid);
+    snprintf(p, sizeof p, "/proc/%ld/comm", s->pid);
     int n = sys_read(p, b, sizeof b);
-    if (n <= 0) return 0;
+    if (n <= 0 || !s->start) return 0;
     b[strcspn(b, "\r\n")] = 0;
-    return !strcmp(b, TG_NETWORK_MOD) && kill((pid_t)pid, 0) == 0;
+    return !strcmp(b, TG_NETWORK_MOD) && proc_start("/proc", (pid_t)s->pid) == s->start && kill((pid_t)s->pid, 0) == 0;
 }
 
 static int state_read(state_t *s) {
@@ -79,6 +83,7 @@ static int state_read(state_t *s) {
         else if (!strcmp(l, "link")) snprintf(s->link, sizeof s->link, "%s", eq);
         else if (!strcmp(l, "mode")) snprintf(s->mode, sizeof s->mode, "%s", eq);
         else if (!strcmp(l, "pid")) s->pid = strtol(eq, NULL, 10);
+        else if (!strcmp(l, "start")) s->start = strtoull(eq, NULL, 10);
         else if (!strcmp(l, "interface")) snprintf(s->ifname, sizeof s->ifname, "%s", eq);
         else if (!strcmp(l, "address")) snprintf(s->address, sizeof s->address, "%s", eq);
         else if (!strcmp(l, "ssid")) snprintf(s->ssid, sizeof s->ssid, "%s", eq);
@@ -90,34 +95,49 @@ static int state_read(state_t *s) {
 /* a state whose holder is gone is no state */
 static int state_live(state_t *s) {
     int k = state_read(s);
-    if (k == ST_NONE || !proc_is_holder(s->pid)) return ST_NONE;
+    if (k == ST_NONE || !proc_is_holder(s)) return ST_NONE;
     return k;
 }
 
 static const char *kind_name(int k) { return k == ST_UP ? "up" : k == ST_STARTING ? "starting" : "down"; }
 
-static int state_text(char *b, size_t n, const state_t *s) {
-    return snprintf(b, n, "state=%s\nlink=%s\nmode=%s\npid=%ld\ninterface=%s\naddress=%s\nssid=%s\nsince=%ld\n",
-                    kind_name(s->kind), s->link, s->mode, s->pid, s->ifname, s->address, s->ssid, s->since);
+/* the state file, which also has the holder's start time; what the commands print does not */
+static int state_text(char *b, size_t n, const state_t *s, int file) {
+    int k = snprintf(b, n, "state=%s\nlink=%s\nmode=%s\npid=%ld\n", kind_name(s->kind), s->link, s->mode, s->pid);
+    if (file && k > 0 && (size_t)k < n) k += snprintf(b + k, n - (size_t)k, "start=%llu\n", s->start);
+    if (k > 0 && (size_t)k < n)
+        k += snprintf(b + k, n - (size_t)k, "interface=%s\naddress=%s\nssid=%s\nsince=%ld\n", s->ifname, s->address, s->ssid, s->since);
+    return k;
 }
 
 static int state_store(const state_t *s, int exclusive) {
-    char p[NET_PATH_MAX], tmp[NET_PATH_MAX + 8], text[1024];
-    int len = state_text(text, sizeof text, s);
+    char p[NET_PATH_MAX], tmp[NET_PATH_MAX + 24], text[1024];
+    int len = state_text(text, sizeof text, s, 1);
     state_path(p, sizeof p);
-    if (exclusive) {
-        int fd = open(p, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0644);
-        if (fd < 0) return -1;
-        int rc = write(fd, text, (size_t)len) == len ? 0 : -1;
-        close(fd);
-        return rc;
+    snprintf(tmp, sizeof tmp, "%s.%d.tmp", p, (int)getpid());
+    if (sys_write(tmp, 0644, text, (size_t)len) < 0) return -1;
+    /* the file appears complete or not at all: link() fails with EEXIST where rename() would replace */
+    int rc = exclusive ? link(tmp, p) : rename(tmp, p);
+    int e = errno;
+    if (rc < 0 || exclusive) unlink(tmp);
+    errno = e;
+    return rc;
+}
+
+/* One `up` or `down` at a time decides what the state file means: a stale state is removed and a new one
+ * created under this lock, so two callers cannot both reserve the link. -1 when stopped or it cannot be taken. */
+static int lock_take(void) {
+    char p[NET_PATH_MAX + 8];
+    state_path(p, sizeof p);
+    strncat(p, ".lock", sizeof p - strlen(p) - 1);
+    int fd = open(p, O_RDWR | O_CREAT | O_CLOEXEC, 0644);
+    if (fd < 0) return -1;
+    while (flock(fd, LOCK_EX | LOCK_NB) < 0) {
+        if (errno != EWOULDBLOCK && errno != EINTR) { close(fd); return -1; }
+        if (g_stop) { close(fd); return -1; }
+        sys_nap(50);
     }
-    snprintf(tmp, sizeof tmp, "%s.tmp", p);
-    if (sys_write(tmp, 0644, text, (size_t)len) < 0 || rename(tmp, p) < 0) {
-        unlink(tmp);
-        return -1;
-    }
-    return 0;
+    return fd;
 }
 
 static void state_remove(void) {
@@ -137,7 +157,7 @@ static void install_handlers(void) {
 
 static void print_state(const state_t *s, const char *extra) {
     char b[1024];
-    state_text(b, sizeof b, s);
+    state_text(b, sizeof b, s, 0);
     fputs(b, stdout);
     if (extra) fputs(extra, stdout);
     fflush(stdout);
@@ -176,9 +196,18 @@ static int cmd_up(const char *want) {
     state_t s;
     install_handlers();
     log_open();
+    char dir[NET_PATH_MAX];
+    sys_run_path(dir, sizeof dir, "");
+    sys_mkdirs(dir, 0771);
     for (int tries = 0;; tries++) {
+        int lock = lock_take();
+        if (lock < 0) {
+            say(g_stop ? "stopped" : "cannot lock the network state: %s", strerror(errno));
+            return EXIT_FAIL;
+        }
         int k = state_live(&s);
         if (k == ST_UP) {
+            close(lock);
             if (want && strcmp(want, s.mode)) {
                 say("already up as %s: run `network down` before `network up %s`", s.mode, want);
                 return EXIT_FAIL;
@@ -187,31 +216,35 @@ static int cmd_up(const char *want) {
             return 0;
         }
         if (k == ST_STARTING) {
+            close(lock);
             long long end = sys_ms() + 3 * TG_WIFI_JOIN_ASSOC_MS;
             while (state_live(&s) == ST_STARTING && sys_ms() < end && !g_stop) sys_nap(200);
             if (g_stop) return EXIT_FAIL;
             continue;
         }
-        if (tries > 20) return EXIT_FAIL;
+        if (tries > 20) {
+            close(lock);
+            return EXIT_FAIL;
+        }
         net_config(&cfg);
         if (want) cfg.mode = mode_parse(want);
         const net_link_t *link = link_of(cfg.mode);
         if (!link) {
+            close(lock);
             say("mode is off: set Mode in the Network settings, or run `network up ap` or `network up join`");
             return EXIT_OFF;
         }
-        char dir[NET_PATH_MAX];
-        sys_run_path(dir, sizeof dir, "");
-        sys_mkdirs(dir, 0771);
-        state_t mine = { .kind = ST_STARTING, .pid = getpid(), .since = (long)time(NULL) };
+        state_t mine = { .kind = ST_STARTING, .pid = getpid(), .start = proc_start("/proc", getpid()), .since = (long)time(NULL) };
         snprintf(mine.link, sizeof mine.link, "%s", link->name);
         snprintf(mine.mode, sizeof mine.mode, "%s", mode_name(cfg.mode));
         snprintf(mine.ssid, sizeof mine.ssid, "%s", cfg.ssid);
         if (state_store(&mine, 1) < 0) {
             state_t other;
             if (errno == EEXIST && state_live(&other) == ST_NONE) state_remove();
+            close(lock);
             continue;
         }
+        close(lock);
         char err[400];
         net_addr_t addr;
         int rc = link->up(&cfg, &g_stop, &addr, err, sizeof err);
@@ -227,6 +260,19 @@ static int cmd_up(const char *want) {
         snprintf(mine.ifname, sizeof mine.ifname, "%s", addr.ifname);
         snprintf(mine.address, sizeof mine.address, "%s", addr.ip);
         mine.kind = ST_UP;
+        /* From here a stop must reach whoever holds the link: block it, so it is neither lost in the fork nor
+         * missed between the check and the handoff, and act on it once the holder runs. */
+        sigset_t stopsig, before;
+        sigemptyset(&stopsig);
+        sigaddset(&stopsig, SIGTERM);
+        sigaddset(&stopsig, SIGINT);
+        sigprocmask(SIG_BLOCK, &stopsig, &before);
+        if (g_stop) {
+            link->down();
+            state_remove();
+            say("stopped while the link came up");
+            return EXIT_FAIL;
+        }
         int pfd[2];
         if (pipe2(pfd, O_CLOEXEC) < 0) {
             link->down();
@@ -249,8 +295,8 @@ static int cmd_up(const char *want) {
                 dup2(nul, 1);
                 dup2(nul, 2);
             }
-            g_stop = 0;
             mine.pid = getpid();
+            mine.start = proc_start("/proc", getpid());
             char ok = state_store(&mine, 0) == 0;
             if (write(pfd[1], &ok, 1) < 0) {}
             close(pfd[1]);
@@ -258,16 +304,25 @@ static int cmd_up(const char *want) {
                 link->down();
                 _exit(1);
             }
+            /* a stop that arrived since the fork is delivered here and ends hold() at once */
+            sigprocmask(SIG_SETMASK, &before, NULL);
             hold(&mine, link, cfg.mode);
         }
         close(pfd[1]);
         char ok = 0;
         ssize_t got;
-        while ((got = read(pfd[0], &ok, 1)) < 0 && errno == EINTR && !g_stop) {}
+        while ((got = read(pfd[0], &ok, 1)) < 0 && errno == EINTR) {}
         close(pfd[0]);
         if (got != 1 || !ok) {
             kill(pid, SIGTERM);
             say("the process that holds the link up did not start");
+            return EXIT_FAIL;
+        }
+        sigprocmask(SIG_SETMASK, &before, NULL);       /* a stop that came meanwhile is delivered now */
+        if (g_stop) {
+            kill(pid, SIGTERM);        /* the holder takes the link down; wait for it so nothing is left behind */
+            for (long long end = sys_ms() + TG_NETWORK_STOP_WAIT_MS; sys_ms() < end && waitpid(pid, NULL, WNOHANG) == 0;) usleep(50000);
+            say("stopped while the link came up");
             return EXIT_FAIL;
         }
         mine.pid = pid;
@@ -281,15 +336,17 @@ static int cmd_down(void) {
     state_t s;
     install_handlers();
     log_open();
+    int lock = lock_take();         /* best effort: without a run directory there is nothing to serialize */
     int live = state_live(&s) != ST_NONE;
     if (live) {
         kill((pid_t)s.pid, SIGTERM);
         long long end = sys_ms() + TG_NETWORK_STOP_WAIT_MS;
-        while (proc_is_holder(s.pid) && sys_ms() < end) usleep(50000);
-        if (proc_is_holder(s.pid)) kill((pid_t)s.pid, SIGKILL);
+        while (proc_is_holder(&s) && sys_ms() < end) usleep(50000);
+        if (proc_is_holder(&s)) kill((pid_t)s.pid, SIGKILL);
     }
     links_down();
     state_remove();
+    if (lock >= 0) close(lock);
     puts(live ? "down" : "already down");
     return 0;
 }

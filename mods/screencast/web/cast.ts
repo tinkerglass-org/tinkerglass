@@ -54,15 +54,23 @@ async function launch(control: ControlLink): Promise<number> {
   }
 }
 
-/** The video pipe over USB: the bridge started, then its interface opened. */
+/** The video pipe over USB. The interface is claimed before the launch: a launch replaces a running bridge,
+ * which must not happen when this claim would be refused. */
 async function usbVideo(usb: USBDevice, o: CastOptions): Promise<Pipe> {
-  const control = o.control ?? await connectControl(usb, 0, o.role, o.client);
+  const video = await (seam.video ?? (() => openInterface(usb, USB_PROTOCOL.video, "video interface")))();
   try {
-    o.onLog?.(`bridge started (pid ${await launch(control)})`);
-  } finally {
-    if (!o.control) await control.close();
+    const control = o.control ?? await connectControl(usb, 0, o.role, o.client);
+    try {
+      const pid = await launch(control);      // not inside onLog's arguments: `?.` skips them when there is no onLog
+      o.onLog?.(`bridge started (pid ${pid})`);
+    } finally {
+      if (!o.control) await control.close();
+    }
+  } catch (e) {
+    await video.close().catch(() => {});
+    throw e;
   }
-  return (seam.video ?? (() => openInterface(usb, USB_PROTOCOL.video, "video interface")))();
+  return video;
 }
 
 interface Deadline { expired: Promise<string>; cancel: () => void }
@@ -146,8 +154,8 @@ export async function startCast(o: CastOptions): Promise<Cast> {
   send(ping(performance.now() * 1000));
   send(hello(nonce, o.want));
   const first = await until(gotInfo.promise, deadline(o.want.format === "nv12" ? NV12_INFO_MS : INFO_MS, `the Screen Cast bridge did not answer on the ${where}`));
-  if (first.pixfmt === PIXFMT.H264)
-    await until(gotFrame.promise, deadline(FIRST_FRAME_MS, `liveview: no frame within ${FIRST_FRAME_MS / 1000} s`));
+  // INFO then DONE is a refusal for any format: a frame, or the end, decides
+  await until(gotFrame.promise, deadline(FIRST_FRAME_MS, `no frame within ${FIRST_FRAME_MS / 1000} s`));
   if (reader.skipped) o.onLog?.(`skipped ${reader.skipped} bytes of an earlier session`);
   return { info: first, ended: ended.promise, stop };
 }
