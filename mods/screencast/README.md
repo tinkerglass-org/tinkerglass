@@ -125,7 +125,9 @@ always uses USB.
   hardware an idle bridge received nothing for over a minute while unicast still worked). So after
   1 s without an answer the PC sends the request to each address of its networks of up to 1024
   addresses (/22), nearest to its own first, 160 a second; a frame to the goggles' own address
-  wakes the chip. That takes up to about 9 s on a /22; `--host=ADDRESS` skips it.
+  wakes the chip. That takes up to about 9 s on a /22; `--host=ADDRESS` skips it. A
+  `discovery_port` other than 47801 needs `--discover --discovery-port=PORT`. The PC takes only a
+  reply whose address is the one it came from, so a responder cannot point it at another host.
 - **Raw NV12 is limited**: 720x540 at 30 fps is about 125 Mbit/s, which Wi-Fi 4 does not carry.
   Over the network the bridge refuses `--scale=1` and `--scale=2` with "NV12 over the network
   needs --scale=4" (360x270, about 31 Mbit/s). The H.264 liveview (20 Mbit/s at most) is the default.

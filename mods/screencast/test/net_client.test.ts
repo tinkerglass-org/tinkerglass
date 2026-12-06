@@ -120,6 +120,12 @@ test("a discovery reply is exactly TGD! IPV4 PORT and a newline", () => {
     assert.equal(parseReply(enc(bad)), null, bad);
 });
 
+test("a discovery reply counts only when it names the address it came from", () => {
+  const enc = (s: string) => new TextEncoder().encode(s);
+  assert.deepEqual(parseReply(enc("TGD! 192.168.4.1 47800\n"), "192.168.4.1"), { host: "192.168.4.1", port: 47800 });
+  assert.equal(parseReply(enc("TGD! 127.0.0.1 47800\n"), "192.168.4.1"), null);
+});
+
 test("discovery targets each external IPv4 interface's directed broadcast", () => {
   const nic = (address: string, netmask: string, internal = false) => ({ address, netmask, family: "IPv4" as const, mac: "", internal, cidr: null });
   const got = broadcastAddresses({

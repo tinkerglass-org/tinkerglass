@@ -20,6 +20,8 @@ export interface ScreencastOpts {
   port?: number;
   host?: string;
   discover?: boolean;
+  /** The goggles' `discovery_port` setting; DISCOVERY_PORT when unset. */
+  discoveryPort?: number;
   log: (s: string) => void;
 }
 
@@ -118,8 +120,9 @@ function connectBridge(e: Endpoint): Promise<Socket> {
 
 /** The bridge over the network: at --host, or the first one that answers discovery. */
 async function openBridge(o: ScreencastOpts): Promise<Pipe> {
-  const e = o.host ? parseEndpoint(o.host) : await discover(o.log);
-  if (!e) throw new Error(`no Screen Cast bridge answered discovery on UDP ${DISCOVERY_PORT} (set the Network mod's mode to ap or join with tg network, start Screen Cast on the goggles, and join the same network)`);
+  const udp = o.discoveryPort ?? DISCOVERY_PORT;
+  const e = o.host ? parseEndpoint(o.host) : await discover(o.log, udp);
+  if (!e) throw new Error(`no Screen Cast bridge answered discovery on UDP ${udp} (set the Network mod's mode to ap or join with tg network, start Screen Cast on the goggles, and join the same network; a discovery_port other than ${DISCOVERY_PORT} needs --discovery-port)`);
   o.log(`connecting to ${e.host}:${e.port}`);
   return socketPipe(await connectBridge(e));
 }
