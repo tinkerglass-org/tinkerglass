@@ -96,6 +96,30 @@ test("choices are saved at once, other lines kept, reload requested on leaving",
   assert.ok(readdirSync(dir).length >= 6, "a frame per screen");
 });
 
+// accent pixels (tg_ui's C_ACCENT) at the right end of the title line, where tg_ui_note draws
+function notePixels(ppm: string) {
+  const b = readFileSync(ppm);
+  const off = b.length - 1920 * 1080 * 3;
+  let n = 0;
+  for (let y = 150; y < 214; y++)
+    for (let x = 1300; x < 1520; x++) {
+      const i = off + (y * 1920 + x) * 3;
+      if (b[i] === 0x5f && b[i + 1] === 0xd4 && b[i + 2] === 0xc4) n++;
+    }
+  return n;
+}
+
+test("a change shows Saved on the title line until the next key", () => {
+  const r = root();
+  const dir = mkdtempSync(join(TMP, "frames-"));
+  // frames: opening, the list, Background's page, after the change, after the next key
+  run(r, "OK,RIGHT,DOWN,BACK,BACK", join(dir, "f-%02d.ppm"));
+  assert.equal(conf(r), "picture=Aurora\n");
+  assert.equal(notePixels(join(dir, "f-02.ppm")), 0, "nothing before a change");
+  assert.ok(notePixels(join(dir, "f-03.ppm")) > 1000, "the note after the change");
+  assert.equal(notePixels(join(dir, "f-04.ppm")), 0, "gone at the next key");
+});
+
 test("leaving without a change writes nothing and requests no reload", () => {
   const r = root();
   run(r, "OK,DOWN,BACK,BACK");
