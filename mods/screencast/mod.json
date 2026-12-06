@@ -30,9 +30,9 @@
       "run": "screencast_bridge", "args": ["toggle"], "priority": 250 }
   ],
   "config": {
-    "port": { "type": "string", "label": "Stream port", "default": "47800", "live": true, "help": "TCP port of the stream on the network, 1 to 65535." },
-    "discovery": { "type": "bool", "label": "Answer discovery", "default": true, "live": true, "help": "Answers the PC's UDP discovery request so tg screencast --discover finds the goggles." },
-    "discovery_port": { "type": "string", "label": "Discovery port", "default": "47801", "live": true, "help": "UDP port, 1 to 65535." }
+    "port": { "type": "string", "label": "Stream port", "default": "47800", "help": "TCP port of the stream on the network, 1 to 65535." },
+    "discovery": { "type": "bool", "label": "Answer discovery", "default": true, "help": "Answers the PC's UDP discovery request so tg screencast --discover finds the goggles." },
+    "discovery_port": { "type": "string", "label": "Discovery port", "default": "47801", "help": "UDP port, 1 to 65535. Any other than 47801 needs tg screencast --discover --discovery-port=PORT." }
   },
   "web": { "panel": "web/Panel.svelte" }
 }
