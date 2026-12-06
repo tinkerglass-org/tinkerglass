@@ -502,7 +502,7 @@ register("doctor", {
 register("screencast", {
   summary: "watch the goggles' H.264 liveview (drone video + OSD) or the drone's own picture (raw NV12) here (Screen Cast mod, USB video interface)",
   usage: "tg screencast [--source=liveview|drone] [--scale=1|2|4] [--fps=1..30] [--out=FILE | --stdout | --tcp[=PORT]]",
-  run: async (a, out) => {
+  run: (a, out) => stdoutErrors(a, async () => {
     const num = (k: string, ok: (n: number) => boolean, what: string) => {
       const v = flagStr(a, k);
       if (v === undefined) return undefined;
@@ -528,8 +528,15 @@ register("screencast", {
     if (sink === "stdout") log(`screen cast ended: ${why}`);
     else out(`screen cast ended: ${why}`, { ok: true, ended: why });
     return 0;
-  },
+  }),
 });
+
+/** With --stdout the frames own stdout: errors (bad flags, no goggles, a broken sink) go to stderr. */
+async function stdoutErrors(a: Args, run: () => Promise<number>): Promise<number> {
+  if (!a.flags.has("stdout") || a.flags.has("tcp") || flagStr(a, "out")) return run();
+  try { return await run(); }
+  catch (e) { process.stderr.write(`error: ${e instanceof Error ? e.message : String(e)}\n`); return 1; }
+}
 
 register("adb", {
   summary: "enable root ADB over USB (DUML); --scan: also try unknown cmd_ids (risky)",
