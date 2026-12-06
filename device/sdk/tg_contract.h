@@ -231,7 +231,7 @@
 #define TG_WIFI_DNSMASQ "/system/bin/dnsmasq"
 #define TG_WIFI_BUSYBOX "/system/xbin/busybox"
 #define TG_WIFI_STATE_DIR "/data/misc/wifi"
-#define TG_WIFI_SOCKETS_DIR "/data/misc/wifi/sockets"
+#define TG_WIFI_SOCKETS_NAME "sockets"
 #define TG_WIFI_DAEMON_UID 1010
 #define TG_WIFI_BOARD_INI "/data/misc/wifi/wifi_board_config.ini"
 #define TG_WIFI_BOARD_INI_SOURCE "/vendor/firmware/wifi_board_ww.ini"

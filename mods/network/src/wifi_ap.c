@@ -9,18 +9,18 @@
 
 #define DNSMASQ_WAIT_MS 2000
 
-static int hostapd_conf(char *buf, size_t n, const char *ifname, const net_cfg_t *c) {
+static int hostapd_conf(char *buf, size_t n, const char *ifname, const char *sock, const net_cfg_t *c) {
     const char *wpa = *c->psk ? "wpa=2\nwpa_key_mgmt=WPA-PSK\nrsn_pairwise=CCMP\nwpa_passphrase=" : "";
     return snprintf(buf, n,
                     "interface=%s\ndriver=nl80211\nctrl_interface=%s\nssid=%s\nhw_mode=g\nchannel=%d\n"
                     "ieee80211n=1\nwmm_enabled=1\nauth_algs=1\n%s%s%s",
-                    ifname, TG_WIFI_SOCKETS_DIR, c->ssid, c->channel, wpa, c->psk, *c->psk ? "\n" : "");
+                    ifname, sock, c->ssid, c->channel, wpa, c->psk, *c->psk ? "\n" : "");
 }
 
-static int start_hostapd(const net_cfg_t *c, const char *ifname, char *err, size_t n) {
+static int start_hostapd(const net_cfg_t *c, const char *ifname, const char *sock, char *err, size_t n) {
     char conf[NET_PATH_MAX], text[NET_CONF_MAX];
     sys_run_path(conf, sizeof conf, "hostapd.conf");
-    if (sys_write_conf(conf, text, hostapd_conf(text, sizeof text, ifname, c), 1, err, n)) return -1;
+    if (sys_write_conf(conf, text, hostapd_conf(text, sizeof text, ifname, sock, c), 1, err, n)) return -1;
     if (iface_flush(ifname, err, n)) return -1;
     const char *argv[] = { TG_WIFI_HOSTAPD, "-B", conf, NULL };
     return daemon_start("hostapd", argv, err, n);
@@ -85,7 +85,7 @@ int ap_up(const net_cfg_t *c, net_addr_t *a, char *err, size_t n) {
     const char *ifname = a->ifname;
     char sock[NET_PATH_MAX];
     sys_sockets_dir(sock, sizeof sock);
-    if (start_hostapd(c, ifname, err, n) || wait_enabled(ifname, sock, err, n) || set_address(ifname, err, n) ||
+    if (start_hostapd(c, ifname, sock, err, n) || wait_enabled(ifname, sock, err, n) || set_address(ifname, err, n) ||
         start_dnsmasq(ifname, err, n) || (!wifi_dry_run() && check_running(ifname, err, n)))
         return -1;
     snprintf(a->ip, sizeof a->ip, "%s", TG_WIFI_AP_ADDRESS);

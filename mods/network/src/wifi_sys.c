@@ -104,9 +104,10 @@ int sys_write_conf(const char *path, const char *text, int len, int for_daemon, 
     return 0;
 }
 
+/* the daemons' control sockets: our own directory in the run dir, theirs to create sockets in */
 void sys_sockets_dir(char *out, size_t n) {
-    sys_path(out, n, "%s", TG_WIFI_SOCKETS_DIR);
-    sys_mkdirs(out, 0770);
+    sys_run_path(out, n, TG_WIFI_SOCKETS_NAME);
+    mkdir(out, 0770);
     if (wifi_dry_run() || geteuid() != 0) return;
     if (give_to_daemon(out) < 0 || chmod(out, 0770) < 0) {}
 }

@@ -13,19 +13,19 @@
 #define SCAN_EVERY_MS 6000
 #define ADDR_WAIT_MS 3000
 
-static int wpa_conf(char *buf, size_t n, const net_cfg_t *c) {
+static int wpa_conf(char *buf, size_t n, const char *sock, const net_cfg_t *c) {
     int psk = *c->psk != 0;
     return snprintf(buf, n,
                     "ctrl_interface=%s\nupdate_config=0\np2p_disabled=1\nap_scan=1\nnetwork={\nssid=\"%s\"\nscan_ssid=1\n"
                     "%s%s%s}\n",
-                    TG_WIFI_SOCKETS_DIR, c->ssid, psk ? "key_mgmt=WPA-PSK\npsk=\"" : "key_mgmt=NONE\n", c->psk,
+                    sock, c->ssid, psk ? "key_mgmt=WPA-PSK\npsk=\"" : "key_mgmt=NONE\n", c->psk,
                     psk ? "\"\n" : "");
 }
 
-static int start_wpa_supplicant(const net_cfg_t *c, const char *ifname, char *err, size_t n) {
+static int start_wpa_supplicant(const net_cfg_t *c, const char *ifname, const char *sock, char *err, size_t n) {
     char conf[NET_PATH_MAX], text[NET_CONF_MAX];
     sys_run_path(conf, sizeof conf, "wpa_supplicant.conf");
-    if (sys_write_conf(conf, text, wpa_conf(text, sizeof text, c), 1, err, n)) return -1;
+    if (sys_write_conf(conf, text, wpa_conf(text, sizeof text, sock, c), 1, err, n)) return -1;
     if (iface_flush(ifname, err, n) || iface_up(ifname, err, n)) return -1;
     const char *argv[] = { TG_WIFI_WPA_SUPPLICANT, "-B", "-Dnl80211", "-i", ifname, "-c", conf, NULL };
     return daemon_start("wpa_supplicant", argv, err, n);
@@ -103,7 +103,7 @@ int join_up(const net_cfg_t *c, net_addr_t *a, char *err, size_t n) {
     const char *ifname = a->ifname;
     char sock[NET_PATH_MAX];
     sys_sockets_dir(sock, sizeof sock);
-    if (start_wpa_supplicant(c, ifname, err, n) || wait_associated(c, ifname, sock, err, n) || lease(c, ifname, err, n))
+    if (start_wpa_supplicant(c, ifname, sock, err, n) || wait_associated(c, ifname, sock, err, n) || lease(c, ifname, err, n))
         return -1;
     if (wifi_dry_run()) {
         snprintf(a->ip, sizeof a->ip, "192.168.1.50");

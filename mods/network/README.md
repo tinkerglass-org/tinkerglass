@@ -132,13 +132,15 @@ daemons, because `wifi_down()` stops every daemon recorded in the run directory 
 `src/wifi*.c`; paths, tools and timeouts under `wifi` in `contract/device.json`.
 
 - When no `wlan*` interface exists it makes sure `/data/misc/wifi/wifi_board_config.ini` exists
-  (copied once from `/vendor/firmware/wifi_board_ww.ini`; DJI's file is never replaced), loads
-  `cfg80211.ko` and `sprdwl_ng.ko` and waits up to 10 s for the interface.
-- hostapd and wpa_supplicant run as the `wifi` user with control sockets in
-  `/data/misc/wifi/sockets`: the program hands them their config and records their pids itself
-  (they cannot write a pidfile in its run directory), also when their start failed or was
-  stopped, finding the process by name and its config path on the command line. A daemon whose
-  record cannot be written is stopped and `up` fails: `down` finds only what is recorded.
+  (the driver reads it at load; copied once from `/vendor/firmware/wifi_board_ww.ini`, as DJI's
+  `dji_network` does; DJI's file is never replaced: the one stock path docs/safety.md I1 allows),
+  loads `cfg80211.ko` and `sprdwl_ng.ko` and waits up to 10 s for the interface.
+- hostapd and wpa_supplicant run as the `wifi` user with control sockets in `sockets/` in the run
+  directory (DJI's `/data/misc/wifi/sockets` is left alone): the program hands them their config
+  and records their pids itself (they cannot write a pidfile in its run directory), also when
+  their start failed or was stopped, finding the process by name and its config path on the
+  command line. A daemon whose record cannot be written is stopped and `up` fails: `down` finds
+  only what is recorded.
 - Every bring-up command is killed by a stop (`tgd` kills the program 3 s after its SIGTERM); the
   rollback's commands are not.
 - wpa_supplicant does not scan by itself on this driver: the program asks for a scan every 6 s
