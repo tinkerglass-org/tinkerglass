@@ -216,6 +216,7 @@
 #define TG_NETWORK_LOG_FILE "network.log"
 #define TG_NETWORK_HOLD_POLL_MS 1000
 #define TG_NETWORK_STOP_WAIT_MS 6000
+#define TG_NETWORK_UP_MS 90000
 #define TG_WIFI_INTERFACE_PREFIX "wlan"
 #define TG_WIFI_MODULE_NAME "sprdwl_ng"
 #define TG_WIFI_MODULE "/system/lib/modules/sprdwl_ng.ko"
