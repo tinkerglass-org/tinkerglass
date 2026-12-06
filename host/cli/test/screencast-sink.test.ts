@@ -1,7 +1,7 @@
 // What `tg screencast` does with its output when the session ends: nothing is left unwritten,
 // and a sink that broke is reported.
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -40,4 +40,51 @@ test("a missing ffplay is a failure, not a normal stop", async () => {
   assert.equal(fails.length, 1);
   assert.match(fails[0], /ffplay/);
   assert.deepEqual(stops, []);
+});
+
+/** An `ffplay` on PATH that runs `body` (sh) instead of the player. */
+function fakePlayer(body: string): string {
+  const dir = mkdtempSync(join(tmpdir(), "tg-ffplay-"));
+  writeFileSync(join(dir, "ffplay"), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+  return dir;
+}
+
+async function withPlayer(body: string, run: (sink: ReturnType<typeof makeSink>, fails: string[], stops: string[]) => Promise<void>) {
+  const fails: string[] = [], stops: string[] = [];
+  const path = process.env.PATH;
+  process.env.PATH = `${fakePlayer(body)}:${path}`;
+  try {
+    await run(makeSink({ want: { format: "h264" }, sink: "ffplay", log: () => {} }, info, (w) => fails.push(w), (w) => stops.push(w)), fails, stops);
+  } finally { process.env.PATH = path; }
+}
+
+test("a player that fails (no display) is a failure", async () => {
+  await withPlayer("exit 1", async (sink, fails, stops) => {
+    await new Promise((ok) => setTimeout(ok, 300));
+    await sink.close();
+    assert.deepEqual(stops, []);
+    assert.equal(fails.length, 1);
+    assert.match(fails[0], /exited with 1/);
+  });
+});
+
+test("a player closed by the user is a normal stop", async () => {
+  await withPlayer("exit 0", async (sink, fails, stops) => {
+    await new Promise((ok) => setTimeout(ok, 300));
+    await sink.close();
+    assert.deepEqual(fails, []);
+    assert.deepEqual(stops, ["ffplay closed"]);
+  });
+});
+
+test("closing the player sink lets it read everything before it ends", async () => {
+  const out = join(mkdtempSync(join(tmpdir(), "tg-sink-")), "played");
+  await withPlayer(`sleep 0.3; cat > ${out}`, async (sink, fails, stops) => {
+    const chunk = Buffer.alloc(1 << 20, 3);
+    for (let i = 0; i < 4; i++) sink.stream.write(chunk);
+    await sink.close();
+    assert.deepEqual(fails, []);
+    assert.deepEqual(stops, []);
+  });
+  assert.equal(readFileSync(out).length, 4 << 20);
 });

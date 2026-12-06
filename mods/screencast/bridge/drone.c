@@ -32,7 +32,7 @@
 #define FB_UV_OFF 0x60
 #define FB_PLANES 0xb0
 #define FMT_NV12 2
-#define DIM_MAX 4096
+#define DIM_MAX TG_LIMIT_LIVEVIEW_CLEAN_DIM_MAX
 
 static pthread_mutex_t g_mu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t g_cv = PTHREAD_COND_INITIALIZER;

@@ -1,6 +1,6 @@
 // One Screen Cast session from a PC (the web panel and `tg screencast`): start the bridge
 // through the control link, take the USB video interface, say HELO, and hand each frame over.
-import { devPath } from "#core/contract.ts";
+import { device, devPath } from "#core/contract.ts";
 import { connectControl, openInterface, Role, USB_PROTOCOL, type ControlLink, type UsbInterface } from "#core/link.ts";
 import { accessUnit, type AccessUnit } from "./h264.ts";
 import type { Health } from "./health.ts";
@@ -35,7 +35,7 @@ export interface Cast {
 /** Replaces the USB video interface: the demo page and the host tests play a recorded stream. */
 export const seam: { video?: () => Promise<UsbInterface> } = {};
 
-const LOG = devPath("run", "screencast/bridge.log");
+const LOG = devPath("run", `screencast/${device.files.bridge_log}`);
 
 /** Start the bridge, replacing a running one; a refusal carries the last line of its log. */
 async function launch(control: ControlLink): Promise<number> {
@@ -79,8 +79,9 @@ export async function startCast(o: CastOptions): Promise<Cast> {
   let gotFrame!: () => void;
   const firstFrame = new Promise<void>((ok) => { gotFrame = ok; });
 
-  const stop = async (why = "stopped") => {
-    if (!running) return;
+  // every caller waits for the one shutdown: a retry must not start while it can still end the shared health
+  let stopping: Promise<void> | undefined;
+  const stop = (why = "stopped") => stopping ??= (async () => {
     running = false;
     clearInterval(pinger);
     send(quit());
@@ -89,7 +90,7 @@ export async function startCast(o: CastOptions): Promise<Cast> {
     await Promise.race([video.close().catch(() => {}), new Promise((ok) => setTimeout(ok, STOP_WAIT_MS))]);
     h.end(why);
     finish(why);
-  };
+  })();
   (async () => {
     try {
       while (running) {
