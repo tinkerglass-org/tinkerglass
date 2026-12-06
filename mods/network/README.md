@@ -12,7 +12,9 @@ radio code themselves.
 - **DJI's Wi-Fi comes first**: `dji_network` owns the radio while the goggles' own Wi-Fi is on.
   While a hostapd or wpa_supplicant not ours runs, `up` refuses with its pid and touches nothing.
   It stops only the processes it started (pidfiles in its run directory) and leaves the driver
-  loaded.
+  loaded. The check runs once, before the radio is touched: DJI's Wi-Fi turned on while a bring-up
+  is under way, or while the link is up, is not refused (there is no lock both sides take); its
+  daemons are never signalled, and `down` leaves the interface alone while they run.
 - **Security**: the default hotspot password is public; change `psk` (8 to 63 ASCII characters).
   Names and passwords with quotes, backslashes or control characters are refused rather than
   escaped.
