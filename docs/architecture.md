@@ -249,9 +249,10 @@ before it removes anything, looks for processes that still hold a version: a des
 version lock or of a file under the vendor root, an executable or a mapping there (`/proc/<pid>/fd`,
 `exe`, `maps`; readable because the session is permissive, I8). If any is left after
 `trash_wait_ms`, uninstall fails with their pids and names (`uninstall refused, nothing was
-removed: … pid 1234 (tinkerglass_hub, v0.3.0-…)`), starts `tg-usbd` again, and leaves the
-install working (boot trigger, boot rc, `current`). Otherwise the trigger, the rc, every version
-and trash entry and `run/` (with its version locks) go. The USB mode stays bound without
+removed: … pid 1234 (tinkerglass_hub, v0.3.0-…)`), starts `tg-usbd` again (in the USB mode its
+restart rebinds the gadget: ADB drops for a moment), and leaves the install in place (boot
+trigger, boot rc, `current`; the session stays stopped). Otherwise the trigger, the rc, every
+version and trash entry and `run/` (with its version locks) go. The USB mode stays bound without
 `tg-usbd` until a restart; `tgd status` says so (`usb.daemon: false`), and a host install or
 start then starts `tg-usbd` again (`tgd usb switch`), which rebinds the gadget.
 
