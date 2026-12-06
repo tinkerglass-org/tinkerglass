@@ -4,7 +4,8 @@ Status: host-tested; on hardware see [safety.md](safety.md).
 
 Goal: every `./tg` command (status, doctor, start, stop, config, logs, install, `dev push|shell|snap|key|open`) works over
 an IP network the way it does over USB, with `--host=<address[:port]>` or `TG_HOST`. Which link carries it does not
-matter: USB networking (`rndis0` in DJI's stock USB configuration), or any network a mod brings up.
+matter; this change brings none up. The goggles have `rndis0` (192.168.60.2/24), but in the USB modes tried the host got no
+USB network interface, so on hardware it ran over `adb forward` (safety.md).
 
 **What it is:** a root shell, file upload and download over TCP 47820, for hosts paired over USB. It is off until
 `./tg remote on` (over USB) and nothing starts it at boot.
@@ -27,11 +28,10 @@ has to be a root shell plus file transfer. `Transport` (`host/core/src/transport
 | Needs USB first | yes (ADB must be enabled by DUML after each power cycle) | yes | yes (pairing, start) |
 | Testable on the host | no | yes | yes |
 
-**(a) `adb tcpip` / `service.adb.tcp.port`.** Observed in a read-only dump of the goggles (local, not in this repository):
-DJI's own init already sets `service.adb.tcp.port` to 5555, so adbd may already listen on TCP on every interface, USB
-networking (`rndis0`, 192.168.60.2) and any Wi-Fi link included. [INFERENCE] whether it listens, and whether it asks for a
-key, was not measured: `ro.adb.secure` is not among the properties, and the repository never mentions an authorization
-prompt, which fits "no key". If so, anyone on a network the goggles join already has a root shell on port 5555, whatever
+**(a) `adb tcpip` / `service.adb.tcp.port`.** DJI's own init sets `service.adb.tcp.port` to 5555. On the goggles tried,
+adbd did not listen on TCP (tinkerglass USB mode and DJI's `acm,adb`; `tg remote status`, 2026-12-06). [INFERENCE] if
+it ever does, it may not ask for a key: `ro.adb.secure` is not among the properties, and the repository never mentions an
+authorization prompt. Then anyone on a network the goggles join would have a root shell on port 5555, whatever
 tinkerglass does. `tg doctor` and `tg remote status` report this (`adbd on TCP`, from `service.adb.tcp.port` and
 `/proc/net/tcp`). We cannot change `/system` or init's property (`setprop` of protected properties is refused to the
 shell), so tinkerglass cannot close it; a candidate, untested: an `iptables` rule from `tgd`. Because its authentication
@@ -73,7 +73,8 @@ cannot be assumed, (a) is not used as the transport.
 
 ## Host side
 
-`./tg --host=192.168.60.2 status`, or `TG_HOST=192.168.60.2`. `--pairing=<name>` (`TG_PAIRING`) picks one when several are
+`./tg --host=<address> status`, or `TG_HOST=<address>`; through ADB, `adb forward tcp:47821 tcp:47820` and
+`--host=127.0.0.1:47821`. `--pairing=<name>` (`TG_PAIRING`) picks one when several are
 stored; otherwise the pairing last used for that address, or the only one. The address that worked is remembered. Over the
 network the USB-mode switch is skipped, and the commands that are about USB (`tg adb`, `remote pair|on|off|revoke`,
 `dev usb switch`, `uninstall`, the interactive `dev shell`) say so and stop. The connection records the firmware and the
@@ -91,4 +92,4 @@ did.
 
 * Starting the listener at boot or with the session (a supervised child like the cores); needs a host test in `tgd.test`.
 * An interactive terminal over the network (needs a pty).
-* Closing adbd's TCP port; everything about it is unmeasured.
+* Closing adbd's TCP port (it did not listen where tried; whether it would ask for a key is unmeasured).
