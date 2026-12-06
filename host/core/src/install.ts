@@ -240,18 +240,24 @@ export async function install(dev: Device, bundle: Bundle, sel: Selection, opts:
           }
         }, 4, log);
         if (refusal.e) throw refusal.e;
-        // a tgd without `left` names no entries: then the previous version counts as kept
-        const left = Array.isArray(done?.left) ? (done.left as string[]) : Number(done?.trash ?? 0) > 0 ? [previous] : [];
-        return left.includes(previous);
+        // a tgd with `trash` but without `left` names no entries: then the previous version counts as kept
+        if (Array.isArray(done?.left)) return (done.left as string[]).includes(previous);
+        if (done?.trash !== undefined) return Number(done.trash) > 0;
+        // one from before the trash moves nothing aside: the dir is still listed, or gone
+        legacy = true;
+        return !!(await status(dev))?.other_versions.includes(previous);
       };
+      let legacy = false;
       let kept = await finalize();
-      if (kept) {
+      if (kept && !legacy) {
         // the old session's last processes may still have been exiting: one more look
         await sleep(device.limits.finalize_retry_ms);
         kept = await finalize();
       }
       log(kept
-        ? `moved the previous version ${previous} into the trash, inert (a program of it still runs); the next install, finalize or uninstall removes it`
+        ? legacy
+          ? `kept the previous version ${previous} (this tgd predates the trash and leaves it in place)`
+          : `moved the previous version ${previous} into the trash, inert (a program of it still runs); the next install, finalize or uninstall removes it`
         : `removed the previous version ${previous}`);
     }
     log(`${plan.dir} is running and healthy`);

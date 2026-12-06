@@ -165,6 +165,28 @@ test("update: a finalize answer lost on the way is asked again; a refusal is not
   }
 });
 
+test("update: a tgd from before the trash that leaves the previous version is not reported as removing it", async () => {
+  for (const [kept, expected] of [[true, /kept the previous version/], [false, /removed the previous version/]] as const) {
+    const dev = await goggles();
+    const first = await install(dev, await bundle("0.1.0"), { mods: [], bootStart: false }, { firmware: fw, target: "vendor", log: quiet });
+    const sh = dev.sh.bind(dev);
+    let finalizes = 0;
+    dev.sh = async (cmd) => {
+      if (/ finalize/.test(cmd)) {
+        finalizes++;
+        if (!kept) await sh(cmd);   // the dir really goes
+        return { out: `{"ok":true,"kept":"x"}\n`, code: 0 };   // as before `left` and `trash`
+      }
+      return sh(cmd);
+    };
+    const lines: string[] = [];
+    const res = await install(dev, await bundle("0.2.0"), { mods: [], bootStart: false }, { firmware: fw, target: "vendor", log: (l) => lines.push(l) });
+    assert.equal(res.ok, true, res.error);
+    assert.equal(finalizes, 1);
+    assert.ok(lines.some((l) => expected.test(l) && l.includes(first.plan.dir)), lines.join("\n"));
+  }
+});
+
 test("update: only the previous version staying in the trash makes the install look again; another entry does not", async () => {
   const dev = await goggles();
   await install(dev, await bundle("0.1.0"), { mods: [], bootStart: false }, { firmware: fw, target: "vendor", log: quiet });
