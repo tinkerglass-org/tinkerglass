@@ -538,6 +538,19 @@ int cmd_session(int boot, int detach, int resume) {
         sigaddset(&term, SIGINT);
         sigprocmask(SIG_UNBLOCK, &term, NULL);
         lock = resume;
+        /* any flock'd regular file would pass the flock below: it has to be run/session.lock itself,
+         * and a descriptor that is not leaves a running session alone */
+        struct stat fs, ls;
+        runf(p, sizeof p, "session.lock");
+        if (fstat(lock, &fs) < 0 || stat(p, &ls) < 0 || fs.st_dev != ls.st_dev || fs.st_ino != ls.st_ino) {
+            tgc_log('E', "tgd", "resume: %d is not run/session.lock", lock);
+            if (!tgc_session_running()) {   /* nobody holds it: the stopped modded UI is not coming back */
+                restore_stock("switch failed");
+                runf(p, sizeof p, TG_FILE_SESSION);
+                unlink(p);
+            }
+            return 1;
+        }
         if (flock(lock, LOCK_EX | LOCK_NB) < 0) {
             /* the old image already stopped the modded UI */
             tgc_log('E', "tgd", "resume: %d is not the session lock", lock);
