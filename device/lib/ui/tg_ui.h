@@ -81,5 +81,8 @@ void tg_ui_list(tg_ui *ui, const char *title, const char *subtitle, const tg_ui_
                 int selected, const char *hint);
 /* A centred message on the standard background (e.g. "Applying…"). */
 void tg_ui_message(tg_ui *ui, const char *title, const char *text);
+/* A short note in an accent pill at the right end of the title line (e.g. "Saved"); draw it
+ * after tg_ui_list, before tg_ui_present. */
+void tg_ui_note(tg_ui *ui, const char *text);
 
 #endif
