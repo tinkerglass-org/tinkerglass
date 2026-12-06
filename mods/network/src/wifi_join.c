@@ -44,8 +44,8 @@ int join_freq(const char *ifname, int *lo, int *hi) {
     char sock[NET_PATH_MAX], st[512], f[16];
     int mhz;
     sys_sockets_dir(sock, sizeof sock);
-    const char *poll[] = { TG_WIFI_WPA_CLI, "-p", sock, "-i", ifname, "signal_poll", NULL };
-    const char *status[] = { TG_WIFI_WPA_CLI, "-p", sock, "-i", ifname, "status", NULL };
+    const char *poll[] = { TG_WIFI_WPA_CLI, "-p", sock, "-s", sock, "-i", ifname, "signal_poll", NULL };
+    const char *status[] = { TG_WIFI_WPA_CLI, "-p", sock, "-s", sock, "-i", ifname, "status", NULL };
     if (sys_run(poll, 1000, st, sizeof st) == 0 && poll_span(st, &mhz, lo, hi)) return mhz;
     if (sys_run(status, 1000, st, sizeof st) || !cfg_value(st, "freq", f, sizeof f) || (mhz = atoi(f)) <= 0) return 0;
     *lo = mhz - 10;
@@ -59,8 +59,8 @@ static int why_not_found(const net_cfg_t *c, const char *ifname, const char *soc
     if (c->band == BAND_AUTO)
         return net_fail(err, n, "not connected to \"%s\" within %d s (wrong password or out of range)", c->ssid,
                         TG_WIFI_JOIN_ASSOC_MS / 1000);
-    const char *scan[] = { TG_WIFI_WPA_CLI, "-p", sock, "-i", ifname, "scan", "freq=2412-2484,4900-5900", "passive=1", NULL };
-    const char *results[] = { TG_WIFI_WPA_CLI, "-p", sock, "-i", ifname, "scan_results", NULL };
+    const char *scan[] = { TG_WIFI_WPA_CLI, "-p", sock, "-s", sock, "-i", ifname, "scan", "freq=2412-2484,4900-5900", "passive=1", NULL };
+    const char *results[] = { TG_WIFI_WPA_CLI, "-p", sock, "-s", sock, "-i", ifname, "scan_results", NULL };
     static char out[8192];
     for (long long end = sys_ms() + PASSIVE_SCAN_START_MS;;) {
         int busy = sys_run(scan, 1000, out, sizeof out) == 0 && !strncmp(out, "FAIL-BUSY", 9);

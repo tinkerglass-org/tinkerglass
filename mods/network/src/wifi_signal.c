@@ -167,8 +167,8 @@ static void fill_freq_from_running(wifi_signal_t *s, const char *mode) {
 static void signal_ap(const char *ifname, const char *peer, wifi_signal_t *s) {
     char sock[NET_PATH_MAX], st[4096], arp[4096], mac[18] = "";
     sys_sockets_dir(sock, sizeof sock);
-    const char *sta[] = { TG_WIFI_HOSTAPD_CLI, "-p", sock, "-i", ifname, "all_sta", NULL };
-    const char *status[] = { TG_WIFI_HOSTAPD_CLI, "-p", sock, "-i", ifname, "status", NULL };
+    const char *sta[] = { TG_WIFI_HOSTAPD_CLI, "-p", sock, "-s", sock, "-i", ifname, "all_sta", NULL };
+    const char *status[] = { TG_WIFI_HOSTAPD_CLI, "-p", sock, "-s", sock, "-i", ifname, "status", NULL };
     if (peer && *peer) {
         read_file(TG_WIFI_PROC_ARP, arp, sizeof arp);
         if (!mac_of_ip(arp, peer, mac)) mac[0] = 0;
@@ -183,8 +183,8 @@ static void signal_ap(const char *ifname, const char *peer, wifi_signal_t *s) {
 static void signal_join(const char *ifname, wifi_signal_t *s) {
     char sock[NET_PATH_MAX], st[2048];
     sys_sockets_dir(sock, sizeof sock);
-    const char *poll[] = { TG_WIFI_WPA_CLI, "-p", sock, "-i", ifname, "signal_poll", NULL };
-    const char *status[] = { TG_WIFI_WPA_CLI, "-p", sock, "-i", ifname, "status", NULL };
+    const char *poll[] = { TG_WIFI_WPA_CLI, "-p", sock, "-s", sock, "-i", ifname, "signal_poll", NULL };
+    const char *status[] = { TG_WIFI_WPA_CLI, "-p", sock, "-s", sock, "-i", ifname, "status", NULL };
     if (sys_run(poll, TG_WIFI_SIGNAL_MS, st, sizeof st) == 0) parse_poll(st, s);
     if (!s->freq_mhz && sys_run(status, TG_WIFI_SIGNAL_MS, st, sizeof st) == 0) {
         int f;
