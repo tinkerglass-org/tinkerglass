@@ -22,13 +22,16 @@
   const locked = $derived(!app.g || (!!app.busy && !app.finalCheck));
   const channels = Array.from({ length: LIMITS.channelMax - LIMITS.channelMin + 1 }, (_, i) => LIMITS.channelMin + i);
 
-  // read again when the settings changed anywhere (the goggles' settings app too)
+  // read again when the settings changed anywhere (the goggles' settings app too); only the latest read
+  // of the current connection counts, not one that resolves after a reconnect or a newer read
+  let reads = 0;
   $effect(() => {
     const g = app.g;
     void app.configTick;
     void app.status;
     if (!g) return;
-    g.getConfig("network").then((c) => { stored = c; }, () => {});
+    const read = ++reads;
+    g.getConfig("network").then((c) => { if (read === reads && app.g === g) stored = c; }, () => {});
   });
 
   const shown = (f: Field) => typed[f] ?? String(n[f]);
@@ -39,8 +42,11 @@
     await app.setConfig("network", values);
     if (app.error) return;
     stored = { ...stored, ...values };
-    delete typed[f];
-    delete refused[f];
+    // text typed while the save ran is a newer draft: keep it
+    if (typed[f] === undefined || typed[f] === String(v)) {
+      delete typed[f];
+      delete refused[f];
+    }
   }
   /** A text field: saved when it is left with text that passes the check, else kept with the reason. */
   function typing(f: "ssid" | "psk", v: string, left: boolean) {
