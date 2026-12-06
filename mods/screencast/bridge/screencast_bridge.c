@@ -431,7 +431,8 @@ static void ready_remove(void) {
 }
 
 /* The video interface for this bridge: an older Screen Cast bridge is asked to exit; anyone
- * else keeps it. The fd, or -1 (logged). */
+ * else keeps it. Only a verified live Screen Cast bridge is signalled (bulk_signal_holder), so a
+ * stale or reused pid never is. The fd, or -1 (logged). */
 static int take_interface(void) {
     for (int i = 0; i < 50 && !bulk_ready() && !g_exit; i++) usleep(100000);
     if (!bulk_ready()) {
@@ -439,21 +440,24 @@ static int take_interface(void) {
         return -1;
     }
     uint64_t deadline = now_us() + TAKEOVER_S * 1000000ull;
-    pid_t asked = 0;
+    int asked = 0, unverified = 0;
     while (!g_exit) {
         char holder[96];
         int fd = bulk_open("screencast", holder, sizeof holder);
         if (fd >= 0) return fd;
         if (errno != EBUSY) { vlog("cannot open the USB video interface: %s", strerror(errno)); return -1; }
-        int pid = 0;
-        if (sscanf(holder, "screencast (pid %d)", &pid) != 1) {
-            vlog("the USB video interface is in use by %s: close it first", holder[0] ? holder : "another program");
-            return -1;
-        }
-        if (pid > 1 && pid != asked) { vlog("asking the running Screen Cast bridge (pid %d) to exit", pid); kill(pid, SIGTERM); asked = pid; }
-        if (now_us() >= deadline) {
-            if (pid > 1) kill(pid, SIGKILL);
-            if (now_us() >= deadline + 3000000u) { vlog("the running Screen Cast bridge does not exit"); return -1; }
+        int late = now_us() >= deadline;
+        if (late && now_us() >= deadline + 3000000u) { vlog("the running Screen Cast bridge does not exit"); return -1; }
+        if (!asked || late) {
+            if (bulk_signal_holder("screencast", late ? SIGKILL : SIGTERM)) {
+                if (!asked) vlog("asking the running Screen Cast bridge (%s) to exit", holder);
+                asked = 1;
+            } else if (unverified++) {
+                vlog("the USB video interface is in use by %s: close it first", holder[0] ? holder : "another program");
+                return -1;
+            } else {
+                continue;              /* the holder may have just exited: the lock once more */
+            }
         }
         usleep(100000);
     }
