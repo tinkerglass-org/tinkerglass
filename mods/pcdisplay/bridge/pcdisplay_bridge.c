@@ -1199,15 +1199,25 @@ int main(int argc, char **argv) {
         }
         pthread_detach(th);
     }
-    /* A menu bridge waits for another program's hold on the interface (Screen Cast) before it
-     * takes the display, so a cast that grabs the GUI is not frozen meanwhile. The interface it
-     * gets stays open: the loop below reuses it. */
-    if (!opt_once && opt_video && !opt_null_dec) {
+    /* The bridge holds the interface before it takes the display: while another program (Screen
+     * Cast) has it, or before the USB mode brings it up, the goggles' display stays as it is. A
+     * menu bridge waits for it (Back cancels), a session bridge (-1) that finds it taken exits.
+     * The interface stays open: the loop below reuses it. */
+    if (opt_video && !opt_null_dec && opt_port < 0) {
         int told = 0;
-        while (!g_exit && bulk_ready()) {
+        while (!g_exit) {
             char holder[96];
-            if (bulk_open("pcdisplay", holder, sizeof holder) >= 0 || errno != EBUSY) break;
-            if (!told) { vlog("the USB video interface is in use by %s; waiting for it", holder[0] ? holder : "another program"); told = 1; }
+            if (bulk_ready()) {
+                if (bulk_open("pcdisplay", holder, sizeof holder) >= 0 || errno != EBUSY) break;
+                if (opt_once) {
+                    vlog("the USB video interface is in use by %s; exiting", holder[0] ? holder : "another program");
+                    goto shutdown;
+                }
+                if (told != 1) { vlog("the USB video interface is in use by %s; waiting for it", holder[0] ? holder : "another program"); told = 1; }
+            } else {
+                if (opt_once) break;     /* the PC launched it over the control link: the mode is up, the endpoints follow */
+                if (told != 2) { vlog("the USB video interface is not there (tinkerglass USB mode); waiting for it"); told = 2; }
+            }
             usleep(500000);
         }
     }
@@ -1265,8 +1275,9 @@ int main(int argc, char **argv) {
 
     /* The USB video interface (while the tinkerglass USB mode is up), and TCP with -p. The
      * interface is opened when it exists and re-armed after every session. A session bridge
-     * (-1) that no client reaches in FIRST_CLIENT_S gives the display back; one that finds the
-     * interface in use by another program (Screen Cast) exits at once, a menu bridge waits. */
+     * (-1) that no client reaches in FIRST_CLIENT_S gives the display back. One that finds the
+     * interface in use by another program (Screen Cast) exits, and so does a menu bridge that has
+     * the display: a cast must not run while the waiting screen hides the goggles' GUI. */
     int bulk_fd = -1, bulk_announced = 0, bulk_busy = 0, served = 0;
     uint64_t bulk_retry = 0, first_deadline = now_us() + FIRST_CLIENT_S * 1000000ull;
     while (!g_exit) {
@@ -1277,11 +1288,12 @@ int main(int argc, char **argv) {
             if (bulk_fd >= 0 && !bulk_announced) { vlog("USB video interface open"); bulk_announced = 1; }
             if (bulk_fd >= 0) ready_write();
             if (bulk_fd < 0) bulk_retry = now_us() + 1000000;
+            int give_up = opt_once || g_gui_hidden;
             if (busy && !bulk_busy)
                 vlog("the USB video interface is in use by %s; %s", holder[0] ? holder : "another program",
-                     opt_once ? "exiting" : "waiting for it");
+                     give_up ? "exiting" : "waiting for it");
             bulk_busy = busy;
-            if (busy && opt_once) break;
+            if (busy && give_up) break;
         }
         if (opt_once && !served && now_us() >= first_deadline) {
             vlog("no client within %d s; exiting", FIRST_CLIENT_S);
