@@ -15,6 +15,7 @@ typedef struct {
     char link[16];
     char mode[8];
     int changed;                /* this call brought it up */
+    char holder[48];            /* "pid:start" of the link's holder process, the link instance this call got */
 } net_link_t;
 
 /* the link is up or coming up, or the network mod's mode is not off */
@@ -22,7 +23,10 @@ int net_wanted(void);
 /* `network up`: 0 with *link, or -1 with the reason in err. While *stop is set the program is told to stop
  * (it undoes what it started) and -1 comes back. */
 int net_ask_up(const volatile sig_atomic_t *stop, net_link_t *link, char *err, size_t n);
-void net_ask_down(void);
+/* `network down --holder=`: takes the link down only while link's holder still holds it, checked by the network
+ * program under its own lock, so a link someone brought up since is left alone. 1 taken down, 0 left (another
+ * link or none), -1 no holder known or the program failed. */
+int net_ask_release(const net_link_t *link);
 /* the value of key in key=value lines (the first wins): 1, or 0 when missing */
 int conf_value(const char *text, const char *key, char *out, size_t n);
 

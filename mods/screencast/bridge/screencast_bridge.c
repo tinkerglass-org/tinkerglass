@@ -672,6 +672,13 @@ static void cast_config(cast_cfg_t *c) {
     if (conf_value(text, "discovery_port", v, sizeof v)) c->discovery_port = port_or(v, c->discovery_port);
 }
 
+static void release_link(const net_link_t *link) {
+    if (!link->changed) return;
+    int r = net_ask_release(link);
+    if (r == 0) vlog("left the network up: its link is no longer the one this bridge brought up");
+    else if (r < 0) vlog("cannot take the network down (holder %s)", link->holder[0] ? link->holder : "unknown");
+}
+
 static int serve_net(void) {
     char msg[200] = "";
     net_link_t link;
@@ -686,8 +693,8 @@ static int serve_net(void) {
     unsigned ifindex = if_nametoindex(link.ifname);
     int ls = ifindex ? net_listen(link.ip, cfg.port, msg, sizeof msg) : -1;
     if (ls < 0) {
-        if (link.changed) net_ask_down();
         vlog("%s", ifindex ? msg : "the network's interface is gone");
+        release_link(&link);
         return 1;
     }
     /* a session process marks its slot once it casts: only a watching PC, or a well-formed discovery request on
@@ -750,7 +757,7 @@ static int serve_net(void) {
     if (ud >= 0) close(ud);
     close(ls);
     stop_kids();
-    if (link.changed) net_ask_down();
+    release_link(&link);
     return rc;
 }
 

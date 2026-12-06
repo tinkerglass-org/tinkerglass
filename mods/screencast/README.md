@@ -102,9 +102,12 @@ them rather than a fake one.
 The link is the [Network mod](../network/README.md)'s (Screen Cast requires it). When its link is
 up, or its mode is `ap` or `join`, the menu entry asks it for the link (`network up`, which waits
 for the address) and serves the same protocol as over USB (the wire format below, no new records)
-on TCP port `port` (47800) instead of the USB interface. Choosing the menu entry again stops the
-bridge; it takes the link down only when it brought it up. `tg screencast` without `--host` or
-`--discover` always starts the bridge for USB (`usb`).
+on TCP port `port` (47800) of the link's address instead of the USB interface. Choosing the menu
+entry again stops the bridge; it takes the link down only when it brought it up, and only while
+that link is still the one it got (`network down --holder=`): a link the user took down and
+brought up again meanwhile stays up. After 30 minutes without a casting PC or a discovery request
+on the link the bridge exits. `tg screencast` without `--host` or `--discover` always starts the
+bridge for USB (`usb`).
 
 ```sh
 tg network --mode=ap --psk='a long passphrase'     # or --mode=join --ssid=home --psk='…'
@@ -132,7 +135,12 @@ always uses USB.
   Over the network the bridge refuses `--scale=1` and `--scale=2` with "NV12 over the network
   needs --scale=4" (360x270, about 31 Mbit/s). The H.264 liveview (20 Mbit/s at most) is the default.
 - **Security**: the stream has no authentication or encryption: anyone on the network can watch.
-  Change the hotspot's default password, or use `join` on a network you trust.
+  Change the hotspot's default password, or use `join` on a network you trust. The listener and
+  discovery serve only the Network mod's link, not other interfaces of the goggles.
+- **Ownership is lost on a crash**: the Network mod has a link up and its holder running before the
+  bridge reads `changed=1`. A bridge killed in that window (or later, by SIGKILL) never releases
+  the link, and the next bridge sees it as already up (`changed=0`) and leaves it up when it stops:
+  take it down with More → Network or `network down`.
 - Host tests: `test/net.test.ts` (discovery and the listener), `test/net_client.test.ts` (the PC
   side), `test/net_ask.test.ts` (asking the Network mod for the link, against its program).
 
