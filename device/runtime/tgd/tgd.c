@@ -39,6 +39,7 @@
 
 #include "tgd.h"
 #include "boot.h"
+#include "remote.h"
 
 int tgd_fail(const char *fmt, ...) {
     char msg[512];
@@ -449,7 +450,7 @@ static int cmd_power(const char *what) {
 static void usage(void) {
     fputs("usage: tgd boot|start [--detach]|stop|status|log [-n N]|commit <stage> [--ram]|\n"
           "           finalize|rollback|uninstall [--purge]|leave-ram|arm|disarm|safe on|off|usb [on|off]|\n"
-          "           power reboot|off|config get|set <mod> [key=value ...]|journal <text>|version\n",
+          "           power reboot|off|config get|set <mod> [key=value ...]|journal <text>|remote status|serve|off|pair|revoke|version\n",
           stderr);
 }
 
@@ -490,6 +491,7 @@ int main(int argc, char **argv) {
     if (!strcmp(c, "usb")) return cmd_usb(argc >= 3 ? argv[2] : NULL);
     if (!strcmp(c, "power")) return cmd_power(argc >= 3 ? argv[2] : NULL);
     if (!strcmp(c, "config")) return cmd_config(argc, argv);
+    if (!strcmp(c, "remote")) return cmd_remote(argc, argv);
     if (!strcmp(c, "journal") && argc >= 3) {
         char msg[400] = "";
         for (int i = 2; i < argc; i++) {

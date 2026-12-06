@@ -36,6 +36,7 @@
 
 #include "tgd.h"
 #include "boot.h"
+#include "remote.h"
 
 /* RAM installs (--ram) write into a tmpfs that tgd mounts over the vendor
  * root: no init rc, gone after a reboot. g_ram is set while the vendor root is
@@ -869,6 +870,7 @@ static int stop_usbd(void) {
 int cmd_uninstall(int purge, char **argv) {
     run_outside_vendor(argv);
     if (tgd_session_stop(TGD_STOP_WAIT_MS) < 0) return tgd_fail("session did not stop");
+    remote_stop_running();
     char st[32];
     plat_service_state(TG_INIT_UI_SERVICE, st, sizeof st);
     if (strcmp(st, "running")) plat_service(TG_INIT_UI_SERVICE, 1);

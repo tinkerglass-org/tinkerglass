@@ -74,6 +74,8 @@
 #define TG_FILE_LINK "core/bin/tinkerglass_link"
 #define TG_FILE_LINK_LOCK "link/link.lock"
 #define TG_FILE_APP_READY "ready"
+#define TG_FILE_REMOTE_KEYS "remote.keys"
+#define TG_FILE_REMOTE_LOCK "remote.lock"
 
 #define TG_LABEL_EXEC "u:object_r:dji_services_exec:s0"
 #define TG_LABEL_LIB "u:object_r:vendor_file:s0"
@@ -138,6 +140,14 @@
 #define TG_LIMIT_LINK_PAYLOAD_MAX 16384
 #define TG_LIMIT_LINK_LAUNCH_TAKE_MS 2000
 #define TG_LIMIT_LINK_READY_MAX_MS 15000
+#define TG_LIMIT_REMOTE_PORT 47820
+#define TG_LIMIT_REMOTE_CONN_MAX 4
+#define TG_LIMIT_REMOTE_HANDSHAKE_MS 5000
+#define TG_LIMIT_REMOTE_REQUEST_MS 10000
+#define TG_LIMIT_REMOTE_FRAME_MAX 65536
+#define TG_LIMIT_REMOTE_EXEC_MAX_MS 900000
+#define TG_LIMIT_REMOTE_KEYS_MAX 16
+#define TG_LIMIT_REMOTE_STOP_MS 3000
 
 #define TG_KEY_BACK_DEV "event0"
 #define TG_KEY_BACK_CODE 158

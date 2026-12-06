@@ -11,7 +11,7 @@ export function buildHostTgd(repo: string, out: string): void {
   execFileSync("cc", [
     "-DTG_HOST", '-DTG_BUILD_VERSION="test"', "-O1", "-g", "-Wall", "-Wextra", "-Wno-unused-parameter",
     "-Wno-format-truncation", "-std=gnu11", "-I", join(repo, "device/sdk"), "-I", join(repo, "device/runtime/common"),
-    "-o", out, ...["boot", "tgd", "cores", "index", "install", "plat", "selinux", "session", "tree", "usb"].map((f) => join(repo, `device/runtime/tgd/${f}.c`)),
+    "-o", out, ...["boot", "tgd", "cores", "crypto", "index", "install", "plat", "remote", "remote_conn", "selinux", "session", "tree", "usb"].map((f) => join(repo, `device/runtime/tgd/${f}.c`)),
     join(repo, "device/runtime/common/tgc.c"),
   ], { stdio: "inherit" });
 }
