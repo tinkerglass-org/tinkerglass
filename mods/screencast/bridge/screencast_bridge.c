@@ -475,7 +475,7 @@ int main(int argc, char **argv) {
     sigaction(SIGTERM, &sa, NULL);
     sigaction(SIGINT, &sa, NULL);
     signal(SIGPIPE, SIG_IGN);
-    const char *log = tmp_path("bridge.log");
+    const char *log = tmp_path(TG_FILE_BRIDGE_LOG);   /* the PC reads it for a refusal's reason (web/cast.ts) */
     char prev[300];
     snprintf(prev, sizeof prev, "%s.1", log);
     rename(log, prev);
