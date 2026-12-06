@@ -12,7 +12,9 @@ a link instead of running radio code themselves.
 - **DJI's Wi-Fi comes first**: `dji_network` owns the radio while the goggles' own Wi-Fi is on.
   While a hostapd or wpa_supplicant not ours runs, `up` refuses with its pid and touches nothing.
   It stops only the processes it started (pidfiles in its run directory) and leaves the driver
-  loaded.
+  loaded. The check runs once, before the radio is touched: DJI's Wi-Fi turned on while a bring-up
+  is under way, or while the link is up, is not refused (there is no lock both sides take); its
+  daemons are never signalled, and `down` leaves the interface alone while they run.
 - **Security**: the default hotspot password is public; change `psk` (8 to 63 ASCII characters).
   Names and passwords with quotes, backslashes or control characters are refused rather than
   escaped.
@@ -133,21 +135,31 @@ daemons, because `wifi_down()` stops every daemon recorded in the run directory 
 `src/wifi*.c`; paths, tools and timeouts under `wifi` in `contract/device.json`.
 
 - When no `wlan*` interface exists it makes sure `/data/misc/wifi/wifi_board_config.ini` exists
-  (copied once from `/vendor/firmware/wifi_board_ww.ini`; DJI's file is never replaced), loads
-  `cfg80211.ko` and `sprdwl_ng.ko` and waits up to 10 s for the interface.
-- hostapd and wpa_supplicant run as the `wifi` user with control sockets in
-  `/data/misc/wifi/sockets`: the program hands them their config and records their pids itself
-  (they cannot write a pidfile in its run directory).
+  (the driver reads it at load; copied once from `/vendor/firmware/wifi_board_ww.ini`, as DJI's
+  `dji_network` does; DJI's file is never replaced: the one stock path docs/safety.md I1 allows),
+  loads `cfg80211.ko` and `sprdwl_ng.ko` and waits up to 10 s for the interface.
+- hostapd and wpa_supplicant run as the `wifi` user with control sockets in `sockets/` in the run
+  directory (DJI's `/data/misc/wifi/sockets` is left alone): the program hands them their config
+  and records their pids itself (they cannot write a pidfile in its run directory), also when
+  their start failed or was stopped, finding the process by name and its config path on the
+  command line. A daemon whose record cannot be written is stopped and `up` fails: `down` finds
+  only what is recorded.
+- Every bring-up command is killed by a stop (`tgd` kills the program 3 s after its SIGTERM); the
+  rollback's commands are not.
 - wpa_supplicant does not scan by itself on this driver: the program asks for a scan every 6 s
   until `wpa_state=COMPLETED`, at most 20 s ("wrong password or out of range" after that).
 - The DHCP "script" of udhcpc is this program itself (`udhcpc -s`): no shell script to ship, and
-  the leased address is set by the same code as the hotspot's.
+  the leased address is set by the same code as the hotspot's. udhcpc runs once (`-q`); the script
+  records the lease (`dhcp.lease` in the run directory) and the holder renews it once half of it
+  has passed (`udhcpc -r <address>`, the address kept in place), retrying every
+  `wifi.dhcp_retry_ms` until it runs out; then the link counts as lost and the holder takes it
+  down.
 
 ## Tests
 
 `test/network.test.ts` (Linux and a C compiler): the program built for the host with
 `-DTG_WIFI_HOST_TEST`, a fake root (`TG_WIFI_ROOT`) and a command log (`TG_WIFI_DRY_RUN`): configs,
 command order, refusals, board ini, stale daemons, down, the command runner (exit status, timeout,
-stop), udhcpc's script, and the CLI contract (state file, holder, `changed`, exit codes, toggle,
+stop), udhcpc's script and the lease renewal, the CLI contract (state file, holder, `changed`, exit codes, toggle,
 `status --json`). `test/settings.test.ts`: the checks the app and `tg network` share. Screen Cast's
 `test/net_ask.test.ts` runs its side of the contract against this program.

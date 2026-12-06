@@ -34,6 +34,9 @@ the bridge through the control link (control 0), so the goggles must be in the t
 mode with the mods running; ADB is not needed. More → Screen Cast on the goggles starts the
 bridge too: a PC then has 30 s to connect.
 
+`--tcp` listens on 127.0.0.1 only, but every program and every user account on this computer
+that connects to the port gets the video; on a shared computer use ffplay, `--out` or `--stdout`.
+
 `--source=drone` takes `--scale` (1: 1440x1080, 2: 720x540, the default, 4: 360x270) and `--fps`
 (default 30, 1 to `limits.screencast_fps_max`, at most the source's rate); the bridge answers
 INFO only after the first frame is in, so it carries the real size, and ends the session with
@@ -77,8 +80,10 @@ them rather than a fake one.
 - **The bridge** connects only once a PC has said HELO and disconnects when the PC goes. It
   takes the USB video interface through `device/lib/usbvideo` (shared with PC Display), which
   holds `run/video.lock`: one program at a time. A newer Screen Cast bridge replaces an older
-  one; while PC Display has the interface the bridge exits with "the USB video interface is in
-  use by pcdisplay (pid N): close it first", and the PC shows that line.
+  one: it signals the holder only after checking that the pid and start time written in the lock
+  name a live process running the Screen Cast bridge binary, so a stale or reused pid is never
+  signalled. While PC Display has the interface the bridge exits with "the USB video interface
+  is in use by pcdisplay (pid N, start T): close it first", and the PC shows that line.
 - **The liveview source** (`bridge/liveview.c`) subscribes to the media data channel of the phone
   app's liveview (`zv900_app_liveview_chn`, registration values under `liveview` in
   `contract/device.json`) through DJI's own client libraries, loaded at run time from

@@ -104,9 +104,10 @@ int sys_write_conf(const char *path, const char *text, int len, int for_daemon, 
     return 0;
 }
 
+/* the daemons' control sockets: our own directory in the run dir, theirs to create sockets in */
 void sys_sockets_dir(char *out, size_t n) {
-    sys_path(out, n, "%s", TG_WIFI_SOCKETS_DIR);
-    sys_mkdirs(out, 0770);
+    sys_run_path(out, n, TG_WIFI_SOCKETS_NAME);
+    mkdir(out, 0770);
     if (wifi_dry_run() || geteuid() != 0) return;
     if (give_to_daemon(out) < 0 || chmod(out, 0770) < 0) {}
 }
@@ -244,10 +245,11 @@ int sys_failed(const char *what, int rc, int ms, const char *out, char *err, siz
     return net_fail(err, n, "%s failed (%s)%s%.*s", what, why, line ? ": " : "", line, out);
 }
 
-/* a command that has to succeed; its output is kept only for the message */
+/* A command that has to succeed; its output is kept only for the message. A stop kills it: tgd kills the
+ * starter soon after its SIGTERM, and the rollback (run with no stop flag set) must still get its turn. */
 int sys_step(const char *what, const char *const argv[], int ms, char *err, size_t n) {
     char out[256] = "";
-    int rc = sys_run(argv, ms, err ? out : NULL, sizeof out);
+    int rc = run(argv, ms, 1, err ? out : NULL, sizeof out);
     return rc == 0 ? 0 : sys_failed(what, rc, ms, out, err, n);
 }
 
@@ -307,8 +309,9 @@ static int was_stopped(pid_t pid) {
     return 0;
 }
 
-/* a process named comm, other than the daemons we just stopped; 0 if none */
-pid_t proc_find(const char *comm) {
+/* a process named comm (with ours, one with our config on its command line), other than the daemons we just
+ * stopped; 0 if none */
+static pid_t proc_scan(const char *comm, int ours) {
     char p[NET_PATH_MAX];
     sys_path(p, sizeof p, "/proc");
     DIR *d = opendir(p);
@@ -319,11 +322,13 @@ pid_t proc_find(const char *comm) {
         char *end;
         long pid = strtol(e->d_name, &end, 10);
         if (e->d_name[0] < '0' || e->d_name[0] > '9' || *end || pid <= 1) continue;
-        if (!was_stopped((pid_t)pid) && comm_is((pid_t)pid, comm)) found = (pid_t)pid;
+        if (!was_stopped((pid_t)pid) && comm_is((pid_t)pid, comm) && (!ours || cmdline_has((pid_t)pid, comm))) found = (pid_t)pid;
     }
     closedir(d);
     return found;
 }
+
+pid_t proc_find(const char *comm) { return proc_scan(comm, 0); }
 
 void daemon_pidfile(char *out, size_t n, const char *comm) {
     char name[32];
@@ -352,18 +357,38 @@ static pid_t owned_pid(const char *comm) {
 
 int daemon_alive(const char *comm) { return owned_pid(comm) != 0; }
 
-/* Records the daemon with its start time. hostapd and wpa_supplicant run as the wifi user and cannot write a
- * pidfile in our run dir; dnsmasq writes its own (a bare pid), which this completes. */
-void daemon_record(const char *comm) {
+/* Records our daemon with its start time: the pidfile's pid (dnsmasq writes its own, a bare pid) or the
+ * process of that name started with our config (hostapd and wpa_supplicant run as the wifi user and cannot
+ * write a pidfile in our run dir). Teardown finds only what is recorded: when the record cannot be written the
+ * daemon is stopped here, and it is -1 with the reason. */
+static int daemon_record(const char *comm, char *err, size_t n) {
     unsigned long long start;
     pid_t pid = pidfile_pid(comm, &start);
-    if (!pid || !comm_is(pid, comm)) pid = proc_find(comm);
-    if (!pid) return;
+    if (!pid || !comm_is(pid, comm) || !cmdline_has(pid, comm)) pid = proc_scan(comm, 1);
+    if (!pid) return 0;
     char proc[NET_PATH_MAX], p[NET_PATH_MAX], b[48];
     sys_path(proc, sizeof proc, "/proc");
     daemon_pidfile(p, sizeof p, comm);
-    int k = snprintf(b, sizeof b, "%d %llu\n", (int)pid, proc_start(proc, pid));
-    sys_write(p, 0644, b, (size_t)k);
+    start = proc_start(proc, pid);
+    int k = snprintf(b, sizeof b, "%d %llu\n", (int)pid, start);
+    if (sys_write(p, 0644, b, (size_t)k) == 0) return 0;
+    int e = errno;
+    if (wifi_dry_run()) dry_log("kill %s %d", comm, (int)pid);
+    else {
+        kill(pid, SIGTERM);
+        for (long long end = sys_ms() + TG_WIFI_DOWN_MS; alive(pid, start, comm) && sys_ms() < end;) usleep(20000);
+        if (alive(pid, start, comm)) kill(pid, SIGKILL);
+    }
+    return net_fail(err, n, "cannot record %s (pid %d) in %s: %s", comm, (int)pid, p, strerror(e));
+}
+
+/* "starting <comm>" as a step, then recorded also when the step failed or was stopped: a daemon it left
+ * running is then found by the rollback, not refused as DJI's by the next up */
+int daemon_start(const char *comm, const char *const argv[], char *err, size_t n) {
+    char what[48];
+    snprintf(what, sizeof what, "starting %s", comm);
+    int rc = sys_step(what, argv, TG_WIFI_CMD_MS, err, n);
+    return daemon_record(comm, rc ? NULL : err, rc ? 0 : n) || rc ? -1 : 0;
 }
 
 /* Our daemons, by pidfile: SIGTERM, SIGKILL after ms. A pidfile whose process is not the daemon it recorded

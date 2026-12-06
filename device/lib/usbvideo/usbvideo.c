@@ -28,6 +28,7 @@
 #include <sys/file.h>
 #include <sys/ioctl.h>
 #include <sys/socket.h>
+#include <sys/syscall.h>
 #include <unistd.h>
 #include "tg_usbvideo.h"
 #include "tg_contract.h"
@@ -57,6 +58,35 @@ static void wake_handler(int sig) { (void)sig; }
 
 int bulk_ready(void) { return access(EP_OUT, F_OK) == 0 && access(EP_IN, F_OK) == 0; }
 
+/* /proc/<pid>/stat field 22: the start time in clock ticks since boot; 0 when unknown */
+static unsigned long long proc_start(int pid) {
+    char p[40], st[512];
+    snprintf(p, sizeof p, "/proc/%d/stat", pid);
+    int fd = open(p, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return 0;
+    ssize_t n = read(fd, st, sizeof st - 1);
+    close(fd);
+    st[n > 0 ? n : 0] = 0;
+    const char *f = strrchr(st, ')');      /* comm may hold spaces and parentheses */
+    unsigned long long v = 0;
+    if (!f || sscanf(f + 1, "%*s %*s %*s %*s %*s %*s %*s %*s %*s %*s %*s %*s %*s %*s %*s %*s %*s %*s %*s %llu", &v) != 1) return 0;
+    return v;
+}
+
+/* the file name of the program a process runs; -1 when unknown (gone, a zombie) */
+static int exe_name(int pid, char *out, size_t n) {
+    char p[40], path[256];
+    snprintf(p, sizeof p, "/proc/%d/exe", pid);
+    ssize_t r = readlink(p, path, sizeof path - 1);
+    if (r <= 0) return -1;
+    path[r] = 0;
+    char *del = strstr(path, " (deleted)");  /* an install replaced the binary meanwhile */
+    if (del) *del = 0;
+    const char *base = strrchr(path, '/');
+    snprintf(out, n, "%s", base ? base + 1 : path);
+    return 0;
+}
+
 static int lock_take(const char *who, char *holder, size_t holder_n) {
     if (holder && holder_n) holder[0] = 0;
     int fd = open(TG_USBVIDEO_LOCK, O_RDWR | O_CREAT | O_CLOEXEC, 0644);
@@ -73,7 +103,7 @@ static int lock_take(const char *who, char *holder, size_t holder_n) {
         return -1;
     }
     char b[96];
-    int n = snprintf(b, sizeof b, "%s (pid %d)\n", who, (int)getpid());
+    int n = snprintf(b, sizeof b, "%s (pid %d, start %llu)\n", who, (int)getpid(), proc_start((int)getpid()));
     if (ftruncate(fd, 0) == 0) (void)!pwrite(fd, b, (size_t)n, 0);
     g_lock = fd;
     return 0;
@@ -84,6 +114,39 @@ static void lock_release(void) {
     (void)!ftruncate(g_lock, 0);
     close(g_lock);                        /* the flock goes with the last descriptor */
     g_lock = -1;
+}
+
+int bulk_signal_holder(const char *who, int sig) {
+    char text[128], name[40], mine[256], its[256];
+    int fd = open(TG_USBVIDEO_LOCK, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return 0;
+    ssize_t n = pread(fd, text, sizeof text - 1, 0);
+    close(fd);
+    text[n > 0 ? n : 0] = 0;
+    int pid = 0;
+    unsigned long long start = 0;
+    if (sscanf(text, "%39s (pid %d, start %llu)", name, &pid, &start) != 3 || strcmp(name, who) ||
+        pid <= 1 || pid == (int)getpid() || !start)
+        return 0;
+    /* A pidfd pins the process: checked after it is open, the identity cannot change before the
+     * signal. Without pidfds (kernels before 5.3) the checks run right before kill(). */
+    int pfd = -1;
+#ifdef SYS_pidfd_open
+    pfd = (int)syscall(SYS_pidfd_open, pid, 0);
+    if (pfd < 0 && errno != ENOSYS) return 0;
+#endif
+    int ok = proc_start(pid) == start && exe_name(pid, its, sizeof its) == 0 &&
+             exe_name((int)getpid(), mine, sizeof mine) == 0 && !strcmp(its, mine);
+    int sent = 0;
+    if (ok && pfd >= 0) {
+#ifdef SYS_pidfd_send_signal
+        sent = syscall(SYS_pidfd_send_signal, pfd, sig, NULL, 0) == 0;
+#endif
+    } else if (ok) {
+        sent = kill(pid, sig) == 0;
+    }
+    if (pfd >= 0) close(pfd);
+    return sent;
 }
 
 void bulk_log_diagnostics(void) {

@@ -69,9 +69,11 @@ browser sends a captured frame only when the screen changed, at most at its refr
   first bytes (the PC's Ping) and ends at the client's `Quit`, when the stream breaks, or when it
   is silent for 5 s.
 - **One program on the interface**: the bridge holds `run/video.lock` while its endpoints are
-  open. While Screen Cast has the interface, a bridge from the menu waits for it and logs who has
-  it; a session bridge (`-1`, the web app's) exits at once, so the launch fails instead of
-  timing out.
+  open, and takes the interface before it hides the GUI. While Screen Cast has the interface, or
+  before the USB mode is up, a bridge from the menu waits for it with the goggles' UI still shown
+  (Back cancels) and logs why; a session bridge (`-1`, the web app's) exits at once without
+  touching the display, so the launch fails instead of timing out. A menu bridge that finds the
+  interface taken between two PC sessions exits and gives the display back.
 - **TCP** only with `-p <port>` (the host tests); there is no `adb forward` path any more.
 
 ## Bridge protocol

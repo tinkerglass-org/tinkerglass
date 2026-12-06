@@ -63,6 +63,7 @@
 #define TG_FILE_SCREENCAP_REQ "display/screencap.req"
 #define TG_FILE_SCREENCAP "display/screencap.bgra"
 #define TG_FILE_VIDEO_LOCK "video.lock"
+#define TG_FILE_BRIDGE_LOG "bridge.log"
 #define TG_FILE_LAUNCH_REQ "menu/launch.req"
 #define TG_FILE_POPUP "display/popup"
 #define TG_FILE_POPUP_LOCK "display/popup.lock"
@@ -126,9 +127,12 @@
 #define TG_LIMIT_SCREENCAST_FIRST_CLIENT_S 30
 #define TG_LIMIT_SCREENCAST_TAKEOVER_S 5
 #define TG_LIMIT_SCREENCAST_SEND_STALL_MS 2000
+#define TG_LIMIT_SCREENCAST_RECORD_MAX 16777216
 #define TG_LIMIT_LIVEVIEW_QUEUE_MAX 64
 #define TG_LIMIT_LIVEVIEW_QUEUE_BYTES 8388608
 #define TG_LIMIT_LIVEVIEW_AU_MAX 4194304
+#define TG_LIMIT_LIVEVIEW_EXTRA_MAX 256
+#define TG_LIMIT_LIVEVIEW_CLEAN_DIM_MAX 4096
 #define TG_LIMIT_HUB_CLIENTS_MAX 16
 #define TG_LIMIT_HUB_RESTART_MIN_MS 1000
 #define TG_LIMIT_HUB_RESTART_MAX_MS 60000
@@ -231,7 +235,7 @@
 #define TG_WIFI_DNSMASQ "/system/bin/dnsmasq"
 #define TG_WIFI_BUSYBOX "/system/xbin/busybox"
 #define TG_WIFI_STATE_DIR "/data/misc/wifi"
-#define TG_WIFI_SOCKETS_DIR "/data/misc/wifi/sockets"
+#define TG_WIFI_SOCKETS_NAME "sockets"
 #define TG_WIFI_DAEMON_UID 1010
 #define TG_WIFI_BOARD_INI "/data/misc/wifi/wifi_board_config.ini"
 #define TG_WIFI_BOARD_INI_SOURCE "/vendor/firmware/wifi_board_ww.ini"
@@ -245,6 +249,7 @@
 #define TG_WIFI_AP_WAIT_MS 5000
 #define TG_WIFI_JOIN_ASSOC_MS 20000
 #define TG_WIFI_JOIN_DHCP_MS 15000
+#define TG_WIFI_DHCP_RETRY_MS 10000
 #define TG_WIFI_CMD_MS 5000
 #define TG_WIFI_DOWN_MS 700
 #define TG_WIFI_CHANNEL_MIN 1

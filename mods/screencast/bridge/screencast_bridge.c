@@ -220,9 +220,10 @@ typedef struct {
     uint32_t sent, bytes, minb, maxb, keys;
 } acc_t;
 
-static void acc_reset(acc_t *a, uint64_t in, uint64_t dropped) {
+/* t: when in and dropped were sampled, so the interval and the counter deltas start together */
+static void acc_reset(acc_t *a, uint64_t t, uint64_t in, uint64_t dropped) {
     memset(a, 0, sizeof *a);
-    a->due = now_us() + 1000000u;
+    a->due = t + 1000000u;
     a->in0 = in;
     a->drop0 = dropped;
 }
@@ -256,7 +257,7 @@ static int stat_send(acc_t *a, uint64_t in, uint64_t dropped, uint32_t queue) {
     put32(b + 44, a->sent ? (uint32_t)(a->lag / a->sent) : 0);
     put32(b + 48, (uint32_t)a->wmax);
     int r = send_record("STAT", b, sizeof b, NULL, 0);
-    acc_reset(a, in, dropped);
+    acc_reset(a, t, in, dropped);
     return r;
 }
 
@@ -301,7 +302,7 @@ static void stream_h264(void) {
     acc_t acc;
     lv_counters_t c;
     liveview_counters(&c);
-    acc_reset(&acc, c.callbacks, c.dropped);
+    acc_reset(&acc, now_us(), c.callbacks, c.dropped);
     while (!atomic_load(&g_stop)) {
         handle_pc();
         liveview_counters(&c);
@@ -342,7 +343,7 @@ static void stream_nv12(void) {
     acc_t acc;
     lv_counters_t c;
     drone_counters(&c);
-    acc_reset(&acc, c.callbacks, c.dropped);
+    acc_reset(&acc, now_us(), c.callbacks, c.dropped);
     while (!atomic_load(&g_stop)) {
         handle_pc();
         drone_counters(&c);
@@ -420,7 +421,13 @@ static void session(const char *refuse) {
         if (live) liveview_open(why, sizeof why);
         else if (drone_open(g_scale, g_fps, why, sizeof why) == 0) drone_peek_size(&g_w, &g_h);
     }
-    if (send_info(nonce, g_w, g_h) < 0) { vlog("the PC is not reading"); return; }
+    if (send_info(nonce, g_w, g_h) < 0) {
+        vlog("the PC is not reading");
+        /* release the receiver and disconnect now, not at process death: the next bridge may be waiting */
+        if (!why[0] && live) liveview_close();
+        else if (!why[0]) drone_close();
+        return;
+    }
     if (why[0]) {
         vlog("%s", why);
         send_done(why);
@@ -474,7 +481,8 @@ static void ready_write(void) { pid_write(g_ready, sizeof g_ready, "ready"); }
 static void ready_remove(void) { pid_remove(g_ready); }
 
 /* The video interface for this bridge: an older Screen Cast bridge is asked to exit; anyone
- * else keeps it. The fd, or -1 (logged). */
+ * else keeps it. Only a verified live Screen Cast bridge is signalled (bulk_signal_holder), so a
+ * stale or reused pid never is. The fd, or -1 (logged). */
 static int take_interface(void) {
     for (int i = 0; i < 50 && !bulk_ready() && !g_exit; i++) usleep(100000);
     if (!bulk_ready()) {
@@ -482,21 +490,24 @@ static int take_interface(void) {
         return -1;
     }
     uint64_t deadline = now_us() + TAKEOVER_S * 1000000ull;
-    pid_t asked = 0;
+    int asked = 0, unverified = 0;
     while (!g_exit) {
         char holder[96];
         int fd = bulk_open("screencast", holder, sizeof holder);
         if (fd >= 0) return fd;
         if (errno != EBUSY) { vlog("cannot open the USB video interface: %s", strerror(errno)); return -1; }
-        int pid = 0;
-        if (sscanf(holder, "screencast (pid %d)", &pid) != 1) {
-            vlog("the USB video interface is in use by %s: close it first", holder[0] ? holder : "another program");
-            return -1;
-        }
-        if (pid > 1 && pid != asked) { vlog("asking the running Screen Cast bridge (pid %d) to exit", pid); kill(pid, SIGTERM); asked = pid; }
-        if (now_us() >= deadline) {
-            if (pid > 1) kill(pid, SIGKILL);
-            if (now_us() >= deadline + 3000000u) { vlog("the running Screen Cast bridge does not exit"); return -1; }
+        int late = now_us() >= deadline;
+        if (late && now_us() >= deadline + 3000000u) { vlog("the running Screen Cast bridge does not exit"); return -1; }
+        if (!asked || late) {
+            if (bulk_signal_holder("screencast", late ? SIGKILL : SIGTERM)) {
+                if (!asked) vlog("asking the running Screen Cast bridge (%s) to exit", holder);
+                asked = 1;
+            } else if (unverified++) {
+                vlog("the USB video interface is in use by %s: close it first", holder[0] ? holder : "another program");
+                return -1;
+            } else {
+                continue;              /* the holder may have just exited: the lock once more */
+            }
         }
         usleep(100000);
     }
@@ -806,7 +817,7 @@ int main(int argc, char **argv) {
         if (!prev) usleep(50000);
     }
     pid_write(g_pidfile, sizeof g_pidfile, "bridge.pid");
-    const char *log = tmp_path("bridge.log");
+    const char *log = tmp_path(TG_FILE_BRIDGE_LOG);   /* the PC reads it for a refusal's reason (web/cast.ts) */
     char prevlog[300];
     snprintf(prevlog, sizeof prevlog, "%s.1", log);
     rename(log, prevlog);

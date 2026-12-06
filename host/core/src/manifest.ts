@@ -85,8 +85,10 @@ export function validateManifest(m: unknown, where = "mod.json"): Manifest {
   if (typeof x.summary !== "string" || !x.summary) fail("summary missing");
   const bins = Object.keys(x.build?.bins ?? {});
   for (const b of bins) if (!/^[a-z][a-z0-9_]{0,31}$/.test(b)) fail(`bad binary name ${b}`);
-  for (const u of [x.build?.preload, ...Object.values(x.build?.bins ?? {})])
-    for (const l of u?.use ?? []) if (!(SDK_LIBS as readonly string[]).includes(l)) fail(`unknown SDK library ${l}`);
+  // the preload is built without them: the libraries start threads, own the screen or the USB interface, all wrong inside the stock UI
+  if (x.build?.preload?.use?.length) fail("build.preload cannot use SDK libraries (they are for build.bins)");
+  for (const u of Object.values(x.build?.bins ?? {}))
+    for (const l of u.use ?? []) if (!(SDK_LIBS as readonly string[]).includes(l)) fail(`unknown SDK library ${l}`);
   for (const e of x.menu ?? []) {
     if (!e.label) fail("menu entry without label");
     if (!bins.includes(e.run)) fail(`menu entry runs unknown binary ${e.run}`);
@@ -142,6 +144,16 @@ export function preloadPath(id: string): string {
 /** Whether saving these keys needs a UI reload (a restart of the mods): yes unless all are live. */
 export function needsReload(m: Manifest, keys: string[]): boolean {
   return keys.some((k) => !m.config?.[k]?.live);
+}
+
+/** The keys of values to hide unless the user asks for secrets. The values come from the installed
+ *  version, which this manifest (the local checkout's) may not match and the goggles do not describe:
+ *  only a key this manifest declares, and not as secret, is shown. */
+export function hiddenSettings(m: Manifest | undefined, values: Record<string, unknown>): string[] {
+  return Object.keys(values).filter((k) => {
+    const f = m?.config && Object.hasOwn(m.config, k) ? m.config[k] : undefined;
+    return !f || f.secret === true;
+  });
 }
 
 /** Serialize config values as the device-side key=value file. */

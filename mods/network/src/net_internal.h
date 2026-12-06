@@ -90,7 +90,7 @@ pid_t proc_find(const char *comm);
 /* start time of pid (clock ticks since boot) in the /proc directory proc; 0 when it is gone */
 unsigned long long proc_start(const char *proc, pid_t pid);
 int daemon_alive(const char *comm);
-void daemon_record(const char *comm);
+int daemon_start(const char *comm, const char *const argv[], char *err, size_t n);
 void daemon_pidfile(char *out, size_t n, const char *comm);
 /* stops our daemons (by pidfile, proved by name, start time and config); how many were ours */
 int daemons_stop(int ms);
@@ -113,9 +113,11 @@ void wifi_adopt(const char *ifname);
 /* wifi_ap.c, wifi_join.c: a->ifname is set; they set a->ip */
 int ap_up(const net_cfg_t *c, net_addr_t *a, char *err, size_t n);
 int join_up(const net_cfg_t *c, net_addr_t *a, char *err, size_t n);
+int join_keep(void);
 
 /* wifi_dhcp.c: udhcpc runs this program as its script: the exit status for the event in argv[1], or -1
- * when it is none */
+ * when it is none. The lease it got, in the run dir: "<interface> <address> <seconds> <sys_ms() then>". */
+#define DHCP_LEASE_FILE "dhcp.lease"
 int wifi_dhcp_event(int argc, char **argv);
 
 #endif

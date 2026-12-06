@@ -28,7 +28,7 @@ const MODE: Record<Mode, string> = {
   ap: "ap: the goggles' own Wi-Fi hotspot",
   join: "join: the goggles join a Wi-Fi network",
 };
-const PSK = { default: "the public default: change it (--psk=)", open: "none: an open network", set: "set (--show-psk shows it)" };
+const PSK = { default: "the public default: change it (--psk=PASSWORD)", open: "none: an open network", set: "set (--show-psk shows it)" };
 
 /** Human lines; the password only with `showPsk`. */
 export function networkText(n: Network, showPsk: boolean): string {

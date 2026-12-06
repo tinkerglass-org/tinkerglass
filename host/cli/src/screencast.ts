@@ -192,18 +192,33 @@ export function makeSink(o: ScreencastOpts, info: Info, fail: (why: string) => v
     case "tcp":
       return tcpSink(o.port ?? 7878, info, o.log, fail);
     case "ffplay": {
-      // a live source: no probing delay, no buffering
+      // a live source: no probing delay, no buffering. -autoexit: the end of its input ends the player.
+      // Its own process group: Ctrl-C reaches tg, which drains the player before it ends it.
       const live = info.pixfmt === PIXFMT.H264 ? ["-fflags", "nobuffer", "-flags", "low_delay", "-probesize", "32768"] : [];
-      const child = spawn("ffplay", ["-loglevel", "warning", ...live, ...input(info), "-i", "-", "-window_title", `goggles ${info.w}x${info.h}`],
-        { stdio: ["pipe", "inherit", "inherit"] });
-      const exited = new Promise<void>((ok) => {
-        child.on("error", (e) => { fail(`ffplay: ${e.message} (install ffmpeg, or use --out)`); ok(); });
-        child.on("exit", () => { stopped("ffplay closed"); ok(); });
+      const child = spawn("ffplay", ["-loglevel", "warning", "-autoexit", ...live, ...input(info), "-i", "-", "-window_title", `goggles ${info.w}x${info.h}`],
+        { stdio: ["pipe", "inherit", "inherit"], detached: true });
+      let closing = false;
+      const exited = new Promise<void>((gone) => {
+        child.on("error", (e) => { fail(`ffplay: ${e.message} (install ffmpeg, or use --out)`); gone(); });
+        child.on("exit", (code, signal) => {
+          if (!closing && code === 0) stopped("ffplay closed");
+          else if (!closing) fail(`ffplay ${code === null ? `killed by ${signal}` : `exited with ${code}`}`);
+          gone();
+        });
       });
       child.stdin.on("error", () => {});
-      return { stream: child.stdin, close: () => { child.kill("SIGTERM"); return bounded(exited); } };
+      return {
+        stream: child.stdin,
+        close: async () => {
+          closing = true;
+          child.stdin.end();
+          await bounded(exited);
+          if (child.exitCode === null && child.signalCode === null) { child.kill("SIGTERM"); await bounded(exited); }
+        },
+      };
     }
   }
+
 }
 
 /** Casts until the session ends; resolves with why it ended. */

@@ -12,6 +12,7 @@ import { launchApp } from "../../core/src/apps.ts";
 import { BOOT_MODES, enterUsbMode, install, maybeEnterUsbMode, reloadSession, getConfig, setBootMode, setConfig, startSession, uninstall, type BootMode } from "../../core/src/install.ts";
 import { isKey, KEYS, pressKeys, type KeyName } from "../../core/src/input.ts";
 import { detectLegacy } from "../../core/src/legacy.ts";
+import { hiddenSettings } from "../../core/src/manifest.ts";
 import { defaultSelection } from "../../core/src/plan.ts";
 import { encodePng } from "../../core/src/png.ts";
 import { collectReport } from "../../core/src/report.ts";
@@ -374,7 +375,7 @@ async function config(a: Args, out: Out, mod: string, values: Record<string, str
 }
 
 register("config", {
-  summary: "show or change a mod's settings (checked by the goggles against the installed version; a change that is not live reloads the UI with the mods); passwords show only with --show-secrets",
+  summary: "show or change a mod's settings (checked by the goggles against the installed version; a change that is not live reloads the UI with the mods); passwords, and settings this checkout's mod.json does not declare, show only with --show-secrets",
   usage: "tg config <mod> [key=value ...] [--show-secrets]",
   run: async (a, out) => {
     const [mod, ...sets] = a.pos;
@@ -386,10 +387,14 @@ register("config", {
       values[s.slice(0, i)] = s.slice(i + 1);
     }
     const r = await config(a, out, mod, values);
-    const fields = discoverMods(ROOT).find((m) => m.manifest.id === mod)?.manifest.config ?? {};
-    const hidden = a.flags.has("show-secrets") ? [] : Object.keys(r.config).filter((k) => fields[k]?.secret);
+    const manifest = discoverMods(ROOT).find((m) => m.manifest.id === mod)?.manifest;
+    const hidden = a.flags.has("show-secrets") ? [] : hiddenSettings(manifest, r.config);
     const shown = Object.fromEntries(Object.entries(r.config).filter(([k]) => !hidden.includes(k)));
-    const text = Object.entries(r.config).map(([k, v]) => `${k}=${hidden.includes(k) ? "(hidden: --show-secrets shows it)" : v}`);
+    const text = Object.entries(r.config).map(([k, v]) => {
+      if (!hidden.includes(k)) return `${k}=${v}`;
+      const unknown = !(manifest?.config && Object.hasOwn(manifest.config, k));
+      return `${k}=(hidden: ${unknown ? "not in this checkout's mod.json; " : ""}--show-secrets shows it)`;
+    });
     out(text.join("\n"), { ok: true, config: shown, hidden, reload: r.reload });
     return 0;
   },
@@ -516,7 +521,7 @@ register("doctor", {
 register("screencast", {
   summary: "watch the goggles' H.264 liveview (drone video + OSD) or the drone's own picture (raw NV12) here (Screen Cast mod, over USB or the network)",
   usage: "tg screencast [--host=HOST[:PORT] | --discover [--discovery-port=PORT]] [--source=liveview|drone] [--scale=1|2|4] [--fps=1..30] [--out=FILE | --stdout | --tcp[=PORT]]",
-  run: async (a, out) => {
+  run: (a, out) => stdoutErrors(a, async () => {
     const num = (k: string, ok: (n: number) => boolean, what: string) => {
       const v = flagStr(a, k);
       if (v === undefined) return undefined;
@@ -551,8 +556,15 @@ register("screencast", {
     if (sink === "stdout") log(`screen cast ended: ${why}`);
     else out(`screen cast ended: ${why}`, { ok: true, ended: why });
     return 0;
-  },
+  }),
 });
+
+/** With --stdout the frames own stdout: errors (bad flags, no goggles, a broken sink) go to stderr. */
+async function stdoutErrors(a: Args, run: () => Promise<number>): Promise<number> {
+  if (!a.flags.has("stdout") || a.flags.has("tcp") || flagStr(a, "out")) return run();
+  try { return await run(); }
+  catch (e) { process.stderr.write(`error: ${e instanceof Error ? e.message : String(e)}\n`); return 1; }
+}
 
 register("network", {
   summary: "show or change the network mod's settings (off; ap: the goggles' own Wi-Fi hotspot; join: they join your Wi-Fi network), checked as the goggles' network program checks them, saved like tg config; the password shows only with --show-psk. More → Network on the goggles turns it on and off",
