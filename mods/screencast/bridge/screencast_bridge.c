@@ -15,11 +15,12 @@
  * USB: it takes the video interface (device/lib/usbvideo: one
  * program at a time; PC Display is not asked to exit), writes its pid to $TG_RUN_DIR/ready,
  * serves one PC and exits: when that PC leaves, or when none says HELO within FIRST_CLIENT_S.
- * Network: the network mod brings its link up (net_ask.c), the bridge listens on TCP and
- * answers UDP discovery (net.c), writes ready, and serves one PC at a time in a process of its
- * own, until stopped or NET_IDLE_S without a PC; it takes the link down only when it brought it
- * up. The source runs only while a PC is there. The bridge leaves the display alone; it
- * writes only its run dir. Wire format: bridge.h.
+ * Network: the network mod brings its link up (net_ask.c), the bridge listens on TCP on the
+ * link's address and answers UDP discovery on its interface (net.c), writes ready, and serves
+ * one PC at a time in a process of its own, until stopped or NET_IDLE_S without a casting PC or
+ * a discovery request; it takes the link down only when it brought it up and that link is still
+ * the current one. The source runs only while a PC is there. The bridge leaves the display
+ * alone; it writes only its run dir. Wire format: bridge.h.
  */
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE
@@ -35,7 +36,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <net/if.h>
 #include <sys/file.h>
+#include <sys/mman.h>
 #include <sys/socket.h>
 #include <sys/prctl.h>
 #include <sys/wait.h>
@@ -71,6 +74,8 @@ static int g_live_used;                /* DJI's client library ran in this proce
 static int g_net;
 static int g_helo_s = FIRST_CLIENT_S;
 static int g_lock = -1;                /* bridge.lock, held (flock) for the bridge's lifetime */
+static atomic_int *g_kid_cast;         /* network: per session slot, shared with the session processes */
+static int g_slot = -1;                /* this session process's slot */
 
 uint64_t now_us(void) {
     struct timespec ts;
@@ -421,6 +426,7 @@ static void session(const char *refuse) {
         send_done(why);
         return;
     }
+    if (g_kid_cast && g_slot >= 0) atomic_store(&g_kid_cast[g_slot], 1);
     if (live) vlog("casting the liveview stream, H.264 %dx%d", TG_SCREEN_W, TG_SCREEN_H);
     else vlog("casting the drone's picture, NV12 %dx%d at up to %d fps", g_w, g_h, g_fps);
     if (live) { stream_h264(); liveview_close(); }
@@ -552,6 +558,12 @@ static int kids_alive(int serving_only) {
     return n;
 }
 
+static int kids_casting(void) {
+    int n = 0;
+    for (int i = 0; i < MAX_KIDS; i++) n += g_kid[i] && (!g_kid_cast || atomic_load(&g_kid_cast[i]));
+    return n;
+}
+
 static void reap_kids(void) {
     for (int i = 0; i < MAX_KIDS; i++) {
         if (!g_kid[i]) continue;
@@ -599,6 +611,7 @@ static void spawn_client(int fd, int ls, int ud, const sigset_t *unblocked) {
         return;
     }
     int busy = kids_alive(1) > 0;
+    if (g_kid_cast) atomic_store(&g_kid_cast[slot], 0);
     pid_t parent = getpid();
     pid_t pid = fork();
     if (pid < 0) {
@@ -614,6 +627,7 @@ static void spawn_client(int fd, int ls, int ud, const sigset_t *unblocked) {
         close(ls);
         if (ud >= 0) close(ud);
         close(g_lock);
+        g_slot = slot;
         g_cfd = fd;
         g_rx_n = 0;
         g_end[0] = 0;
@@ -669,12 +683,17 @@ static int serve_net(void) {
         return g_exit ? 0 : 1;
     }
     vlog("%s %s%s, interface %s, address %s", link.link, link.mode, link.changed ? " (brought up here)" : " (was up)", link.ifname, link.ip);
-    int ls = net_listen(cfg.port, msg, sizeof msg);
+    unsigned ifindex = if_nametoindex(link.ifname);
+    int ls = ifindex ? net_listen(link.ip, cfg.port, msg, sizeof msg) : -1;
     if (ls < 0) {
-        vlog("%s", msg);
         if (link.changed) net_ask_down();
+        vlog("%s", ifindex ? msg : "the network's interface is gone");
         return 1;
     }
+    /* a session process marks its slot once it casts: only a watching PC, or a well-formed discovery request on
+     * the link, keeps the bridge (and a link it brought up) from the idle exit */
+    void *shared = mmap(NULL, MAX_KIDS * sizeof *g_kid_cast, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+    g_kid_cast = shared == MAP_FAILED ? NULL : shared;
     int ud = -1;
     if (cfg.discovery && (ud = net_discovery_open(cfg.discovery_port, msg, sizeof msg)) < 0)
         vlog("no discovery: %s", msg);
@@ -696,7 +715,7 @@ static int serve_net(void) {
     int rc = 0;
     while (!g_exit) {
         reap_kids();
-        if (kids_alive(0)) active = now_us();
+        if (kids_casting()) active = now_us();
         else if (now_us() - active >= NET_IDLE_S * 1000000ull) {
             vlog("no PC for %d s: leaving", NET_IDLE_S);
             break;
@@ -712,14 +731,12 @@ static int serve_net(void) {
             close(ud);
             ud = -1;
         } else if (ud >= 0 && (pf[1].revents & POLLIN)) {
-            net_discovery_handle(ud, cfg.port);
-            active = now_us();
+            if (net_discovery_handle(ud, cfg.port, ifindex) > 0) active = now_us();
         }
         if (pf[0].revents & POLLIN) {
             int fd = net_accept(ls);
             if (fd >= 0) {
                 spawn_client(fd, ls, ud, &unblocked);
-                active = now_us();
             } else if (errno != EAGAIN && errno != EINTR && errno != ECONNABORTED && errno != EPROTO) {
                 vlog("accept: %s", strerror(errno));
                 usleep(200000);

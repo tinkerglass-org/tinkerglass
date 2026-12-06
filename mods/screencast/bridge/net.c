@@ -24,20 +24,20 @@ static void report(char *err, size_t n, const char *what, int port) {
     if (err && n) snprintf(err, n, "%s %d: %s", what, port, strerror(errno));
 }
 
-static int bound_socket(int type, int port, int pktinfo, const char *what, char *err, size_t n) {
-    if (port < 0 || port > 65535) {
-        if (err && n) snprintf(err, n, "%s %d: out of range", what, port);
+static int bound_socket(int type, const char *ip, int port, int pktinfo, const char *what, char *err, size_t n) {
+    struct sockaddr_in a;
+    memset(&a, 0, sizeof a);
+    a.sin_family = AF_INET;
+    a.sin_port = htons((uint16_t)port);
+    a.sin_addr.s_addr = htonl(INADDR_ANY);
+    if (port < 0 || port > 65535 || (ip && inet_pton(AF_INET, ip, &a.sin_addr) != 1)) {
+        if (err && n) snprintf(err, n, "%s %d: %s", what, port, port < 0 || port > 65535 ? "out of range" : "bad address");
         errno = EINVAL;
         return -1;
     }
     int fd = socket(AF_INET, type | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
     if (fd < 0) { report(err, n, what, port); return -1; }
     int one = 1;
-    struct sockaddr_in a;
-    memset(&a, 0, sizeof a);
-    a.sin_family = AF_INET;
-    a.sin_port = htons((uint16_t)port);
-    a.sin_addr.s_addr = htonl(INADDR_ANY);
     if ((type == SOCK_STREAM && setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one) < 0) ||
         (pktinfo && setsockopt(fd, IPPROTO_IP, IP_PKTINFO, &one, sizeof one) < 0) ||
         bind(fd, (struct sockaddr *)&a, sizeof a) < 0 ||
@@ -51,8 +51,8 @@ static int bound_socket(int type, int port, int pktinfo, const char *what, char 
     return fd;
 }
 
-int net_listen(int port, char *err, size_t n) {
-    return bound_socket(SOCK_STREAM, port, 0, "cannot listen on TCP port", err, n);
+int net_listen(const char *ip, int port, char *err, size_t n) {
+    return bound_socket(SOCK_STREAM, ip, port, 0, "cannot listen on TCP port", err, n);
 }
 
 static void tune(int fd) {
@@ -72,7 +72,7 @@ int net_accept(int ls) {
 }
 
 int net_discovery_open(int udp_port, char *err, size_t n) {
-    return bound_socket(SOCK_DGRAM, udp_port, 1, "cannot open UDP discovery port", err, n);
+    return bound_socket(SOCK_DGRAM, NULL, udp_port, 1, "cannot open UDP discovery port", err, n);
 }
 
 static long long mono_ms(void) {
@@ -121,7 +121,8 @@ static void reply(int fd, const struct sockaddr_in *to, const struct in_pktinfo 
     (void)sendmsg(fd, &m, MSG_DONTWAIT | MSG_NOSIGNAL);
 }
 
-void net_discovery_handle(int fd, int tcp_port) {
+int net_discovery_handle(int fd, int tcp_port, unsigned ifindex) {
+    int valid = 0;
     for (int i = 0; i < DISCOVERY_BATCH; i++) {
         char buf[16];
         struct sockaddr_in from;
@@ -138,7 +139,7 @@ void net_discovery_handle(int fd, int tcp_port) {
         ssize_t r = recvmsg(fd, &m, MSG_DONTWAIT);
         if (r < 0) {
             if (errno == EINTR) continue;
-            return;
+            return valid;
         }
         if (r != 4 || memcmp(buf, "TGD?", 4) || (m.msg_flags & (MSG_TRUNC | MSG_CTRUNC)) || from.sin_family != AF_INET ||
             from.sin_port == 0)
@@ -150,10 +151,12 @@ void net_discovery_handle(int fd, int tcp_port) {
                 memcpy(&pi, CMSG_DATA(c), sizeof pi);
                 have = 1;
             }
-        if (!have) continue;
+        if (!have || (ifindex && (unsigned)pi.ipi_ifindex != ifindex)) continue;
         if (!pi.ipi_spec_dst.s_addr) pi.ipi_spec_dst = pi.ipi_addr;
         uint32_t a = ntohl(pi.ipi_spec_dst.s_addr);
         if (!a || a == INADDR_BROADCAST || (a >> 28) == 0xe) continue;
+        valid++;
         if (rate_ok()) reply(fd, &from, &pi, tcp_port);
     }
+    return valid;
 }

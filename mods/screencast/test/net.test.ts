@@ -20,18 +20,20 @@ before(() => {
 });
 after(() => rmSync(TMP, { recursive: true, force: true }));
 
-test("the listener accepts clients with the stream options set, and reports a taken port", () => {
-  assert.deepEqual(out.slice(0, 3), [
+test("the listener accepts clients with the stream options set, reports a taken port, and is bound to its address", () => {
+  assert.deepEqual(out.slice(0, 4), [
     "accept with nobody waiting: EAGAIN",
     "accepted client: nodelay keepalive sndbuf cloexec blocking, bytes cross",
     "port taken: reported",
+    "bound to one address: not reachable on another",
   ]);
 });
 
-test("discovery answers TGD? from the local address it arrived on, ignores anything else, and is rate limited", () => {
-  assert.deepEqual(out.slice(3), [
+test("discovery answers TGD? from the local address it arrived on, only on its interface, ignores anything else, and is rate limited", () => {
+  assert.deepEqual(out.slice(4), [
     "asked 127.0.0.1: reply TGD! 127.0.0.1 4242 from 127.0.0.1",
     "asked 127.0.0.2: reply TGD! 127.0.0.2 4242 from 127.0.0.2",
+    "a request on another interface: no reply",
     "malformed requests: no reply",
     "flood of 100: replies bounded",
     "after the window: answers again",
