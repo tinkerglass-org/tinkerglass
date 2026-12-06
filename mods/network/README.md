@@ -60,7 +60,9 @@ receiver. `band` limits which channels the Wi-Fi uses:
   and never scans in the background (`bgscan=""`). When the network is not found in time, one
   passive scan of every channel (it listens, it does not transmit) tells whether it is there outside
   the band, and the error names those channels. Associated outside the band (the driver chose) is a
-  failure; when the firmware roams out of the band later, the holder takes the link down.
+  failure, and so is a wider channel (40, 80, 160 MHz, from `wpa_cli signal_poll`'s `WIDTH` and
+  `CENTER_FRQ1`) that reaches 5725 MHz around an allowed primary (80 MHz on channel 140 spans 5650
+  to 5730 MHz); when the firmware roams out of the band later, the holder takes the link down.
 - **ap**: the hotspot's channel must lie in the band. A contradiction (`channel` 6 with `band=5low`,
   or `channel_5g=36` with `band=24`) is refused before anything runs, and the message names the
   setting to change (`channel_5g`, or `band`). The panel and `tg network` show the same refusal on
@@ -69,8 +71,9 @@ receiver. `band` limits which channels the Wi-Fi uses:
   in the world regulatory domain, where hostapd refuses 5 GHz channels, so a 5 GHz hotspot without
   `country` is refused before anything runs.
 - `status --json` and `signal` report `band_setting`, `allowed_mhz` (`null` for `auto`), where the
-  radio is (`band` `2.4|5|6`, `channel`, `freq_mhz`) and `band_warning` when it sits in an O3 band
-  (2.4 GHz, or 5725 to 5850 MHz).
+  radio is (`band` `2.4|5|6`, `channel`, `freq_mhz`) and `band_warning` when the channel it
+  occupies (its width, for a join) reaches an O3 band (2.4 GHz, or 5725 to 5850 MHz). The hotspot
+  uses 20 MHz (`ieee80211n` without HT40).
 
 ## The program: `mods/network/bin/network`
 
