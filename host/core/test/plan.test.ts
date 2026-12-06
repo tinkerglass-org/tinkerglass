@@ -140,6 +140,14 @@ test("live settings: validated, and only a change of a non-live key needs a relo
   assert.throws(() => validateManifest(bad), /live must be true or false/);
 });
 
+test("secret settings: only on a string, true or false", () => {
+  const base = { schema: 2, id: "xy", name: "x", version: "1", summary: "s", build: { preload: { src: ["a.c"] } } };
+  const m = validateManifest({ ...base, config: { pw: { type: "string", label: "Password", default: "", secret: true } } });
+  assert.equal(m.config!.pw.secret, true);
+  assert.throws(() => validateManifest({ ...base, config: { pw: { type: "string", label: "P", default: "", secret: "yes" } } }), /secret must be true or false, on a string/);
+  assert.throws(() => validateManifest({ ...base, config: { on: { type: "bool", label: "On", default: true, secret: true } } }), /secret must be true or false, on a string/);
+});
+
 test("update: offered for a new tinkerglass version, a changed mod or core, a mod the bundle dropped", async () => {
   const b = await fixture();
   const core = [{ id: "core.menu", version: "1.0.0", kind: "core" as const }, { id: "core.display", version: "1.0.0", kind: "core" as const }];

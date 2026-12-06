@@ -19,7 +19,7 @@ import { screenshot } from "../../core/src/screen.ts";
 import { requirePermissive, stayedEnforcing } from "../../core/src/selinux.ts";
 import { sessionView } from "../../core/src/session.ts";
 import { adbAvailable, adbDevices, connectDevice, type AdbDevice } from "./adb.ts";
-import { build, findNdk, ndkMissing } from "./build.ts";
+import { build, discoverMods, findNdk, ndkMissing } from "./build.ts";
 import { DEV, ROOT, register, type Args, type Out } from "./registry.ts";
 import { containerRuntime, nativeComplete, noRuntimeReason } from "./devtest.ts";
 import { ciBundle } from "./web.ts";
@@ -359,8 +359,8 @@ register("start", {
 });
 
 register("config", {
-  summary: "show or change a mod's settings (checked by the goggles against the installed version; a change that is not live reloads the UI with the mods)",
-  usage: "tg config <mod> [key=value ...]",
+  summary: "show or change a mod's settings (checked by the goggles against the installed version; a change that is not live reloads the UI with the mods); passwords show only with --show-secrets",
+  usage: "tg config <mod> [key=value ...] [--show-secrets]",
   run: async (a, out) => {
     const [mod, ...sets] = a.pos;
     if (!mod) throw new Error("usage: tg config <mod> [key=value ...]");
@@ -376,7 +376,11 @@ register("config", {
       const s = await reloadSession(dev, { log: progress(a, out) });
       if (!s.ok) throw new Error("the mods did not come back after the reload (./tg logs)");
     }
-    out(Object.entries(r.config).map(([k, v]) => `${k}=${v}`).join("\n"), { ok: true, config: r.config, reload: r.reload });
+    const fields = discoverMods(ROOT).find((m) => m.manifest.id === mod)?.manifest.config ?? {};
+    const hidden = a.flags.has("show-secrets") ? [] : Object.keys(r.config).filter((k) => fields[k]?.secret);
+    const shown = Object.fromEntries(Object.entries(r.config).filter(([k]) => !hidden.includes(k)));
+    const text = Object.entries(r.config).map(([k, v]) => `${k}=${hidden.includes(k) ? "(hidden: --show-secrets shows it)" : v}`);
+    out(text.join("\n"), { ok: true, config: shown, hidden, reload: r.reload });
     return 0;
   },
 });
