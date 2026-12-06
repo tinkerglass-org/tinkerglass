@@ -156,8 +156,8 @@ Rules:
   a second. One connection per thread.
 - Yaw drifts and has no fixed zero: use it relative to a moment you choose. Pitch and roll are
   gravity-referenced.
-- Clients started from the ADB shell (`su`) can't reach the hub's socket under enforcing SELinux
-  (a session started with `--permissive` can); programs started from the menu can.
+- Clients started from the ADB shell (`su`) reach the hub's socket because sessions run
+  permissive; under enforcing (no session, so no hub either) `su` may not connect.
 - Recovery by hand: `tinkerglass_hub -Z` sends the MCU stop unless a hub runs (`-f` forces it).
 
 New providers (screen grant, buttons) come through this repository as part of

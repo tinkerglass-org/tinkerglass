@@ -70,6 +70,9 @@ void cores_finish(tgd_cores *s);  /* wait, kill what is left, run the IMU stoppe
 int cores_is_core(const char *base);  /* a core process' binary name (not an app of the menu) */
 
 int cmd_session(int boot, int detach);
+/* selinux.c: `tgd boot` after its gates; 0 when the kernel is permissive now, -1 (logged):
+ * the boot starts no session */
+int selinux_boot_permissive(void);
 int cmd_commit(const char *stage, int ram);
 int cmd_finalize(void);
 int cmd_rollback(void);

@@ -22,6 +22,7 @@
     "ui_binary": "/system/bin/dji_glasses",
     "shell": "/system/bin/sh",
     "input_dir": "/dev/input",
+    "dev_mem": "/dev/mem",
     "legacy_natartos": "/vendor/natartos",
     "dev_tmp": "/data/local/tmp/tinkerglass-dev"
   },
