@@ -2,7 +2,7 @@
 // refuses (src/net_config.c) and nothing it takes.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { DEFAULTS, fromConfig, invalid, problems, pskState, toConfig } from "../web/settings.ts";
+import { bandChannels, CHANNELS_5G, DEFAULTS, fromConfig, invalid, problems, pskState, toConfig } from "../web/settings.ts";
 
 test("the name is 1 to 32 bytes of UTF-8, not characters", () => {
   assert.equal(invalid("ssid", "a".repeat(32)), null);
@@ -32,22 +32,48 @@ test("a password is empty (open) or 8 to 63 printable ASCII characters", () => {
   assert.match(invalid("psk", "pässwört")!, /non-ASCII/);
 });
 
-test("the hotspot channel is 1 to 13; the mode off, ap or join", () => {
-  assert.match(invalid("channel", "0")!, /1 to 13/);
-  assert.equal(invalid("channel", "1"), null);
-  assert.equal(invalid("channel", "13"), null);
-  assert.match(invalid("channel", "14")!, /1 to 13/);
-  assert.match(invalid("channel", "6.5")!, /1 to 13/);
-  assert.match(invalid("channel", "")!, /1 to 13/);
+test("the hotspot channel is 1 to 13 (default 6), channel_5g off or 36 to 48; the mode off, ap or join", () => {
+  assert.equal(DEFAULTS.channel, 6);
+  for (const ok of ["1", "6", "13"]) assert.equal(invalid("channel", ok), null, ok);
+  for (const bad of ["0", "14", "36", "6.5", ""]) assert.match(invalid("channel", bad)!, /must be 1 to 13/, bad);
+  assert.deepEqual([CHANNELS_5G, DEFAULTS.channel_5g], [["off", "36", "40", "44", "48"], "off"]);
+  for (const ok of CHANNELS_5G) assert.equal(invalid("channel_5g", ok), null, ok);
+  for (const bad of ["52", "149", "6", ""]) assert.match(invalid("channel_5g", bad)!, /must be off, 36, 40, 44, 48/, bad);
   assert.match(invalid("mode", "hotspot")!, /must be off, ap or join/);
   assert.equal(invalid("mode", "join"), null);
 });
 
+test("band and hotspot country", () => {
+  assert.deepEqual([DEFAULTS.band, DEFAULTS.country], ["auto", ""]);
+  for (const b of ["auto", "5low", "5", "24"]) assert.equal(invalid("band", b), null);
+  assert.match(invalid("band", "5.8")!, /must be auto, 5low, 5, 24/);
+  for (const ok of ["DE", ""]) assert.equal(invalid("country", ok), null);
+  for (const bad of ["de", "D", "DEU"]) assert.match(invalid("country", bad)!, /two-letter country code in capitals/, bad);
+  assert.deepEqual(bandChannels("5low"), [36, 40, 44, 48]);
+  assert.equal(bandChannels("5")!.length, 19);
+  assert.ok(bandChannels("5")!.every((c) => 5000 + 5 * c + 10 <= 5725));
+  assert.equal(bandChannels("auto"), null);
+});
+
+test("a hotspot channel that contradicts band is a problem on the setting in use; 5 GHz needs a country", () => {
+  const ap = { mode: "ap" as const, channel: 6, channel_5g: "off", country: "US" };
+  assert.deepEqual(problems({ ...ap, band: "5low" }), { channel: "is outside band 5low" });
+  assert.deepEqual(problems({ ...ap, channel_5g: "36", band: "24" }), { channel_5g: "is outside band 24" });
+  assert.deepEqual(problems({ ...ap, channel_5g: "36", band: "5low" }), {});
+  assert.deepEqual(problems({ ...ap, channel_5g: "48", band: "5" }), {});
+  assert.deepEqual(problems({ ...ap, mode: "join", band: "5low" }), {});
+  assert.deepEqual(problems({ ...ap, channel_5g: "36", band: "5low", country: "" }), { country: "is needed for a 5 GHz hotspot (channel 36)" });
+  assert.deepEqual(problems({ ...ap, band: "24", country: "" }), {});
+});
+
 test("stored values read as the program reads them", () => {
   assert.deepEqual(fromConfig({}), DEFAULTS);
-  assert.deepEqual(fromConfig({ mode: "join", ssid: "home", psk: "", channel: "20" }), { mode: "join", ssid: "home", psk: "", channel: 13 });
+  assert.deepEqual(fromConfig({ mode: "join", ssid: "home", psk: "", channel: "20", channel_5g: "44", band: "5low", country: "JP" }),
+    { mode: "join", ssid: "home", psk: "", channel: 13, channel_5g: "44", band: "5low", country: "JP" });
   assert.equal(fromConfig({ mode: "mesh" }).mode, "off");
   assert.equal(fromConfig({ channel: "x" }).channel, DEFAULTS.channel);
+  assert.equal(fromConfig({ channel: "11" }).channel, 11);
+  assert.deepEqual([fromConfig({ channel_5g: "52" }).channel_5g, fromConfig({ band: "x" }).band, fromConfig({ country: "jp" }).country], ["off", "auto", ""]);
   assert.deepEqual(toConfig({ mode: "ap", channel: 11 }), { mode: "ap", channel: "11" });
   assert.deepEqual(problems({ ...DEFAULTS, psk: "short", channel: 14 }), { psk: invalid("psk", "short"), channel: invalid("channel", "14") });
 });

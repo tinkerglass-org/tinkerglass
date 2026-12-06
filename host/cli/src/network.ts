@@ -1,6 +1,6 @@
 // `tg network`: the network mod's settings from the command line, checked as the goggles' program checks them
 // (mods/network/web/settings.ts); the password is shown only when asked for.
-import { AP_ADDRESS, FIELDS, invalid, LIMITS, MODES, problems, pskState, type Mode, type Network } from "../../../mods/network/web/settings.ts";
+import { AP_ADDRESS, apChannel, BANDS, CHANNELS_5G, FIELDS, invalid, LIMITS, MODES, problems, pskState, type Band, type Mode, type Network } from "../../../mods/network/web/settings.ts";
 
 /** Flags the command takes besides the settings. */
 const OTHER = ["show-psk", "json", "serial"];
@@ -17,6 +17,7 @@ export function networkChanges(flags: Map<string, string | true>): Partial<Netwo
     const why = invalid(field, v);
     if (why) throw new Error(`--${field} ${why}`);
     if (field === "mode") out.mode = v as Mode;
+    else if (field === "band") out.band = v as Band;
     else if (field === "channel") out.channel = Number(v);
     else out[field] = v;
   }
@@ -28,6 +29,12 @@ const MODE: Record<Mode, string> = {
   ap: "ap: the goggles' own Wi-Fi hotspot",
   join: "join: the goggles join a Wi-Fi network",
 };
+const BAND: Record<Band, string> = {
+  auto: "auto: any channel",
+  "5low": "5low: 5 GHz channels 36 to 48 only (for flying a DJI O3)",
+  "5": "5: 5 GHz below 5.725 GHz",
+  "24": "24: 2.4 GHz only",
+};
 const PSK = { default: "the public default: change it (--psk=)", open: "none: an open network", set: "set (--show-psk shows it)" };
 
 /** Human lines; the password only with `showPsk`. */
@@ -36,7 +43,9 @@ export function networkText(n: Network, showPsk: boolean): string {
     `mode:      ${MODE[n.mode]}`,
     `name:      ${n.ssid}`,
     `password:  ${showPsk ? (n.psk || "(none: an open network)") : PSK[pskState(n.psk)]}`,
-    `channel:   ${n.channel} (2.4 GHz, hotspot only)`,
+    `channel:   ${apChannel(n)} (${n.channel_5g === "off" ? "2.4 GHz" : "5 GHz, --channel_5g"}, hotspot only)`,
+    `band:      ${BAND[n.band]}`,
+    `country:   ${n.country || "not set (a 5 GHz hotspot needs it: --country=US, DE, JP …)"}`,
   ];
   if (n.mode === "ap") lines.push(`address:   ${AP_ADDRESS}`);
   else if (n.mode === "join") lines.push("address:   given by the network's DHCP");
@@ -54,4 +63,4 @@ export function networkJson(n: Network, showPsk: boolean) {
   return { ...rest, pskState: pskState(psk), ...(showPsk ? { psk } : {}), address: n.mode === "ap" ? AP_ADDRESS : null, problems: problems(n) };
 }
 
-export const NETWORK_USAGE = `tg network [--mode=${MODES.join("|")}] [--ssid=NAME] [--psk=PASSWORD] [--channel=${LIMITS.channelMin}..${LIMITS.channelMax}] [--show-psk]`;
+export const NETWORK_USAGE = `tg network [--mode=${MODES.join("|")}] [--ssid=NAME] [--psk=PASSWORD] [--channel=${LIMITS.channelMin}..${LIMITS.channelMax}] [--channel_5g=${CHANNELS_5G.join("|")}] [--band=${BANDS.join("|")}] [--country=CC] [--show-psk]`;

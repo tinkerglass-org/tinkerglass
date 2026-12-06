@@ -71,13 +71,27 @@ const file = (e: Env, name: string) => readFileSync(join(e.run, name), "utf8");
 
 test("config: defaults (mod.json's) without a file; valid values; bad ones fall back; first duplicate wins", () => {
   const d = Object.fromEntries(Object.entries(manifest.config).map(([k, f]) => [k, f.default]));
-  const defaults = `mode=0 ssid=${d.ssid} psk=${d.psk} channel=${d.channel}`;
-  assert.equal(d.mode, "off");
+  const defaults = `mode=0 ssid=${d.ssid} psk=${d.psk} channel=${d.channel} band=${d.band} country=${d.country}`;
+  assert.deepEqual([d.mode, d.channel, d.channel_5g, d.band, d.country], ["off", 6, "off", "auto", ""]);
   assert.deepEqual(drive(fakeRoot(), "config"), [defaults]);
-  const e = fakeRoot({ conf: "mode=join\nssid=My Home\npsk=\nchannel=20\nssid=other\n" });
-  assert.deepEqual(drive(e, "config"), ["mode=2 ssid=My Home psk= channel=13"]);
-  const f = fakeRoot({ conf: "mode=bogus\nchannel=x\nmode=ap\r\n" });
+  const e = fakeRoot({ conf: "mode=join\nssid=My Home\npsk=\nchannel=20\nssid=other\nband=5low\ncountry=DE\n" });
+  assert.deepEqual(drive(e, "config"), ["mode=2 ssid=My Home psk= channel=13 band=5low country=DE"]);
+  const f = fakeRoot({ conf: "mode=bogus\nchannel=x\nmode=ap\r\nband=5.8\ncountry=de\n" });
   assert.deepEqual(drive(f, "config"), [defaults]);
+});
+
+test("config: channel_5g 36 to 48 replaces channel; off or anything else keeps it", () => {
+  const conf = (c5: string) => drive(fakeRoot({ conf: `channel=11\nchannel_5g=${c5}\n` }), "config")[0];
+  for (const c5 of ["36", "40", "44", "48"]) assert.match(conf(c5), new RegExp(` channel=${c5} `), c5);
+  for (const c5 of ["off", "52", "149", "6", "x", ""]) assert.match(conf(c5), / channel=11 /, c5);
+});
+
+test("config: the program takes exactly mod.json's hotspot channels and bands", () => {
+  const e = fakeRoot();
+  const { channel, channel_5g, band } = manifest.config;
+  for (let ch = channel.min; ch <= channel.max; ch++) assert.match(drive(e, "cfg", "1", "net", "secret123", String(ch), "auto", "US")[0], /^rc=0 /, String(ch));
+  for (const ch of channel_5g.options.filter((o) => o !== "off")) assert.match(drive(e, "cfg", "1", "net", "secret123", ch, "auto", "US")[0], /^rc=0 /, ch);
+  for (const b of band.options) assert.match(drive(fakeRoot({ conf: `band=${b}\n` }), "config")[0], new RegExp(` band=${b} `));
 });
 
 test("AP: hostapd and dnsmasq configs, and the commands in order", () => {
@@ -108,11 +122,40 @@ test("AP: an empty psk is an open network", () => {
   assert.ok(!file(e, "hostapd.conf").includes("wpa"));
 });
 
+test("AP on 5 GHz: hw_mode=a with the country; 2.4 GHz needs none; no country refuses before anything runs", () => {
+  const e = fakeRoot({ conf: "mode=ap\npsk=secret123\nchannel_5g=36\ncountry=US\n" });
+  assert.deepEqual(drive(e, "up"), ["rc=0 wlan0", "ip=192.168.4.1"]);
+  assert.match(file(e, "hostapd.conf"), /\nhw_mode=a\nchannel=36\ncountry_code=US\nieee80211d=1\nieee80211n=1\n/);
+  const de = fakeRoot({ conf: "mode=ap\nchannel=6\nchannel_5g=44\ncountry=DE\n" });
+  drive(de, "up");
+  assert.match(file(de, "hostapd.conf"), /\nhw_mode=a\nchannel=44\ncountry_code=DE\n/);
+  const g = fakeRoot({ conf: "mode=ap\nchannel=6\nchannel_5g=off\ncountry=DE\n" });
+  drive(g, "up");
+  assert.match(file(g, "hostapd.conf"), /\nhw_mode=g\nchannel=6\nieee80211n=1\n/);
+  assert.ok(!file(g, "hostapd.conf").includes("country"));
+  const none = fakeRoot({ conf: "mode=ap\nchannel_5g=40\n" });
+  assert.match(drive(none, "up")[0], /^rc=-1 a 5 GHz hotspot \(channel 40\) needs country/);
+  assert.deepEqual(commands(none), []);
+});
+
+test("AP: a hotspot channel that contradicts band is refused before anything runs, naming the setting to change", () => {
+  const e = fakeRoot({ conf: "mode=ap\nchannel=6\nband=5low\n" });
+  assert.match(drive(e, "up")[0],
+    /^rc=-1 the hotspot's channel 6 \(2437 MHz\) is outside band=5low \(5 GHz channels 36 to 48.*: set channel_5g to 36, 40, 44 or 48, or band to auto or 24$/);
+  assert.deepEqual(commands(e), []);
+  const f = fakeRoot({ conf: "mode=ap\nchannel_5g=36\ncountry=US\nband=24\n" });
+  assert.match(drive(f, "up")[0], /^rc=-1 the hotspot's channel 36 \(5180 MHz\) is outside band=24 .*: set channel_5g to off, or band to auto, 5low or 5$/);
+  assert.deepEqual(commands(f), []);
+  assert.match(drive(fakeRoot({ conf: "mode=ap\nchannel_5g=44\nband=5low\ncountry=US\n" }), "up")[0], /^rc=0 /);
+  assert.match(drive(fakeRoot({ conf: "mode=ap\nchannel_5g=48\nband=5\ncountry=US\n" }), "up")[0], /^rc=0 /);
+  assert.match(drive(fakeRoot({ conf: "mode=ap\nchannel=11\nband=24\n" }), "up")[0], /^rc=0 /);
+});
+
 test("JOIN: wpa_supplicant config, udhcpc with this program as its script, commands; open network uses key_mgmt=NONE", () => {
   const e = fakeRoot({ conf: "mode=join\nssid=Home Net\npsk=hunter2hunter2\n" });
   assert.deepEqual(drive(e, "up"), ["rc=0 wlan0", "ip=192.168.1.50"]);
   assert.equal(file(e, "wpa_supplicant.conf"),
-    "ctrl_interface=/data/misc/wifi/sockets\nupdate_config=0\np2p_disabled=1\nap_scan=1\nnetwork={\nssid=\"Home Net\"\nscan_ssid=1\nkey_mgmt=WPA-PSK\npsk=\"hunter2hunter2\"\n}\n");
+    "ctrl_interface=/data/misc/wifi/sockets\nupdate_config=0\np2p_disabled=1\nap_scan=1\nnetwork={\nssid=\"Home Net\"\nscan_ssid=1\nbgscan=\"\"\nkey_mgmt=WPA-PSK\npsk=\"hunter2hunter2\"\n}\n");
   assert.deepEqual(commands(e).slice(0, 4), [
     "/system/bin/ip addr flush dev wlan0",
     "/system/bin/ip link set wlan0 up",
@@ -123,7 +166,58 @@ test("JOIN: wpa_supplicant config, udhcpc with this program as its script, comma
   assert.equal(commands(e).length, 5);
   const o = fakeRoot({ conf: "mode=join\nssid=Cafe\npsk=\n" });
   drive(o, "up");
-  assert.ok(file(o, "wpa_supplicant.conf").endsWith("scan_ssid=1\nkey_mgmt=NONE\n}\n"));
+  assert.ok(file(o, "wpa_supplicant.conf").endsWith("scan_ssid=1\nbgscan=\"\"\nkey_mgmt=NONE\n}\n"));
+});
+
+test("JOIN with a band: wpa_supplicant scans and joins only there", () => {
+  const e = fakeRoot({ conf: "mode=join\nssid=Home\npsk=hunter2hunter2\nband=5low\n" });
+  writeFileSync(join(e.root, "dry/wpa_cli"), "wpa_state=COMPLETED\nfreq=5240\n");
+  assert.deepEqual(drive(e, "up"), ["rc=0 wlan0", "ip=192.168.1.50"]);
+  const list = "5180 5200 5220 5240";
+  assert.equal(file(e, "wpa_supplicant.conf"),
+    `ctrl_interface=/data/misc/wifi/sockets\nupdate_config=0\np2p_disabled=1\nap_scan=1\nfreq_list=${list}\nnetwork={\nssid="Home"\nscan_ssid=1\n` +
+    `scan_freq=${list}\nfreq_list=${list}\nbgscan=""\nkey_mgmt=WPA-PSK\npsk="hunter2hunter2"\n}\n`);
+  const five = fakeRoot({ conf: "mode=join\nssid=Home\nband=5\n" });
+  drive(five, "up");
+  const f = file(five, "wpa_supplicant.conf").match(/^freq_list=(.*)$/m)![1].split(" ").map(Number);
+  assert.equal(f.length, 19);
+  assert.ok(f.every((x) => x >= 5180 && x + 10 <= 5725), f.join(" "));
+  const g = fakeRoot({ conf: "mode=join\nssid=Home\nband=24\n" });
+  drive(g, "up");
+  assert.match(file(g, "wpa_supplicant.conf"), /^freq_list=2412 2417 .* 2472$/m);
+});
+
+test("JOIN with a band: associated outside it (the driver chose) is a failure, everything undone", () => {
+  const e = fakeRoot({ conf: "mode=join\nssid=Home\npsk=hunter2hunter2\nband=5low\n" });
+  writeFileSync(join(e.root, "dry/wpa_cli"), "wpa_state=COMPLETED\nfreq=5745\n");
+  assert.match(drive(e, "up")[0], /^rc=-1 connected to "Home" on channel 149 \(5745 MHz\), outside band=5low/);
+  assert.ok(!existsSync(join(e.run, "wpa_supplicant.conf")));
+  const auto = fakeRoot({ conf: "mode=join\nssid=Home\npsk=hunter2hunter2\n" });
+  writeFileSync(join(auto.root, "dry/wpa_cli"), "wpa_state=COMPLETED\nfreq=5745\n");
+  assert.match(drive(auto, "up")[0], /^rc=0 /);
+});
+
+test("band: the network seen only outside the band is named with its channel; seen inside or nowhere is no verdict", () => {
+  const e = fakeRoot();
+  const res = (rows: string[]) => {
+    const p = join(e.root, `scan${seq++}`);
+    writeFileSync(p, `bssid / frequency / signal level / flags / ssid\n${rows.join("\n")}\n`);
+    return p;
+  };
+  const only58 = res(["aa:bb:cc:dd:ee:01\t5745\t-60\t[WPA2-PSK-CCMP][ESS]\tHome", "aa:bb:cc:dd:ee:02\t2437\t-70\t[ESS]\tHome", "aa:bb:cc:dd:ee:03\t5180\t-50\t[ESS]\tOther"]);
+  assert.deepEqual(drive(e, "seen", "5low", "Home", only58),
+    ["rc=-1 \"Home\" is only on channels 149 (5745 MHz), 6 (2437 MHz), which band=5low does not allow (5 GHz channels 36 to 48 (5180 to 5240 MHz)): set band to auto, or move the router to one of those channels"]);
+  assert.match(drive(e, "seen", "24", "Home", res(["aa:bb:cc:dd:ee:01\t5745\t-60\t[ESS]\tHome"]))[0], /only on channel 149 \(5745 MHz\), which band=24/);
+  assert.deepEqual(drive(e, "seen", "5low", "Home", res(["aa:bb:cc:dd:ee:01\t5745\t-60\t[ESS]\tHome", "aa:bb:cc:dd:ee:04\t5240\t-66\t[ESS]\tHome"])), ["rc=0"]);
+  assert.deepEqual(drive(e, "seen", "5low", "Home", res(["aa:bb:cc:dd:ee:01\t5745\t-60\t[ESS]\tHome 2"])), ["rc=0"]);
+  assert.deepEqual(drive(e, "seen", "5low", "Home", res([])), ["rc=0"]);
+});
+
+test("band: warnings for the O3's bands only", () => {
+  const e = fakeRoot();
+  assert.match(drive(e, "warn", "2437")[0], /^2\.4 GHz: the O3 uplink band/);
+  for (const f of ["5720", "5745", "5825", "5845"]) assert.match(drive(e, "warn", f)[0], /^5\.8 GHz: inside the O3 video band/, f);
+  for (const f of ["5180", "5240", "5700", "5955"]) assert.deepEqual(drive(e, "warn", f), ["none"], f);
 });
 
 test("a running hostapd or wpa_supplicant is never touched: refused with its pid", () => {
@@ -146,8 +240,10 @@ test("bad ssid, psk and channel are refused before anything runs", () => {
     [["1", "net", "short", "6"], /psk must be empty/],
     [["1", "net", "x".repeat(64), "6"], /psk must be empty/],
     [["2", "net", "pass\"word1", "6"], /psk cannot contain/],
-    [["1", "net", "secret123", "14"], /channel must be 1 to 13/],
+    [["1", "net", "secret123", "14"], /channel must be 1 to 13 \(2\.4 GHz\) or 36, 40, 44 or 48 \(5 GHz\)/],
     [["1", "net", "secret123", "0"], /channel must be 1 to 13/],
+    [["1", "net", "secret123", "52"], /channel must be 1 to 13/],
+    [["1", "net", "secret123", "149"], /channel must be 1 to 13/],
   ];
   for (const [args, re] of bad) assert.match(drive(e, "cfg", ...args)[0], re);
   assert.equal(drive(e, "cfg", "2", "net", "secret123", "99")[0].slice(0, 5), "rc=0 ");
@@ -268,7 +364,7 @@ test("CLI: up ap prints the state, leaves a holder process and the state file; u
   assert.equal(up.code, 0, up.err);
   const s = fields(up.out);
   assert.deepEqual({ ...s, pid: "", since: "" },
-    { state: "up", link: "wifi", mode: "ap", pid: "", interface: "wlan0", address: "192.168.4.1", ssid: "Goggles 5", since: "", changed: "1" });
+    { state: "up", link: "wifi", mode: "ap", pid: "", interface: "wlan0", address: "192.168.4.1", ssid: "Goggles 5", since: "", band: "auto", changed: "1" });
   const pid = Number(s.pid);
   assert.ok(running(pid));
   assert.equal(readFileSync(`/proc/${pid}/comm`, "utf8").trim(), "network");
@@ -288,7 +384,11 @@ test("CLI: up ap prints the state, leaves a holder process and the state file; u
 
   assert.deepEqual(fields(cli(e, "status").out), { ...withoutChanged(s), configured: "ap" });
   const json = JSON.parse(cli(e, "status", "--json").out);
-  assert.deepEqual(json, { state: "up", link: "wifi", mode: "ap", pid, interface: "wlan0", address: "192.168.4.1", ssid: "Goggles 5", since: Number(s.since), configured: "ap" });
+  assert.deepEqual(json, {
+    state: "up", link: "wifi", mode: "ap", pid, interface: "wlan0", address: "192.168.4.1", ssid: "Goggles 5", since: Number(s.since),
+    band_setting: "auto", allowed_mhz: null, band: "2.4", channel: 6, freq_mhz: 2437, band_warning: json.band_warning, configured: "ap",
+  });
+  assert.match(json.band_warning, /^2\.4 GHz: the O3 uplink band/);
 
   const down = cli(e, "down");
   assert.equal(down.out.trim(), "down");
@@ -299,7 +399,10 @@ test("CLI: up ap prints the state, leaves a holder process and the state file; u
   assert.equal(cli(e, "down").out.trim(), "already down");
   assert.equal(fields(cli(e, "status").out).state, "down");
   assert.deepEqual(JSON.parse(cli(e, "status", "--json").out),
-    { state: "down", link: null, mode: null, pid: null, interface: null, address: null, ssid: null, since: null, configured: "ap" });
+    {
+      state: "down", link: null, mode: null, pid: null, interface: null, address: null, ssid: null, since: null,
+      band_setting: "auto", allowed_mhz: null, band: null, channel: null, freq_mhz: null, band_warning: null, configured: "ap",
+    });
 });
 
 test("CLI: up join takes the configured network; an explicit mode overrides the configured one", () => {
@@ -389,4 +492,103 @@ test("CLI: toggle starts, then stops", () => {
   assert.equal(fields(cli(e, "status").out).state, "up");
   assert.equal(cli(e, "toggle").out.trim(), "down");
   assert.equal(fields(cli(e, "status").out).state, "down");
+});
+
+function signalOf(e: Env, ...args: string[]) {
+  const r = cli(e, "signal", ...args);
+  assert.equal(r.code, 0, r.err);
+  return JSON.parse(r.out);
+}
+
+function setDry(e: Env, program: string, text: string) {
+  writeFileSync(join(e.root, "dry", program), text);
+}
+
+test("signal: join reads wpa_cli signal_poll (AVG_RSSI first) and gives band and channel", () => {
+  const e = fakeRoot({ conf: "mode=join\nssid=home\npsk=password1\n" });
+  cli(e, "up");
+  setDry(e, "wpa_cli", "RSSI=-60\nLINKSPEED=72\nNOISE=9999\nFREQUENCY=5180\nAVG_RSSI=-53\n");
+  assert.deepEqual(signalOf(e), {
+    link: "wifi", mode: "join", band_setting: "auto", allowed_mhz: null, band: "5", channel: 36, freq_mhz: 5180, band_warning: null,
+    rssi_dbm: -53, link_mbps: 72, signal_error: null,
+  });
+  setDry(e, "wpa_cli", "RSSI=-71\nFREQUENCY=2437\n");
+  const g = signalOf(e, "--json");
+  assert.deepEqual([g.band, g.channel, g.rssi_dbm, g.link_mbps, g.freq_mhz], ["2.4", 6, -71, null, 2437]);
+  assert.match(g.band_warning, /^2\.4 GHz: the O3 uplink band/);
+  setDry(e, "wpa_cli", "RSSI=-40\nFREQUENCY=5955\n");
+  assert.deepEqual([signalOf(e).band, signalOf(e).channel], ["6", 1]);
+  cli(e, "down");
+});
+
+test("signal: FAIL from signal_poll falls back to /proc/net/wireless (dotted dBm, unsigned encoding)", () => {
+  const e = fakeRoot({ conf: "mode=join\nssid=home\npsk=password1\n" });
+  cli(e, "up");
+  setDry(e, "wpa_cli", "FAIL\n");
+  mkdirSync(join(e.root, "proc/net"), { recursive: true });
+  const head = "Inter-| sta-|   Quality        |   Discarded packets\n face | tus | link level noise |  nwid\n";
+  writeFileSync(join(e.root, "proc/net/wireless"), `${head} wlan0: 0000   70.  -52.  -256        0\n`);
+  let g = signalOf(e);
+  assert.deepEqual([g.rssi_dbm, g.band, g.signal_error], [-52, null, null]);
+  writeFileSync(join(e.root, "proc/net/wireless"), `${head} wlan0: 0000   70   204  0        0\n`);
+  assert.equal(signalOf(e).rssi_dbm, -52);
+  writeFileSync(join(e.root, "proc/net/wireless"), `${head} wlan1: 0000   70.  -52.  -256        0\n`);
+  g = signalOf(e);
+  assert.deepEqual([g.rssi_dbm, g.signal_error], [null, "no signal reading"]);
+  cli(e, "down");
+});
+
+test("signal: ap picks the viewing client's station through the ARP table, else the weakest, never an average", () => {
+  const e = fakeRoot({ conf: "mode=ap\nchannel=11\n" });
+  cli(e, "up");
+  setDry(e, "hostapd_cli", "freq=2437\nchannel=6\naa:bb:cc:dd:ee:01\nflags=[AUTH]\nsignal=-48\naa:bb:cc:dd:ee:02\nflags=[AUTH]\nsignal=-67\n");
+  mkdirSync(join(e.root, "proc/net"), { recursive: true });
+  writeFileSync(join(e.root, "proc/net/arp"), "IP address       HW type     Flags       HW address            Mask     Device\n192.168.4.50     0x1         0x2         AA:BB:CC:DD:EE:02     *        wlan0\n192.168.4.51     0x1         0x2         aa:bb:cc:dd:ee:01     *        wlan0\n");
+  assert.deepEqual([signalOf(e, "--peer", "192.168.4.50").rssi_dbm, signalOf(e, "--peer", "192.168.4.51").rssi_dbm], [-67, -48]);
+  const g = signalOf(e, "--peer", "192.168.4.99");
+  assert.deepEqual([g.link, g.mode, g.rssi_dbm, g.channel, g.band], ["wifi", "ap", -67, 6, "2.4"]);
+  assert.equal(signalOf(e).rssi_dbm, -67);
+  setDry(e, "hostapd_cli", "");
+  const h = signalOf(e);
+  assert.deepEqual([h.rssi_dbm, h.channel, h.signal_error], [null, 11, "no signal reading"]);
+  assert.equal(cli(e, "signal", "--peer", "x;y").code, 2);
+  assert.equal(cli(e, "signal", "--peer").code, 2);
+  assert.equal(cli(e, "signal", "--peer", "192.168.4.50", "--json").code, 0);
+  assert.equal(cli(e, "signal", "--json", "--json").code, 2);
+  cli(e, "down");
+});
+
+test("signal: the link down is an answer with a reason, not a failure; the configured band shows", () => {
+  const e = fakeRoot({ conf: "mode=ap\nband=5low\n" });
+  const g = signalOf(e, "--json");
+  assert.deepEqual([g.link, g.mode, g.rssi_dbm, g.signal_error, g.band_setting, g.allowed_mhz],
+    [null, null, null, "the link is down", "5low", [5180, 5200, 5220, 5240]]);
+});
+
+test("status --json: band setting, allowed list, where the radio is and the O3 warning", () => {
+  const e = fakeRoot({ conf: "mode=join\nssid=home\npsk=password1\nband=5low\n" });
+  setDry(e, "wpa_cli", "wpa_state=COMPLETED\nfreq=5240\n");
+  const up = fields(cli(e, "up").out);
+  assert.equal(up.band, "5low");
+  const s = JSON.parse(cli(e, "status", "--json").out);
+  assert.deepEqual({ ...s, pid: 0, since: 0 }, {
+    state: "up", link: "wifi", mode: "join", pid: 0, interface: "wlan0", address: "192.168.1.50", ssid: "home", since: 0,
+    band_setting: "5low", allowed_mhz: [5180, 5200, 5220, 5240], band: "5", channel: 48, freq_mhz: 5240, band_warning: null,
+    configured: "join",
+  });
+  assert.equal(s.pid, Number(up.pid));
+  cli(e, "down");
+  const d = JSON.parse(cli(e, "status", "--json").out);
+  assert.deepEqual([d.state, d.pid, d.band_setting, d.freq_mhz, d.band_warning], ["down", null, "5low", null, null]);
+});
+
+test("CLI: a join that moves outside its band (firmware roaming) is taken down by the holder", async () => {
+  const e = fakeRoot({ conf: "mode=join\nssid=home\npsk=password1\nband=5low\n" });
+  setDry(e, "wpa_cli", "wpa_state=COMPLETED\nfreq=5240\n");
+  const pid = Number(fields(cli(e, "up").out).pid);
+  setDry(e, "wpa_cli", "wpa_state=COMPLETED\nfreq=5765\n");
+  await until("holder exited", () => !running(pid));
+  assert.ok(!existsSync(stateFile(e)));
+  assert.match(readFileSync(join(e.run, "network.log"), "utf8"), /wifi join: moved to channel 153 \(5765 MHz\), outside band=5low, taking it down/);
+  assert.deepEqual(commands(e).slice(-2), ["/system/bin/ip addr flush dev wlan0", "/system/bin/ip link set wlan0 down"]);
 });

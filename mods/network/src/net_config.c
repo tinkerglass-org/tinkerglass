@@ -11,9 +11,11 @@
 #define DEFAULT_SSID "tinkerglass"
 #define DEFAULT_PSK "tinkerglass"
 #define DEFAULT_CHANNEL 6
+/* channel_5g's options besides off (mod.json): UNII-1 */
+static const int CHANNELS_5G[] = { 36, 40, 44, 48 };
 #define CONFIG_MAX 8192
 
-static int value(const char *text, const char *key, char *out, size_t n) {
+int cfg_value(const char *text, const char *key, char *out, size_t n) {
     size_t kl = strlen(key);
     for (const char *l = text; *l;) {
         if (!strncmp(l, key, kl) && l[kl] == '=') {
@@ -30,12 +32,26 @@ static int value(const char *text, const char *key, char *out, size_t n) {
     return 0;
 }
 
-static int channel_or(const char *s, int def) {
+/* a decimal number, else -1 */
+static long number(const char *s) {
     char *end;
     long v = strtol(s, &end, 10);
-    if (!*s || *end) return def;
+    return *s && !*end && v >= 0 ? v : -1;
+}
+
+static int channel_or(const char *s, int def) {
+    long v = number(s);
+    if (v < 0) return def;
     return v < TG_WIFI_CHANNEL_MIN ? TG_WIFI_CHANNEL_MIN : v > TG_WIFI_CHANNEL_MAX ? TG_WIFI_CHANNEL_MAX : (int)v;
 }
+
+static int is_5g(int ch) {
+    for (size_t i = 0; i < sizeof CHANNELS_5G / sizeof *CHANNELS_5G; i++)
+        if (CHANNELS_5G[i] == ch) return 1;
+    return 0;
+}
+
+static int country_ok(const char *s) { return strlen(s) == 2 && s[0] >= 'A' && s[0] <= 'Z' && s[1] >= 'A' && s[1] <= 'Z'; }
 
 const char *mode_name(net_mode_t m) { return m == NET_AP ? "ap" : m == NET_JOIN ? "join" : "off"; }
 
@@ -53,10 +69,14 @@ void net_config(net_cfg_t *c) {
     if (env && *env) snprintf(path, sizeof path, "%s", env);
     else sys_path(path, sizeof path, "%s/" TG_NETWORK_MOD ".conf", TG_PATH_CONFIG);
     if (sys_read(path, text, sizeof text) < 0) return;
-    if (value(text, "mode", v, sizeof v)) c->mode = mode_parse(v);
-    value(text, "ssid", c->ssid, sizeof c->ssid);
-    value(text, "psk", c->psk, sizeof c->psk);
-    if (value(text, "channel", v, sizeof v)) c->channel = channel_or(v, c->channel);
+    if (cfg_value(text, "mode", v, sizeof v)) c->mode = mode_parse(v);
+    cfg_value(text, "ssid", c->ssid, sizeof c->ssid);
+    cfg_value(text, "psk", c->psk, sizeof c->psk);
+    if (cfg_value(text, "channel", v, sizeof v)) c->channel = channel_or(v, c->channel);
+    /* 5 GHz replaces the 2.4 GHz channel; "off" or anything else keeps it */
+    if (cfg_value(text, "channel_5g", v, sizeof v) && is_5g((int)number(v))) c->channel = (int)number(v);
+    if (cfg_value(text, "band", v, sizeof v)) band_parse(v, &c->band);
+    if (cfg_value(text, "country", v, sizeof v) && country_ok(v)) memcpy(c->country, v, sizeof c->country);
 }
 
 static int bad_text(const char *s, int ascii) {
@@ -72,7 +92,15 @@ int net_cfg_check(const net_cfg_t *c, char *err, size_t n) {
     if (pl && (pl < TG_WIFI_PSK_MIN || pl > TG_WIFI_PSK_MAX))
         return net_fail(err, n, "psk must be empty (open network) or %d to %d characters", TG_WIFI_PSK_MIN, TG_WIFI_PSK_MAX);
     if (bad_text(c->psk, 1)) return net_fail(err, n, "psk cannot contain quotes, backslashes, control or non-ASCII characters");
-    if (c->mode == NET_AP && (c->channel < TG_WIFI_CHANNEL_MIN || c->channel > TG_WIFI_CHANNEL_MAX))
-        return net_fail(err, n, "channel must be %d to %d", TG_WIFI_CHANNEL_MIN, TG_WIFI_CHANNEL_MAX);
+    if (c->mode != NET_AP) return 0;
+    if (!is_5g(c->channel) && (c->channel < TG_WIFI_CHANNEL_MIN || c->channel > TG_WIFI_CHANNEL_MAX))
+        return net_fail(err, n, "channel must be %d to %d (2.4 GHz) or 36, 40, 44 or 48 (5 GHz)", TG_WIFI_CHANNEL_MIN, TG_WIFI_CHANNEL_MAX);
+    if (!band_allows(c->band, chan_freq(c->channel)))
+        return net_fail(err, n, "the hotspot's channel %d (%d MHz) is outside band=%s (%s): set %s", c->channel,
+                        chan_freq(c->channel), band_name(c->band), band_text(c->band),
+                        is_5g(c->channel) ? "channel_5g to off, or band to auto, 5low or 5" : "channel_5g to 36, 40, 44 or 48, or band to auto or 24");
+    if (c->channel > 14 && !country_ok(c->country))
+        return net_fail(err, n, "a 5 GHz hotspot (channel %d) needs country, the two-letter code of where you are (US, DE, JP …): the driver starts none without it",
+                        c->channel);
     return 0;
 }

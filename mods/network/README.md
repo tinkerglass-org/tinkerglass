@@ -4,11 +4,11 @@ The goggles on a network, for other mods: Screen Cast streams over it. Other mod
 a link instead of running radio code themselves.
 
 - **ap**: the goggles host a WPA2 hotspot `ssid` (default `tinkerglass`, password `psk`, default
-  `tinkerglass`) on 2.4 GHz channel `channel` (1 to 13, default 6, Wi-Fi 4), address
-  `192.168.4.1/24`, DHCP 192.168.4.50 to .150 from dnsmasq. No gateway or DNS is handed out, so a
-  PC keeps its own internet route.
-- **join**: the goggles join the Wi-Fi network `ssid` (2.4 or 5 GHz) with `psk` (empty: open) and
-  take an address by DHCP (busybox udhcpc, no default route is added).
+  `tinkerglass`) on 2.4 GHz channel `channel` (1 to 13, default 6, Wi-Fi 4), or on 5 GHz channel
+  `channel_5g` when that is not `off`; address `192.168.4.1/24`, DHCP 192.168.4.50 to .150 from
+  dnsmasq. No gateway or DNS is handed out, so a PC keeps its own internet route.
+- **join**: the goggles join the Wi-Fi network `ssid` (2.4 or 5 GHz, kept to `band`) with `psk`
+  (empty: open) and take an address by DHCP (busybox udhcpc, no default route is added).
 - **DJI's Wi-Fi comes first**: `dji_network` owns the radio while the goggles' own Wi-Fi is on.
   While a hostapd or wpa_supplicant not ours runs, `up` refuses with its pid and touches nothing.
   It stops only the processes it started (pidfiles in its run directory) and leaves the driver
@@ -24,19 +24,53 @@ a link instead of running radio code themselves.
 | `mode` | `off` | what More → Network and a consumer's plain `network up` bring up: `off`, `ap`, `join` |
 | `ssid` | `tinkerglass` | 1 to 32 bytes, no quotes, backslashes or control characters |
 | `psk` | `tinkerglass` | a secret setting: empty (open) or 8 to 63 printable ASCII characters, same exclusions |
-| `channel` | `6` | `ap` only: 1 to 13 |
+| `channel` | `6` | `ap` only: the 2.4 GHz channel, 1 to 13; used while `channel_5g` is `off` |
+| `channel_5g` | `off` | `ap` only: `off`, or `36`, `40`, `44`, `48` to host on 5 GHz instead (needs `country`) |
+| `band` | `auto` | where the radio may scan, join and host: `auto`, `5low`, `5`, `24` (below) |
+| `country` | empty | `ap` on 5 GHz only: two capitals (`US`, `DE`, `JP` …), the regulatory domain hostapd uses |
 
 They apply the next time the link comes up. `tg network` and the panel check them as the program
 does ([web/settings.ts](web/settings.ts)) and save nothing it would refuse; `tg config network` hides
-the password unless `--show-secrets`. The goggles' settings app has the mode and channel, not the
-name or password.
+the password unless `--show-secrets`. The goggles' settings app has the mode, the channels and the
+band, not the name, password or country. 5 GHz is a separate enum because the settings app shows at
+most 12 options in one.
 
 ```sh
 tg network                                        # show (the password only with --show-psk)
 tg network --mode=ap --psk='a long passphrase' --channel=11
+tg network --mode=ap --channel_5g=36 --country=DE --band=5low
 tg network --mode=join --ssid=home --psk='…'      # --psk= for an open network
 tg network --mode=off
 ```
+
+### Band
+
+A DJI O3 air unit sends its video to the goggles on 5725 to 5850 MHz and listens for them on 2.4
+and 5.8 GHz (DJI's O3 specifications); the goggles' Wi-Fi radio sits in the same housing as their
+receiver. `band` limits which channels the Wi-Fi uses:
+
+| `band` | Channels | |
+|---|---|---|
+| `auto` | any | the driver's choice |
+| `5low` | 36 to 48 (5180 to 5240 MHz) | the setting for flying a DJI O3 |
+| `5` | 36 to 64, 100 to 140 | every 5 GHz channel whose 20 MHz stays below 5725 MHz |
+| `24` | 1 to 13 | 2.4 GHz only |
+
+- **join**: wpa_supplicant scans and joins only on the band's channels (`freq_list`, `scan_freq`)
+  and never scans in the background (`bgscan=""`). When the network is not found in time, one
+  passive scan of every channel (it listens, it does not transmit) tells whether it is there outside
+  the band, and the error names those channels. Associated outside the band (the driver chose) is a
+  failure; when the firmware roams out of the band later, the holder takes the link down.
+- **ap**: the hotspot's channel must lie in the band. A contradiction (`channel` 6 with `band=5low`,
+  or `channel_5g=36` with `band=24`) is refused before anything runs, and the message names the
+  setting to change (`channel_5g`, or `band`). The panel and `tg network` show the same refusal on
+  the setting in use.
+- **5 GHz hotspot**: hostapd gets `hw_mode=a`, `country_code` and `ieee80211d=1`. The driver starts
+  in the world regulatory domain, where hostapd refuses 5 GHz channels, so a 5 GHz hotspot without
+  `country` is refused before anything runs.
+- `status --json` and `signal` report `band_setting`, `allowed_mhz` (`null` for `auto`), where the
+  radio is (`band` `2.4|5|6`, `channel`, `freq_mhz`) and `band_warning` when it sits in an O3 band
+  (2.4 GHz, or 5725 to 5850 MHz).
 
 ## The program: `mods/network/bin/network`
 
@@ -44,6 +78,7 @@ tg network --mode=off
 network up [ap|join]    bring the link up (the configured mode, or the one named) and wait for the address
 network down            take it down
 network status [--json]
+network signal [--json] [--peer IP]   the link's signal strength, as JSON
 network toggle          the menu entry: down when up, else up
 ```
 
@@ -55,8 +90,9 @@ Run it with the environment of a mod's program (`TG_RUN_DIR` = `$TG_RUN_ROOT/net
 the interface has its address (a hotspot in under a second, a join in 4 to 8 s; at most 20 s to
 associate plus 15 s for DHCP) and leaves one process named `network` behind, the **holder**, whose
 pid is in the state file. The holder takes the link down on SIGTERM (`network down`, or `tgd`
-stopping the session, which stops every program of the install area) or when hostapd /
-wpa_supplicant is gone. SIGTERM to `up` while it brings the link up undoes whatever it started.
+stopping the session, which stops every program of the install area), when hostapd /
+wpa_supplicant is gone, or when a joined network moves outside `band`. SIGTERM to `up` while it
+brings the link up undoes whatever it started.
 
 Exit status: `0` done; `1` failed (the reason on stderr, lines starting `network: `); `2` usage; `3`
 `up` without a mode while `mode` is `off` (nothing was touched). The same lines go to
@@ -64,8 +100,17 @@ Exit status: `0` done; `1` failed (the reason on stderr, lines starting `network
 
 Stdout of `up` and `status` is the state file plus one line: `changed=0|1` for `up`,
 `configured=off|ap|join` for `status`. `status --json` prints one object with the same fields
-(`pid` and `since` as numbers, `null` when down). The password is never printed or stored in the
-state.
+(`pid` and `since` as numbers, `null` when down) and the band fields above. The password is never
+printed or stored in the state.
+
+`signal` always prints one JSON object (`--json` is accepted and changes nothing): `link`, `mode`,
+the band fields, `rssi_dbm`, `link_mbps` and `signal_error`. A joined link reads `wpa_cli
+signal_poll` (`AVG_RSSI` first). A hotspot reads `hostapd_cli all_sta`: with `--peer IP` the
+station that has that address in the ARP table (the viewer), else the weakest station, never an
+average. Without a reading there it falls back to `/proc/net/wireless`. On fw 01.00.1600 the
+driver gives hostapd no `signal=` per station and `/proc/net/wireless` has no row in AP mode, so a
+hotspot answers `rssi_dbm: null` with `signal_error: "no signal reading"`. The link down is an
+answer (`signal_error: "the link is down"`, exit 0), not a failure.
 
 ### State file `$TG_RUN_ROOT/network/network.state`
 
@@ -80,6 +125,7 @@ interface=wlan0
 address=192.168.68.70    empty while starting
 ssid=home
 since=1764937000         unix seconds
+band=5low                the band setting the link came up with
 ```
 
 A reader checks `state=up`, that `pid` is alive with comm `network`, and uses `address`; `network
@@ -129,6 +175,7 @@ daemons, because `wifi_down()` stops every daemon recorded in the run directory 
 `test/network.test.ts` (Linux and a C compiler): the program built for the host with
 `-DTG_WIFI_HOST_TEST`, a fake root (`TG_WIFI_ROOT`) and a command log (`TG_WIFI_DRY_RUN`): configs,
 command order, refusals, board ini, stale daemons, down, the command runner (exit status, timeout,
-stop), udhcpc's script, and the CLI contract (state file, holder, `changed`, exit codes, toggle,
-`status --json`). `test/settings.test.ts`: the checks the app and `tg network` share. Screen Cast's
-`test/net_ask.test.ts` runs its side of the contract against this program.
+stop), udhcpc's script, band (scan lists, the out-of-band verdict, the hotspot channel against
+`band`, roaming out), `signal`, and the CLI contract (state file, holder, `changed`, exit codes,
+toggle, `status --json`). `test/settings.test.ts`: the checks the app and `tg network` share.
+Screen Cast's `test/net_ask.test.ts` runs its side of the contract against this program.

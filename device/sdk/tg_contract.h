@@ -246,6 +246,9 @@
 #define TG_WIFI_JOIN_DHCP_MS 15000
 #define TG_WIFI_CMD_MS 5000
 #define TG_WIFI_DOWN_MS 700
+#define TG_WIFI_SIGNAL_MS 1000
+#define TG_WIFI_PROC_WIRELESS "/proc/net/wireless"
+#define TG_WIFI_PROC_ARP "/proc/net/arp"
 #define TG_WIFI_CHANNEL_MIN 1
 #define TG_WIFI_CHANNEL_MAX 13
 #define TG_WIFI_SSID_MAX 32

@@ -38,7 +38,7 @@ int main(int argc, char **argv) {
     const char *cmd = argv[1];
     if (!strcmp(cmd, "config")) {
         net_config(&c);
-        printf("mode=%d ssid=%s psk=%s channel=%d\n", c.mode, c.ssid, c.psk, c.channel);
+        printf("mode=%d ssid=%s psk=%s channel=%d band=%s country=%s\n", c.mode, c.ssid, c.psk, c.channel, band_name(c.band), c.country);
     } else if (!strcmp(cmd, "up") || !strcmp(cmd, "updown")) {
         net_config(&c);
         up(&c);
@@ -46,12 +46,15 @@ int main(int argc, char **argv) {
             wifi_down();
             wifi_down();
         }
-    } else if (!strcmp(cmd, "cfg") && argc == 6) {
+    } else if (!strcmp(cmd, "cfg") && (argc == 6 || argc == 8)) {
+        /* cfg <mode> <ssid> <psk> <channel> [<band> <country>] */
         memset(&c, 0, sizeof c);
         c.mode = (net_mode_t)atoi(argv[2]);
         snprintf(c.ssid, sizeof c.ssid, "%s", argv[3]);
         snprintf(c.psk, sizeof c.psk, "%s", argv[4]);
         c.channel = atoi(argv[5]);
+        if (argc == 8 && !band_parse(argv[6], &c.band)) return 2;
+        if (argc == 8) snprintf(c.country, sizeof c.country, "%s", argv[7]);
         up(&c);
     } else if (!strcmp(cmd, "down")) {
         wifi_down();
@@ -59,6 +62,19 @@ int main(int argc, char **argv) {
         printf("down\n");
     } else if (!strcmp(cmd, "dhcp")) {
         printf("rc=%d\n", wifi_dhcp_event(argc - 1, argv + 1));
+    } else if (!strcmp(cmd, "seen") && argc == 5) {
+        /* seen <band> <ssid> <scan_results file> */
+        static char text[8192];
+        char err[400] = "";
+        memset(&c, 0, sizeof c);
+        if (!band_parse(argv[2], &c.band)) return 2;
+        snprintf(c.ssid, sizeof c.ssid, "%s", argv[3]);
+        if (sys_read(argv[4], text, sizeof text) < 0) return 2;
+        printf("rc=%d %s\n", band_seen(&c, text, err, sizeof err), err);
+    } else if (!strcmp(cmd, "warn") && argc == 3) {
+        char w[160];
+        const char *s = band_warning(atoi(argv[2]), w, sizeof w);
+        printf("%s\n", s ? s : "none");
     } else if (!strcmp(cmd, "run") && argc > 6) {
         run(argv);
     } else return 2;

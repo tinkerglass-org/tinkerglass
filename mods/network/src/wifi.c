@@ -60,4 +60,15 @@ void wifi_down(void) {
     g_used = 0;
 }
 
-int wifi_alive(net_mode_t mode) { return daemon_alive(mode == NET_AP ? "hostapd" : "wpa_supplicant"); }
+int wifi_alive(const net_cfg_t *c, char *why, size_t n) {
+    const char *daemon = c->mode == NET_AP ? "hostapd" : "wpa_supplicant";
+    if (!wifi_dry_run() && !daemon_alive(daemon)) {
+        snprintf(why, n, "%s is gone", daemon);
+        return 0;
+    }
+    if (c->mode != NET_JOIN || c->band == BAND_AUTO || !g_if[0]) return 1;
+    int mhz = join_freq(g_if);
+    if (!mhz || band_allows(c->band, mhz)) return 1;
+    snprintf(why, n, "moved to channel %d (%d MHz), outside band=%s", freq_chan(mhz), mhz, band_name(c->band));
+    return 0;
+}

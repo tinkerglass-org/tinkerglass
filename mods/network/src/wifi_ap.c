@@ -9,12 +9,16 @@
 
 #define DNSMASQ_WAIT_MS 2000
 
+/* hostapd refuses a 5 GHz channel in the world regulatory domain the driver starts in; a country lifts that */
 static int hostapd_conf(char *buf, size_t n, const char *ifname, const net_cfg_t *c) {
     const char *wpa = *c->psk ? "wpa=2\nwpa_key_mgmt=WPA-PSK\nrsn_pairwise=CCMP\nwpa_passphrase=" : "";
+    char five[48] = "";
+    if (c->channel > 14) snprintf(five, sizeof five, "country_code=%s\nieee80211d=1\n", c->country);
     return snprintf(buf, n,
-                    "interface=%s\ndriver=nl80211\nctrl_interface=%s\nssid=%s\nhw_mode=g\nchannel=%d\n"
+                    "interface=%s\ndriver=nl80211\nctrl_interface=%s\nssid=%s\nhw_mode=%s\nchannel=%d\n%s"
                     "ieee80211n=1\nwmm_enabled=1\nauth_algs=1\n%s%s%s",
-                    ifname, TG_WIFI_SOCKETS_DIR, c->ssid, c->channel, wpa, c->psk, *c->psk ? "\n" : "");
+                    ifname, TG_WIFI_SOCKETS_DIR, c->ssid, *five ? "a" : "g", c->channel, five, wpa, c->psk,
+                    *c->psk ? "\n" : "");
 }
 
 static int start_hostapd(const net_cfg_t *c, const char *ifname, char *err, size_t n) {

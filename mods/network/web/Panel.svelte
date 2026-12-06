@@ -8,7 +8,7 @@
   // Each field is saved on its own once it passes the program's check (settings.ts); all are live.
   import { app } from "#web/app.svelte.ts";
   import Icon from "#web/components/Icon.svelte";
-  import { AP_ADDRESS, DEFAULTS, fromConfig, invalid, LIMITS, pskState, toConfig, type Field, type Network } from "./settings.ts";
+  import { AP_ADDRESS, BANDS, CHANNELS_5G, DEFAULTS, fromConfig, invalid, LIMITS, problems, pskState, toConfig, type Band, type Field, type Network } from "./settings.ts";
 
   let stored = $state<Record<string, string>>({});
   /** Text being typed that is not saved (yet, or because the check refuses it). */
@@ -21,6 +21,13 @@
   const psk = $derived(pskState(n.psk));
   const locked = $derived(!app.g || (!!app.busy && !app.finalCheck));
   const channels = Array.from({ length: LIMITS.channelMax - LIMITS.channelMin + 1 }, (_, i) => LIMITS.channelMin + i);
+  const BAND_TEXT: Record<Band, string> = {
+    auto: "Any channel",
+    "5low": "5 GHz channels 36 to 48 (for flying a DJI O3)",
+    "5": "5 GHz below 5.725 GHz",
+    "24": "2.4 GHz only",
+  };
+  const refusals = $derived(problems(n));
 
   // read again when the settings changed anywhere (the goggles' settings app too)
   $effect(() => {
@@ -43,7 +50,7 @@
     delete refused[f];
   }
   /** A text field: saved when it is left with text that passes the check, else kept with the reason. */
-  function typing(f: "ssid" | "psk", v: string, left: boolean) {
+  function typing(f: "ssid" | "psk" | "country", v: string, left: boolean) {
     typed[f] = v;
     if (!left) return;
     if (invalid(f, v)) refused[f] = true;
@@ -95,12 +102,35 @@
         {:else}<span class="muted">{LIMITS.pskMin} to {LIMITS.pskMax} ASCII characters, no quotes or backslashes; empty: an open network.</span>{/if}
       </div>
       {#if n.mode === "ap"}
-        <label class="small field">Channel
-          <select id="network-channel" value={n.channel} disabled={locked} onchange={(e) => save("channel", Number(e.currentTarget.value))}>
-            {#each channels as c (c)}<option value={c}>{c} (2.4 GHz)</option>{/each}
+        <label class="small field">5 GHz channel
+          <select id="network-channel-5g" value={n.channel_5g} disabled={locked} onchange={(e) => save("channel_5g", e.currentTarget.value)}>
+            {#each CHANNELS_5G as c (c)}<option value={c}>{c === "off" ? "Off: the hotspot is on 2.4 GHz" : `${c} (5 GHz)`}</option>{/each}
           </select>
+          {#if refusals.channel_5g}<span class="err">The hotspot will not start: channel {n.channel_5g} {refusals.channel_5g}.</span>{/if}
         </label>
+        {#if n.channel_5g === "off"}
+          <label class="small field">Channel (2.4 GHz)
+            <select id="network-channel" value={n.channel} disabled={locked} onchange={(e) => save("channel", Number(e.currentTarget.value))}>
+              {#each channels as c (c)}<option value={c}>{c}</option>{/each}
+            </select>
+            {#if refusals.channel}<span class="err">The hotspot will not start: channel {n.channel} {refusals.channel}.</span>{/if}
+          </label>
+        {:else}
+          <label class="small field">Hotspot country
+            <input id="network-country" type="text" maxlength="2" value={shown("country")} disabled={locked} autocomplete="off" spellcheck="false"
+              aria-invalid={!!error("country")} oninput={(e) => typing("country", e.currentTarget.value, false)} onchange={(e) => typing("country", e.currentTarget.value, true)} />
+            {#if error("country")}<span class="err">Not saved: {error("country")}.</span>
+            {:else if refusals.country}<span class="err">The hotspot will not start: a 5 GHz hotspot needs the two capitals of your country.</span>
+            {:else}<span class="muted">Two capitals: the rules a 5 GHz hotspot follows.</span>{/if}
+          </label>
+        {/if}
       {/if}
+      <label class="small field">Band
+        <select id="network-band" value={n.band} disabled={locked} onchange={(e) => save("band", e.currentTarget.value as Band)}>
+          {#each BANDS as b (b)}<option value={b}>{BAND_TEXT[b]}</option>{/each}
+        </select>
+        <span class="muted">A DJI O3 sends video on 5.725 to 5.850 GHz and listens on 2.4 GHz: choose 5 GHz channels 36 to 48 while flying.</span>
+      </label>
     </div>
 
     <p class="small muted">

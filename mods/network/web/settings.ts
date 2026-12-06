@@ -5,26 +5,56 @@ import manifest from "../mod.json" with { type: "json" };
 
 export type Mode = "off" | "ap" | "join";
 export const MODES: readonly Mode[] = ["off", "ap", "join"];
+/** Where the radio may scan, join and host (src/wifi_band.c). `5low` is the setting for flying a DJI O3. */
+export type Band = "auto" | "5low" | "5" | "24";
+export const BANDS: readonly Band[] = ["auto", "5low", "5", "24"];
 
 /** The settings, named as their config keys. */
-export const FIELDS = ["mode", "ssid", "psk", "channel"] as const;
+export const FIELDS = ["mode", "ssid", "psk", "channel", "channel_5g", "band", "country"] as const;
 export type Field = (typeof FIELDS)[number];
 
 export interface Network {
   mode: Mode;
   ssid: string;
   psk: string;
+  /** The hotspot's 2.4 GHz channel, used while `channel_5g` is "off". */
   channel: number;
+  /** "off" or a 5 GHz channel the hotspot uses instead of `channel`. */
+  channel_5g: string;
+  band: Band;
+  /** A 5 GHz hotspot's regulatory country ("" when unset: the driver starts no 5 GHz hotspot without one). */
+  country: string;
 }
 
 const c = manifest.config;
-export const DEFAULTS: Network = { mode: c.mode.default as Mode, ssid: c.ssid.default, psk: c.psk.default, channel: c.channel.default };
+/** channel_5g's choices: "off" and the 5 GHz channels. */
+export const CHANNELS_5G: readonly string[] = c.channel_5g.options;
+export const DEFAULTS: Network = {
+  mode: c.mode.default as Mode, ssid: c.ssid.default, psk: c.psk.default, channel: c.channel.default,
+  channel_5g: c.channel_5g.default, band: c.band.default as Band, country: c.country.default,
+};
 /** The goggles' address on their own hotspot. */
 export const AP_ADDRESS = device.wifi.ap_address;
 export const LIMITS = {
   ssidMax: device.wifi.ssid_max, pskMin: device.wifi.psk_min, pskMax: device.wifi.psk_max,
   channelMin: device.wifi.channel_min, channelMax: device.wifi.channel_max,
 };
+
+/** The channel the hotspot runs on, as the program picks it. */
+export const apChannel = (n: Pick<Network, "channel" | "channel_5g">): number => (n.channel_5g === "off" ? n.channel : Number(n.channel_5g));
+
+/** The channels band allows, as the program's band_freqs (null: any). */
+export function bandChannels(band: Band): number[] | null {
+  const span = (a: number, b: number, step: number) => Array.from({ length: (b - a) / step + 1 }, (_, i) => a + i * step);
+  switch (band) {
+    case "auto": return null;
+    case "5low": return span(36, 48, 4);
+    case "5": return [...span(36, 64, 4), ...span(100, 140, 4)];
+    case "24": return span(1, 13, 1);
+  }
+}
+
+const COUNTRY = /^[A-Z]{2}$/;
 
 const utf8 = new TextEncoder();
 
@@ -55,6 +85,12 @@ export function invalid(field: Field, value: string): string | null {
     case "channel":
       return /^\d{1,3}$/.test(value) && Number(value) >= LIMITS.channelMin && Number(value) <= LIMITS.channelMax
         ? null : `must be ${LIMITS.channelMin} to ${LIMITS.channelMax}`;
+    case "channel_5g":
+      return CHANNELS_5G.includes(value) ? null : `must be ${CHANNELS_5G.join(", ")}`;
+    case "band":
+      return BANDS.includes(value as Band) ? null : `must be ${BANDS.join(", ")}`;
+    case "country":
+      return value === "" || COUNTRY.test(value) ? null : "must be a two-letter country code in capitals (US, DE, JP …), or empty";
   }
 }
 
@@ -66,6 +102,9 @@ export function fromConfig(cfg: Record<string, string>): Network {
     ssid: cfg.ssid ?? DEFAULTS.ssid,
     psk: cfg.psk ?? DEFAULTS.psk,
     channel: Math.min(Math.max(ch, LIMITS.channelMin), LIMITS.channelMax),
+    channel_5g: CHANNELS_5G.includes(cfg.channel_5g ?? "") ? cfg.channel_5g! : DEFAULTS.channel_5g,
+    band: BANDS.includes(cfg.band as Band) ? (cfg.band as Band) : DEFAULTS.band,
+    country: COUNTRY.test(cfg.country ?? "") ? cfg.country! : DEFAULTS.country,
   };
 }
 
@@ -74,13 +113,21 @@ export function toConfig(n: Partial<Network>): Record<string, string> {
   return Object.fromEntries(Object.entries(n).map(([f, v]) => [f, String(v)]));
 }
 
-/** What the program refuses of these settings, by field. */
+/** What the program refuses of these settings, by field; for a hotspot also its channel outside the band (on
+ *  `channel_5g` when that is set, else on `channel`) and a 5 GHz channel without a country. */
 export function problems(n: Partial<Network>): Partial<Record<Field, string>> {
   const out: Partial<Record<Field, string>> = {};
   for (const [f, v] of Object.entries(n) as [Field, Network[Field]][]) {
     const why = invalid(f, String(v));
     if (why) out[f] = why;
   }
+  if (n.mode !== "ap" || n.channel === undefined || n.channel_5g === undefined || out.channel || out.channel_5g) return out;
+  const ch = apChannel({ channel: n.channel, channel_5g: n.channel_5g });
+  const which = n.channel_5g === "off" ? "channel" : "channel_5g";
+  const allowed = n.band && !out.band ? bandChannels(n.band) : null;
+  if (allowed && !allowed.includes(ch)) out[which] = `is outside band ${n.band}`;
+  if (ch > 14 && n.country !== undefined && !COUNTRY.test(n.country) && !out.country)
+    out.country = `is needed for a 5 GHz hotspot (channel ${ch})`;
   return out;
 }
 

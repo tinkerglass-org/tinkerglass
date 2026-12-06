@@ -12,13 +12,22 @@
 
 #define SCAN_EVERY_MS 6000
 #define ADDR_WAIT_MS 3000
+#define PASSIVE_SCAN_MS 5000
+#define PASSIVE_SCAN_START_MS 3000
 
+/* With a band: wpa_supplicant scans (freq_list, scan_freq) and joins (the network's freq_list) only there. No
+ * background scans ever (bgscan ""): they probe every channel while the link is up. */
 static int wpa_conf(char *buf, size_t n, const net_cfg_t *c) {
+    char list[WIFI_FREQS_MAX * 5 + 1], global[sizeof list + 16] = "", net[2 * sizeof list + 32] = "";
+    if (band_list(c->band, ' ', list, sizeof list)) {
+        snprintf(global, sizeof global, "freq_list=%s\n", list);
+        snprintf(net, sizeof net, "scan_freq=%s\nfreq_list=%s\n", list, list);
+    }
     int psk = *c->psk != 0;
     return snprintf(buf, n,
-                    "ctrl_interface=%s\nupdate_config=0\np2p_disabled=1\nap_scan=1\nnetwork={\nssid=\"%s\"\nscan_ssid=1\n"
-                    "%s%s%s}\n",
-                    TG_WIFI_SOCKETS_DIR, c->ssid, psk ? "key_mgmt=WPA-PSK\npsk=\"" : "key_mgmt=NONE\n", c->psk,
+                    "ctrl_interface=%s\nupdate_config=0\np2p_disabled=1\nap_scan=1\n%snetwork={\nssid=\"%s\"\nscan_ssid=1\n"
+                    "%sbgscan=\"\"\n%s%s%s}\n",
+                    TG_WIFI_SOCKETS_DIR, global, c->ssid, net, psk ? "key_mgmt=WPA-PSK\npsk=\"" : "key_mgmt=NONE\n", c->psk,
                     psk ? "\"\n" : "");
 }
 
@@ -33,18 +42,53 @@ static int start_wpa_supplicant(const net_cfg_t *c, const char *ifname, char *er
     return 0;
 }
 
+int join_freq(const char *ifname) {
+    char sock[NET_PATH_MAX], st[512], f[16];
+    sys_sockets_dir(sock, sizeof sock);
+    const char *status[] = { TG_WIFI_WPA_CLI, "-p", sock, "-i", ifname, "status", NULL };
+    if (sys_run(status, 1000, st, sizeof st) || !cfg_value(st, "freq", f, sizeof f)) return 0;
+    int mhz = atoi(f);
+    return mhz > 0 ? mhz : 0;
+}
+
+/* A passive scan of every channel (it listens, it does not transmit) tells whether the network is there on a
+ * channel the band leaves out. wpa_supplicant answers FAIL-BUSY while the last in-band scan runs. */
+static int why_not_found(const net_cfg_t *c, const char *ifname, const char *sock, char *err, size_t n) {
+    if (c->band == BAND_AUTO)
+        return net_fail(err, n, "not connected to \"%s\" within %d s (wrong password or out of range)", c->ssid,
+                        TG_WIFI_JOIN_ASSOC_MS / 1000);
+    const char *scan[] = { TG_WIFI_WPA_CLI, "-p", sock, "-i", ifname, "scan", "freq=2412-2484,4900-5900", "passive=1", NULL };
+    const char *results[] = { TG_WIFI_WPA_CLI, "-p", sock, "-i", ifname, "scan_results", NULL };
+    static char out[8192];
+    for (long long end = sys_ms() + PASSIVE_SCAN_START_MS;;) {
+        int busy = sys_run(scan, 1000, out, sizeof out) == 0 && !strncmp(out, "FAIL-BUSY", 9);
+        if (!busy || sys_ms() >= end) break;
+        if (sys_nap(250)) return net_fail(err, n, "interrupted");
+    }
+    long long end = sys_ms() + PASSIVE_SCAN_MS;
+    while (!wifi_dry_run() && sys_ms() < end)
+        if (sys_nap(250)) return net_fail(err, n, "interrupted");
+    if (sys_run(results, 1000, out, sizeof out) == 0 && band_seen(c, out, err, n)) return -1;
+    return net_fail(err, n, "not connected to \"%s\" within %d s (wrong password, out of range, or not on band=%s: %s)",
+                    c->ssid, TG_WIFI_JOIN_ASSOC_MS / 1000, band_name(c->band), band_text(c->band));
+}
+
+/* wpa_state=COMPLETED on a frequency the band allows */
 static int wait_associated(const net_cfg_t *c, const char *ifname, const char *sock, char *err, size_t n) {
     const char *status[] = { TG_WIFI_WPA_CLI, "-p", sock, "-i", ifname, "status", NULL };
     const char *scan[] = { TG_WIFI_WPA_CLI, "-p", sock, "-i", ifname, "scan", NULL };
     long long end = sys_ms() + TG_WIFI_JOIN_ASSOC_MS, next_scan = 0;
     for (;;) {
-        char st[512];
-        if (sys_run(status, 1000, st, sizeof st) == 0 && strstr(st, "wpa_state=COMPLETED")) return 0;
+        char st[512], f[16];
+        if (sys_run(status, 1000, st, sizeof st) == 0 && strstr(st, "wpa_state=COMPLETED")) {
+            int mhz = cfg_value(st, "freq", f, sizeof f) ? atoi(f) : 0;
+            if (mhz <= 0 || band_allows(c->band, mhz)) return 0;
+            return net_fail(err, n, "connected to \"%s\" on channel %d (%d MHz), outside band=%s (%s): disconnected", c->ssid,
+                            freq_chan(mhz), mhz, band_name(c->band), band_text(c->band));
+        }
         if (!daemon_alive("wpa_supplicant"))
             return net_fail(err, n, "wpa_supplicant exited right after starting (its log: logcat -s wpa_supplicant)");
-        if (sys_ms() >= end)
-            return net_fail(err, n, "not connected to \"%s\" within %d s (wrong password or out of range)", c->ssid,
-                             TG_WIFI_JOIN_ASSOC_MS / 1000);
+        if (sys_ms() >= end) return why_not_found(c, ifname, sock, err, n);
         if (sys_ms() >= next_scan) {
             sys_run(scan, 1000, NULL, 0);
             next_scan = sys_ms() + SCAN_EVERY_MS;

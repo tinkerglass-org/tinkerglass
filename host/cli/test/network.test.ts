@@ -13,6 +13,11 @@ test("tg network turns flags into checked settings", () => {
   assert.throws(() => networkChanges(flags({ psk: true })), /--psk= for an open network/);
   assert.throws(() => networkChanges(flags({ ssid: "a".repeat(33) })), /--ssid must be 1 to 32 bytes/);
   assert.throws(() => networkChanges(flags({ channel: "14" })), /--channel must be 1 to 13/);
+  assert.throws(() => networkChanges(flags({ channel: "36" })), /--channel must be 1 to 13/);
+  assert.deepEqual(networkChanges(flags({ channel_5g: "36", band: "5low", country: "DE" })), { channel_5g: "36", band: "5low", country: "DE" });
+  assert.throws(() => networkChanges(flags({ channel_5g: "52" })), /--channel_5g must be off, 36, 40, 44, 48/);
+  assert.throws(() => networkChanges(flags({ band: "5.8" })), /--band must be auto, 5low, 5, 24/);
+  assert.throws(() => networkChanges(flags({ country: "de" })), /--country must be a two-letter country code/);
   assert.throws(() => networkChanges(flags({ password: "secret123" })), /unknown flag --password/);
   assert.throws(() => networkChanges(flags({ port: "47800" })), /unknown flag --port/);
 });
@@ -27,4 +32,15 @@ test("the password is shown only when asked for", () => {
   assert.match(networkText({ ...n, psk: DEFAULTS.psk }, false), /public default: change it/);
   assert.match(networkText(n, false), /address: {3}192\.168\.4\.1/);
   assert.equal(networkJson({ ...n, mode: "join" }, false).address, null);
+});
+
+test("the band and country show, and a 5 GHz hotspot without a country or outside the band is a warning", () => {
+  const n = { ...DEFAULTS, mode: "ap" as const, channel_5g: "36", band: "5low" as const };
+  const text = networkText(n, false);
+  assert.match(text, /channel: {3}36 \(5 GHz, --channel_5g, hotspot only\)/);
+  assert.match(text, /band: {6}5low: 5 GHz channels 36 to 48 only/);
+  assert.match(text, /warning: the network program refuses the stored --country: it is needed for a 5 GHz hotspot \(channel 36\)/);
+  assert.doesNotMatch(networkText({ ...n, country: "US" }, false), /warning/);
+  assert.match(networkText({ ...n, channel_5g: "off" }, false), /channel: {3}6 \(2\.4 GHz, hotspot only\)[^]*refuses the stored --channel: it is outside band 5low/);
+  assert.match(networkText({ ...n, country: "US", band: "24" }, false), /refuses the stored --channel_5g: it is outside band 24/);
 });

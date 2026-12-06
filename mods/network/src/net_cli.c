@@ -26,6 +26,7 @@ typedef struct {
     char address[INET_ADDRSTRLEN];
     char ssid[64];
     long since;
+    char band[8];               /* the Wi-Fi band setting the link came up with */
 } state_t;
 
 static volatile sig_atomic_t g_stop;
@@ -83,6 +84,7 @@ static int state_read(state_t *s) {
         else if (!strcmp(l, "address")) snprintf(s->address, sizeof s->address, "%s", eq);
         else if (!strcmp(l, "ssid")) snprintf(s->ssid, sizeof s->ssid, "%s", eq);
         else if (!strcmp(l, "since")) s->since = strtol(eq, NULL, 10);
+        else if (!strcmp(l, "band")) snprintf(s->band, sizeof s->band, "%s", eq);
     }
     return s->kind;
 }
@@ -97,8 +99,8 @@ static int state_live(state_t *s) {
 static const char *kind_name(int k) { return k == ST_UP ? "up" : k == ST_STARTING ? "starting" : "down"; }
 
 static int state_text(char *b, size_t n, const state_t *s) {
-    return snprintf(b, n, "state=%s\nlink=%s\nmode=%s\npid=%ld\ninterface=%s\naddress=%s\nssid=%s\nsince=%ld\n",
-                    kind_name(s->kind), s->link, s->mode, s->pid, s->ifname, s->address, s->ssid, s->since);
+    return snprintf(b, n, "state=%s\nlink=%s\nmode=%s\npid=%ld\ninterface=%s\naddress=%s\nssid=%s\nsince=%ld\nband=%s\n",
+                    kind_name(s->kind), s->link, s->mode, s->pid, s->ifname, s->address, s->ssid, s->since, s->band);
 }
 
 static int state_store(const state_t *s, int exclusive) {
@@ -143,7 +145,7 @@ static void print_state(const state_t *s, const char *extra) {
     fflush(stdout);
 }
 
-static void hold(state_t *s, const net_link_t *link, net_mode_t mode) {
+static void hold(state_t *s, const net_link_t *link, const net_cfg_t *cfg) {
     sys_stop_on(&g_stop);
     long long next = sys_ms() + TG_NETWORK_HOLD_POLL_MS;
     int replaced = 0;
@@ -158,8 +160,9 @@ static void hold(state_t *s, const net_link_t *link, net_mode_t mode) {
             break;
         }
         if (k == ST_NONE) break;
-        if (!wifi_dry_run() && !link->alive(mode)) {
-            say("%s %s: its daemon is gone, taking it down", s->link, s->mode);
+        char why[160];
+        if (!link->alive(cfg, why, sizeof why)) {
+            say("%s %s: %s, taking it down", s->link, s->mode, why);
             break;
         }
     }
@@ -207,6 +210,7 @@ static int cmd_up(const char *want) {
         snprintf(mine.link, sizeof mine.link, "%s", link->name);
         snprintf(mine.mode, sizeof mine.mode, "%s", mode_name(cfg.mode));
         snprintf(mine.ssid, sizeof mine.ssid, "%s", cfg.ssid);
+        snprintf(mine.band, sizeof mine.band, "%s", band_name(cfg.band));
         if (state_store(&mine, 1) < 0) {
             state_t other;
             if (errno == EEXIST && state_live(&other) == ST_NONE) state_remove();
@@ -258,7 +262,7 @@ static int cmd_up(const char *want) {
                 link->down();
                 _exit(1);
             }
-            hold(&mine, link, cfg.mode);
+            hold(&mine, link, &cfg);
         }
         close(pfd[1]);
         char ok = 0;
@@ -313,6 +317,33 @@ static void json_int(const char *k, int has, long v) {
     else printf("\"%s\":null,", k);
 }
 
+/* the band the link came up with (the state's), else the configured one */
+static wifi_band_t band_now(const state_t *s, const net_cfg_t *cfg) {
+    wifi_band_t b = cfg->band;
+    if (s->kind != ST_NONE) band_parse(s->band, &b);
+    return b;
+}
+
+/* the radio's place: the band setting, what it allows (null: anything), where it is and why that is a bad place */
+static void json_band(wifi_band_t b, const wifi_signal_t *g) {
+    int f[WIFI_FREQS_MAX], n = band_freqs(b, f);
+    char warn[160];
+    json_text("band_setting", band_name(b), ",");
+    if (n) {
+        printf("\"allowed_mhz\":[");
+        for (int i = 0; i < n; i++) printf("%s%d", i ? "," : "", f[i]);
+        printf("],");
+    } else {
+        printf("\"allowed_mhz\":null,");
+    }
+    json_text("band", g->band, ",");
+    json_int("channel", g->channel > 0, g->channel);
+    json_int("freq_mhz", g->freq_mhz > 0, g->freq_mhz);
+    json_text("band_warning", g->freq_mhz > 0 && band_warning(g->freq_mhz, warn, sizeof warn) ? warn : "", ",");
+}
+
+static int is_wifi(const state_t *s) { return s->kind == ST_UP && !strcmp(s->link, "wifi"); }
+
 static int cmd_status(int json) {
     state_t s;
     net_cfg_t cfg;
@@ -332,6 +363,9 @@ static int cmd_status(int json) {
         print_state(&s, extra);
         return 0;
     }
+    wifi_signal_t g;
+    memset(&g, 0, sizeof g);
+    if (is_wifi(&s)) wifi_signal(s.mode, s.ifname, NULL, &g);
     putchar('{');
     json_text("state", kind_name(k), ",");
     json_text("link", s.link, ",");
@@ -341,8 +375,36 @@ static int cmd_status(int json) {
     json_text("address", s.address, ",");
     json_text("ssid", s.ssid, ",");
     json_int("since", k != ST_NONE, s.since);
+    json_band(band_now(&s, &cfg), &g);
     json_text("configured", configured, "}\n");
     return 0;
+}
+
+/* always JSON; the Wi-Fi fields are null on another link */
+static int cmd_signal(const char *peer) {
+    state_t s;
+    wifi_signal_t g;
+    net_cfg_t cfg;
+    int k = state_live(&s);
+    if (k == ST_NONE) memset(&s, 0, sizeof s);
+    s.kind = k;
+    memset(&g, 0, sizeof g);
+    if (is_wifi(&s)) wifi_signal(s.mode, s.ifname, peer, &g);
+    else snprintf(g.error, sizeof g.error, "%s", k == ST_UP ? "not a Wi-Fi link" : "the link is down");
+    net_config(&cfg);
+    putchar('{');
+    json_text("link", k == ST_UP ? s.link : "", ",");
+    json_text("mode", k == ST_UP ? s.mode : "", ",");
+    json_band(band_now(&s, &cfg), &g);
+    json_int("rssi_dbm", g.have_rssi, g.rssi);
+    json_int("link_mbps", g.link_mbps > 0, g.link_mbps);
+    json_text("signal_error", g.error, "}\n");
+    return 0;
+}
+
+static int peer_ok(const char *p) {
+    size_t n = strlen(p);
+    return n > 0 && n < 16 && strspn(p, "0123456789.") == n;
 }
 
 static int cmd_toggle(void) {
@@ -358,6 +420,16 @@ int net_cli(int argc, char **argv) {
     if (!strcmp(cmd, "toggle") && argc == 2) return cmd_toggle();
     if (!strcmp(cmd, "status") && argc == 2) return cmd_status(0);
     if (!strcmp(cmd, "status") && argc == 3 && !strcmp(argv[2], "--json")) return cmd_status(1);
-    fprintf(stderr, "usage: network up [ap|join] | down | status [--json] | toggle\n");
+    if (!strcmp(cmd, "signal")) {
+        const char *peer = NULL;
+        int json = 0, ok = 1;
+        for (int i = 2; i < argc && ok; i++) {
+            if (!strcmp(argv[i], "--json") && !json) json = 1;
+            else if (!strcmp(argv[i], "--peer") && !peer && i + 1 < argc && peer_ok(argv[i + 1])) peer = argv[++i];
+            else ok = 0;
+        }
+        if (ok) return cmd_signal(peer);
+    }
+    fprintf(stderr, "usage: network up [ap|join] | down | status [--json] | signal [--json] [--peer <ip>] | toggle\n");
     return EXIT_USAGE;
 }
