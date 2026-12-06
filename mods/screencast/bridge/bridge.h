@@ -71,7 +71,7 @@ int  liveview_open(char *why, size_t n);
 int  liveview_next(au_t *out, int ms);
 typedef struct {
     unsigned long callbacks;    /* buffers MDC delivered since open */
-    unsigned long dropped;      /* access units thrown away (the PC fell behind, or waiting for an IDR frame) */
+    unsigned long dropped;      /* frames thrown away: the PC fell behind, waiting for an IDR frame, or over the requested rate */
     unsigned queue;             /* access units waiting now */
 } lv_counters_t;
 void liveview_counters(lv_counters_t *c);

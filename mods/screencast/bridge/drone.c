@@ -60,7 +60,10 @@ static void on_buffer(void *attr, void *buf, int flag, void *ctx) {
     int describe = !g_described;
     g_described = 1;
     uint64_t t = now_us();
-    if (keep && t + g_period_us / 4 < g_next_us) keep = 0;    /* the PC asked for fewer frames */
+    if (keep && t + g_period_us / 4 < g_next_us) {            /* the PC asked for fewer frames */
+        keep = 0;
+        g_dropped++;
+    }
     pthread_mutex_unlock(&g_mu);
     if (describe)
         vlog("drone: first frame format %u, %ux%u, stride %u, uv stride %u, uv offset %u, %u planes", fmt, w, h, st, uvs, uvo, planes);
