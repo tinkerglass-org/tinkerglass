@@ -189,9 +189,10 @@ typedef struct {
     uint32_t sent, bytes, minb, maxb, keys;
 } acc_t;
 
-static void acc_reset(acc_t *a, uint64_t in, uint64_t dropped) {
+/* t: when in and dropped were sampled, so the interval and the counter deltas start together */
+static void acc_reset(acc_t *a, uint64_t t, uint64_t in, uint64_t dropped) {
     memset(a, 0, sizeof *a);
-    a->due = now_us() + 1000000u;
+    a->due = t + 1000000u;
     a->in0 = in;
     a->drop0 = dropped;
 }
@@ -225,7 +226,7 @@ static int stat_send(acc_t *a, uint64_t in, uint64_t dropped, uint32_t queue) {
     put32(b + 44, a->sent ? (uint32_t)(a->lag / a->sent) : 0);
     put32(b + 48, (uint32_t)a->wmax);
     int r = send_record("STAT", b, sizeof b, NULL, 0);
-    acc_reset(a, in, dropped);
+    acc_reset(a, t, in, dropped);
     return r;
 }
 
@@ -270,7 +271,7 @@ static void stream_h264(void) {
     acc_t acc;
     lv_counters_t c;
     liveview_counters(&c);
-    acc_reset(&acc, c.callbacks, c.dropped);
+    acc_reset(&acc, now_us(), c.callbacks, c.dropped);
     while (!atomic_load(&g_stop)) {
         handle_pc();
         liveview_counters(&c);
@@ -311,7 +312,7 @@ static void stream_nv12(void) {
     acc_t acc;
     lv_counters_t c;
     drone_counters(&c);
-    acc_reset(&acc, c.callbacks, c.dropped);
+    acc_reset(&acc, now_us(), c.callbacks, c.dropped);
     while (!atomic_load(&g_stop)) {
         handle_pc();
         drone_counters(&c);
@@ -385,7 +386,13 @@ static void session(void) {
         if (live) liveview_open(why, sizeof why);
         else if (drone_open(g_scale, g_fps, why, sizeof why) == 0) drone_peek_size(&g_w, &g_h);
     }
-    if (send_info(nonce, g_w, g_h) < 0) { vlog("the PC is not reading"); return; }
+    if (send_info(nonce, g_w, g_h) < 0) {
+        vlog("the PC is not reading");
+        /* release the receiver and disconnect now, not at process death: the next bridge may be waiting */
+        if (!why[0] && live) liveview_close();
+        else if (!why[0]) drone_close();
+        return;
+    }
     if (why[0]) {
         vlog("%s", why);
         send_done(why);
