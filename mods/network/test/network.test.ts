@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -25,10 +25,13 @@ before(() => {
 });
 after(() => rmSync(TMP, { recursive: true, force: true }));
 
+/** a process of ours in the fake /proc: its name, start time (field 22 of stat) and config on the command line */
+interface Proc { comm: string; start: number; conf?: boolean }
+
 interface Env { root: string; run: string; log: string; conf: string }
 
 let seq = 0;
-function fakeRoot(opts: { iface?: boolean; conf?: string; procs?: Record<string, string>; pidfiles?: Record<string, string>; boardIni?: boolean } = {}): Env {
+function fakeRoot(opts: { iface?: boolean; conf?: string; procs?: Record<string, string | Proc>; pidfiles?: Record<string, string>; boardIni?: boolean } = {}): Env {
   const root = join(TMP, `r${seq++}`);
   const run = join(root, "run");
   mkdirSync(run, { recursive: true });
@@ -43,9 +46,15 @@ function fakeRoot(opts: { iface?: boolean; conf?: string; procs?: Record<string,
     mkdirSync(join(root, "data/misc/wifi"), { recursive: true });
     writeFileSync(join(root, "data/misc/wifi/wifi_board_config.ini"), "dji\n");
   }
-  for (const [pid, comm] of Object.entries(opts.procs ?? {})) {
+  for (const [pid, p] of Object.entries(opts.procs ?? {})) {
+    const proc: Proc = typeof p === "string" ? { comm: p, start: 4242 } : p;
     mkdirSync(join(root, "proc", pid), { recursive: true });
-    writeFileSync(join(root, "proc", pid, "comm"), comm + "\n");
+    writeFileSync(join(root, "proc", pid, "comm"), proc.comm + "\n");
+    // comm in parentheses may hold spaces and parentheses: fields after the last ")" count
+    const rest = Array.from({ length: 18 }, (_, i) => (i === 17 ? String(proc.start) : "0")).join(" ");
+    writeFileSync(join(root, "proc", pid, "stat"), `${pid} (${proc.comm} (x) y) S 1 ${rest}\n`);
+    const args = proc.conf ? ["-B", join(run, `${proc.comm}.conf`)] : ["-B", "/data/misc/wifi/other.conf"];
+    writeFileSync(join(root, "proc", pid, "cmdline"), [`/system/bin/${proc.comm}`, ...args].join("\0") + "\0");
   }
   for (const [name, pid] of Object.entries(opts.pidfiles ?? {})) writeFileSync(join(run, name), pid + "\n");
   const conf = join(root, "network.conf");
@@ -173,10 +182,26 @@ test("without an interface: the board ini is created once, never over DJI's, the
 });
 
 test("stale daemons of ours are stopped by pidfile first; a foreign process of the same name is not", () => {
-  const e = fakeRoot({ conf: "mode=ap\n", procs: { 555: "hostapd", 556: "dnsmasq", 600: "sh" }, pidfiles: { "hostapd.pid": "555", "dnsmasq.pid": "556", "wpa_supplicant.pid": "600" } });
+  const ours = (comm: string): Proc => ({ comm, start: 777, conf: true });
+  const e = fakeRoot({ conf: "mode=ap\n", procs: { 555: ours("hostapd"), 556: ours("dnsmasq"), 600: "sh" }, pidfiles: { "hostapd.pid": "555 777", "dnsmasq.pid": "556 777", "wpa_supplicant.pid": "600 777" } });
   assert.deepEqual(drive(e, "up"), ["rc=0 wlan0", "ip=192.168.4.1"]);
   assert.deepEqual(commands(e).slice(0, 2), ["kill hostapd 555", "kill dnsmasq 556"]);
   assert.ok(!commands(e).some((l) => l.includes("kill") && l.includes("600")));
+});
+
+test("a pidfile does not prove ownership: a reused pid (other start time), DJI's config or no start time is never signalled", () => {
+  const cases: [string, Proc | string, string][] = [
+    ["start time differs", { comm: "hostapd", start: 999, conf: true }, "555 777"],
+    ["not our config", { comm: "hostapd", start: 777 }, "555 777"],
+    ["no start time recorded", { comm: "hostapd", start: 777, conf: true }, "555"],
+  ];
+  for (const [why, proc, pidfile] of cases) {
+    const e = fakeRoot({ conf: "mode=ap\n", procs: { 555: proc }, pidfiles: { "hostapd.pid": pidfile } });
+    const [line] = drive(e, "up");
+    assert.match(line, /^rc=-1 hostapd is already running \(pid 555\)/, why);
+    assert.deepEqual(commands(e), [], why);
+    assert.ok(!existsSync(join(e.run, "hostapd.pid")), why);
+  }
 });
 
 test("down is idempotent; it touches the interface only when we brought it up; configs with the psk are removed", () => {
@@ -189,10 +214,23 @@ test("down is idempotent; it touches the interface only when we brought it up; c
   assert.deepEqual(cmds.slice(-2), ["/system/bin/ip addr flush dev wlan0", "/system/bin/ip link set wlan0 down"]);
   assert.equal(cmds.filter((l) => l.endsWith("link set wlan0 down")).length, 1);
   for (const f of ["hostapd.conf", "dnsmasq.conf", "wpa_supplicant.conf"]) assert.ok(!existsSync(join(e.run, f)));
-  const stale = fakeRoot({ procs: { 555: "hostapd" }, pidfiles: { "hostapd.pid": "555" } });
+  const stale = fakeRoot({ procs: { 555: { comm: "hostapd", start: 777, conf: true } }, pidfiles: { "hostapd.pid": "555 777" } });
   drive(stale, "down");
   assert.deepEqual(commands(stale), ["kill hostapd 555", "/system/bin/ip addr flush dev wlan0", "/system/bin/ip link set wlan0 down"]);
   assert.ok(!existsSync(join(stale.run, "hostapd.pid")));
+});
+
+test("down with stale pidfiles leaves the interface alone, and so does a foreign hostapd (DJI's Wi-Fi)", () => {
+  const gone = fakeRoot({ pidfiles: { "hostapd.pid": "555 777", "wpa_supplicant.pid": "556 777" } });
+  drive(gone, "down");
+  assert.deepEqual(commands(gone), []);
+  assert.ok(!existsSync(join(gone.run, "hostapd.pid")));
+  const reused = fakeRoot({ procs: { 555: { comm: "hostapd", start: 999 } }, pidfiles: { "hostapd.pid": "555 777" } });
+  drive(reused, "down");
+  assert.deepEqual(commands(reused), []);
+  const both = fakeRoot({ procs: { 555: { comm: "hostapd", start: 777, conf: true }, 600: "wpa_supplicant" }, pidfiles: { "hostapd.pid": "555 777" } });
+  drive(both, "down");
+  assert.deepEqual(commands(both), ["kill hostapd 555"]);
 });
 
 test("udhcpc's script: bound and renew set the leased address, deconfig clears it, the rest changes nothing", () => {
@@ -259,6 +297,7 @@ async function until(what: string, ok: () => boolean) {
   for (let i = 0; i < 100 && !ok(); i++) await new Promise((r) => setTimeout(r, 50));
   assert.ok(ok(), what);
 }
+const startTime = (pid: number) => Number(readFileSync(`/proc/${pid}/stat`, "utf8").replace(/^.*\) /, "").split(" ")[19]);
 const stateFile = (e: Env) => join(e.run, "network.state");
 const withoutChanged = (s: Record<string, string>) => Object.fromEntries(Object.entries(s).filter(([k]) => k !== "changed"));
 
@@ -272,7 +311,11 @@ test("CLI: up ap prints the state, leaves a holder process and the state file; u
   const pid = Number(s.pid);
   assert.ok(running(pid));
   assert.equal(readFileSync(`/proc/${pid}/comm`, "utf8").trim(), "network");
-  assert.deepEqual(fields(readFileSync(stateFile(e), "utf8")), withoutChanged(s));
+  const stored = fields(readFileSync(stateFile(e), "utf8"));
+  assert.match(stored.start, /^[1-9]\d*$/);
+  assert.equal(stored.start, String(startTime(pid)));
+  assert.deepEqual({ ...stored, start: undefined }, { ...withoutChanged(s), start: undefined });
+  assert.ok(!("start" in s));
   assert.ok(!readFileSync(stateFile(e), "utf8").includes("secret123"));
   assert.equal(statModeOf(stateFile(e)), 0o644);
   const before = commands(e).length;
@@ -389,4 +432,53 @@ test("CLI: toggle starts, then stops", () => {
   assert.equal(fields(cli(e, "status").out).state, "up");
   assert.equal(cli(e, "toggle").out.trim(), "down");
   assert.equal(fields(cli(e, "status").out).state, "down");
+});
+
+test("CLI: a state whose pid now belongs to another process (other start time) reads as down and is never signalled", async () => {
+  const e = fakeRoot({ conf: "mode=ap\n" });
+  const pid = Number(fields(cli(e, "up").out).pid);
+  const real = readFileSync(stateFile(e), "utf8");
+  writeFileSync(stateFile(e), real.replace(/^start=.*$/m, "start=1"));
+  assert.equal(fields(cli(e, "status").out).state, "down");
+  assert.equal(cli(e, "down").out.trim(), "already down");
+  assert.ok(running(pid), "down did not signal a process it cannot prove is the holder");
+  // no start time at all (a state of an older build) is not a holder either
+  writeFileSync(stateFile(e), real.replace(/^start=.*\n/m, ""));
+  assert.equal(fields(cli(e, "status").out).state, "down");
+  process.kill(pid, "SIGTERM");
+  await until("holder exited", () => !running(pid));
+});
+
+test("CLI: two up at once on a stale state bring the link up once", async () => {
+  const e = fakeRoot({ conf: "mode=ap\n" });
+  writeFileSync(stateFile(e), "state=starting\nlink=wifi\nmode=ap\npid=999999\nstart=1\ninterface=\naddress=\nssid=\nsince=1\n");
+  const run = () => new Promise<{ code: number | null; out: string }>((ok) => {
+    const c = spawn(CLI, ["up"], { env: envOf(e) });
+    let out = "";
+    c.stdout.on("data", (d) => (out += d));
+    c.on("close", (code) => ok({ code, out }));
+  });
+  const all = await Promise.all([run(), run(), run(), run()]);
+  assert.deepEqual(all.map((r) => r.code), [0, 0, 0, 0]);
+  assert.equal(all.filter((r) => /changed=1/.test(r.out)).length, 1);
+  assert.equal(commands(e).filter((l) => l.includes("hostapd") && !l.includes("hostapd_cli")).length, 1);
+  cli(e, "down");
+});
+
+test("CLI: SIGTERM to up at any point leaves either an up link or nothing, never a holder behind a failed up", async () => {
+  for (let i = 0; i < 20; i++) {
+    const e = fakeRoot({ conf: "mode=ap\n" });
+    const c = spawn(CLI, ["up"], { env: envOf(e) });
+    const done = new Promise<number | null>((ok) => c.on("close", (code) => ok(code)));
+    await new Promise((ok) => setTimeout(ok, i * 3));
+    c.kill("SIGTERM");
+    const code = await done;
+    await new Promise((ok) => setTimeout(ok, 400));
+    if (code === 0) {
+      assert.equal(fields(cli(e, "status").out).state, "up", `run ${i}`);
+      cli(e, "down");
+    } else {
+      assert.ok(!existsSync(stateFile(e)), `run ${i}: exit ${code} left a state`);
+    }
+  }
 });

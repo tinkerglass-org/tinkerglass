@@ -82,9 +82,12 @@ int sys_failed(const char *what, int rc, int ms, const char *out, char *err, siz
 int sys_step(const char *what, const char *const argv[], int ms, char *err, size_t n);
 
 pid_t proc_find(const char *comm);
+/* start time of pid (clock ticks since boot) in the /proc directory proc; 0 when it is gone */
+unsigned long long proc_start(const char *proc, pid_t pid);
 int daemon_alive(const char *comm);
 void daemon_record(const char *comm);
 void daemon_pidfile(char *out, size_t n, const char *comm);
+/* stops our daemons (by pidfile, proved by name, start time and config); how many were ours */
 int daemons_stop(int ms);
 
 /* wifi_iface.c */

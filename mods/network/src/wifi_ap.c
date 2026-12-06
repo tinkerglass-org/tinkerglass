@@ -66,7 +66,9 @@ static int start_dnsmasq(const char *ifname, char *err, size_t n) {
                        ifname, TG_WIFI_DHCP_FIRST, TG_WIFI_DHCP_LAST, TG_WIFI_AP_NETMASK, TG_WIFI_DHCP_LEASE, leases, pid);
     if (sys_write_conf(conf, text, len, 0, err, n)) return -1;
     const char *argv[] = { TG_WIFI_DNSMASQ, "-C", conf, NULL };
-    return sys_step("starting dnsmasq", argv, TG_WIFI_CMD_MS, err, n);
+    if (sys_step("starting dnsmasq", argv, TG_WIFI_CMD_MS, err, n)) return -1;
+    daemon_record("dnsmasq");
+    return 0;
 }
 
 /* what the host test cannot see: dnsmasq stays up, the address is there */

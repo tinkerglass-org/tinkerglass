@@ -47,10 +47,14 @@ int wifi_up(const net_cfg_t *c, const volatile sig_atomic_t *stop, net_addr_t *a
     return rc;
 }
 
-/* also what an earlier run left (pidfiles); idempotent */
+/* Also what an earlier run left (our daemons, by pidfile); idempotent. The interface is reset only when this
+ * run configured it or one of our daemons was running, and never while a hostapd or wpa_supplicant that is not
+ * ours runs: DJI's Wi-Fi may hold it. */
 void wifi_down(void) {
-    int had = daemons_stop(TG_WIFI_DOWN_MS);
-    if ((g_used || had) && (g_if[0] || iface_find(g_if, sizeof g_if) == 0)) iface_reset(g_if);
+    int ours = daemons_stop(TG_WIFI_DOWN_MS);
+    int mine = g_used || ours;
+    if (mine && !proc_find("hostapd") && !proc_find("wpa_supplicant") && (g_if[0] || iface_find(g_if, sizeof g_if) == 0))
+        iface_reset(g_if);
     static const char *const files[] = { "hostapd.conf", "wpa_supplicant.conf", "dnsmasq.conf", "dnsmasq.leases" };
     for (size_t i = 0; i < sizeof files / sizeof *files; i++) {
         char p[NET_PATH_MAX];
