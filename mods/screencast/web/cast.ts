@@ -49,15 +49,21 @@ async function launch(control: ControlLink): Promise<number> {
 }
 
 export async function startCast(o: CastOptions): Promise<Cast> {
-  const own = !o.control;
-  const control = o.control ?? await connectControl(o.usb, 0, o.role, o.client);
-  try {
-    const pid = await launch(control);
-    o.onLog?.(`bridge started (pid ${pid})`);
-  } finally {
-    if (own) await control.close();
-  }
+  // Claim video first: a launch replaces a running bridge, which must not happen when this claim would be refused.
   const video: UsbInterface = await (seam.video ?? (() => openInterface(o.usb, USB_PROTOCOL.video, "video interface")))();
+  const own = !o.control;
+  try {
+    const control = o.control ?? await connectControl(o.usb, 0, o.role, o.client);
+    try {
+      const pid = await launch(control);
+      o.onLog?.(`bridge started (pid ${pid})`);
+    } finally {
+      if (own) await control.close();
+    }
+  } catch (e) {
+    await video.close().catch(() => {});
+    throw e;
+  }
   const nonce = newNonce();
   const reader = new Reader(nonce);
   let info: Info | null = null;
@@ -118,10 +124,10 @@ export async function startCast(o: CastOptions): Promise<Cast> {
     await stop(first);
     throw new Error(first);
   }
-  if (first.pixfmt === PIXFMT.H264) {
+  {
     let late!: (why: string) => void;
     const lateness = new Promise<string>((ok) => { late = ok; });
-    const t = setTimeout(() => late(`liveview: no frame within ${FIRST_FRAME_MS / 1000} s`), FIRST_FRAME_MS);
+    const t = setTimeout(() => late(`no frame within ${FIRST_FRAME_MS / 1000} s`), FIRST_FRAME_MS);
     const r = await Promise.race([firstFrame, ended, lateness]);
     clearTimeout(t);
     if (typeof r === "string") {
