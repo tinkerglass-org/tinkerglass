@@ -25,7 +25,7 @@ export function networkChanges(flags: Map<string, string | true>): Partial<Netwo
 }
 
 const MODE: Record<Mode, string> = {
-  off: "off: nothing is brought up (Screen Cast uses USB)",
+  off: "off: nothing is brought up (Screen Cast uses USB, or a link that is still up)",
   ap: "ap: the goggles' own Wi-Fi hotspot",
   join: "join: the goggles join a Wi-Fi network",
 };
@@ -35,7 +35,7 @@ const BAND: Record<Band, string> = {
   "5": "5: 5 GHz below 5.725 GHz",
   "24": "24: 2.4 GHz only",
 };
-const PSK = { default: "the public default: change it (--psk=)", open: "none: an open network", set: "set (--show-psk shows it)" };
+const PSK = { default: "the public default: change it (--psk=PASSWORD)", open: "none: an open network", set: "set (--show-psk shows it)" };
 
 /** Human lines; the password only with `showPsk`. */
 export function networkText(n: Network, showPsk: boolean): string {

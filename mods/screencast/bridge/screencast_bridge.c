@@ -9,16 +9,18 @@
  *
  * Started by a launch request (tg screencast, the web panel, both through the control link)
  * or from the More menu. Arguments: "usb" serves over the USB video interface and ignores the
- * config; "toggle" stops a running bridge, or starts one when none runs; none: the network
- * mod's link when it is up or its mode is not off, else USB. A bridge that starts asks a
- * running one to exit first. USB: it takes the video interface (device/lib/usbvideo: one
+ * config (and "toggle"); "toggle" stops a running bridge, or starts one when none runs; none: the
+ * network mod's link when it is up or its mode is not off, else USB. A bridge holds
+ * $TG_RUN_DIR/bridge.lock for its lifetime; one that starts asks the holder to exit first.
+ * USB: it takes the video interface (device/lib/usbvideo: one
  * program at a time; PC Display is not asked to exit), writes its pid to $TG_RUN_DIR/ready,
  * serves one PC and exits: when that PC leaves, or when none says HELO within FIRST_CLIENT_S.
- * Network: the network mod brings its link up (net_ask.c), the bridge listens on TCP and
- * answers UDP discovery (net.c), writes ready, and serves one PC at a time in a process of its
- * own, until stopped or NET_IDLE_S without a PC; it takes the link down only when it brought it
- * up. The source runs only while a PC is there. The bridge leaves the display alone; it
- * writes only its run dir. Wire format: bridge.h.
+ * Network: the network mod brings its link up (net_ask.c), the bridge listens on TCP on the
+ * link's address and answers UDP discovery on its interface (net.c), writes ready, and serves
+ * one PC at a time in a process of its own, until stopped or NET_IDLE_S without a casting PC or
+ * a discovery request; it takes the link down only when it brought it up and that link is still
+ * the current one. The source runs only while a PC is there. The bridge leaves the display
+ * alone; it writes only its run dir. Wire format: bridge.h.
  */
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE
@@ -34,6 +36,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <net/if.h>
+#include <sys/file.h>
+#include <sys/mman.h>
 #include <sys/socket.h>
 #include <sys/prctl.h>
 #include <sys/wait.h>
@@ -55,7 +60,7 @@
 #define CONFIG_MAX 4096
 #define NET_HELO_S 5
 #define NET_IDLE_S 1800
-#define EXIT_WAIT_S 6
+#define EXIT_WAIT_S 8                  /* covers a bridge stopped while the network program undoes a start (6 s) */
 #define KIDS_STOP_MS 2000
 #define MAX_KIDS 4
 
@@ -68,6 +73,9 @@ static int g_cfd = -1;
 static int g_live_used;                /* DJI's client library ran in this process */
 static int g_net;
 static int g_helo_s = FIRST_CLIENT_S;
+static int g_lock = -1;                /* bridge.lock, held (flock) for the bridge's lifetime */
+static atomic_int *g_kid_cast;         /* network: per session slot, shared with the session processes */
+static int g_slot = -1;                /* this session process's slot */
 
 uint64_t now_us(void) {
     struct timespec ts;
@@ -212,9 +220,10 @@ typedef struct {
     uint32_t sent, bytes, minb, maxb, keys;
 } acc_t;
 
-static void acc_reset(acc_t *a, uint64_t in, uint64_t dropped) {
+/* t: when in and dropped were sampled, so the interval and the counter deltas start together */
+static void acc_reset(acc_t *a, uint64_t t, uint64_t in, uint64_t dropped) {
     memset(a, 0, sizeof *a);
-    a->due = now_us() + 1000000u;
+    a->due = t + 1000000u;
     a->in0 = in;
     a->drop0 = dropped;
 }
@@ -248,7 +257,7 @@ static int stat_send(acc_t *a, uint64_t in, uint64_t dropped, uint32_t queue) {
     put32(b + 44, a->sent ? (uint32_t)(a->lag / a->sent) : 0);
     put32(b + 48, (uint32_t)a->wmax);
     int r = send_record("STAT", b, sizeof b, NULL, 0);
-    acc_reset(a, in, dropped);
+    acc_reset(a, t, in, dropped);
     return r;
 }
 
@@ -293,7 +302,7 @@ static void stream_h264(void) {
     acc_t acc;
     lv_counters_t c;
     liveview_counters(&c);
-    acc_reset(&acc, c.callbacks, c.dropped);
+    acc_reset(&acc, now_us(), c.callbacks, c.dropped);
     while (!atomic_load(&g_stop)) {
         handle_pc();
         liveview_counters(&c);
@@ -334,7 +343,7 @@ static void stream_nv12(void) {
     acc_t acc;
     lv_counters_t c;
     drone_counters(&c);
-    acc_reset(&acc, c.callbacks, c.dropped);
+    acc_reset(&acc, now_us(), c.callbacks, c.dropped);
     while (!atomic_load(&g_stop)) {
         handle_pc();
         drone_counters(&c);
@@ -412,12 +421,19 @@ static void session(const char *refuse) {
         if (live) liveview_open(why, sizeof why);
         else if (drone_open(g_scale, g_fps, why, sizeof why) == 0) drone_peek_size(&g_w, &g_h);
     }
-    if (send_info(nonce, g_w, g_h) < 0) { vlog("the PC is not reading"); return; }
+    if (send_info(nonce, g_w, g_h) < 0) {
+        vlog("the PC is not reading");
+        /* release the receiver and disconnect now, not at process death: the next bridge may be waiting */
+        if (!why[0] && live) liveview_close();
+        else if (!why[0]) drone_close();
+        return;
+    }
     if (why[0]) {
         vlog("%s", why);
         send_done(why);
         return;
     }
+    if (g_kid_cast && g_slot >= 0) atomic_store(&g_kid_cast[g_slot], 1);
     if (live) vlog("casting the liveview stream, H.264 %dx%d", TG_SCREEN_W, TG_SCREEN_H);
     else vlog("casting the drone's picture, NV12 %dx%d at up to %d fps", g_w, g_h, g_fps);
     if (live) { stream_h264(); liveview_close(); }
@@ -465,7 +481,8 @@ static void ready_write(void) { pid_write(g_ready, sizeof g_ready, "ready"); }
 static void ready_remove(void) { pid_remove(g_ready); }
 
 /* The video interface for this bridge: an older Screen Cast bridge is asked to exit; anyone
- * else keeps it. The fd, or -1 (logged). */
+ * else keeps it. Only a verified live Screen Cast bridge is signalled (bulk_signal_holder), so a
+ * stale or reused pid never is. The fd, or -1 (logged). */
 static int take_interface(void) {
     for (int i = 0; i < 50 && !bulk_ready() && !g_exit; i++) usleep(100000);
     if (!bulk_ready()) {
@@ -473,21 +490,24 @@ static int take_interface(void) {
         return -1;
     }
     uint64_t deadline = now_us() + TAKEOVER_S * 1000000ull;
-    pid_t asked = 0;
+    int asked = 0, unverified = 0;
     while (!g_exit) {
         char holder[96];
         int fd = bulk_open("screencast", holder, sizeof holder);
         if (fd >= 0) return fd;
         if (errno != EBUSY) { vlog("cannot open the USB video interface: %s", strerror(errno)); return -1; }
-        int pid = 0;
-        if (sscanf(holder, "screencast (pid %d)", &pid) != 1) {
-            vlog("the USB video interface is in use by %s: close it first", holder[0] ? holder : "another program");
-            return -1;
-        }
-        if (pid > 1 && pid != asked) { vlog("asking the running Screen Cast bridge (pid %d) to exit", pid); kill(pid, SIGTERM); asked = pid; }
-        if (now_us() >= deadline) {
-            if (pid > 1) kill(pid, SIGKILL);
-            if (now_us() >= deadline + 3000000u) { vlog("the running Screen Cast bridge does not exit"); return -1; }
+        int late = now_us() >= deadline;
+        if (late && now_us() >= deadline + 3000000u) { vlog("the running Screen Cast bridge does not exit"); return -1; }
+        if (!asked || late) {
+            if (bulk_signal_holder("screencast", late ? SIGKILL : SIGTERM)) {
+                if (!asked) vlog("asking the running Screen Cast bridge (%s) to exit", holder);
+                asked = 1;
+            } else if (unverified++) {
+                vlog("the USB video interface is in use by %s: close it first", holder[0] ? holder : "another program");
+                return -1;
+            } else {
+                continue;              /* the holder may have just exited: the lock once more */
+            }
         }
         usleep(100000);
     }
@@ -549,6 +569,12 @@ static int kids_alive(int serving_only) {
     return n;
 }
 
+static int kids_casting(void) {
+    int n = 0;
+    for (int i = 0; i < MAX_KIDS; i++) n += g_kid[i] && (!g_kid_cast || atomic_load(&g_kid_cast[i]));
+    return n;
+}
+
 static void reap_kids(void) {
     for (int i = 0; i < MAX_KIDS; i++) {
         if (!g_kid[i]) continue;
@@ -596,6 +622,7 @@ static void spawn_client(int fd, int ls, int ud, const sigset_t *unblocked) {
         return;
     }
     int busy = kids_alive(1) > 0;
+    if (g_kid_cast) atomic_store(&g_kid_cast[slot], 0);
     pid_t parent = getpid();
     pid_t pid = fork();
     if (pid < 0) {
@@ -610,6 +637,8 @@ static void spawn_client(int fd, int ls, int ud, const sigset_t *unblocked) {
         if (getppid() != parent) _exit(0);
         close(ls);
         if (ud >= 0) close(ud);
+        close(g_lock);
+        g_slot = slot;
         g_cfd = fd;
         g_rx_n = 0;
         g_end[0] = 0;
@@ -654,6 +683,13 @@ static void cast_config(cast_cfg_t *c) {
     if (conf_value(text, "discovery_port", v, sizeof v)) c->discovery_port = port_or(v, c->discovery_port);
 }
 
+static void release_link(const net_link_t *link) {
+    if (!link->changed) return;
+    int r = net_ask_release(link);
+    if (r == 0) vlog("left the network up: its link is no longer the one this bridge brought up");
+    else if (r < 0) vlog("cannot take the network down (holder %s)", link->holder[0] ? link->holder : "unknown");
+}
+
 static int serve_net(void) {
     char msg[200] = "";
     net_link_t link;
@@ -665,12 +701,17 @@ static int serve_net(void) {
         return g_exit ? 0 : 1;
     }
     vlog("%s %s%s, interface %s, address %s", link.link, link.mode, link.changed ? " (brought up here)" : " (was up)", link.ifname, link.ip);
-    int ls = net_listen(cfg.port, msg, sizeof msg);
+    unsigned ifindex = if_nametoindex(link.ifname);
+    int ls = ifindex ? net_listen(link.ip, cfg.port, msg, sizeof msg) : -1;
     if (ls < 0) {
-        vlog("%s", msg);
-        if (link.changed) net_ask_down();
+        vlog("%s", ifindex ? msg : "the network's interface is gone");
+        release_link(&link);
         return 1;
     }
+    /* a session process marks its slot once it casts: only a watching PC, or a well-formed discovery request on
+     * the link, keeps the bridge (and a link it brought up) from the idle exit */
+    void *shared = mmap(NULL, MAX_KIDS * sizeof *g_kid_cast, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+    g_kid_cast = shared == MAP_FAILED ? NULL : shared;
     int ud = -1;
     if (cfg.discovery && (ud = net_discovery_open(cfg.discovery_port, msg, sizeof msg)) < 0)
         vlog("no discovery: %s", msg);
@@ -692,7 +733,7 @@ static int serve_net(void) {
     int rc = 0;
     while (!g_exit) {
         reap_kids();
-        if (kids_alive(0)) active = now_us();
+        if (kids_casting()) active = now_us();
         else if (now_us() - active >= NET_IDLE_S * 1000000ull) {
             vlog("no PC for %d s: leaving", NET_IDLE_S);
             break;
@@ -708,14 +749,12 @@ static int serve_net(void) {
             close(ud);
             ud = -1;
         } else if (ud >= 0 && (pf[1].revents & POLLIN)) {
-            net_discovery_handle(ud, cfg.port);
-            active = now_us();
+            if (net_discovery_handle(ud, cfg.port, ifindex) > 0) active = now_us();
         }
         if (pf[0].revents & POLLIN) {
             int fd = net_accept(ls);
             if (fd >= 0) {
                 spawn_client(fd, ls, ud, &unblocked);
-                active = now_us();
             } else if (errno != EAGAIN && errno != EINTR && errno != ECONNABORTED && errno != EPROTO) {
                 vlog("accept: %s", strerror(errno));
                 usleep(200000);
@@ -729,7 +768,7 @@ static int serve_net(void) {
     if (ud >= 0) close(ud);
     close(ls);
     stop_kids();
-    if (link.changed) net_ask_down();
+    release_link(&link);
     return rc;
 }
 
@@ -743,6 +782,9 @@ int main(int argc, char **argv) {
             return 2;
         }
     }
+    /* core.menu appends a launch request's args to the entry's ("toggle"): the CLI's and panel's "usb" launch must
+     * replace a running bridge, not stop it */
+    if (usb) toggle = 0;
     struct sigaction sa;
     memset(&sa, 0, sizeof sa);
     sa.sa_handler = on_signal;         /* no SA_RESTART: blocking calls return */
@@ -750,20 +792,38 @@ int main(int argc, char **argv) {
     sigaction(SIGINT, &sa, NULL);
     signal(SIGPIPE, SIG_IGN);
 
-    int prev = take_over();
-    if (toggle && prev) {
-        fprintf(stderr, "[screencast] %s\n", prev > 0 ? "stopped the running Screen Cast bridge" : "the running Screen Cast bridge does not exit");
-        return prev > 0 ? 0 : 1;
+    /* held from before the takeover to exit: two launches cannot both find no bridge and start one */
+    g_lock = open(tmp_path("bridge.lock"), O_RDWR | O_CREAT | O_CLOEXEC, 0644);
+    if (g_lock < 0) {
+        fprintf(stderr, "[screencast] cannot open %s: %s\n", tmp_path("bridge.lock"), strerror(errno));
+        return 1;
     }
-    const char *log = tmp_path("bridge.log");
+    uint64_t deadline = now_us() + 2 * EXIT_WAIT_S * 1000000ull;
+    while (flock(g_lock, LOCK_EX | LOCK_NB) < 0) {
+        if (errno != EWOULDBLOCK && errno != EINTR) {
+            fprintf(stderr, "[screencast] cannot lock bridge.lock: %s\n", strerror(errno));
+            return 1;
+        }
+        if (g_exit) return 0;
+        int prev = take_over();         /* 0: the holder has not written bridge.pid yet */
+        if (prev < 0 || now_us() >= deadline) {
+            fprintf(stderr, "[screencast] the running Screen Cast bridge does not exit\n");
+            return 1;
+        }
+        if (toggle && prev > 0) {
+            fprintf(stderr, "[screencast] stopped the running Screen Cast bridge\n");
+            return 0;
+        }
+        if (!prev) usleep(50000);
+    }
+    pid_write(g_pidfile, sizeof g_pidfile, "bridge.pid");
+    const char *log = tmp_path(TG_FILE_BRIDGE_LOG);   /* the PC reads it for a refusal's reason (web/cast.ts) */
     char prevlog[300];
     snprintf(prevlog, sizeof prevlog, "%s.1", log);
     rename(log, prevlog);
     g_log = fopen(log, "we");
 
     if (!usb) g_net = net_wanted();
-    pid_write(g_pidfile, sizeof g_pidfile, "bridge.pid");
-    if (prev < 0) vlog("the earlier Screen Cast bridge does not exit");
     vlog("mode %s", usb ? "usb (asked)" : g_net ? "network" : "usb (network mode off)");
     int rc;
     if (g_net) {

@@ -14,7 +14,9 @@
 #include "net_ask.h"
 #include "tg_contract.h"
 
-#define ASK_MS 40000
+/* the network program bounds `up` by TG_NETWORK_UP_MS itself: the margin lets it fail with its reason (and roll
+ * back) before it is told to stop */
+#define ASK_MS (TG_NETWORK_UP_MS + 5000)
 #define STOP_GRACE_MS 6000
 #define OUT_MAX 2048
 
@@ -65,8 +67,8 @@ static char **child_env(void) {
     return env;
 }
 
-/* stdout and stderr (whose lines start with "network: ") in out; the exit status, or -1 */
-static int ask(const char *arg, const volatile sig_atomic_t *stop, char *out, size_t n) {
+/* `network <arg> [arg2]`: stdout and stderr (whose lines start with "network: ") in out; the exit status, or -1 */
+static int ask(const char *arg, const char *arg2, const volatile sig_atomic_t *stop, char *out, size_t n) {
     const char *bin = getenv("TG_NETWORK_BIN");
     char path[320];
     snprintf(path, sizeof path, "%s", bin && *bin ? bin : TG_PATH_CURRENT "/" TG_NETWORK_BIN);
@@ -77,7 +79,7 @@ static int ask(const char *arg, const volatile sig_atomic_t *stop, char *out, si
         free(env);
         return -1;
     }
-    char *argv[] = { path, (char *)arg, NULL };
+    char *argv[] = { path, (char *)arg, (char *)arg2, NULL };
     pid_t pid = fork();
     if (pid < 0) {
         close(pfd[0]);
@@ -126,7 +128,7 @@ static int ask(const char *arg, const volatile sig_atomic_t *stop, char *out, si
 
 int net_wanted(void) {
     char out[OUT_MAX], v[32];
-    if (ask("status", NULL, out, sizeof out) != 0) return 0;
+    if (ask("status", NULL, NULL, out, sizeof out) != 0) return 0;
     if (conf_value(out, "state", v, sizeof v) && strcmp(v, "down")) return 1;
     return conf_value(out, "configured", v, sizeof v) && strcmp(v, "off");
 }
@@ -134,7 +136,7 @@ int net_wanted(void) {
 int net_ask_up(const volatile sig_atomic_t *stop, net_link_t *link, char *err, size_t n) {
     char out[OUT_MAX], v[64];
     memset(link, 0, sizeof *link);
-    int rc = ask("up", stop, out, sizeof out);
+    int rc = ask("up", NULL, stop, out, sizeof out);
     if (rc != 0) {
         const char *w = strstr(out, "network: ");
         snprintf(err, n, "%.*s", w ? (int)strcspn(w + 9, "\r\n") : 0, w ? w + 9 : "");
@@ -146,6 +148,9 @@ int net_ask_up(const volatile sig_atomic_t *stop, net_link_t *link, char *err, s
     conf_value(out, "link", link->link, sizeof link->link);
     conf_value(out, "mode", link->mode, sizeof link->mode);
     link->changed = conf_value(out, "changed", v, sizeof v) && !strcmp(v, "1");
+    char pid[16] = "", start[32] = "";
+    if (conf_value(out, "pid", pid, sizeof pid) && conf_value(out, "start", start, sizeof start))
+        snprintf(link->holder, sizeof link->holder, "%s:%s", pid, start);
     if (!link->ip[0]) {
         snprintf(err, n, "the network program reported no address");
         return -1;
@@ -153,7 +158,10 @@ int net_ask_up(const volatile sig_atomic_t *stop, net_link_t *link, char *err, s
     return 0;
 }
 
-void net_ask_down(void) {
-    char out[OUT_MAX];
-    ask("down", NULL, out, sizeof out);
+int net_ask_release(const net_link_t *link) {
+    char out[OUT_MAX], arg[80], v[8];
+    if (!link->holder[0]) return -1;
+    snprintf(arg, sizeof arg, "--holder=%s", link->holder);
+    if (ask("down", arg, NULL, out, sizeof out) != 0 || !conf_value(out, "changed", v, sizeof v)) return -1;
+    return !strcmp(v, "1");
 }

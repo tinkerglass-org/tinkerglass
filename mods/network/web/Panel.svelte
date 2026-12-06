@@ -29,13 +29,16 @@
   };
   const refusals = $derived(problems(n));
 
-  // read again when the settings changed anywhere (the goggles' settings app too)
+  // read again when the settings changed anywhere (the goggles' settings app too); only the latest read
+  // of the current connection counts, not one that resolves after a reconnect or a newer read
+  let reads = 0;
   $effect(() => {
     const g = app.g;
     void app.configTick;
     void app.status;
     if (!g) return;
-    g.getConfig("network").then((c) => { stored = c; }, () => {});
+    const read = ++reads;
+    g.getConfig("network").then((c) => { if (read === reads && app.g === g) stored = c; }, () => {});
   });
 
   const shown = (f: Field) => typed[f] ?? String(n[f]);
@@ -46,8 +49,11 @@
     await app.setConfig("network", values);
     if (app.error) return;
     stored = { ...stored, ...values };
-    delete typed[f];
-    delete refused[f];
+    // text typed while the save ran is a newer draft: keep it
+    if (typed[f] === undefined || typed[f] === String(v)) {
+      delete typed[f];
+      delete refused[f];
+    }
   }
   /** A text field: saved when it is left with text that passes the check, else kept with the reason. */
   function typing(f: "ssid" | "psk" | "country", v: string, left: boolean) {
@@ -69,7 +75,7 @@
   </label>
 
   {#if n.mode === "off"}
-    <p class="small muted">More → Network on the goggles brings up nothing while the mode is off, and Screen Cast streams over USB only. Choose a hotspot or join to use Wi-Fi.</p>
+    <p class="small muted">More → Network on the goggles brings up nothing while the mode is off, and Screen Cast streams over USB, unless a link is still up (brought up before the mode changed, or by hand): Screen Cast then streams over it. Choose a hotspot or join to use Wi-Fi.</p>
   {:else}
     {#if n.mode === "ap" && psk === "default"}
       <div class="note warn small" role="alert">

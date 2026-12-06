@@ -2,7 +2,7 @@
 // itself built for the host with its dry run (mods/network/test).
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -38,8 +38,8 @@ function goggles(networkConf: string) {
     PATH: process.env.PATH, TG_NETWORK_BIN: PROGRAM, TG_RUN_ROOT: join(root, "run"), TG_RUN_DIR: join(root, "run/screencast"),
     TG_CONFIG_FILE: join(root, "config/screencast.conf"), TG_MOD_ID: "screencast", TG_WIFI_ROOT: root, TG_WIFI_DRY_RUN: join(root, "commands.log"),
   };
-  const ask = (what: string) => {
-    const r = spawnSync(ASK, [what], { env, timeout: 20000 });
+  const ask = (...what: string[]) => {
+    const r = spawnSync(ASK, what, { env, timeout: 20000 });
     assert.equal(r.status, 0, r.stderr.toString());
     return r.stdout.toString().trim();
   };
@@ -52,16 +52,36 @@ test("mode off: the bridge does not ask for the network", () => {
   assert.equal(g.ask("up"), "rc=-1 err=mode is off: set Mode in the Network settings, or run `network up ap` or `network up join`");
 });
 
-test("the program runs with the network mod's run dir and config; up reports the link, changed only the first time", () => {
+const HOLDER = / holder=(\d+:\d+)$/;
+
+test("the program runs with the network mod's run dir and config; up reports the link and its holder, changed only the first time", () => {
   const g = goggles("mode=ap\nssid=Goggles\n");
   assert.equal(g.ask("wanted"), "wanted=1");
-  assert.equal(g.ask("up"), "rc=0 link=wifi mode=ap if=wlan0 ip=192.168.4.1 changed=1");
+  const first = g.ask("up");
+  assert.match(first, /^rc=0 link=wifi mode=ap if=wlan0 ip=192\.168\.4\.1 changed=1 holder=\d+:\d+$/);
   assert.ok(existsSync(join(g.root, "run/network/network.state")));
   assert.ok(existsSync(join(g.root, "run/network/hostapd.conf")));
   assert.ok(!existsSync(join(g.root, "run/screencast/hostapd.conf")));
-  assert.equal(g.ask("up"), "rc=0 link=wifi mode=ap if=wlan0 ip=192.168.4.1 changed=0");
-  assert.equal(g.ask("down"), "down");
+  const again = g.ask("up");
+  assert.match(again, /^rc=0 link=wifi mode=ap if=wlan0 ip=192\.168\.4\.1 changed=0 holder=\d+:\d+$/);
+  assert.equal(again.match(HOLDER)![1], first.match(HOLDER)![1]);
+  assert.equal(g.ask("release", first.match(HOLDER)![1]), "release=1");
   assert.ok(!existsSync(join(g.root, "run/network/network.state")));
+});
+
+test("release takes down only the link this bridge brought up, not one brought up since", () => {
+  const g = goggles("mode=ap\n");
+  const mine = g.ask("up").match(HOLDER)![1];
+  // the link goes down and someone else brings up a replacement while the bridge runs
+  assert.equal(g.ask("release", mine), "release=1");
+  const theirs = g.ask("up").match(HOLDER)![1];
+  assert.notEqual(theirs, mine);
+  const state = readFileSync(join(g.root, "run/network/network.state"), "utf8");
+  assert.equal(g.ask("release", mine), "release=0");
+  assert.equal(readFileSync(join(g.root, "run/network/network.state"), "utf8"), state);
+  assert.equal(g.ask("release", theirs), "release=1");
+  assert.ok(!existsSync(join(g.root, "run/network/network.state")));
+  assert.equal(g.ask("release", theirs), "release=0");
 });
 
 test("a refusal comes back as the network program's reason", () => {

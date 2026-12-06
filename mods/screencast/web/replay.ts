@@ -6,6 +6,8 @@ import { splitAnnexB } from "./h264.ts";
 import { PIXFMT, VERSION } from "./wire.ts";
 
 const START = Uint8Array.of(0, 0, 0, 1);
+/** Playback further behind than this jumps ahead. */
+const MAX_BEHIND_MS = 500;
 
 /** The access units of an Annex-B stream: each ends at its slice, with the SPS/PPS before it. */
 export function accessUnits(data: Uint8Array): Uint8Array[] {
@@ -53,15 +55,22 @@ export function replayInterface(units: Uint8Array[], opts: { fps?: number; devic
   function begin(nonce: number) {
     push(record("INFO", be32(VERSION, nonce, 1920, 1080, fps, opts.pixfmt ?? PIXFMT.H264)));
     if (opts.refuse !== undefined) { push(record("DONE", new TextEncoder().encode(opts.refuse))); return; }
-    let seq = 0, bytes = 0, sent = 0, min = Infinity, max = 0, keys = 0, last = performance.now();
+    let seq = 0, at = 0, bytes = 0, sent = 0, min = Infinity, max = 0, keys = 0, last = performance.now();
+    const isKey = (au: Uint8Array) => au[4] === 0x67;   // SPS first
     timer = setInterval(() => {
       const now = performance.now();
+      // a timer that was held up (a background tab) skips the missed time and resumes at a key frame,
+      // as the bridge does when the PC falls behind, instead of queuing every missed frame
+      if (now - last > MAX_BEHIND_MS) {
+        last = now - 1000 / fps;
+        for (let i = 0; i < units.length && !isKey(units[at % units.length]); i++) at++;
+      }
       while (now - last >= 1000 / fps) {
         last += 1000 / fps;
-        const au = units[seq % units.length];
+        const au = units[at++ % units.length];
         push(record("FRAM", be64(dev()), be32(seq), au));
         seq++; sent++; bytes += au.length; min = Math.min(min, au.length); max = Math.max(max, au.length);
-        if (au[4] === 0x67) keys++;
+        if (isKey(au)) keys++;
         if (sent >= fps) {
           push(record("STAT", be64(dev()), be32(1000, sent, sent, 0, 0, bytes, min, max, keys, 400, 800)));
           sent = bytes = max = keys = 0; min = Infinity;

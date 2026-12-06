@@ -60,6 +60,8 @@ int main(int argc, char **argv) {
         wifi_down();
         wifi_down();
         printf("down\n");
+    } else if (!strcmp(cmd, "keep")) {
+        printf("rc=%d\n", join_keep());
     } else if (!strcmp(cmd, "dhcp")) {
         printf("rc=%d\n", wifi_dhcp_event(argc - 1, argv + 1));
     } else if (!strcmp(cmd, "seen") && argc == 5) {

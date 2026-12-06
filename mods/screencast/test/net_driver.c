@@ -10,6 +10,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <net/if.h>
 #include <unistd.h>
 
 #include "../bridge/net.h"
@@ -39,7 +40,7 @@ static struct sockaddr_in addr(const char *ip, int port) {
 
 static void tcp(void) {
     char err[200] = "";
-    int ls = net_listen(0, err, sizeof err);
+    int ls = net_listen("127.0.0.1", 0, err, sizeof err);
     CHECK(ls >= 0);
     int port = port_of(ls);
     CHECK(port > 0);
@@ -67,10 +68,21 @@ static void tcp(void) {
     close(s);
     close(c);
 
-    CHECK(net_listen(port, err, sizeof err) < 0 && errno == EADDRINUSE);
+    CHECK(net_listen("127.0.0.1", port, err, sizeof err) < 0 && errno == EADDRINUSE);
     CHECK(strstr(err, "cannot listen on TCP port") && strstr(err, "in use"));
     printf("port taken: reported\n");
-    CHECK(net_listen(70000, err, sizeof err) < 0 && !strcmp(err, "cannot listen on TCP port 70000: out of range"));
+    CHECK(net_listen(NULL, 70000, err, sizeof err) < 0 && !strcmp(err, "cannot listen on TCP port 70000: out of range"));
+    CHECK(net_listen("x", 1, err, sizeof err) < 0 && !strcmp(err, "cannot listen on TCP port 1: bad address"));
+    close(ls);
+
+    ls = net_listen("127.0.0.2", 0, err, sizeof err);
+    CHECK(ls >= 0);
+    port = port_of(ls);
+    c = socket(AF_INET, SOCK_STREAM, 0);
+    a = addr("127.0.0.1", port);
+    CHECK(connect(c, (struct sockaddr *)&a, sizeof a) < 0 && errno == ECONNREFUSED);
+    close(c);
+    printf("bound to one address: not reachable on another\n");
     close(ls);
 }
 
@@ -94,7 +106,7 @@ static void udp(void) {
     for (int i = 0; i < 2; i++) {
         CHECK(ask(cli, hosts[i], port, "TGD?", 4));
         CHECK(readable(d, 2000));
-        net_discovery_handle(d, 4242);
+        CHECK(net_discovery_handle(d, 4242, if_nametoindex("lo")) == 1);
         CHECK(readable(cli, 2000));
         char b[64] = "";
         struct sockaddr_in from;
@@ -109,6 +121,12 @@ static void udp(void) {
         printf("asked %s: reply %.*s from %s\n", hosts[i], (int)(r - 1), b, src);
     }
 
+    CHECK(ask(cli, "127.0.0.1", port, "TGD?", 4));
+    CHECK(readable(d, 2000));
+    CHECK(net_discovery_handle(d, 4242, if_nametoindex("lo") + 1000) == 0);
+    CHECK(!readable(cli, 200));
+    printf("a request on another interface: no reply\n");
+
     const struct { const char *msg; size_t len; } junk[] = {
         { "TGD", 3 }, { "TGD?\n", 5 }, { "TGD?x", 5 }, { "tgd?", 4 }, { "TGD! 1 2\n", 9 }, { "", 0 },
         { "TGD?TGD?TGD?TGD?TGD?TGD?TGD?TGD?", 32 },
@@ -116,7 +134,7 @@ static void udp(void) {
     for (size_t i = 0; i < sizeof junk / sizeof *junk; i++) CHECK(ask(cli, "127.0.0.1", port, junk[i].msg, junk[i].len));
     CHECK(readable(d, 2000));
     usleep(50000);
-    net_discovery_handle(d, 4242);
+    CHECK(net_discovery_handle(d, 4242, 0) == 0);
     CHECK(!readable(cli, 200));
     printf("malformed requests: no reply\n");
 
@@ -124,7 +142,7 @@ static void udp(void) {
     int sent = 0, got = 0;
     for (int i = 0; i < 100; i++) sent += ask(cli, "127.0.0.1", port, "TGD?", 4);
     usleep(50000);
-    while (readable(d, 100)) net_discovery_handle(d, 4242);
+    while (readable(d, 100)) net_discovery_handle(d, 4242, 0);
     while (readable(cli, 100)) {
         char b[64];
         CHECK(recv(cli, b, sizeof b, 0) > 0);
@@ -136,7 +154,7 @@ static void udp(void) {
     usleep(1100000);
     CHECK(ask(cli, "127.0.0.1", port, "TGD?", 4));
     CHECK(readable(d, 2000));
-    net_discovery_handle(d, 4242);
+    CHECK(net_discovery_handle(d, 4242, 0) == 1);
     CHECK(readable(cli, 2000));
     printf("after the window: answers again\n");
 

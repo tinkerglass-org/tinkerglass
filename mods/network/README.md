@@ -12,7 +12,9 @@ a link instead of running radio code themselves.
 - **DJI's Wi-Fi comes first**: `dji_network` owns the radio while the goggles' own Wi-Fi is on.
   While a hostapd or wpa_supplicant not ours runs, `up` refuses with its pid and touches nothing.
   It stops only the processes it started (pidfiles in its run directory) and leaves the driver
-  loaded.
+  loaded. The check runs once, before the radio is touched: DJI's Wi-Fi turned on while a bring-up
+  is under way, or while the link is up, is not refused (there is no lock both sides take); its
+  daemons are never signalled, and `down` leaves the interface alone while they run.
 - **Security**: the default hotspot password is public; change `psk` (8 to 63 ASCII characters).
   Names and passwords with quotes, backslashes or control characters are refused rather than
   escaped.
@@ -78,11 +80,12 @@ receiver. `band` limits which channels the Wi-Fi uses:
 ## The program: `mods/network/bin/network`
 
 ```
-network up [ap|join]    bring the link up (the configured mode, or the one named) and wait for the address
-network down            take it down
+network up [ap|join]              bring the link up (the configured mode, or the one named) and wait for the address
+network down                      take it down, whoever brought it up
+network down --holder=PID:START   take it down only if that holder (as `up` printed it) still holds it
 network status [--json]
 network signal [--json] [--peer IP]   the link's signal strength, as JSON
-network toggle          the menu entry: down when up, else up
+network toggle                    the menu entry: down when up, else up
 ```
 
 Run it with the environment of a mod's program (`TG_RUN_DIR` = `$TG_RUN_ROOT/network`,
@@ -90,21 +93,28 @@ Run it with the environment of a mod's program (`TG_RUN_DIR` = `$TG_RUN_ROOT/net
 
 `up` is idempotent: when the link is already up it changes nothing and prints the state with
 `changed=0` (exit 1 only when a different mode was named: `network down` first). It returns once
-the interface has its address (a hotspot in under a second, a join in 4 to 8 s; at most 20 s to
-associate plus 15 s for DHCP) and leaves one process named `network` behind, the **holder**, whose
-pid is in the state file. The holder takes the link down on SIGTERM (`network down`, or `tgd`
-stopping the session, which stops every program of the install area), when hostapd /
-wpa_supplicant is gone, or when a joined network moves outside `band`. SIGTERM to `up` while it
-brings the link up undoes whatever it started.
+the interface has its address (a hotspot in under a second, a join in 4 to 8 s; at most
+`network.up_ms` in `contract/device.json`, 90 s, for a cold join: driver load, interface, 20 s to
+associate, 15 s for DHCP, each command at its limit) and leaves one process named `network` behind,
+the **holder**, whose pid and start time are in the state file. The holder takes the link down on
+SIGTERM (`network down`, or `tgd` stopping the session, which stops every program of the install
+area), when hostapd (and dnsmasq for `ap`) or wpa_supplicant is gone, or when a joined network
+moves outside `band`; before it does, it marks the state `stopping`, and an `up` meanwhile waits
+for the teardown and brings the link up again. SIGTERM to `up` while it brings the link up undoes
+whatever it started.
+
+`down --holder=PID:START` checks the holder under the same lock `up` and `down` take: when the
+link is held by exactly that process (pid and start time), it is taken down and stdout is
+`changed=1`; otherwise nothing changes, stdout is `changed=0` and stderr says why (exit 0 both).
 
 Exit status: `0` done; `1` failed (the reason on stderr, lines starting `network: `); `2` usage; `3`
 `up` without a mode while `mode` is `off` (nothing was touched). The same lines go to
 `$TG_RUN_DIR/network.log` (the earlier run in `network.log.1`).
 
 Stdout of `up` and `status` is the state file plus one line: `changed=0|1` for `up`,
-`configured=off|ap|join` for `status`. `status --json` prints one object with the same fields
-(`pid` and `since` as numbers, `null` when down) and the band fields above. The password is never
-printed or stored in the state.
+`configured=off|ap|join` for `status`. `status --json` prints one object with the same fields but
+`start` (`pid` and `since` as numbers, `null` when down) and the band fields above. The password is
+never printed or stored in the state.
 
 `signal` always prints one JSON object (`--json` is accepted and changes nothing): `link`, `mode`,
 the band fields, `rssi_dbm`, `link_mbps` and `signal_error`. A joined link reads `wpa_cli
@@ -122,7 +132,7 @@ settings (they apply at the next bring-up).
 `key=value` lines, mode 0644, replaced atomically:
 
 ```
-state=up                 starting | up (the file is absent or stale when down)
+state=up                 starting | up | stopping (the file is absent or stale when down)
 link=wifi                the kind of link (below)
 mode=join                ap | join
 pid=1234                 the holder; live when /proc/<pid>/comm is "network" and its start time is start
@@ -134,17 +144,25 @@ since=1764937000         unix seconds
 band=5low                the band setting the link came up with
 ```
 
-A reader checks `state=up`, that `pid` is alive with comm `network` and the recorded `start`, and
-uses `address`; `network status` does exactly that and reads the interface's current address. A file
-whose process is gone (or whose pid another process has since been given) is stale: the next `up`
-replaces it. `up` and `down` take an exclusive lock on `network.state.lock` while they decide what
-the file means, and the file is published complete (`start=` is not in what the commands print).
+A reader checks `state=up`, that `pid` is alive (not a zombie) with comm `network` and the recorded
+`start`, and uses `address`; `network status` does exactly that and reads the interface's current
+address. A file whose process is gone (or whose pid another process has since been given) is
+stale: the next `up` replaces it, and `down` resets the interface it names (unless DJI's Wi-Fi
+runs). `up` and `down` take an exclusive lock on `network.state.lock` while they decide what the
+file means, the holder publishes itself and marks its teardown under it, and the file is published
+complete.
 
 ### Asking for a link from another mod
 
-Add `"requires": ["network"]` and run `$TG_PATH_CURRENT/mods/network/bin/network up` (fork/exec, no
-shell; allow 40 s) and read stdout. Remember `changed=1` when you brought it up, and `network down`
-only what you started. Screen Cast does this (`mods/screencast/bridge/net_ask.c`).
+Add `"requires": ["network"]` and run `TG_PATH_CURRENT "/" TG_NETWORK_BIN` (the SDK's macros from
+`tg_contract.h`; no shell, so nothing is expanded) with fork/exec and the two variables above,
+argv `network up`, and allow it `TG_NETWORK_UP_MS` (SIGTERM on your own stop undoes the bring-up).
+Read stdout. With `changed=1` the link is yours: keep `pid` and `start` and release it with argv
+`network down --holder=<pid>:<start>`, which leaves a link that someone else has brought up since
+(after a `network down` by the user) alone. With `changed=0` you did not bring it up: do not take
+it down. One consumer owns a link: a second one that got `changed=0` loses it when the owner
+releases it or the user takes it down, and sees that in `network status`.
+Screen Cast does this (`mods/screencast/bridge/net_ask.c`).
 
 ## Links
 
@@ -168,22 +186,33 @@ daemons, because `wifi_down()` stops every daemon recorded in the run directory 
 `src/wifi*.c`; paths, tools and timeouts under `wifi` in `contract/device.json`.
 
 - When no `wlan*` interface exists it makes sure `/data/misc/wifi/wifi_board_config.ini` exists
-  (copied once from `/vendor/firmware/wifi_board_ww.ini`; DJI's file is never replaced), loads
-  `cfg80211.ko` and `sprdwl_ng.ko` and waits up to 10 s for the interface.
-- hostapd and wpa_supplicant run as the `wifi` user with control sockets in
-  `/data/misc/wifi/sockets`: the program hands them their config and records their pids itself
-  (they cannot write a pidfile in its run directory).
+  (the driver reads it at load; copied once from `/vendor/firmware/wifi_board_ww.ini`, as DJI's
+  `dji_network` does; DJI's file is never replaced: the one stock path docs/safety.md I1 allows),
+  loads `cfg80211.ko` and `sprdwl_ng.ko` and waits up to 10 s for the interface.
+- hostapd and wpa_supplicant run as the `wifi` user with control sockets in `sockets/` in the run
+  directory (DJI's `/data/misc/wifi/sockets` is left alone): the program hands them their config
+  and records their pids itself (they cannot write a pidfile in its run directory), also when
+  their start failed or was stopped, finding the process by name and its config path on the
+  command line. A daemon whose record cannot be written is stopped and `up` fails: `down` finds
+  only what is recorded.
+- Every bring-up command is killed by a stop (`tgd` kills the program 3 s after its SIGTERM); the
+  rollback's commands are not.
 - wpa_supplicant does not scan by itself on this driver: the program asks for a scan every 6 s
   until `wpa_state=COMPLETED`, at most 20 s ("wrong password or out of range" after that).
 - The DHCP "script" of udhcpc is this program itself (`udhcpc -s`): no shell script to ship, and
-  the leased address is set by the same code as the hotspot's.
+  the leased address is set by the same code as the hotspot's. udhcpc runs once (`-q`); the script
+  records the lease (`dhcp.lease` in the run directory) and the holder renews it once half of it
+  has passed (`udhcpc -r <address>`, the address kept in place), retrying every
+  `wifi.dhcp_retry_ms` until it runs out; then the link counts as lost and the holder takes it
+  down.
 
 ## Tests
 
 `test/network.test.ts` (Linux and a C compiler): the program built for the host with
 `-DTG_WIFI_HOST_TEST`, a fake root (`TG_WIFI_ROOT`) and a command log (`TG_WIFI_DRY_RUN`): configs,
 command order, refusals, board ini, stale daemons, down, the command runner (exit status, timeout,
-stop), udhcpc's script, band (scan lists, the out-of-band verdict, the hotspot channel against
-`band`, roaming out), `signal`, and the CLI contract (state file, holder, `changed`, exit codes,
-toggle, `status --json`). `test/settings.test.ts`: the checks the app and `tg network` share.
-Screen Cast's `test/net_ask.test.ts` runs its side of the contract against this program.
+stop), udhcpc's script and the lease renewal, band (scan lists, the out-of-band verdict, the
+hotspot channel against `band`, roaming out), `signal`, and the CLI contract (state file, holder,
+`changed`, exit codes, toggle, `status --json`). `test/settings.test.ts`: the checks the app and
+`tg network` share. Screen Cast's `test/net_ask.test.ts` runs its side of the contract against this
+program.

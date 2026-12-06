@@ -26,9 +26,11 @@ export interface Endpoint { host: string; port: number }
 
 type Nets = Record<string, NetworkInterfaceInfo[] | undefined>;
 
-export function parseReply(msg: Uint8Array): Endpoint | null {
+/** The endpoint a reply advertises, or null. With `from` (the reply's source address), only an endpoint on the
+ *  responder itself: a reply naming another host could send the PC's stream connection anywhere. */
+export function parseReply(msg: Uint8Array, from?: string): Endpoint | null {
   const m = /^TGD! (\d{1,3}(?:\.\d{1,3}){3}) (\d{1,5})\n$/.exec(Buffer.from(msg).toString("latin1"));
-  if (!m || !isIPv4(m[1])) return null;
+  if (!m || !isIPv4(m[1]) || (from !== undefined && m[1] !== from)) return null;
   const port = Number(m[2]);
   return port >= 1 && port <= 65535 ? { host: m[1], port } : null;
 }
@@ -64,7 +66,7 @@ export function sweepAddresses(nets: Nets = networkInterfaces()): string[] {
 }
 
 /** The first bridge that answers, or null. */
-export async function discover(log: (s: string) => void = () => {}): Promise<Endpoint | null> {
+export async function discover(log: (s: string) => void = () => {}, port: number = DISCOVERY_PORT): Promise<Endpoint | null> {
   const broadcast = [...broadcastAddresses(), AP_ADDRESS];
   const sweep = sweepAddresses();
   const sock = createSocket("udp4");
@@ -78,9 +80,17 @@ export async function discover(log: (s: string) => void = () => {}): Promise<End
       try { sock.close(); } catch {}
       done(e);
     };
-    const ask = (hosts: string[]) => { for (const h of hosts) sock.send(REQUEST, DISCOVERY_PORT, h, () => {}); };
+    const ask = (hosts: string[]) => { for (const h of hosts) sock.send(REQUEST, port, h, () => {}); };
     sock.on("error", () => finish(null));
-    sock.on("message", (msg) => { const e = parseReply(msg); if (e) finish(e); });
+    let foreign = false;
+    sock.on("message", (msg, rinfo) => {
+      const e = parseReply(msg, rinfo.address);
+      if (e) return finish(e);
+      if (!foreign && parseReply(msg)) {
+        foreign = true;
+        log(`ignored a discovery reply from ${rinfo.address} that names another address`);
+      }
+    });
     sock.bind(0, () => {
       try { sock.setBroadcast(true); } catch { return finish(null); }
       ask(broadcast);

@@ -48,27 +48,45 @@ int wifi_up(const net_cfg_t *c, const volatile sig_atomic_t *stop, net_addr_t *a
 }
 
 /* Also what an earlier run left (our daemons, by pidfile); idempotent. The interface is reset only when this
- * run configured it or one of our daemons was running, and never while a hostapd or wpa_supplicant that is not
- * ours runs: DJI's Wi-Fi may hold it. */
+ * run configured it, one of our daemons was running or a dead holder's state recorded it (wifi_adopt), and
+ * never while a hostapd or wpa_supplicant that is not ours runs: DJI's Wi-Fi may hold it. */
 void wifi_down(void) {
     int ours = daemons_stop(TG_WIFI_DOWN_MS);
     int mine = g_used || ours;
     if (mine && !proc_find("hostapd") && !proc_find("wpa_supplicant") && (g_if[0] || iface_find(g_if, sizeof g_if) == 0))
         iface_reset(g_if);
-    static const char *const files[] = { "hostapd.conf", "wpa_supplicant.conf", "dnsmasq.conf", "dnsmasq.leases" };
+    static const char *const files[] = { "hostapd.conf", "wpa_supplicant.conf", "dnsmasq.conf", "dnsmasq.leases", DHCP_LEASE_FILE };
     for (size_t i = 0; i < sizeof files / sizeof *files; i++) {
         char p[NET_PATH_MAX];
         sys_run_path(p, sizeof p, files[i]);
         unlink(p);
     }
     g_used = 0;
+    g_if[0] = 0;
 }
 
+/* only the interface this link would use: a damaged state file names nothing else */
+void wifi_adopt(const char *ifname) {
+    char found[IFNAMSIZ];
+    if (iface_find(found, sizeof found) == 0 && !strcmp(found, ifname)) {
+        snprintf(g_if, sizeof g_if, "%s", found);
+        g_used = 1;
+    }
+}
+
+/* ap needs dnsmasq as well: without it no client gets an address; join needs its DHCP lease */
 int wifi_alive(const net_cfg_t *c, char *why, size_t n) {
-    const char *daemon = c->mode == NET_AP ? "hostapd" : "wpa_supplicant";
-    if (!wifi_dry_run() && !daemon_alive(daemon)) {
-        snprintf(why, n, "%s is gone", daemon);
-        return 0;
+    if (!wifi_dry_run()) {
+        const char *gone = c->mode == NET_AP ? (!daemon_alive("hostapd") ? "hostapd" : !daemon_alive("dnsmasq") ? "dnsmasq" : NULL)
+                                             : !daemon_alive("wpa_supplicant") ? "wpa_supplicant" : NULL;
+        if (gone) {
+            snprintf(why, n, "%s is gone", gone);
+            return 0;
+        }
+        if (c->mode == NET_JOIN && !join_keep()) {
+            snprintf(why, n, "its DHCP lease ran out");
+            return 0;
+        }
     }
     if (c->mode != NET_JOIN || c->band == BAND_AUTO || !g_if[0]) return 1;
     int lo, hi, mhz = join_freq(g_if, &lo, &hi);

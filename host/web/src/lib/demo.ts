@@ -55,7 +55,8 @@ export async function demo(name: string) {
   };
   app.lines = ["connected (USB demo)", "tinkerglass 0.1.0 found"];
   const now = Date.now();
-  switch (name.replace(/-untested$/, "")) {
+  const base = name.replace(/-untested$/, "");
+  switch (base) {
     case "connecting": app.screen = "connecting"; app.stage = "waiting"; app.busy = "Connecting"; break;
     case "needclick": app.needClick = true; break;
     case "install": connect(); app.status = null; app.screen = "install"; break;
@@ -126,7 +127,7 @@ export async function demo(name: string) {
       app.usb = {} as USBDevice;
       app.link = { launch: async () => ({ pid: 0 }) } as unknown as typeof app.link;
       const config: Record<string, Record<string, string>> = {
-        network: name === "network-join" ? { mode: "join", ssid: "home", psk: "correct horse" } : { mode: "ap" },
+        network: base === "network-join" ? { mode: "join", ssid: "home", psk: "correct horse" } : { mode: "ap" },
         screencast: {},
       };
       const g = app.g!;

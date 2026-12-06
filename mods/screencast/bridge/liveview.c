@@ -29,7 +29,7 @@
 #define SB_PAYLOAD_LEN 0x40     /* u32 */
 #define SB_EXTRA_OFF 0x54       /* u32: SPS+PPS of an IDR frame, behind the payload */
 #define SB_EXTRA_LEN 0x58       /* u32 */
-#define EXTRA_MAX 256
+#define EXTRA_MAX TG_LIMIT_LIVEVIEW_EXTRA_MAX
 
 static pthread_mutex_t g_mu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t g_cv = PTHREAD_COND_INITIALIZER;
@@ -51,26 +51,38 @@ static void flush_locked(void) {
     g_bytes = 0;
 }
 
+/* An access unit that never reaches the queue: the frames that depend on it are useless to the
+ * PC, which sees no gap in seq, so the stream resumes at the next IDR frame. */
+static void lost(void) {
+    pthread_mutex_lock(&g_mu);
+    if (g_open) {
+        g_dropped++;
+        g_need_key = 1;
+    }
+    pthread_mutex_unlock(&g_mu);
+}
+
 static void on_buffer(void *attr, void *buf, int flag, void *ctx) {
     (void)attr; (void)flag; (void)ctx;
     uint8_t *sb = NULL;
     if (mdc.buffer_get_sb(buf, (void **)&sb) != 0 || !sb) return;
     uint64_t mh = rd64(sb + SB_MEM_HANDLE);
     uint32_t len = rd32(sb + SB_PAYLOAD_LEN), eo = rd32(sb + SB_EXTRA_OFF), es = rd32(sb + SB_EXTRA_LEN);
-    if (!len || len > TG_LIMIT_LIVEVIEW_AU_MAX) return;
+    if (!len) return;
     pthread_mutex_lock(&g_mu);
     g_callbacks++;
     pthread_mutex_unlock(&g_mu);
+    if (len > TG_LIMIT_LIVEVIEW_AU_MAX) { lost(); return; }
     if (es && (es > EXTRA_MAX || eo < len || eo - len > EXTRA_MAX)) es = 0;
     uint8_t *va = NULL;
-    if (mdc.mem_map(mh, (void **)&va) != 0 || !va) return;
+    if (mdc.mem_map(mh, (void **)&va) != 0 || !va) { lost(); return; }
     uint8_t *au = malloc((size_t)es + len);
     if (au) {
         if (es) memcpy(au, va + eo, es);
         memcpy(au + es, va, len);
     }
     mdc.mem_unmap(mh);
-    if (!au) return;
+    if (!au) { lost(); return; }
     /* a decodable start: SPS ahead of the IDR slice */
     int key = es > 4 && (au[4] & 31) == 7;
     size_t n = (size_t)es + len;
