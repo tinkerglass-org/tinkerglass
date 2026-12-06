@@ -5,7 +5,7 @@ import { test } from "node:test";
 import { seam, startCast, type Cast, type CastOptions } from "../web/cast.ts";
 import { Health } from "../web/health.ts";
 import { accessUnits, replayInterface } from "../web/replay.ts";
-import { PIXFMT } from "../web/wire.ts";
+import { hello, PIXFMT } from "../web/wire.ts";
 
 const nal = (...b: number[]) => [0, 0, 0, 1, ...b];
 const stream = Uint8Array.from([
@@ -102,4 +102,22 @@ test("the video interface is released when the launch fails", async () => {
     await assert.rejects(startCast({ ...opts(new Health(false)), control }), /no such entry/);
     assert.equal(closed, true);
   } finally { delete seam.video; }
+});
+
+test("a replay held up by a paused timer resumes at a key frame instead of queuing every missed frame", async () => {
+  const iface = replayInterface(accessUnits(stream), { fps: 60 });
+  await iface.send(hello(1, { format: "h264" }));
+  await iface.recv();                                  // INFO
+  const until = performance.now() + 1500;
+  while (performance.now() < until) { /* the timer cannot run: a background tab */ }
+  await sleep(30);
+  await iface.close();                                 // what is queued stays readable
+  const frames: Uint8Array[] = [];
+  for (;;) {
+    const r = await iface.recv().catch(() => null);
+    if (!r) break;
+    if (String.fromCharCode(...r.subarray(4, 8)) === "FRAM") frames.push(r.subarray(20));
+  }
+  assert.ok(frames.length > 0 && frames.length < 10, `${frames.length} frames queued`);
+  assert.equal(frames[0][4], 0x67, "resumes at a key frame");
 });
