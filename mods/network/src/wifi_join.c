@@ -32,8 +32,8 @@ static int start_wpa_supplicant(const net_cfg_t *c, const char *ifname, const ch
 }
 
 static int wait_associated(const net_cfg_t *c, const char *ifname, const char *sock, char *err, size_t n) {
-    const char *status[] = { TG_WIFI_WPA_CLI, "-p", sock, "-i", ifname, "status", NULL };
-    const char *scan[] = { TG_WIFI_WPA_CLI, "-p", sock, "-i", ifname, "scan", NULL };
+    const char *status[] = { TG_WIFI_WPA_CLI, "-p", sock, "-s", sock, "-i", ifname, "status", NULL };
+    const char *scan[] = { TG_WIFI_WPA_CLI, "-p", sock, "-s", sock, "-i", ifname, "scan", NULL };
     long long end = sys_ms() + TG_WIFI_JOIN_ASSOC_MS, next_scan = 0;
     for (;;) {
         char st[512];

@@ -415,7 +415,7 @@ static int cmd_down(const state_t *want) {
     int k = state_live(&s);
     if (want && (k == ST_NONE || !same_holder(&s, want))) {
         if (k == ST_NONE) say("no link is up: nothing to release");
-        else say("the link is held by pid %ld now, not %ld: left up", s.pid, want->pid);
+        else say("the link is held by %ld:%llu now, not %ld:%llu: left up", s.pid, s.start, want->pid, want->start);
         if (lock >= 0) close(lock);
         puts("changed=0");
         return 0;
