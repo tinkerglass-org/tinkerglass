@@ -5,6 +5,7 @@ import { test } from "node:test";
 import { seam, startCast, type CastOptions } from "../web/cast.ts";
 import { Health } from "../web/health.ts";
 import { accessUnits, replayInterface } from "../web/replay.ts";
+import { PIXFMT } from "../web/wire.ts";
 
 const nal = (...b: number[]) => [0, 0, 0, 1, ...b];
 const stream = Uint8Array.from([
@@ -51,5 +52,33 @@ test("a refusing bridge fails the start with its reason", async () => {
     await assert.rejects(startCast(opts(new Health(false))), /the goggles ended the cast: liveview: cannot load libmdcclient\.so/);
     seam.video = async () => replayInterface(accessUnits(stream), { refuse: "the USB video interface is in use by pcdisplay (pid 9): close it first" });
     await assert.rejects(startCast(opts(new Health(false))), /in use by pcdisplay/);
+  } finally { delete seam.video; }
+});
+
+test("a drone source that announces NV12 and then refuses fails the start", async () => {
+  seam.video = async () => replayInterface(accessUnits(stream), { pixfmt: PIXFMT.NV12, refuse: "drone: no video channel" });
+  try {
+    await assert.rejects(startCast({ ...opts(new Health(false)), want: { format: "nv12" } }), /the goggles ended the cast: drone: no video channel/);
+  } finally { delete seam.video; }
+});
+
+test("the bridge is not launched when the video interface cannot be claimed", async () => {
+  let launched = false;
+  seam.video = async () => { throw new Error("video interface is in use"); };
+  try {
+    const control = { launch: async () => { launched = true; return { pid: 1 }; } } as unknown as CastOptions["control"];
+    await assert.rejects(startCast({ ...opts(new Health(false)), control }), /in use/);
+    assert.equal(launched, false);
+  } finally { delete seam.video; }
+});
+
+test("the video interface is released when the launch fails", async () => {
+  let closed = false;
+  const iface = replayInterface(accessUnits(stream));
+  seam.video = async () => ({ ...iface, close: async () => { closed = true; await iface.close(); } });
+  try {
+    const control = { launch: async () => { throw new Error("no such entry"); }, readWhole: async () => null } as unknown as CastOptions["control"];
+    await assert.rejects(startCast({ ...opts(new Health(false)), control }), /no such entry/);
+    assert.equal(closed, true);
   } finally { delete seam.video; }
 });
