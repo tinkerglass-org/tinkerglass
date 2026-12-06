@@ -19,10 +19,13 @@ import { screenshot } from "../../core/src/screen.ts";
 import { sessionView } from "../../core/src/session.ts";
 import { ensureEnforcing, ensurePermissive, kernelLog, parseUptime, selinuxMode, UPTIME_SH } from "../../core/src/selinux.ts";
 import { adbAvailable, adbDevices, connectDevice } from "./adb.ts";
-import { build, findNdk, ndkMissing } from "./build.ts";
+import { build, discoverMods, findNdk, ndkMissing } from "./build.ts";
 import { DEV, ROOT, register, type Args, type Out } from "./registry.ts";
 import { containerRuntime, nativeComplete, noRuntimeReason } from "./devtest.ts";
 import { ciBundle } from "./web.ts";
+import { screencast } from "./screencast.ts";
+import { NETWORK_USAGE, networkChanges, networkJson, networkText } from "./network.ts";
+import { fromConfig, toConfig } from "../../../mods/network/web/settings.ts";
 import { explainUnopenable, windowsDrivers } from "./winusb.ts";
 import { enablePlan } from "../../core/src/duml.ts";
 
@@ -358,25 +361,37 @@ register("start", {
   },
 });
 
+/** Show a mod's settings, or change some through the goggles' one writer (`tgd config set`:
+ *  checked against the installed schema); a change that is not live reloads the session. */
+async function config(a: Args, out: Out, mod: string, values: Record<string, string>) {
+  const dev = await connectDevice(serial(a));
+  if (!Object.keys(values).length) return { config: await getConfig(dev, mod), reload: false };
+  const r = await setConfig(dev, mod, values);
+  if (r.reload) {
+    const s = await reloadSession(dev, { firmware: await deviceFirmware(dev), log: progress(a, out), permissive: permissive(a) });
+    if (!s.ok) throw new Error("the mods did not come back after the reload (./tg logs)");
+  }
+  return r;
+}
+
 register("config", {
-  summary: "show or change a mod's settings (checked by the goggles against the installed version; a change that is not live reloads the UI with the mods)",
-  usage: "tg config <mod> [key=value ...] [--permissive]",
+  summary: "show or change a mod's settings (checked by the goggles against the installed version; a change that is not live reloads the UI with the mods); passwords show only with --show-secrets",
+  usage: "tg config <mod> [key=value ...] [--show-secrets] [--permissive]",
   run: async (a, out) => {
     const [mod, ...sets] = a.pos;
     if (!mod) throw new Error("usage: tg config <mod> [key=value ...]");
-    const dev = await connectDevice(serial(a));
     const values: Record<string, string> = {};
     for (const s of sets) {
       const i = s.indexOf("=");
       if (i < 1) throw new Error(`expected key=value, got ${s}`);
       values[s.slice(0, i)] = s.slice(i + 1);
     }
-    const r = sets.length ? await setConfig(dev, mod, values) : { config: await getConfig(dev, mod), reload: false };
-    if (r.reload) {
-      const s = await reloadSession(dev, { firmware: await deviceFirmware(dev), log: progress(a, out), permissive: permissive(a) });
-      if (!s.ok) throw new Error("the mods did not come back after the reload (./tg logs)");
-    }
-    out(Object.entries(r.config).map(([k, v]) => `${k}=${v}`).join("\n"), { ok: true, config: r.config, reload: r.reload });
+    const r = await config(a, out, mod, values);
+    const fields = discoverMods(ROOT).find((m) => m.manifest.id === mod)?.manifest.config ?? {};
+    const hidden = a.flags.has("show-secrets") ? [] : Object.keys(r.config).filter((k) => fields[k]?.secret);
+    const shown = Object.fromEntries(Object.entries(r.config).filter(([k]) => !hidden.includes(k)));
+    const text = Object.entries(r.config).map(([k, v]) => `${k}=${hidden.includes(k) ? "(hidden: --show-secrets shows it)" : v}`);
+    out(text.join("\n"), { ok: true, config: shown, hidden, reload: r.reload });
     return 0;
   },
 });
@@ -497,6 +512,57 @@ register("doctor", {
       add("stock UI service", ui === "running" || !!s?.session.running, `init.svc.dji_glasses=${ui || "?"}${s?.session.running ? " (session running)" : ""}`);
     } else add("goggles", false, "no ADB device (./tg adb)");
     out(checks.map((c) => `${c.ok ? "ok  " : "WARN"} ${c.name.padEnd(18)} ${c.detail}`).join("\n"), { ok: checks.every((c) => c.ok), checks });
+    return 0;
+  },
+});
+
+register("screencast", {
+  summary: "watch the goggles' H.264 liveview (drone video + OSD) or the drone's own picture (raw NV12) here (Screen Cast mod, over USB or the network)",
+  usage: "tg screencast [--host=HOST[:PORT] | --discover] [--source=liveview|drone] [--scale=1|2|4] [--fps=1..30] [--out=FILE | --stdout | --tcp[=PORT]]",
+  run: async (a, out) => {
+    const num = (k: string, ok: (n: number) => boolean, what: string) => {
+      const v = flagStr(a, k);
+      if (v === undefined) return undefined;
+      const n = Number(v);
+      if (!Number.isInteger(n) || !ok(n)) throw new Error(`--${k} must be ${what}`);
+      return n;
+    };
+    const scale = num("scale", (n) => device.limits.screencap_scales.includes(n), device.limits.screencap_scales.join(", ")) as 1 | 2 | 4 | undefined;
+    const fps = num("fps", (n) => n >= 1 && n <= device.limits.screencast_fps_max, `1..${device.limits.screencast_fps_max}`);
+    // the liveview unless a drone option (size, rate) asks for the drone's picture
+    const source = flagStr(a, "source") ?? (scale !== undefined || fps !== undefined ? "drone" : "liveview");
+    if (source !== "liveview" && source !== "drone") throw new Error("--source must be liveview or drone");
+    if (source === "liveview" && (scale !== undefined || fps !== undefined))
+      throw new Error("--source=liveview is H.264 at the size and rate the goggles encode it: no --scale or --fps");
+    const format = source === "drone" ? "nv12" : "h264";
+    const host = flagStr(a, "host");
+    const discover = a.flags.has("discover");
+    if (a.flags.has("host") && !host) throw new Error("--host needs HOST or HOST:PORT");
+    if (host && discover) throw new Error("use --host or --discover, not both");
+    const networked = !!host || discover;
+    if (networked && format === "nv12" && scale !== undefined && scale !== 4) throw new Error("NV12 over the network needs --scale=4");
+    const castScale = networked && format === "nv12" ? 4 : scale;
+    const tcp = a.flags.get("tcp");
+    const port = typeof tcp === "string" ? num("tcp", (n) => n >= 1 && n <= 65535, "a port (1..65535)") : undefined;
+    const file = flagStr(a, "out");
+    const sink = tcp !== undefined ? "tcp" : file ? "file" : a.flags.has("stdout") ? "stdout" : "ffplay";
+    // with --stdout the frames own stdout: say everything else on stderr
+    const log = sink === "stdout" ? (s: string) => void process.stderr.write(`${s}\n`) : progress(a, out);
+    const why = await screencast({ want: { format, scale: castScale, fps }, sink, file, port, host, discover, log });
+    if (sink === "stdout") log(`screen cast ended: ${why}`);
+    else out(`screen cast ended: ${why}`, { ok: true, ended: why });
+    return 0;
+  },
+});
+
+register("network", {
+  summary: "show or change the network mod's settings (off; ap: the goggles' own Wi-Fi hotspot; join: they join your Wi-Fi network), checked as the goggles' network program checks them, saved like tg config; the password shows only with --show-psk. More → Network on the goggles turns it on and off",
+  usage: NETWORK_USAGE,
+  run: async (a, out) => {
+    const r = await config(a, out, "network", toConfig(networkChanges(a.flags)));
+    const n = fromConfig(r.config);
+    const show = a.flags.has("show-psk");
+    out(networkText(n, show), { ok: true, network: networkJson(n, show), reload: r.reload });
     return 0;
   },
 });
