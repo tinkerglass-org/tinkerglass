@@ -76,6 +76,7 @@ A mod needs code inside the stock UI or a program (or both). Modules whose id st
   `TG_UI_KEYS=OK,DOWN,…` and `TG_UI_DUMP=/tmp/f-%02d.ppm`.
 - Other SDK libraries for `use`: `nanopb` (protobuf runtime) and `usbvideo` (the USB video
   interface as a byte stream, one program at a time: `device/lib/usbvideo/tg_usbvideo.h`).
+  `use` is for programs (`build.bins`); a preload cannot have it.
 - `data` slots appear as uploads in the app and land in `/data/vendor/tinkerglass/data/<id>/<file>`.
 - In the More menu the mods' entries come first, by `priority` (lower = higher up), and DJI's own entries (Wireless Streaming) after them.
 - Menu entries start `mods/<id>/bin/<run>` with fork/exec (no shell), in their own session,
