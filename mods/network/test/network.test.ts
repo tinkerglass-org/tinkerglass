@@ -536,7 +536,7 @@ test("CLI: down --holder releases only the holder up reported; a replacement lin
     const r = cli(e, "down", stale);
     assert.equal(r.code, 0);
     assert.equal(r.out, "changed=0\n");
-    assert.match(r.err, /^network: the link is held by pid \d+ now, not \d+: left up$/m);
+    assert.match(r.err, /^network: the link is held by \d+:\d+ now, not \d+:\d+: left up$/m);
     assert.ok(running(Number(second.pid)));
     assert.equal(readFileSync(stateFile(e), "utf8"), state);
     assert.equal(commands(e).length, before);
