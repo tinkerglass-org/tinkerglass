@@ -743,6 +743,9 @@ int main(int argc, char **argv) {
             return 2;
         }
     }
+    /* core.menu appends a launch request's args to the entry's ("toggle"): the CLI's and panel's "usb" launch must
+     * replace a running bridge, not stop it */
+    if (usb) toggle = 0;
     struct sigaction sa;
     memset(&sa, 0, sizeof sa);
     sa.sa_handler = on_signal;         /* no SA_RESTART: blocking calls return */
