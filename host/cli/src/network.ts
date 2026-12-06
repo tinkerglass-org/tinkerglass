@@ -24,7 +24,7 @@ export function networkChanges(flags: Map<string, string | true>): Partial<Netwo
 }
 
 const MODE: Record<Mode, string> = {
-  off: "off: nothing is brought up (Screen Cast uses USB)",
+  off: "off: nothing is brought up (Screen Cast uses USB, or a link that is still up)",
   ap: "ap: the goggles' own Wi-Fi hotspot",
   join: "join: the goggles join a Wi-Fi network",
 };

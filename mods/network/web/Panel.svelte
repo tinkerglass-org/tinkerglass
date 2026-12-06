@@ -62,7 +62,7 @@
   </label>
 
   {#if n.mode === "off"}
-    <p class="small muted">More → Network on the goggles brings up nothing while the mode is off, and Screen Cast streams over USB only. Choose a hotspot or join to use Wi-Fi.</p>
+    <p class="small muted">More → Network on the goggles brings up nothing while the mode is off, and Screen Cast streams over USB, unless a link is still up (brought up before the mode changed, or by hand): Screen Cast then streams over it. Choose a hotspot or join to use Wi-Fi.</p>
   {:else}
     {#if n.mode === "ap" && psk === "default"}
       <div class="note warn small" role="alert">
