@@ -22,7 +22,8 @@ readable on them and dark pixels cost the OLED screens little power. Settings fr
 ## The pictures
 
 Each preset is a 1920×1080 baseline JPEG in [assets/](assets) (4:4:4 with the standard Huffman
-tables, like DJI's own pictures; quality 80; 60–170 KB, about 380 KB together), installed with the
+tables, like DJI's own pictures; quality 50; 60–110 KB, about 340 KB together; with these tables
+a 4:4:4 picture costs about 57 KB even when it is all one colour), installed with the
 mod to `mods/background/assets/<name>.jpg`. The web app bundles the same files and shows them as
 tiles in the Background card, with a Custom tile (your picture, or an upload) and DJI's (read from
 the goggles), the chosen one marked; a click chooses it and the goggles show it at once. They were generated once from the code that used to draw them

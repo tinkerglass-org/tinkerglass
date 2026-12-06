@@ -430,13 +430,13 @@ which a fixed picture would defeat.
 Four calm, dark presets (tinkerglass, the branded default: the mark over the contour map;
 Aurora, Stars, Contours), the user's uploaded picture and DJI's, chosen on the goggles or
 from the pictures in the web app (setting `picture`). The presets are JPEG files shipped as
-assets of the mod (60–170 KB each at 1920×1080, about 0.4 MB together, counted in the
+assets of the mod (60–110 KB each at 1920×1080, about 340 KB together, counted in the
 bundle's size budget), served from the installed files. Options considered:
 
 | Option | Good | Bad |
 |---|---|---|
 | drawn on the goggles on demand (the first version) | about 30 KB of code for any number of presets; a file in `data/` only for the chosen one | a JPEG encoder and a generator on the goggles; floating point that had to give the same bytes there and in tests; the first start after a choice waits for the drawing |
-| **JPEG files shipped in the bundle** (chosen) | no generator or encoder to keep exact, a new preset is a file; nothing to wait for | about 0.5 MB of the bundle; every new preset grows every install |
+| **JPEG files shipped in the bundle** (chosen) | no generator or encoder to keep exact, a new preset is a file; nothing to wait for | about 0.35 MB of the bundle; every new preset grows every install |
 
 Live: a new background shows at once, without a UI reload. The mod's watcher thread notices a
 new choice or upload (every 0.5 s), then has
