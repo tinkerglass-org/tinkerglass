@@ -164,12 +164,19 @@ static int dry_command(const char *const argv[], char *out, size_t n) {
     return 0;
 }
 
+/* Each capture has its own file, unlinked once open: the holder and `network signal` or `status --json` run
+ * commands at the same time. */
 static int open_output(int capture) {
     if (capture) {
-        char p[NET_PATH_MAX];
-        sys_run_path(p, sizeof p, "wifi.out");
-        int fd = open(p, O_RDWR | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
-        if (fd >= 0) return fd;
+        static unsigned seq;
+        char p[NET_PATH_MAX], name[48];
+        snprintf(name, sizeof name, "wifi.out.%d.%u", (int)getpid(), seq++);
+        sys_run_path(p, sizeof p, name);
+        int fd = open(p, O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+        if (fd >= 0) {
+            unlink(p);
+            return fd;
+        }
     }
     return open("/dev/null", O_RDWR | O_CLOEXEC);
 }

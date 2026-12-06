@@ -371,15 +371,32 @@ test("a command past its timeout is killed with its process group", () => {
   assert.throws(() => process.kill(bg, 0));
 });
 
-test("a stop kills a stoppable command only; a command whose output is not wanted leaves wifi.out alone", () => {
+test("a stop kills a stoppable command only; captures leave no file behind", () => {
   const e = fakeRoot();
-  const out = join(e.run, "wifi.out");
-  writeFileSync(out, "udhcpc: started\n");
   const stopped = runner(e, "10000", "1", "1", "0", "/bin/sh", "-c", "sleep 30");
   assert.deepEqual(stopped.lines, ["rc=-4", "err=the command failed (interrupted)"]);
   assert.ok(stopped.ms < 5000, `took ${stopped.ms} ms`);
   assert.deepEqual(runner(e, "10000", "0", "1", "0", "/bin/sh", "-c", "echo noise; sleep 0.2; exit 0").lines, ["rc=0"]);
-  assert.equal(readFileSync(out, "utf8"), "udhcpc: started\n");
+  assert.deepEqual(runner(e, "10000", "0", "0", "1", "/bin/sh", "-c", "echo kept").lines, ["rc=0", "out=kept"]);
+  assert.deepEqual(readdirSync(e.run), []);
+});
+
+test("two programs capturing at once (the holder and `network signal`) each read their own command's output", async () => {
+  const e = fakeRoot();
+  // Promise.withResolvers is not in the TypeScript lib this repo targets
+  const run = (script: string) => new Promise<string>((ok) => {
+    const c = spawn(BIN, ["run", "5000", "0", "0", "1", "/bin/sh", "-c", script], { env: { ...envOf(e), TG_WIFI_DRY_RUN: "" } });
+    let out = "";
+    c.stdout.on("data", (d) => (out += d));
+    c.on("close", () => ok(out.trim()));
+  });
+  const started = join(e.root, "started"), done = join(e.root, "done");
+  // the slow command writes its output only after the fast one has finished, both captures open
+  const slow = run(`touch ${started}; while [ ! -e ${done} ]; do sleep 0.02; done; echo a`);
+  await until("slow command started", () => existsSync(started));
+  const fast = await run("echo bbbbbbbbbbbbbbbb");
+  writeFileSync(done, "");
+  assert.deepEqual([await slow, fast], ["rc=0\nout=a", "rc=0\nout=bbbbbbbbbbbbbbbb"]);
 });
 
 function cli(e: Env, ...args: string[]) {
