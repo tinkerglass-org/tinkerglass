@@ -33,7 +33,7 @@ static int start_hostapd(const net_cfg_t *c, const char *ifname, const char *soc
 /* state=ENABLED; when hostapd_cli never answers, carry on */
 static int wait_enabled(const char *ifname, const char *sock, char *err, size_t n) {
     char st[512], state[64] = "no state";
-    const char *argv[] = { TG_WIFI_HOSTAPD_CLI, "-p", sock, "-i", ifname, "status", NULL };
+    const char *argv[] = { TG_WIFI_HOSTAPD_CLI, "-p", sock, "-s", sock, "-i", ifname, "status", NULL };
     long long end = sys_ms() + TG_WIFI_AP_WAIT_MS;
     int answered = 0;
     for (;;) {

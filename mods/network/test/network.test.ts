@@ -118,7 +118,7 @@ test("AP: hostapd and dnsmasq configs, and the commands in order", () => {
   assert.deepEqual(commands(e), [
     "/system/bin/ip addr flush dev wlan0",
     `/system/bin/hostapd -B <root>/run/hostapd.conf`,
-    "/system/bin/hostapd_cli -p <root>/run/sockets -i wlan0 status",
+    "/system/bin/hostapd_cli -p <root>/run/sockets -s <root>/run/sockets -i wlan0 status",
     "/system/bin/ip addr flush dev wlan0",
     "/system/bin/ip addr add 192.168.4.1/24 dev wlan0",
     "/system/bin/ip link set wlan0 up",
@@ -170,7 +170,7 @@ test("JOIN: wpa_supplicant config, udhcpc with this program as its script, comma
     "/system/bin/ip addr flush dev wlan0",
     "/system/bin/ip link set wlan0 up",
     "/system/bin/wpa_supplicant -B -Dnl80211 -i wlan0 -c <root>/run/wpa_supplicant.conf",
-    "/system/bin/wpa_cli -p <root>/run/sockets -i wlan0 status",
+    "/system/bin/wpa_cli -p <root>/run/sockets -s <root>/run/sockets -i wlan0 status",
   ]);
   assert.equal(commands(e)[4], `/system/xbin/busybox udhcpc -n -q -t 4 -T 3 -i wlan0 -s ${BIN}`);
   assert.equal(commands(e).length, 5);
@@ -777,7 +777,7 @@ test("CLI: down --holder releases only the holder up reported; a replacement lin
     const r = cli(e, "down", stale);
     assert.equal(r.code, 0);
     assert.equal(r.out, "changed=0\n");
-    assert.match(r.err, /^network: the link is held by pid \d+ now, not \d+: left up$/m);
+    assert.match(r.err, /^network: the link is held by \d+:\d+ now, not \d+:\d+: left up$/m);
     assert.ok(running(Number(second.pid)));
     assert.equal(readFileSync(stateFile(e), "utf8"), state);
     assert.equal(commands(e).length, before);
