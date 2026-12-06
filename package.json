@@ -24,6 +24,7 @@
     "@sveltejs/kit": "^3.4.1",
     "@sveltejs/vite-plugin-svelte": "^7.3.2",
     "@types/node": "^26.6.11",
+    "@types/semver": "^7.7.0",
     "@types/w3c-web-usb": "^1.0.14",
     "svelte": "^5.59.2",
     "svelte-check": "^4.7.8",
@@ -40,7 +41,8 @@
     "@yume-chan/adb-credential-web": "^2.1.0",
     "@yume-chan/adb-daemon-webusb": "^2.3.2",
     "@yume-chan/stream-extra": "^2.6.1",
-    "fflate": "^0.8.3"
+    "fflate": "^0.8.3",
+    "semver": "^7.7.2"
   },
   "optionalDependencies": {
     "usb": "^2.19.2"
