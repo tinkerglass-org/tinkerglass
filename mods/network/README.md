@@ -1,7 +1,7 @@
 # Network
 
-The goggles on a network, for other mods. Other mods ask this one for a link instead of running
-radio code themselves.
+The goggles on a network, for other mods: Screen Cast streams over it. Other mods ask this one for
+a link instead of running radio code themselves.
 
 - **ap**: the goggles host a WPA2 hotspot `ssid` (default `tinkerglass`, password `psk`, default
   `tinkerglass`) on 2.4 GHz channel `channel` (1 to 13, default 6, Wi-Fi 4), address
@@ -90,7 +90,7 @@ stale: the next `up` replaces it.
 
 Add `"requires": ["network"]` and run `$TG_PATH_CURRENT/mods/network/bin/network up` (fork/exec, no
 shell; allow 40 s) and read stdout. Remember `changed=1` when you brought it up, and `network down`
-only what you started.
+only what you started. Screen Cast does this (`mods/screencast/bridge/net_ask.c`).
 
 ## Links
 
@@ -130,4 +130,5 @@ daemons, because `wifi_down()` stops every daemon recorded in the run directory 
 `-DTG_WIFI_HOST_TEST`, a fake root (`TG_WIFI_ROOT`) and a command log (`TG_WIFI_DRY_RUN`): configs,
 command order, refusals, board ini, stale daemons, down, the command runner (exit status, timeout,
 stop), udhcpc's script, and the CLI contract (state file, holder, `changed`, exit codes, toggle,
-`status --json`). `test/settings.test.ts`: the checks the app and `tg network` share.
+`status --json`). `test/settings.test.ts`: the checks the app and `tg network` share. Screen Cast's
+`test/net_ask.test.ts` runs its side of the contract against this program.

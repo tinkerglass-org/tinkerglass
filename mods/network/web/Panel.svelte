@@ -62,7 +62,7 @@
   </label>
 
   {#if n.mode === "off"}
-    <p class="small muted">More → Network on the goggles brings up nothing while the mode is off. Choose a hotspot or join to use Wi-Fi.</p>
+    <p class="small muted">More → Network on the goggles brings up nothing while the mode is off, and Screen Cast streams over USB only. Choose a hotspot or join to use Wi-Fi.</p>
   {:else}
     {#if n.mode === "ap" && psk === "default"}
       <div class="note warn small" role="alert">
@@ -104,8 +104,9 @@
     </div>
 
     <p class="small muted">
-      Start it from More → Network on the goggles (choose it again to stop), or let a mod that needs it do it. These settings apply the next time the link comes up.
+      Start it from More → Network on the goggles (choose it again to stop), or let Screen Cast do it. These settings apply the next time the link comes up.
       {#if n.mode === "ap"}The goggles' address on their hotspot is <span class="mono">{AP_ADDRESS}</span>.{:else}The goggles' address is given by your network (your router lists it).{/if}
+      Watch Screen Cast with <code>tg screencast --discover</code>.
     </p>
   {/if}
 </section>

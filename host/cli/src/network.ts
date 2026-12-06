@@ -24,7 +24,7 @@ export function networkChanges(flags: Map<string, string | true>): Partial<Netwo
 }
 
 const MODE: Record<Mode, string> = {
-  off: "off: nothing is brought up",
+  off: "off: nothing is brought up (Screen Cast uses USB)",
   ap: "ap: the goggles' own Wi-Fi hotspot",
   join: "join: the goggles join a Wi-Fi network",
 };
@@ -41,7 +41,10 @@ export function networkText(n: Network, showPsk: boolean): string {
   if (n.mode === "ap") lines.push(`address:   ${AP_ADDRESS}`);
   else if (n.mode === "join") lines.push("address:   given by the network's DHCP");
   for (const [f, why] of Object.entries(problems(n))) lines.push(`warning: the network program refuses the stored --${f}: it ${why}`);
-  lines.push("More → Network on the goggles brings it up and down; a mod that needs it brings it up itself when the mode is not off.");
+  lines.push(
+    "More → Network on the goggles brings it up and down; Screen Cast brings it up itself when the mode is not off.",
+    n.mode === "off" ? "watch:     tg screencast (USB)" : "watch:     tg screencast --discover, or --host=ADDRESS",
+  );
   return lines.join("\n");
 }
 
