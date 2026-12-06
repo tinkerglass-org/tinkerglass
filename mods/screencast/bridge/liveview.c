@@ -29,7 +29,7 @@
 #define SB_PAYLOAD_LEN 0x40     /* u32 */
 #define SB_EXTRA_OFF 0x54       /* u32: SPS+PPS of an IDR frame, behind the payload */
 #define SB_EXTRA_LEN 0x58       /* u32 */
-#define EXTRA_MAX 256
+#define EXTRA_MAX TG_LIMIT_LIVEVIEW_EXTRA_MAX
 
 static pthread_mutex_t g_mu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t g_cv = PTHREAD_COND_INITIALIZER;

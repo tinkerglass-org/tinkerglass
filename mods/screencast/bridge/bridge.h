@@ -5,7 +5,8 @@
  * a time).
  *
  * Wire format: records of a 4-byte big-endian length and a payload that starts with a 4-byte
- * ASCII tag; integers big-endian. A record is at most SCREENCAST_MAX_RECORD bytes.
+ * ASCII tag; integers big-endian. A record is at most TG_LIMIT_SCREENCAST_RECORD_MAX bytes
+ * (contract/device.json, the PC's reader checks the same limit).
  *
  *   PC -> goggles
  *     HELO  u32 version, u32 nonce, u32 pixfmt, u32 scale, u32 fps
@@ -43,15 +44,21 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "tg_contract.h"
 #include "tg_usbvideo.h"
 
 #define SCREENCAST_VERSION      5u
 #define SCREENCAST_PIXFMT_H264  1u
 #define SCREENCAST_PIXFMT_NV12  2u
-#define SCREENCAST_MAX_RECORD   (16u << 20)
 #define SCREENCAST_HELO_BODY    20u
 #define SCREENCAST_INFO_BODY    24u
 #define SCREENCAST_STAT_BODY    52u
+#define SCREENCAST_FRAM_HEAD    20u    /* length, tag, pts, seq */
+
+_Static_assert(SCREENCAST_FRAM_HEAD + TG_LIMIT_LIVEVIEW_AU_MAX + TG_LIMIT_LIVEVIEW_EXTRA_MAX <= TG_LIMIT_SCREENCAST_RECORD_MAX,
+               "a liveview access unit fits a record");
+_Static_assert(SCREENCAST_FRAM_HEAD + TG_LIVEVIEW_CLEAN_FRAME_MAX <= TG_LIMIT_SCREENCAST_RECORD_MAX,
+               "a drone frame fits a record");
 
 uint64_t now_us(void);
 /* $TG_RUN_DIR/<name>, default tinkerglass's run/screencast */
