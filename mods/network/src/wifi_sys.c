@@ -262,14 +262,15 @@ static int comm_is(pid_t pid, const char *comm) {
 }
 
 /* The start time (field 22 of /proc/<pid>/stat, in clock ticks since boot) tells a process from a later one
- * that got its pid. 0 when the process is gone. proc is the /proc directory to read. */
+ * that got its pid. 0 when the process is gone, a zombie included (kill(pid, 0) still succeeds for one).
+ * proc is the /proc directory to read. */
 unsigned long long proc_start(const char *proc, pid_t pid) {
     char p[NET_PATH_MAX], b[1024];
     snprintf(p, sizeof p, "%s/%d/stat", proc, (int)pid);
     if (sys_read(p, b, sizeof b) <= 0) return 0;
     /* comm is in parentheses and may hold spaces and parentheses: count from the last ')' */
     char *s = strrchr(b, ')');
-    if (!s) return 0;
+    if (!s || s[1] != ' ' || s[2] == 'Z' || s[2] == 'X' || s[2] == 'x') return 0;
     s++;
     for (int field = 3; field < 22; field++) {
         s = strchr(s + 1, ' ');

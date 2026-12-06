@@ -41,10 +41,11 @@ tg network --mode=off
 ## The program: `mods/network/bin/network`
 
 ```
-network up [ap|join]    bring the link up (the configured mode, or the one named) and wait for the address
-network down            take it down
+network up [ap|join]              bring the link up (the configured mode, or the one named) and wait for the address
+network down                      take it down, whoever brought it up
+network down --holder=PID:START   take it down only if that holder (as `up` printed it) still holds it
 network status [--json]
-network toggle          the menu entry: down when up, else up
+network toggle                    the menu entry: down when up, else up
 ```
 
 Run it with the environment of a mod's program (`TG_RUN_DIR` = `$TG_RUN_ROOT/network`,
@@ -52,27 +53,34 @@ Run it with the environment of a mod's program (`TG_RUN_DIR` = `$TG_RUN_ROOT/net
 
 `up` is idempotent: when the link is already up it changes nothing and prints the state with
 `changed=0` (exit 1 only when a different mode was named: `network down` first). It returns once
-the interface has its address (a hotspot in under a second, a join in 4 to 8 s; at most 20 s to
-associate plus 15 s for DHCP) and leaves one process named `network` behind, the **holder**, whose
-pid is in the state file. The holder takes the link down on SIGTERM (`network down`, or `tgd`
-stopping the session, which stops every program of the install area) or when hostapd /
-wpa_supplicant is gone. SIGTERM to `up` while it brings the link up undoes whatever it started.
+the interface has its address (a hotspot in under a second, a join in 4 to 8 s; at most
+`network.up_ms` in `contract/device.json`, 90 s, for a cold join: driver load, interface, 20 s to
+associate, 15 s for DHCP, each command at its limit) and leaves one process named `network` behind,
+the **holder**, whose pid and start time are in the state file. The holder takes the link down on
+SIGTERM (`network down`, or `tgd` stopping the session, which stops every program of the install
+area) or when hostapd (and dnsmasq for `ap`) or wpa_supplicant is gone; before it does, it marks
+the state `stopping`, and an `up` meanwhile waits for the teardown and brings the link up again.
+SIGTERM to `up` while it brings the link up undoes whatever it started.
+
+`down --holder=PID:START` checks the holder under the same lock `up` and `down` take: when the
+link is held by exactly that process (pid and start time), it is taken down and stdout is
+`changed=1`; otherwise nothing changes, stdout is `changed=0` and stderr says why (exit 0 both).
 
 Exit status: `0` done; `1` failed (the reason on stderr, lines starting `network: `); `2` usage; `3`
 `up` without a mode while `mode` is `off` (nothing was touched). The same lines go to
 `$TG_RUN_DIR/network.log` (the earlier run in `network.log.1`).
 
 Stdout of `up` and `status` is the state file plus one line: `changed=0|1` for `up`,
-`configured=off|ap|join` for `status`. `status --json` prints one object with the same fields
-(`pid` and `since` as numbers, `null` when down). The password is never printed or stored in the
-state.
+`configured=off|ap|join` for `status`. `status --json` prints one object with the same fields but
+`start` (`pid` and `since` as numbers, `null` when down). The password is never printed or stored
+in the state.
 
 ### State file `$TG_RUN_ROOT/network/network.state`
 
 `key=value` lines, mode 0644, replaced atomically:
 
 ```
-state=up                 starting | up (the file is absent or stale when down)
+state=up                 starting | up | stopping (the file is absent or stale when down)
 link=wifi                the kind of link (below)
 mode=join                ap | join
 pid=1234                 the holder; live when /proc/<pid>/comm is "network" and its start time is start
@@ -83,17 +91,24 @@ ssid=home
 since=1764937000         unix seconds
 ```
 
-A reader checks `state=up`, that `pid` is alive with comm `network` and the recorded `start`, and
-uses `address`; `network status` does exactly that and reads the interface's current address. A file
-whose process is gone (or whose pid another process has since been given) is stale: the next `up`
-replaces it. `up` and `down` take an exclusive lock on `network.state.lock` while they decide what
-the file means, and the file is published complete (`start=` is not in what the commands print).
+A reader checks `state=up`, that `pid` is alive (not a zombie) with comm `network` and the recorded
+`start`, and uses `address`; `network status` does exactly that and reads the interface's current
+address. A file whose process is gone (or whose pid another process has since been given) is
+stale: the next `up` replaces it, and `down` resets the interface it names (unless DJI's Wi-Fi
+runs). `up` and `down` take an exclusive lock on `network.state.lock` while they decide what the
+file means, the holder publishes itself and marks its teardown under it, and the file is published
+complete.
 
 ### Asking for a link from another mod
 
-Add `"requires": ["network"]` and run `$TG_PATH_CURRENT/mods/network/bin/network up` (fork/exec, no
-shell; allow 40 s) and read stdout. Remember `changed=1` when you brought it up, and `network down`
-only what you started.
+Add `"requires": ["network"]` and run `TG_PATH_CURRENT "/" TG_NETWORK_BIN` (the SDK's macros from
+`tg_contract.h`; no shell, so nothing is expanded) with fork/exec and the two variables above,
+argv `network up`, and allow it `TG_NETWORK_UP_MS` (SIGTERM on your own stop undoes the bring-up).
+Read stdout. With `changed=1` the link is yours: keep `pid` and `start` and release it with argv
+`network down --holder=<pid>:<start>`, which leaves a link that someone else has brought up since
+(after a `network down` by the user) alone. With `changed=0` you did not bring it up: do not take
+it down. One consumer owns a link: a second one that got `changed=0` loses it when the owner
+releases it or the user takes it down, and sees that in `network status`.
 
 ## Links
 

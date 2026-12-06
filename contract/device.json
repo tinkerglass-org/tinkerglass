@@ -212,13 +212,14 @@
     "frame_max": 8388608
   },
   "network": {
-    "$comment": "The network mod (mods/network): its program (bin, run with the mod's run dir and config), the state file other mods read in its run dir, and how long the holder polls its link and `down` waits for it. Format: mods/network/README.md.",
+    "$comment": "The network mod (mods/network): its program (bin, run with the mod's run dir and config), the state file other mods read in its run dir, how long the holder polls its link and `down` waits for it, and up_ms: how long `network up` may take, and so what a consumer allows it (the worst cold join: driver load and interface wait, association, DHCP, each step at its wifi limit). Format: mods/network/README.md.",
     "mod": "network",
     "bin": "mods/network/bin/network",
     "state_file": "network.state",
     "log_file": "network.log",
     "hold_poll_ms": 1000,
-    "stop_wait_ms": 6000
+    "stop_wait_ms": 6000,
+    "up_ms": 90000
   },
   "wifi": {
     "$comment": "The network mod's Wi-Fi link (mods/network/src/wifi*.c). The radio is the Unisoc sprdwl_ng driver (depends on cfg80211, not loaded at boot); DJI's dji_network (wms) owns the radio when its Wi-Fi is on: wifi_up refuses while a hostapd or wpa_supplicant runs and never signals DJI's processes. Layout as DJI's: control sockets in sockets_dir (wifi_data_file); udhcpc runs the network program itself as its script. board_ini is what the driver reads at load (DJI's dji_network copies a region file from /vendor/firmware there); it is only created when missing, from board_ini_source (world). Interface names are discovered (interface_prefix + digits with a phy80211 entry). hostapd and wpa_supplicant run as daemon_uid (wifi) and read their config from the run dir, so those files are handed to it; they cannot write pidfiles there, so the program records the pids itself. Timeouts in ms.",

@@ -31,11 +31,16 @@ typedef struct {
     /* 0 with the interface and its address, or -1 with the reason in err and everything undone */
     int (*up)(const net_cfg_t *c, const volatile sig_atomic_t *stop, net_addr_t *a, char *err, size_t n);
     void (*down)(void);
-    /* the daemon that keeps mode up still runs */
+    /* the daemons that keep mode up still run */
     int (*alive)(net_mode_t mode);
+    /* the interface a holder that died without its teardown had configured (the state file's record): the
+     * next down resets it like its own, with the same check for another owner (DJI's Wi-Fi) */
+    void (*adopt)(const char *ifname);
 } net_link_t;
 
 const net_link_t *link_of(net_mode_t mode);
+/* the link of that name (the state file's link=), or NULL */
+const net_link_t *link_named(const char *name);
 /* every link down, also what an earlier run left; idempotent */
 void links_down(void);
 const char *mode_name(net_mode_t mode);
@@ -103,6 +108,7 @@ void iface_reset(const char *ifname);
 int wifi_up(const net_cfg_t *c, const volatile sig_atomic_t *stop, net_addr_t *a, char *err, size_t n);
 void wifi_down(void);
 int wifi_alive(net_mode_t mode);
+void wifi_adopt(const char *ifname);
 
 /* wifi_ap.c, wifi_join.c: a->ifname is set; they set a->ip */
 int ap_up(const net_cfg_t *c, net_addr_t *a, char *err, size_t n);
