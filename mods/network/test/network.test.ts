@@ -611,6 +611,9 @@ test("signal: ap picks the viewing client's station through the ARP table, else 
   setDry(e, "hostapd_cli", "");
   const h = signalOf(e);
   assert.deepEqual([h.rssi_dbm, h.channel, h.signal_error], [null, 11, "no signal reading"]);
+  // a setting saved since applies at the next bring-up: the running hotspot's channel is reported
+  writeFileSync(e.conf, "mode=ap\nchannel=1\n");
+  assert.equal(signalOf(e).channel, 11);
   assert.equal(cli(e, "signal", "--peer", "x;y").code, 2);
   assert.equal(cli(e, "signal", "--peer").code, 2);
   assert.equal(cli(e, "signal", "--peer", "192.168.4.50", "--json").code, 0);

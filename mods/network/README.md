@@ -110,7 +110,9 @@ station that has that address in the ARP table (the viewer), else the weakest st
 average. Without a reading there it falls back to `/proc/net/wireless`. On fw 01.00.1600 the
 driver gives hostapd no `signal=` per station and `/proc/net/wireless` has no row in AP mode, so a
 hotspot answers `rssi_dbm: null` with `signal_error: "no signal reading"`. The link down is an
-answer (`signal_error: "the link is down"`, exit 0), not a failure.
+answer (`signal_error: "the link is down"`, exit 0), not a failure. A hotspot whose `hostapd_cli
+status` gives no `freq` reports the channel of the `hostapd.conf` it was started with, not the
+settings (they apply at the next bring-up).
 
 ### State file `$TG_RUN_ROOT/network/network.state`
 

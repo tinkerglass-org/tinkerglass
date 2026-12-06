@@ -130,11 +130,12 @@ static void read_file(const char *path, char *buf, size_t n) {
     if (sys_read(p, buf, n) < 0) buf[0] = 0;
 }
 
-static void fill_freq_from_config(wifi_signal_t *s, const char *mode) {
-    net_cfg_t c;
+/* The hotspot's channel from the hostapd.conf it was started with: the settings may have changed since */
+static void fill_freq_from_running(wifi_signal_t *s, const char *mode) {
+    char p[NET_PATH_MAX], text[NET_CONF_MAX], ch[8];
     if (s->freq_mhz || strcmp(mode, "ap")) return;
-    net_config(&c);
-    s->freq_mhz = chan_freq(c.channel);
+    sys_run_path(p, sizeof p, "hostapd.conf");
+    if (sys_read(p, text, sizeof text) > 0 && cfg_value(text, "channel", ch, sizeof ch)) s->freq_mhz = chan_freq(atoi(ch));
 }
 
 static void signal_ap(const char *ifname, const char *peer, wifi_signal_t *s) {
@@ -174,7 +175,7 @@ void wifi_signal(const char *mode, const char *ifname, const char *peer, wifi_si
         read_file(TG_WIFI_PROC_WIRELESS, wl, sizeof wl);
         parse_proc_wireless(wl, ifname, s);
     }
-    fill_freq_from_config(s, mode);
+    fill_freq_from_running(s, mode);
     band_of(s);
     if (!s->have_rssi) snprintf(s->error, sizeof s->error, "no signal reading");
 }
