@@ -206,6 +206,22 @@ test("JOIN with a band: associated outside it (the driver chose) is a failure, e
   assert.match(drive(auto, "up")[0], /^rc=0 /);
 });
 
+test("JOIN with a band: a wide channel around an allowed primary that reaches the O3 video band is outside it", () => {
+  const poll = (width: number, center: number) => `wpa_state=COMPLETED\nfreq=5700\nRSSI=-50\nFREQUENCY=5700\nWIDTH=${width} MHz\nCENTER_FRQ1=${center}\n`;
+  const e = fakeRoot({ conf: "mode=join\nssid=Home\npsk=hunter2hunter2\nband=5\n" });
+  setDry(e, "wpa_cli", poll(80, 5690));
+  assert.match(drive(e, "up")[0], /^rc=-1 connected to "Home" on channel 140 \(5700 MHz, 80 MHz wide: 5650 to 5730 MHz\), outside band=5 /);
+  const narrow = fakeRoot({ conf: "mode=join\nssid=Home\npsk=hunter2hunter2\nband=5\n" });
+  setDry(narrow, "wpa_cli", poll(40, 5690));
+  assert.match(drive(narrow, "up")[0], /^rc=0 /);
+  // band auto: allowed, and signal warns about the occupied channel, not only the primary
+  const auto = fakeRoot({ conf: "mode=join\nssid=Home\npsk=hunter2hunter2\n" });
+  setDry(auto, "wpa_cli", poll(80, 5690));
+  cli(auto, "up");
+  assert.match(signalOf(auto).band_warning, /^5\.8 GHz: inside the O3 video band/);
+  cli(auto, "down");
+});
+
 test("band: the network seen only outside the band is named with its channel; seen inside or nowhere is no verdict", () => {
   const e = fakeRoot();
   const res = (rows: string[]) => {
@@ -227,6 +243,9 @@ test("band: warnings for the O3's bands only", () => {
   assert.match(drive(e, "warn", "2437")[0], /^2\.4 GHz: the O3 uplink band/);
   for (const f of ["5720", "5745", "5825", "5845"]) assert.match(drive(e, "warn", f)[0], /^5\.8 GHz: inside the O3 video band/, f);
   for (const f of ["5180", "5240", "5700", "5955"]) assert.deepEqual(drive(e, "warn", f), ["none"], f);
+  // 80 MHz around channel 140: its primary is fine, the channel reaches 5730 MHz
+  assert.match(drive(e, "warn", "5650", "5730")[0], /^5\.8 GHz: inside the O3 video band/);
+  assert.deepEqual(drive(e, "warn", "5670", "5710"), ["none"]);
 });
 
 test("a running hostapd or wpa_supplicant is never touched: refused with its pid", () => {

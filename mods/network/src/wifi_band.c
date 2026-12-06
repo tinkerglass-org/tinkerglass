@@ -66,6 +66,12 @@ int band_allows(wifi_band_t b, int mhz) {
     return 0;
 }
 
+/* A wider channel (40, 80, 160 MHz) around an allowed primary can still reach into the O3 video band: 80 MHz on
+ * channel 140 spans 5650 to 5730 MHz. With a band set, the occupied channel (up to hi MHz) must stay below it. */
+int band_allows_span(wifi_band_t b, int mhz, int hi) {
+    return band_allows(b, mhz) && (b == BAND_AUTO || hi <= O3_VIDEO_LOW);
+}
+
 int band_list(wifi_band_t b, char sep, char *out, size_t n) {
     int f[WIFI_FREQS_MAX], c = band_freqs(b, f), len = 0;
     if (n) out[0] = 0;
@@ -73,10 +79,10 @@ int band_list(wifi_band_t b, char sep, char *out, size_t n) {
     return len;
 }
 
-const char *band_warning(int mhz, char *out, size_t n) {
-    if (mhz >= 2400 && mhz <= 2500)
+const char *band_warning(int lo, int hi, char *out, size_t n) {
+    if (lo < 2500 && hi > 2400)
         snprintf(out, n, "2.4 GHz: the O3 uplink band; band=5low avoids it");
-    else if (mhz + 10 > O3_VIDEO_LOW && mhz - 10 < O3_VIDEO_HIGH)
+    else if (hi > O3_VIDEO_LOW && lo < O3_VIDEO_HIGH)
         snprintf(out, n, "5.8 GHz: inside the O3 video band (%d to %d MHz); band=5low avoids it", O3_VIDEO_LOW, O3_VIDEO_HIGH);
     else
         return NULL;

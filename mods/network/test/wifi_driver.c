@@ -71,9 +71,11 @@ int main(int argc, char **argv) {
         snprintf(c.ssid, sizeof c.ssid, "%s", argv[3]);
         if (sys_read(argv[4], text, sizeof text) < 0) return 2;
         printf("rc=%d %s\n", band_seen(&c, text, err, sizeof err), err);
-    } else if (!strcmp(cmd, "warn") && argc == 3) {
+    } else if (!strcmp(cmd, "warn") && (argc == 3 || argc == 4)) {
+        /* warn <mhz>: a 20 MHz channel; warn <lo> <hi>: the occupied span */
         char w[160];
-        const char *s = band_warning(atoi(argv[2]), w, sizeof w);
+        int a = atoi(argv[2]);
+        const char *s = argc == 3 ? band_warning(a - 10, a + 10, w, sizeof w) : band_warning(a, atoi(argv[3]), w, sizeof w);
         printf("%s\n", s ? s : "none");
     } else if (!strcmp(cmd, "run") && argc > 6) {
         run(argv);

@@ -33,6 +33,32 @@ static void band_of(wifi_signal_t *s) {
     int f = s->freq_mhz;
     s->channel = freq_chan(f);
     snprintf(s->band, sizeof s->band, "%s", !s->channel ? "" : f < 3000 ? "2.4" : f < 5925 ? "5" : "6");
+    if (f && !s->lo_mhz) {
+        s->lo_mhz = f - 10;
+        s->hi_mhz = f + 10;
+    }
+}
+
+/* Without a centre, a wider channel may lie on either side of its primary: both are assumed. */
+int poll_span(const char *text, int *mhz, int *lo, int *hi) {
+    int f, w, c1, c2;
+    if (!int_key(text, "FREQUENCY", &f) || f <= 0) return 0;
+    *mhz = f;
+    *lo = f - 10;
+    *hi = f + 10;
+    if (!int_key(text, "WIDTH", &w) || w <= 20) return 1;
+    if (!int_key(text, "CENTER_FRQ1", &c1) || c1 <= 0) {
+        *lo = f - w + 10;
+        *hi = f + w - 10;
+        return 1;
+    }
+    *lo = c1 - w / 2;
+    *hi = c1 + w / 2;
+    if (int_key(text, "CENTER_FRQ2", &c2) && c2 > 0) {     /* 80+80 MHz: two segments */
+        if (c2 - w / 2 < *lo) *lo = c2 - w / 2;
+        if (c2 + w / 2 > *hi) *hi = c2 + w / 2;
+    }
+    return 1;
 }
 
 static int parse_poll(const char *text, wifi_signal_t *s) {
@@ -41,7 +67,7 @@ static int parse_poll(const char *text, wifi_signal_t *s) {
     else if (int_key(text, "RSSI", &rssi) && dbm_ok(rssi)) s->rssi = rssi;
     else return 0;
     s->have_rssi = 1;
-    if (int_key(text, "FREQUENCY", &v) && v > 0) s->freq_mhz = v;
+    poll_span(text, &s->freq_mhz, &s->lo_mhz, &s->hi_mhz);
     if (int_key(text, "LINKSPEED", &v) && v > 0) s->link_mbps = v;
     return 1;
 }

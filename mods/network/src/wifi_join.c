@@ -42,13 +42,17 @@ static int start_wpa_supplicant(const net_cfg_t *c, const char *ifname, char *er
     return 0;
 }
 
-int join_freq(const char *ifname) {
+int join_freq(const char *ifname, int *lo, int *hi) {
     char sock[NET_PATH_MAX], st[512], f[16];
+    int mhz;
     sys_sockets_dir(sock, sizeof sock);
+    const char *poll[] = { TG_WIFI_WPA_CLI, "-p", sock, "-i", ifname, "signal_poll", NULL };
     const char *status[] = { TG_WIFI_WPA_CLI, "-p", sock, "-i", ifname, "status", NULL };
-    if (sys_run(status, 1000, st, sizeof st) || !cfg_value(st, "freq", f, sizeof f)) return 0;
-    int mhz = atoi(f);
-    return mhz > 0 ? mhz : 0;
+    if (sys_run(poll, 1000, st, sizeof st) == 0 && poll_span(st, &mhz, lo, hi)) return mhz;
+    if (sys_run(status, 1000, st, sizeof st) || !cfg_value(st, "freq", f, sizeof f) || (mhz = atoi(f)) <= 0) return 0;
+    *lo = mhz - 10;
+    *hi = mhz + 10;
+    return mhz;
 }
 
 /* A passive scan of every channel (it listens, it does not transmit) tells whether the network is there on a
@@ -73,18 +77,21 @@ static int why_not_found(const net_cfg_t *c, const char *ifname, const char *soc
                     c->ssid, TG_WIFI_JOIN_ASSOC_MS / 1000, band_name(c->band), band_text(c->band));
 }
 
-/* wpa_state=COMPLETED on a frequency the band allows */
+/* wpa_state=COMPLETED on a frequency the band allows, in a channel that stays out of the O3 video band */
 static int wait_associated(const net_cfg_t *c, const char *ifname, const char *sock, char *err, size_t n) {
     const char *status[] = { TG_WIFI_WPA_CLI, "-p", sock, "-i", ifname, "status", NULL };
     const char *scan[] = { TG_WIFI_WPA_CLI, "-p", sock, "-i", ifname, "scan", NULL };
     long long end = sys_ms() + TG_WIFI_JOIN_ASSOC_MS, next_scan = 0;
     for (;;) {
-        char st[512], f[16];
+        char st[512];
         if (sys_run(status, 1000, st, sizeof st) == 0 && strstr(st, "wpa_state=COMPLETED")) {
-            int mhz = cfg_value(st, "freq", f, sizeof f) ? atoi(f) : 0;
-            if (mhz <= 0 || band_allows(c->band, mhz)) return 0;
-            return net_fail(err, n, "connected to \"%s\" on channel %d (%d MHz), outside band=%s (%s): disconnected", c->ssid,
-                            freq_chan(mhz), mhz, band_name(c->band), band_text(c->band));
+            if (c->band == BAND_AUTO) return 0;
+            int lo, hi, mhz = join_freq(ifname, &lo, &hi);
+            if (mhz <= 0 || band_allows_span(c->band, mhz, hi)) return 0;
+            char wide[64] = "";
+            if (hi - lo > 20) snprintf(wide, sizeof wide, ", %d MHz wide: %d to %d MHz", hi - lo, lo, hi);
+            return net_fail(err, n, "connected to \"%s\" on channel %d (%d MHz%s), outside band=%s (%s): disconnected", c->ssid,
+                            freq_chan(mhz), mhz, wide, band_name(c->band), band_text(c->band));
         }
         if (!daemon_alive("wpa_supplicant"))
             return net_fail(err, n, "wpa_supplicant exited right after starting (its log: logcat -s wpa_supplicant)");

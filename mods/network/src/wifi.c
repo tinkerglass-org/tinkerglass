@@ -71,8 +71,10 @@ int wifi_alive(const net_cfg_t *c, char *why, size_t n) {
         return 0;
     }
     if (c->mode != NET_JOIN || c->band == BAND_AUTO || !g_if[0]) return 1;
-    int mhz = join_freq(g_if);
-    if (!mhz || band_allows(c->band, mhz)) return 1;
-    snprintf(why, n, "moved to channel %d (%d MHz), outside band=%s", freq_chan(mhz), mhz, band_name(c->band));
+    int lo, hi, mhz = join_freq(g_if, &lo, &hi);
+    if (!mhz || band_allows_span(c->band, mhz, hi)) return 1;
+    char wide[64] = "";
+    if (hi - lo > 20) snprintf(wide, sizeof wide, ", %d MHz wide: %d to %d MHz", hi - lo, lo, hi);
+    snprintf(why, n, "moved to channel %d (%d MHz%s), outside band=%s", freq_chan(mhz), mhz, wide, band_name(c->band));
     return 0;
 }

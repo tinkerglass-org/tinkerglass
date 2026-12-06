@@ -396,7 +396,7 @@ static void json_band(wifi_band_t b, const wifi_signal_t *g) {
     json_text("band", g->band, ",");
     json_int("channel", g->channel > 0, g->channel);
     json_int("freq_mhz", g->freq_mhz > 0, g->freq_mhz);
-    json_text("band_warning", g->freq_mhz > 0 && band_warning(g->freq_mhz, warn, sizeof warn) ? warn : "", ",");
+    json_text("band_warning", g->freq_mhz > 0 && band_warning(g->lo_mhz, g->hi_mhz, warn, sizeof warn) ? warn : "", ",");
 }
 
 static int is_wifi(const state_t *s) { return s->kind == ST_UP && !strcmp(s->link, "wifi"); }
