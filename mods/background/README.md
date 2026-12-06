@@ -43,6 +43,10 @@ mod's own files; your picture comes from the app, which converts it to a 1920×1
 it to `/data/vendor/tinkerglass/data/background/` (written next to it and renamed, so the mod
 never reads half a picture) and then chooses "My picture"; the mod notices the new file by itself.
 
+DJI's picture shows whenever DJI's own UI runs without the mods: at power-on until the session
+starts, and after a session stops (`tg stop`, the settings' Stop, a move between a RAM try and
+`/vendor`) until it starts again, for at least 15 s (`tgd` lets a fresh UI settle, `ui_settle_s`).
+
 Tests (`pnpm test`, [test/](test)): every picture decodes, with a decoder written
 separately from the encoder that made them, and meets the checks above; the choice and its
 fallbacks (unknown values, no uploaded picture, version 2 settings); the settings schema.
