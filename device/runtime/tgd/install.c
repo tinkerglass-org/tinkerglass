@@ -414,12 +414,28 @@ fail:
 
 /* The version dirs the last scan left in the trash (space separated, for the host), and why the
  * first of them stayed. */
-static char g_left[1024], g_left_why[TGC_PATH_MAX + 120];
+static char *g_left;
+static size_t g_left_len, g_left_cap;
+static char g_left_why[TGC_PATH_MAX + 120];
 
+static void left_reset(void) {
+    g_left_len = 0;
+    if (g_left) g_left[0] = 0;
+}
+
+/* The list grows with the trash: an entry is never cut short or left out. */
 static void left_add(const char *dir, const char *why) {
-    size_t gl = strlen(g_left);
-    if (!gl) snprintf(g_left_why, sizeof g_left_why, "%s", why);
-    snprintf(g_left + gl, sizeof g_left - gl, "%s%s", gl ? " " : "", dir);
+    size_t dl = strlen(dir), need = g_left_len + dl + 2;
+    if (need > g_left_cap) {
+        size_t cap = g_left_cap ? g_left_cap * 2 : 256;
+        while (cap < need) cap *= 2;
+        char *n = realloc(g_left, cap);
+        if (!n) return;
+        g_left = n;
+        g_left_cap = cap;
+    }
+    if (!g_left_len) snprintf(g_left_why, sizeof g_left_why, "%s", why);
+    g_left_len += (size_t)sprintf(g_left + g_left_len, "%s%s", g_left_len ? " " : "", dir);
 }
 
 /* One pass over the trash entries nothing may still run from. Entries of an earlier boot need
@@ -438,7 +454,7 @@ static int trash_scan(enum trash_mode mode, int probe, int *ready) {
     ssize_t xl = readlink("/proc/self/exe", exe, sizeof exe - 1);
     exe[xl > 0 ? xl : 0] = 0;
     if (ready) *ready = 0;
-    g_left[0] = 0;
+    left_reset();
     DIR *d = opendir(root);
     if (!d) return 0;
     const char *unknown = unknown_runner();
@@ -529,15 +545,17 @@ static int trash_settle(int *ro_fail) {
 /* The trash entries that stayed, as a JSON array (the host looks for the version it dropped). */
 static void print_left(void) {
     printf("[");
-    char b[sizeof g_left];
-    snprintf(b, sizeof b, "%s", g_left);
-    char *save = NULL;
-    for (char *t = strtok_r(b, " ", &save); t; t = strtok_r(NULL, " ", &save)) {
+    char *b = g_left_len ? strdup(g_left) : NULL, *save = NULL;
+    for (char *t = b ? strtok_r(b, " ", &save) : NULL; t; t = strtok_r(NULL, " ", &save)) {
         if (t != b) printf(",");
         tgc_json_str(stdout, t);
     }
+    free(b);
     printf("]");
 }
+
+/* The first version dir drop_scan could not move into the trash. */
+static char g_drop_failed[96];
 
 /* Version dirs other than `keep1`/`keep2` go to the trash, leftovers of aborted commits (never
  * run) are deleted; act = 0 only counts them. Acting needs /vendor read-write. */
@@ -556,8 +574,10 @@ static int drop_scan(const char *keep1, const char *keep2, int act) {
         if (!act) continue;
         char p[TGC_PATH_MAX];
         snprintf(p, sizeof p, "%s/%s", root, e->d_name);
-        if (ver) trash_put(root, e->d_name);
-        else if (tgc_rm_rf(p) == 0) tgc_log('I', "tgd", "removed %s", e->d_name);
+        if (ver) {
+            if (trash_put(root, e->d_name) < 0 && !g_drop_failed[0])
+                snprintf(g_drop_failed, sizeof g_drop_failed, "%s", e->d_name);
+        } else if (tgc_rm_rf(p) == 0) tgc_log('I', "tgd", "removed %s", e->d_name);
     }
     closedir(d);
     return n;
@@ -705,9 +725,13 @@ int cmd_finalize(void) {
     tgd_current_dir(cur, sizeof cur);
     if (!cur[0]) return tgd_fail("nothing installed");
     int ro_fail = 0;
+    g_drop_failed[0] = 0;
     if (drop_versions(cur, NULL, &ro_fail) < 0) return tgd_fail("cannot remount /vendor read-write");
     int trash = ro_fail ? trash_count() : trash_settle(&ro_fail);
+    /* with nothing to drop or delete /vendor was never opened: it still has to be read-only */
+    if (!ro_fail && vendor_still_ro() < 0) ro_fail = 1;
     if (ro_fail) return tgd_fail("/vendor is NOT read-only%s", g_ro_note);
+    if (g_drop_failed[0]) return tgd_fail("cannot move %s into the trash", g_drop_failed);
     printf("{\"ok\":true,\"kept\":\"%s\",\"trash\":%d,\"left\":", cur, trash);
     print_left();
     printf("}\n");
@@ -730,12 +754,15 @@ int cmd_rollback(char **argv) {
     if (n != 1) return tgd_fail(n ? "more than one other version" : "no previous version to roll back to");
     if (vendor_rw() < 0) { vendor_ro(); return tgd_fail("cannot remount /vendor read-write"); }
     int fail = swap_current(other) < 0, trash = 0;
+    g_drop_failed[0] = 0;
     if (!fail) drop_scan(other, NULL, 1);
     int ro_fail = vendor_ro() < 0;
     if (!fail && !ro_fail) trash = trash_settle(&ro_fail);
     if (fail) return tgd_fail("rollback failed%s", ro_fail ? "; /vendor is NOT read-only" : "");
     tgc_log('I', "tgd", "rolled back from %s to %s", cur, other);
-    printf("{\"ok\":true,\"current\":\"%s\",\"removed\":\"%s\",\"trash\":%d}\n", other, cur, trash);
+    printf("{\"ok\":true,\"current\":\"%s\",\"removed\":", other);
+    tgc_json_str(stdout, g_drop_failed[0] ? NULL : cur);   /* null: it could not be moved, a later finalize retries */
+    printf(",\"trash\":%d}\n", trash);
     return ro_fail;
 }
 
@@ -911,7 +938,7 @@ int cmd_uninstall(int purge, char **argv) {
     /* what stayed keeps its version lock in run/ (the next uninstall or install must still see
      * who holds it) */
     if (left)
-        return tgd_fail("uninstall incomplete: %s stayed on /vendor (%s)%s", g_left, g_left_why,
+        return tgd_fail("uninstall incomplete: %s stayed on /vendor (%s)%s", g_left ? g_left : "", g_left_why,
                         ro_fail ? "; /vendor is NOT read-only" : "");
 
     /* user config and data stay unless purged */

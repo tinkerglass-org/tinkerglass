@@ -582,6 +582,8 @@ describe("commit", () => {
       const ui = Number([...read(r, "ui.log").matchAll(/start pid=(\d+)/g)].pop()![1]);
       const held = readdirSync(`/proc/${ui}/fd`).map((fd) => { try { return readlinkSync(`/proc/${ui}/fd/${fd}`); } catch { return ""; } });
       assert.ok(held.includes(lockOf(r, v2)), "the new UI holds the loaded version");
+      const fdOf = readdirSync(`/proc/${ui}/fd`).filter((fd) => { try { return readlinkSync(`/proc/${ui}/fd/${fd}`) === lockOf(r, v2); } catch { return false; } });
+      assert.ok(fdOf.length === 1 && Number(fdOf[0]) >= 10, `the inherited lock stays clear of the helper fds 3 and 4 (fd ${fdOf})`);
       assert.ok(!held.includes(lockOf(r, v1)), "and not the version of tgd's binary, which is tgd's own");
       await switchTo("0.3.0", 3);
       const res = tgd(r, "commit", stage(r, { version: "0.4.0" }));
@@ -607,6 +609,63 @@ describe("commit", () => {
     const p = spawnSync(TGD, ["resume", "9"], { env: r.env, encoding: "utf8" });
     assert.equal(p.status, 1);
     assert.match(ctl(r), /ctl\.start dji_glasses\n$/, "the old image had stopped the modded UI");
+  });
+
+  test("resume leaves a running session alone when the descriptor is not its lock", async () => {
+    const r = makeRoot();
+    tgd(r, "commit", stage(r));
+    const v1 = currentDir(r);
+    const session = join(r.dir, "data/vendor/tinkerglass/run/session.lock");
+    const c = await runFrom(r, v1, "bin/tg-usbd", session);
+    const other = join(r.dir, "unrelated");
+    writeFileSync(other, "");
+    const fd = openSync(other, "r");
+    try {
+      const p = spawnSync(TGD, ["resume", "9"], { env: r.env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe", "ignore", "ignore", "ignore", "ignore", "ignore", "ignore", fd] });
+      assert.equal(p.status, 1);
+      assert.match(tgdLog(r), /resume: 9 is not run\/session\.lock/);
+      assert.equal(ctl(r), "", "the running session keeps its UI");
+      assert.ok(existsSync(session));
+    } finally {
+      closeSync(fd);
+      await stopChild(c);
+    }
+  });
+
+  test("finalize names every entry that stays, however many", () => {
+    const r = makeRoot();
+    const bootId = join(r.dir, "proc/sys/kernel/random/boot_id");
+    mkdirSync(dirname(bootId), { recursive: true });
+    writeFileSync(bootId, "aaaaaaaa-1111-2222-3333-444444444444\n");
+    tgd(r, "commit", stage(r, { version: "0.1.0" }));
+    const names = Array.from({ length: 40 }, (_, i) => `v${String(i).padStart(2, "0")}-${"x".repeat(50)}`);
+    for (const n of names) mkdirSync(join(vroot(r), `.trash-aaaaaaaa-0-${n}`));   // no version locks: they stay
+    const fin = tgd(r, "finalize");
+    assert.deepEqual((fin.left as string[]).slice().sort(), names);
+  });
+
+  test("a version that cannot be moved into the trash fails the finalize", () => {
+    const r = makeRoot();
+    const bootId = join(r.dir, "proc/sys/kernel/random/boot_id");
+    mkdirSync(dirname(bootId), { recursive: true });
+    writeFileSync(bootId, "aaaaaaaa-1111-2222-3333-444444444444\n");
+    tgd(r, "commit", stage(r, { version: "0.1.0" }));
+    mkdirSync(join(vroot(r), "vstale"));
+    for (let k = 0; k < 100; k++) mkdirSync(join(vroot(r), `.trash-aaaaaaaa-${k}-vstale`));   // every trash name taken
+    const fin = tgd(r, "finalize");
+    assert.equal(fin.ok, false);
+    assert.match(String(fin.error), /cannot move vstale into the trash/);
+    assert.ok(existsSync(join(vroot(r), "vstale")));
+  });
+
+  test("a finalize with nothing to drop still brings /vendor back to read-only", () => {
+    const r = makeRoot();
+    tgd(r, "commit", stage(r));
+    writeFileSync(join(r.dir, "mounts/vendor.rw"), "rw");   // an earlier failed remount left it writable
+    const bad = spawnSync(TGD, ["finalize"], { env: { ...r.env, TG_TEST_REMOUNT_FAIL: "1" }, encoding: "utf8" });
+    assert.match(bad.stdout, /NOT read-only/);
+    assert.equal(tgd(r, "finalize").ok, true);
+    assert.ok(vendorRo(r));
   });
 
   test("a version from before version locks stays in this boot's trash, and goes after a reboot", () => {

@@ -39,6 +39,7 @@ int tgc_copy_file(const char *src, const char *dst, mode_t mode);
  * version is deleted only once nobody does (tgd install.c). inherit: children keep it across
  * exec (no O_CLOEXEC). Returns the fd, -1 on failure. */
 int tgc_version_hold(const char *dir, int inherit);
+#define TGC_INHERIT_FD_MIN 10
 /* The version dir this program runs from (".../<dir>/bin/<prog>"); -1 when it is not one. */
 int tgc_self_version(char *out, size_t n);
 /* A version dir's `handover` file (TG_FILE_HANDOVER) holds this number: its processes hold
