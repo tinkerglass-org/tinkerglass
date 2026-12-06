@@ -39,9 +39,9 @@ const be64 = (v: number) => { const b = new Uint8Array(8); new DataView(b.buffer
 
 /**
  * `units` loop at `fps`. `deviceOffsetUs` is the fake bridge's clock minus the caller's
- * (performance.now() * 1000). With `refuse`, the bridge answers the HELO with INFO and DONE(refuse).
+ * (performance.now() * 1000). With `refuse`, the bridge answers the HELO with INFO and DONE(refuse); `pixfmt` is what INFO announces.
  */
-export function replayInterface(units: Uint8Array[], opts: { fps?: number; deviceOffsetUs?: number; refuse?: string } = {}): UsbInterface {
+export function replayInterface(units: Uint8Array[], opts: { fps?: number; deviceOffsetUs?: number; refuse?: string; pixfmt?: number } = {}): UsbInterface {
   const fps = opts.fps ?? 30, off = opts.deviceOffsetUs ?? 5_000_000;
   const dev = () => performance.now() * 1000 + off;
   const queue: Uint8Array[] = [];
@@ -51,7 +51,7 @@ export function replayInterface(units: Uint8Array[], opts: { fps?: number; devic
   const push = (r: Uint8Array) => { queue.push(r); wake?.(); wake = null; };
 
   function begin(nonce: number) {
-    push(record("INFO", be32(VERSION, nonce, 1920, 1080, fps, PIXFMT.H264)));
+    push(record("INFO", be32(VERSION, nonce, 1920, 1080, fps, opts.pixfmt ?? PIXFMT.H264)));
     if (opts.refuse !== undefined) { push(record("DONE", new TextEncoder().encode(opts.refuse))); return; }
     let seq = 0, bytes = 0, sent = 0, min = Infinity, max = 0, keys = 0, last = performance.now();
     timer = setInterval(() => {

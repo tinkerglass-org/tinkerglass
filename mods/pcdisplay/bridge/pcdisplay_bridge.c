@@ -1186,6 +1186,19 @@ int main(int argc, char **argv) {
 
     if (opt_port >= 0) vlog("pcdisplay_bridge (protocol v%d) starting (USB and TCP port %d, panel %dx%d)", EP_VERSION, opt_port, opt_fb_w, opt_fb_h);
     else vlog("pcdisplay_bridge (protocol v%d) starting (USB, panel %dx%d)", EP_VERSION, opt_fb_w, opt_fb_h);
+    pthread_t th, decode_th;
+    int startup_failed = 0, ls = -1, decode_started = 0, r;
+    /* The key thread runs before the wait below so that Back cancels a queued launch; it only reads
+     * the buttons and takes no display resource. */
+    if (opt_back || opt_headtrack) {
+        r = pthread_create(&th, NULL, key_thread, NULL);
+        if (r != 0) {
+            vlog("key thread creation failed: %s", strerror(r));
+            startup_failed = 1;
+            goto shutdown;
+        }
+        pthread_detach(th);
+    }
     /* A menu bridge waits for another program's hold on the interface (Screen Cast) before it
      * takes the display, so a cast that grabs the GUI is not frozen meanwhile. The interface it
      * gets stays open: the loop below reuses it. */
@@ -1212,9 +1225,7 @@ int main(int argc, char **argv) {
     if (opt_headtrack && headtrack_start(on_pose) < 0)
         vlog("head tracking unavailable (no client thread)");
 
-    pthread_t th, decode_th;
-    int startup_failed = 0, ls = -1, decode_started = 0;
-    int r = pthread_create(&th, NULL, pose_thread, NULL);
+    r = pthread_create(&th, NULL, pose_thread, NULL);
     if (r != 0) {
         vlog("shutdown watcher thread creation failed: %s", strerror(r));
         startup_failed = 1;
@@ -1229,15 +1240,6 @@ int main(int argc, char **argv) {
             goto shutdown;
         }
         decode_started = 1;
-    }
-    if (opt_back || opt_headtrack) {
-        r = pthread_create(&th, NULL, key_thread, NULL);
-        if (r != 0) {
-            vlog("key thread creation failed: %s", strerror(r));
-            startup_failed = 1;
-            goto shutdown;
-        }
-        pthread_detach(th);
     }
     /* a session bridge (-1, started by the PC) skips the waiting screen: the PC connects
      * within a second, and its stream may need the decoder opened at its own size */

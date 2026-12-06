@@ -4,6 +4,7 @@ import { spawn } from "node:child_process";
 import { createWriteStream } from "node:fs";
 import { connect, createServer, type Socket } from "node:net";
 import { Writable } from "node:stream";
+import { finished } from "node:stream/promises";
 import { device } from "../../core/src/contract.ts";
 import { Role, type Pipe } from "../../core/src/link.ts";
 import { discover, DISCOVERY_PORT, type Endpoint } from "./discover.ts";
@@ -132,7 +133,12 @@ async function goggles(): Promise<USBDevice> {
   return dev;
 }
 
-interface Sink { stream: Writable; close: () => void }
+/** `close` resolves once what the sink was given has been written out (or it failed or was given up on). */
+export interface Sink { stream: Writable; close: () => Promise<void> }
+
+/** Every sink's flush is bounded: a client or player that stopped reading must not hold the exit. */
+const FLUSH_MS = 2000;
+const bounded = (p: Promise<unknown>) => Promise.race([p.catch(() => {}), new Promise((ok) => setTimeout(ok, FLUSH_MS).unref())]).then(() => {});
 
 /** How ffmpeg reads this stream. */
 function input(info: Info): string[] {
@@ -159,19 +165,26 @@ function tcpSink(port: number, info: Info, log: (s: string) => void, fail: (why:
       done();
     },
   });
-  return { stream, close: () => { for (const s of clients) s.destroy(); server.close(); } };
+  return {
+    stream,
+    close: async () => {
+      server.close();
+      await bounded(Promise.all([...clients].map((s) => new Promise<void>((ok) => s.end(ok)))));
+      for (const s of clients) s.destroy();
+    },
+  };
 }
 
-function makeSink(o: ScreencastOpts, info: Info, fail: (why: string) => void): Sink {
+export function makeSink(o: ScreencastOpts, info: Info, fail: (why: string) => void, stopped: (why: string) => void): Sink {
   switch (o.sink) {
     case "stdout":
       process.stdout.on("error", (e) => fail(`stdout: ${e.message}`));
-      return { stream: process.stdout, close: () => {} };
+      return { stream: process.stdout, close: () => bounded(new Promise<void>((ok) => process.stdout.write("", () => ok()))) };
     case "file": {
       const ws = createWriteStream(o.file!);
       ws.on("error", (e) => fail(`${o.file}: ${e.message}`));
       o.log(`writing to ${o.file}; play it with: ffplay ${input(info).join(" ")} ${o.file}`);
-      return { stream: ws, close: () => ws.end() };
+      return { stream: ws, close: () => { ws.end(); return bounded(finished(ws)); } };
     }
     case "tcp":
       return tcpSink(o.port ?? 7878, info, o.log, fail);
@@ -180,10 +193,12 @@ function makeSink(o: ScreencastOpts, info: Info, fail: (why: string) => void): S
       const live = info.pixfmt === PIXFMT.H264 ? ["-fflags", "nobuffer", "-flags", "low_delay", "-probesize", "32768"] : [];
       const child = spawn("ffplay", ["-loglevel", "warning", ...live, ...input(info), "-i", "-", "-window_title", `goggles ${info.w}x${info.h}`],
         { stdio: ["pipe", "inherit", "inherit"] });
-      child.on("error", (e) => fail(`ffplay: ${e.message} (install ffmpeg, or use --out)`));
-      child.on("exit", () => fail("ffplay closed"));
+      const exited = new Promise<void>((ok) => {
+        child.on("error", (e) => { fail(`ffplay: ${e.message} (install ffmpeg, or use --out)`); ok(); });
+        child.on("exit", () => { stopped("ffplay closed"); ok(); });
+      });
       child.stdin.on("error", () => {});
-      return { stream: child.stdin, close: () => child.kill("SIGTERM") };
+      return { stream: child.stdin, close: () => { child.kill("SIGTERM"); return bounded(exited); } };
     }
   }
 }
@@ -198,13 +213,14 @@ export async function screencast(o: ScreencastOpts): Promise<string> {
   let cast: Cast | undefined;
   let failure = "";
   const fail = (why: string) => { failure ||= why; void cast?.stop(failure); };
+  const stopped = (why: string) => void cast?.stop(why);
   // a sink this far behind drops frames (an H.264 stream resumes at a key frame) instead of buffering without bound
   let dropping = false;
   try {
     cast = await startCast({
       usb, pipe, role: Role.CLI, client: "tg screencast", want: o.want, onLog: o.log, health,
       onFrame: (data, info, _pts, au) => {
-        const s = (out.sink ??= makeSink(o, info, fail)).stream;
+        const s = (out.sink ??= makeSink(o, info, fail, stopped)).stream;
         if (dropping && s.writableLength <= BACKLOG_BYTES / 2 && (!au || au.key)) dropping = false;
         if (!dropping && s.writableLength > BACKLOG_BYTES) { dropping = true; o.log("the sink is too slow: dropping frames"); }
         if (!dropping) s.write(data);
@@ -229,7 +245,9 @@ export async function screencast(o: ScreencastOpts): Promise<string> {
   clearInterval(report);
   process.off("SIGINT", interrupt);
   process.off("SIGTERM", interrupt);
-  out.sink?.close();
+  await out.sink?.close();
   await usb?.close().catch(() => {});
+  // a sink that broke (ffplay missing, disk full, port taken) is a failed cast; Ctrl-C and a closed player are not
+  if (failure) throw new Error(failure);
   return why;
 }

@@ -120,7 +120,8 @@ answer (`signal_error: "the link is down"`, exit 0), not a failure.
 state=up                 starting | up (the file is absent or stale when down)
 link=wifi                the kind of link (below)
 mode=join                ap | join
-pid=1234                 the holder; live when /proc/<pid>/comm is "network"
+pid=1234                 the holder; live when /proc/<pid>/comm is "network" and its start time is start
+start=8812345            the holder's start time (field 22 of /proc/<pid>/stat); a reused pid has another
 interface=wlan0
 address=192.168.68.70    empty while starting
 ssid=home
@@ -128,9 +129,11 @@ since=1764937000         unix seconds
 band=5low                the band setting the link came up with
 ```
 
-A reader checks `state=up`, that `pid` is alive with comm `network`, and uses `address`; `network
-status` does exactly that and reads the interface's current address. A file whose pid is gone is
-stale: the next `up` replaces it.
+A reader checks `state=up`, that `pid` is alive with comm `network` and the recorded `start`, and
+uses `address`; `network status` does exactly that and reads the interface's current address. A file
+whose process is gone (or whose pid another process has since been given) is stale: the next `up`
+replaces it. `up` and `down` take an exclusive lock on `network.state.lock` while they decide what
+the file means, and the file is published complete (`start=` is not in what the commands print).
 
 ### Asking for a link from another mod
 
