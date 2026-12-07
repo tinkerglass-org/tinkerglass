@@ -11,7 +11,6 @@
 #include "tg_contract.h"
 
 #define SCAN_EVERY_MS 6000
-#define ADDR_WAIT_MS 3000
 #define PASSIVE_SCAN_MS 5000
 #define PASSIVE_SCAN_START_MS 3000
 
@@ -75,25 +74,35 @@ static int why_not_found(const net_cfg_t *c, const char *ifname, const char *soc
                     c->ssid, TG_WIFI_JOIN_ASSOC_MS / 1000, band_name(c->band), band_text(c->band));
 }
 
-/* wpa_state=COMPLETED on a frequency the band allows, in a channel that stays out of the O3 video band; with a
- * band, a join whose frequency is not reported is not proven inside it and waits */
-static int wait_associated(const net_cfg_t *c, const char *ifname, const char *sock, char *err, size_t n) {
+int join_associated(const char *ifname) {
+    char sock[NET_PATH_MAX], st[512], v[32];
+    sys_sockets_dir(sock, sizeof sock);
     const char *status[] = { TG_WIFI_WPA_CLI, "-p", sock, "-s", sock, "-i", ifname, "status", NULL };
+    return sys_run(status, 1000, st, sizeof st) == 0 && cfg_value(st, "wpa_state", v, sizeof v) && !strcmp(v, "COMPLETED");
+}
+
+/* 1 on a frequency the band allows, in a channel that stays out of the O3 video band; 0 when no frequency is
+ * reported; -1 outside, with the reason */
+static int band_check(const net_cfg_t *c, const char *ifname, char *err, size_t n) {
+    int lo, hi, mhz = join_freq(ifname, &lo, &hi);
+    if (!mhz) return 0;
+    if (band_allows_span(c->band, mhz, hi)) return 1;
+    char wide[64] = "";
+    if (hi - lo > 20) snprintf(wide, sizeof wide, ", %d MHz wide: %d to %d MHz", hi - lo, lo, hi);
+    return net_fail(err, n, "connected to \"%s\" on channel %d (%d MHz%s), outside band=%s (%s): disconnected",
+                    c->ssid, freq_chan(mhz), mhz, wide, band_name(c->band), band_text(c->band));
+}
+
+/* associated and, with a band, proven inside it: a join whose frequency is not reported waits */
+static int wait_associated(const net_cfg_t *c, const char *ifname, const char *sock, char *err, size_t n) {
     const char *scan[] = { TG_WIFI_WPA_CLI, "-p", sock, "-s", sock, "-i", ifname, "scan", NULL };
     long long end = sys_ms() + TG_WIFI_JOIN_ASSOC_MS, next_scan = 0;
     int unknown = 0;
     for (;;) {
-        char st[512], v[32];
-        if (sys_run(status, 1000, st, sizeof st) == 0 && cfg_value(st, "wpa_state", v, sizeof v) && !strcmp(v, "COMPLETED")) {
+        if (join_associated(ifname)) {
             if (c->band == BAND_AUTO) return 0;
-            int lo, hi, mhz = join_freq(ifname, &lo, &hi);
-            if (mhz > 0 && band_allows_span(c->band, mhz, hi)) return 0;
-            if (mhz > 0) {
-                char wide[64] = "";
-                if (hi - lo > 20) snprintf(wide, sizeof wide, ", %d MHz wide: %d to %d MHz", hi - lo, lo, hi);
-                return net_fail(err, n, "connected to \"%s\" on channel %d (%d MHz%s), outside band=%s (%s): disconnected",
-                                c->ssid, freq_chan(mhz), mhz, wide, band_name(c->band), band_text(c->band));
-            }
+            int in = band_check(c, ifname, err, n);
+            if (in) return in > 0 ? 0 : -1;
             unknown = 1;
         }
         if (!daemon_alive("wpa_supplicant"))
@@ -132,15 +141,25 @@ static int lease_read(lease_t *l) {
     return 0;
 }
 
-/* udhcpc ignores its script's exit status: the lease counts once the script recorded it */
-static int lease(const net_cfg_t *c, const char *ifname, char *err, size_t n) {
-    char self[NET_PATH_MAX];
+/* udhcpc ignores its script's exit status: the lease counts once the script recorded it, for this interface. A
+ * record a dead holder left is dropped first: only this run's counts. ip: the leased address. */
+static int lease(const net_cfg_t *c, const char *ifname, char *ip, size_t ipn, char *err, size_t n) {
+    char self[NET_PATH_MAX], p[NET_PATH_MAX];
     if (self_path(self, sizeof self, err, n)) return -1;
+    sys_run_path(p, sizeof p, DHCP_LEASE_FILE);
+    unlink(p);
     const char *argv[] = { TG_WIFI_BUSYBOX, "udhcpc", "-n", "-q", "-t", "4", "-T", "3", "-i", ifname, "-s", self, NULL };
     char out[256], what[96];
     int rc = sys_run_stoppable(argv, TG_WIFI_JOIN_DHCP_MS, out, sizeof out);
     lease_t l;
-    if (rc == 0 && (wifi_dry_run() || lease_read(&l) == 0)) return 0;
+    if (rc == 0 && wifi_dry_run()) {
+        snprintf(ip, ipn, "192.168.1.50");
+        return 0;
+    }
+    if (rc == 0 && lease_read(&l) == 0 && !strcmp(l.ifname, ifname)) {
+        snprintf(ip, ipn, "%s", l.ip);
+        return 0;
+    }
     snprintf(what, sizeof what, "getting a DHCP lease from \"%s\"", c->ssid);
     if (rc == 0) return net_fail(err, n, "%s: the lease was not set or could not be recorded", what);
     return sys_failed(what, rc, TG_WIFI_JOIN_DHCP_MS, out, err, n);
@@ -148,8 +167,10 @@ static int lease(const net_cfg_t *c, const char *ifname, char *err, size_t n) {
 
 /* udhcpc -q leaves no client behind, so the holder renews the lease (the one the script recorded) once half
  * of it has passed, asking for the same address, and retries until it runs out: then the link is lost. A
- * renewal counts only when the script recorded it (udhcpc exits 0 also when its script failed). 1 while the
- * lease holds; 0 once it ran out, or when there is no lease record to go by. */
+ * renewal counts only when the script recorded it (udhcpc exits 0 also when its script failed); the script
+ * records only once the address is set, so a record also counts from a run killed at its deadline after it.
+ * 1 while the lease holds; 0 once it ran out, or when there is no lease record to go by (the script drops it
+ * before it changes the address). */
 int join_keep(void) {
     static long long retry_at;
     char self[NET_PATH_MAX];
@@ -162,9 +183,10 @@ int join_keep(void) {
     const char *argv[] = { TG_WIFI_BUSYBOX, "udhcpc", "-n", "-q", "-t", "4", "-T", "3", "-r", l.ip, "-i", l.ifname, "-s", self, NULL };
     int ms = end - now < TG_WIFI_JOIN_DHCP_MS ? (int)(end - now) : TG_WIFI_JOIN_DHCP_MS;
     setenv("TG_DHCP_RENEWING", "1", 1);
-    int rc = sys_run_stoppable(argv, ms, NULL, 0);
+    sys_run_stoppable(argv, ms, NULL, 0);
     unsetenv("TG_DHCP_RENEWING");
-    if (rc == 0 && lease_read(&renewed) == 0 && renewed.got > l.got) {
+    if (lease_read(&renewed)) return 0;
+    if (renewed.got > l.got) {
         retry_at = 0;
         return 1;
     }
@@ -172,24 +194,23 @@ int join_keep(void) {
     return sys_ms() < end;
 }
 
-static int wait_address(const char *ifname, char *ip, size_t ipn, char *err, size_t n) {
-    long long end = sys_ms() + ADDR_WAIT_MS;
-    while (iface_addr(ifname, ip, ipn) < 0) {
-        if (sys_ms() >= end) return net_fail(err, n, "DHCP finished but %s has no IPv4 address", ifname);
-        if (sys_nap(100)) return net_fail(err, n, "interrupted");
-    }
+/* the script sets the address before it records the lease; anything else there is not this lease's */
+static int has_address(const char *ifname, const char *want, char *err, size_t n) {
+    char ip[INET_ADDRSTRLEN];
+    if (iface_addr(ifname, ip, sizeof ip) < 0) return net_fail(err, n, "DHCP finished but %s has no IPv4 address", ifname);
+    if (strcmp(ip, want)) return net_fail(err, n, "DHCP leased %s but %s has %s", want, ifname, ip);
     return 0;
 }
 
 int join_up(const net_cfg_t *c, net_addr_t *a, char *err, size_t n) {
     const char *ifname = a->ifname;
-    char sock[NET_PATH_MAX];
+    char sock[NET_PATH_MAX], ip[INET_ADDRSTRLEN];
     sys_sockets_dir(sock, sizeof sock);
-    if (start_wpa_supplicant(c, ifname, sock, err, n) || wait_associated(c, ifname, sock, err, n) || lease(c, ifname, err, n))
+    if (start_wpa_supplicant(c, ifname, sock, err, n) || wait_associated(c, ifname, sock, err, n) ||
+        lease(c, ifname, ip, sizeof ip, err, n) || (!wifi_dry_run() && has_address(ifname, ip, err, n)))
         return -1;
-    if (wifi_dry_run()) {
-        snprintf(a->ip, sizeof a->ip, "192.168.1.50");
-        return 0;
-    }
-    return wait_address(ifname, a->ip, sizeof a->ip, err, n);
+    /* the AP may have moved or widened its channel while DHCP ran */
+    if (c->band != BAND_AUTO && band_check(c, ifname, err, n) < 0) return -1;
+    snprintf(a->ip, sizeof a->ip, "%s", ip);
+    return 0;
 }

@@ -224,7 +224,6 @@ static int g_fps;
 static uint32_t g_pixfmt;
 static int g_scale;                    /* the drone source: 1, 2 or 4 */
 static int g_w, g_h;                   /* the drone source: the size of its frames */
-static uint8_t g_helo[SCREENCAST_HELO_BODY];   /* the accepted HELO */
 static dframe_t g_first;               /* the drone source: the frame INFO was made from, sent first */
 
 static void end_session(const char *why) {
@@ -291,10 +290,15 @@ static int send_info(uint32_t nonce, int w, int h) {
 }
 
 /* A HELO after the accepted one: its PC skips everything before the INFO with its nonce, so a
- * stale HELO accepted first would leave the current PC waiting. The same request gets its own
- * INFO, the liveview resuming at a key frame; another request ends the session. */
+ * stale HELO accepted first would leave the current PC waiting. A request for the same stream
+ * (defaults resolved: NV12 scale 0 is the default scale) gets its own INFO, the liveview resuming
+ * at a key frame; another request ends the session. */
 static void second_hello(const uint8_t *body) {
-    if (memcmp(body, g_helo, 4) || memcmp(body + 8, g_helo + 8, SCREENCAST_HELO_BODY - 8)) {
+    uint32_t pixfmt = get32(body + 8) ? get32(body + 8) : SCREENCAST_PIXFMT_H264, scale = get32(body + 12), fps = get32(body + 16);
+    int same = get32(body) == SCREENCAST_VERSION && pixfmt == g_pixfmt &&
+               (pixfmt == SCREENCAST_PIXFMT_H264 ? !scale && !fps
+                : (scale ? scale : DRONE_DEFAULT_SCALE) == (uint32_t)g_scale && (fps ? fps : DRONE_DEFAULT_FPS) == (uint32_t)g_fps);
+    if (!same) {
         end_session("the PC asked again with other settings: start the cast again");
         return;
     }
@@ -303,12 +307,13 @@ static void second_hello(const uint8_t *body) {
     if (send_info(get32(body + 4), g_w, g_h) < 0) end_session("the PC stopped reading");
 }
 
-/* PING, QUIT and a later HELO, without waiting */
+/* PING, QUIT and a later HELO, without waiting. A QUIT followed by a HELO in what has arrived is
+ * an earlier session's (its HELO was answered first): the later PC's cast goes on. */
 static void handle_pc(void) {
     char tag[4];
     uint8_t body[64];
     size_t len;
-    int r;
+    int r, quit = 0;
     while (rx_more(0) > 0) {}
     while ((r = rx_record(tag, body, sizeof body, &len)) == 1) {
         if (!memcmp(tag, "PING", 4) && len >= 8) {
@@ -317,11 +322,13 @@ static void handle_pc(void) {
             put64(pong + 8, now_us());
             if (send_record("PONG", pong, sizeof pong, NULL, 0) < 0) end_session("the PC stopped reading");
         } else if (!memcmp(tag, "QUIT", 4)) {
-            end_session("the PC quit");
+            quit = 1;
         } else if (!memcmp(tag, "HELO", 4) && len == SCREENCAST_HELO_BODY) {
+            quit = 0;
             second_hello(body);
         }
     }
+    if (quit) end_session("the PC quit");
     if (r < 0) end_session("malformed record from the PC");
     struct pollfd pf = { g_cfd, POLLIN, 0 };
     if (poll(&pf, 1, 0) == 1 && rx_more(0) < 0) end_session("the PC is gone");
@@ -430,7 +437,6 @@ static void session(const char *refuse) {
         vlog(g_exit ? "stopped" : "no PC within %d s", g_helo_s);
         return;
     }
-    memcpy(g_helo, h, sizeof h);
     uint32_t version = get32(h), nonce = get32(h + 4), pixfmt = get32(h + 8), scale = get32(h + 12), fps = get32(h + 16);
     if (!pixfmt) pixfmt = SCREENCAST_PIXFMT_H264;
     char why[200];

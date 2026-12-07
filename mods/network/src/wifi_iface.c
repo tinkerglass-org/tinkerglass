@@ -52,18 +52,15 @@ int iface_find(char *out, size_t n) {
  * dji_network created it meanwhile, where rename() would overwrite it. The directory is DJI's: never created. */
 static int board_ini(char *err, size_t n) {
     static char buf[32768];
-    char dst[NET_PATH_MAX], src[NET_PATH_MAX], tmp[NET_PATH_MAX + 4];
+    char dst[NET_PATH_MAX], src[NET_PATH_MAX];
     sys_path(dst, sizeof dst, "%s", TG_WIFI_BOARD_INI);
     if (access(dst, F_OK) == 0) return 0;
     sys_path(src, sizeof src, "%s", TG_WIFI_BOARD_INI_SOURCE);
     int len = sys_read(src, buf, sizeof buf);
     if (len < 0) return net_fail(err, n, "no %s to copy to %s: %s", TG_WIFI_BOARD_INI_SOURCE, TG_WIFI_BOARD_INI, strerror(errno));
     if (len == 0 || (size_t)len == sizeof buf - 1) return net_fail(err, n, "cannot read %s", TG_WIFI_BOARD_INI_SOURCE);
-    snprintf(tmp, sizeof tmp, "%s.tmp", dst);
-    int rc = sys_write(tmp, 0644, buf, (size_t)len) < 0 ? -1 : link(tmp, dst);
-    int e = errno;
-    unlink(tmp);
-    if (rc < 0 && e != EEXIST) return net_fail(err, n, "cannot write %s: %s", TG_WIFI_BOARD_INI, strerror(e));
+    if (sys_publish(dst, 0644, buf, (size_t)len, 1) < 0 && errno != EEXIST)
+        return net_fail(err, n, "cannot write %s: %s", TG_WIFI_BOARD_INI, strerror(errno));
     return 0;
 }
 

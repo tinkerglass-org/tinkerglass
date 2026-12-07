@@ -88,16 +88,17 @@ static pid_t holder_child(const char *who) {
     int ready[2];
     assert(pipe(ready) == 0);
     pid_t p = fork();
+    assert(p >= 0);
     if (p == 0) {
         g_lock = -1;
         if (lock_take(who, NULL, 0) < 0) _exit(1);
         (void)!write(ready[1], "x", 1);
         for (;;) pause();
     }
+    close(ready[1]);                       /* a child that fails before its byte gives EOF, not a hang */
     char c;
     assert(read(ready[0], &c, 1) == 1);
     close(ready[0]);
-    close(ready[1]);
     return p;
 }
 
@@ -158,8 +159,17 @@ static void signal_tests(void) {
     assert(bulk_signal_holder("screencast", NULL, SIGTERM) == 0);
 }
 
+/* What this test creates in the fixture, removed without a shell (the path may hold spaces); the
+ * directory itself only when empty, so a wrong path is never emptied. */
+static void fixture_clean(void) {
+    unlink(EP_OUT);
+    unlink(EP_IN);
+    unlink(TG_USBVIDEO_LOCK);
+    rmdir(TG_USB_FFS_DIR);
+}
+
 int main(void) {
-    (void)!system("rm -rf " TG_USB_FFS_DIR);
+    fixture_clean();
     assert(mkdir(TG_USB_FFS_DIR, 0700) == 0);
     assert(!bulk_ready());
     assert(mkfifo(EP_OUT, 0600) == 0 && mkfifo(EP_IN, 0600) == 0);
@@ -199,7 +209,7 @@ int main(void) {
     bulk_close();                                         /* closing twice is fine */
     lock_tests();
     signal_tests();
-    (void)!system("rm -rf " TG_USB_FFS_DIR);
+    fixture_clean();
     puts("usb video interface ok");
     return 0;
 }

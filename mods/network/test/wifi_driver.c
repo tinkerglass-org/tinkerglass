@@ -13,11 +13,13 @@ static void up(const net_cfg_t *c) {
     if (!rc) printf("ip=%s\n", a.ip);
 }
 
-/* run <ms> <stoppable 0|1> <stop 0|1> <out 0|1> argv...: the runner, not dry */
+/* run <ms> <stoppable 0|1> <stop 0|1> <out 0|1> argv...: the runner, not dry; with TG_SHARE_GROUP set, as
+ * udhcpc's script runs it */
 static void run(char **argv) {
     static volatile sig_atomic_t stop;
     stop = atoi(argv[4]);
     sys_stop_on(&stop);
+    if (getenv("TG_SHARE_GROUP")) sys_share_group();
     char out[256];
     int want = atoi(argv[5]);
     const char *const *cmd = (const char *const *)argv + 6;

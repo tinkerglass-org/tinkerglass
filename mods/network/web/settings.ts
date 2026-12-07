@@ -120,14 +120,16 @@ export function toConfig(n: Partial<Network>): Record<string, string> {
   return Object.fromEntries(Object.entries(n).map(([f, v]) => [f, String(v)]));
 }
 
-/** What the program refuses of these settings, by field; for a hotspot also its channel outside the band (on
- *  `channel_5g` when that is set, else on `channel`) and a 5 GHz channel without a country. */
+/** What the program refuses of these settings, by field; for a join an empty `ssid`; for a hotspot also its
+ *  channel outside the band (on `channel_5g` when that is set, else on `channel`) and a 5 GHz channel without a
+ *  country. */
 export function problems(n: Partial<Network>): Partial<Record<Field, string>> {
   const out: Partial<Record<Field, string>> = {};
   for (const [f, v] of Object.entries(n) as [Field, Network[Field]][]) {
     const why = invalid(f, String(v));
     if (why) out[f] = why;
   }
+  if (n.mode === "join" && n.ssid === "") out.ssid = "is needed to join a network";
   if (n.mode !== "ap" || n.channel === undefined || n.channel_5g === undefined || out.channel || out.channel_5g) return out;
   const ch = apChannel({ channel: n.channel, channel_5g: n.channel_5g });
   const which = n.channel_5g === "off" ? "channel" : "channel_5g";

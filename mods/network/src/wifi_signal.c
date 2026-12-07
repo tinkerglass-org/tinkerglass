@@ -119,13 +119,15 @@ static int is_mac(const char *l) {
 
 static void lower(char *s) { for (; *s; s++) *s = (char)tolower((unsigned char)*s); }
 
-static int mac_of_ip(const char *arp, const char *ip, char mac[18]) {
+/* the peer's complete entry (flags ATF_COM) on the hotspot's own interface */
+static int mac_of_ip(const char *arp, const char *ip, const char *ifname, char mac[18]) {
     size_t il = strlen(ip);
     for (const char *p = strchr(arp, '\n'); p && *p; p = strchr(p + 1, '\n')) {
         const char *l = p + 1;
         if (strncmp(l, ip, il) || l[il] != ' ') continue;
-        char a[64], b[16], c[16], m[32];
-        if (sscanf(l, "%63s %15s %15s %31s", a, b, c, m) == 4 && strlen(m) == 17) {
+        char a[64], b[16], c[16], m[32], mask[16], dev[IFNAMSIZ + 1];
+        if (sscanf(l, "%63s %15s %15s %31s %15s %16s", a, b, c, m, mask, dev) == 6 && strlen(m) == 17 &&
+            (strtol(c, NULL, 16) & 0x2) && !strcmp(dev, ifname)) {
             snprintf(mac, 18, "%.17s", m);
             lower(mac);
             return 1;
@@ -185,7 +187,7 @@ static void signal_ap(const char *ifname, const char *peer, wifi_signal_t *s) {
     const char *status[] = { TG_WIFI_HOSTAPD_CLI, "-p", sock, "-s", sock, "-i", ifname, "status", NULL };
     if (peer && *peer) {
         read_file(TG_WIFI_PROC_ARP, arp, sizeof arp);
-        if (!mac_of_ip(arp, peer, mac)) mac[0] = 0;
+        if (!mac_of_ip(arp, peer, ifname, mac)) mac[0] = 0;
     }
     if (sys_run(sta, TG_WIFI_SIGNAL_MS, st, sizeof st) == 0) parse_all_sta(st, mac[0] ? mac : NULL, s);
     if (sys_run(status, TG_WIFI_SIGNAL_MS, st, sizeof st) == 0) {

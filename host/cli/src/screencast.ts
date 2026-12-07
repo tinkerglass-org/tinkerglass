@@ -132,9 +132,13 @@ async function openBridge(o: ScreencastOpts): Promise<Pipe> {
 /** `close` resolves once what the sink was given has been written out (or it failed or was given up on). */
 export interface Sink { stream: Writable; close: () => Promise<void> }
 
-/** Every sink's flush is bounded: a client or player that stopped reading must not hold the exit. */
+/** Every sink's flush is bounded: a client or player that stopped reading must not hold the exit.
+ *  False when the time ran out first (a rejection was reported where it happened). */
 const FLUSH_MS = 2000;
-const bounded = (p: Promise<unknown>) => Promise.race([p.catch(() => {}), new Promise((ok) => setTimeout(ok, FLUSH_MS).unref())]).then(() => {});
+const bounded = (p: Promise<unknown>) =>
+  Promise.race([p.then(() => true, () => true), new Promise<boolean>((ok) => setTimeout(() => ok(false), FLUSH_MS).unref())]);
+/** A recording or stdout still unwritten at the deadline is truncated: a failed cast. */
+const UNWRITTEN = `not written out within ${FLUSH_MS / 1000} s, the output is incomplete`;
 
 /** How ffmpeg reads this stream. */
 function input(info: Info): string[] {
@@ -175,12 +179,15 @@ export function makeSink(o: ScreencastOpts, info: Info, fail: (why: string) => v
   switch (o.sink) {
     case "stdout":
       process.stdout.on("error", (e) => fail(`stdout: ${e.message}`));
-      return { stream: process.stdout, close: () => bounded(new Promise<void>((ok) => process.stdout.write("", () => ok()))) };
+      return {
+        stream: process.stdout,
+        close: async () => { if (!await bounded(new Promise<void>((ok) => process.stdout.write("", () => ok())))) fail(`stdout: ${UNWRITTEN}`); },
+      };
     case "file": {
       const ws = createWriteStream(o.file!);
       ws.on("error", (e) => fail(`${o.file}: ${e.message}`));
       o.log(`writing to ${o.file}; play it with: ffplay ${input(info).join(" ")} ${o.file}`);
-      return { stream: ws, close: () => { ws.end(); return bounded(finished(ws)); } };
+      return { stream: ws, close: async () => { ws.end(); if (!await bounded(finished(ws))) fail(`${o.file}: ${UNWRITTEN}`); } };
     }
     case "tcp":
       return tcpSink(o.port ?? 7878, info, o.log, fail);
@@ -190,12 +197,13 @@ export function makeSink(o: ScreencastOpts, info: Info, fail: (why: string) => v
       const live = info.pixfmt === PIXFMT.H264 ? ["-fflags", "nobuffer", "-flags", "low_delay", "-probesize", "32768"] : [];
       const child = spawn("ffplay", ["-loglevel", "warning", "-autoexit", ...live, ...input(info), "-i", "-", "-window_title", `goggles ${info.w}x${info.h}`],
         { stdio: ["pipe", "inherit", "inherit"], detached: true });
-      let closing = false;
+      let closing = false, killed = false;
       const exited = new Promise<void>((gone) => {
         child.on("error", (e) => { fail(`ffplay: ${e.message} (install ffmpeg, or use --out)`); gone(); });
         child.on("exit", (code, signal) => {
-          if (!closing && code === 0) stopped("ffplay closed");
-          else if (!closing) fail(`ffplay ${code === null ? `killed by ${signal}` : `exited with ${code}`}`);
+          // a player that fails while it plays what was left is a failure too; only our own SIGTERM is not
+          if (code === 0 && !closing) stopped("ffplay closed");
+          else if (code !== 0 && !killed) fail(`ffplay ${code === null ? `killed by ${signal}` : `exited with ${code}`}`);
           gone();
         });
       });
@@ -206,7 +214,7 @@ export function makeSink(o: ScreencastOpts, info: Info, fail: (why: string) => v
           closing = true;
           child.stdin.end();
           await bounded(exited);
-          if (child.exitCode === null && child.signalCode === null) { child.kill("SIGTERM"); await bounded(exited); }
+          if (child.exitCode === null && child.signalCode === null) { killed = true; child.kill("SIGTERM"); await bounded(exited); }
         },
       };
     }

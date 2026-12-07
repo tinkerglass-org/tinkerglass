@@ -1211,12 +1211,18 @@ int main(int argc, char **argv) {
         while (!g_exit) {
             char holder[96];
             if (bulk_ready()) {
-                if (bulk_open("pcdisplay", holder, sizeof holder) >= 0 || errno != EBUSY) break;
-                if (opt_once) {
+                if (bulk_open("pcdisplay", holder, sizeof holder) >= 0) break;
+                if (errno != EBUSY) {
+                    /* the endpoints went away after bulk_ready: a menu bridge keeps the GUI until it has them */
+                    if (opt_once) break;
+                    if (told != 3) { vlog("cannot open the USB video interface: %s; waiting for it", strerror(errno)); told = 3; }
+                } else if (opt_once) {
                     vlog("the USB video interface is in use by %s; exiting", holder[0] ? holder : "another program");
                     goto shutdown;
+                } else if (told != 1) {
+                    vlog("the USB video interface is in use by %s; waiting for it", holder[0] ? holder : "another program");
+                    told = 1;
                 }
-                if (told != 1) { vlog("the USB video interface is in use by %s; waiting for it", holder[0] ? holder : "another program"); told = 1; }
             } else {
                 if (opt_once) break;     /* the PC launched it over the control link: the mode is up, the endpoints follow */
                 if (told != 2) { vlog("the USB video interface is not there (tinkerglass USB mode); waiting for it"); told = 2; }

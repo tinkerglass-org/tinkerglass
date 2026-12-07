@@ -68,12 +68,39 @@ int sys_read(const char *path, char *buf, size_t n) {
     return (int)r;
 }
 
-int sys_write(const char *path, mode_t mode, const char *text, size_t len) {
-    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, mode);
+/* O_NOFOLLOW: a symlink planted in the run dir must not redirect a write to its target */
+static int write_file(const char *path, mode_t mode, const char *text, size_t len, int sync) {
+    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, mode);
     if (fd < 0) return -1;
-    int rc = write(fd, text, len) == (ssize_t)len && fchmod(fd, mode) == 0 ? 0 : -1;
+    int rc = write(fd, text, len) == (ssize_t)len && fchmod(fd, mode) == 0 && (!sync || fsync(fd) == 0) ? 0 : -1;
     int e = errno;
     if (close(fd) < 0 && !rc) return -1;
+    errno = e;
+    return rc;
+}
+
+int sys_write(const char *path, mode_t mode, const char *text, size_t len) { return write_file(path, mode, text, len, 0); }
+
+/* State other processes read, and that must survive a power cut: written and synced under a temporary name,
+ * then published whole. exclusive: link() fails with EEXIST where rename() would replace. The directory sync
+ * is best effort: the file is published by then. */
+int sys_publish(const char *path, mode_t mode, const char *text, size_t len, int exclusive) {
+    char tmp[NET_PATH_MAX + 24], dir[NET_PATH_MAX];
+    snprintf(tmp, sizeof tmp, "%s.%d.tmp", path, (int)getpid());
+    int rc = write_file(tmp, mode, text, len, 1);
+    if (rc == 0) rc = exclusive ? link(tmp, path) : rename(tmp, path);
+    int e = errno;
+    if (rc < 0 || exclusive) unlink(tmp);
+    snprintf(dir, sizeof dir, "%s", path);
+    char *slash = strrchr(dir, '/');
+    if (rc == 0 && slash) {
+        *slash = 0;
+        int fd = open(*dir ? dir : "/", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+        if (fd >= 0) {
+            if (fsync(fd) < 0) {}
+            close(fd);
+        }
+    }
     errno = e;
     return rc;
 }
@@ -104,12 +131,16 @@ int sys_write_conf(const char *path, const char *text, int len, int for_daemon, 
     return 0;
 }
 
-/* the daemons' control sockets: our own directory in the run dir, theirs to create sockets in */
+/* the daemons' control sockets: our own directory in the run dir, theirs to create sockets in. Changed only
+ * when it is a real directory: a symlink there would hand its target to the daemon user. */
 void sys_sockets_dir(char *out, size_t n) {
     sys_run_path(out, n, TG_WIFI_SOCKETS_NAME);
     mkdir(out, 0770);
     if (wifi_dry_run() || geteuid() != 0) return;
-    if (give_to_daemon(out) < 0 || chmod(out, 0770) < 0) {}
+    int fd = open(out, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (fd < 0) return;
+    if (fchown(fd, TG_WIFI_DAEMON_UID, TG_WIFI_DAEMON_UID) < 0 || fchmod(fd, 0770) < 0) {}
+    close(fd);
 }
 
 /* ---- time --------------------------------------------------------------------------------- */
@@ -148,21 +179,43 @@ static void dry_log(const char *fmt, ...) {
     close(fd);
 }
 
+/* After a program ran, each file in dry/<program>.then/ replaces the one of that name in dry/: what a later
+ * command answers (a channel that changed while DHCP ran, a command that fails the second time). */
+static void dry_then(const char *prog) {
+    char dir[NET_PATH_MAX];
+    sys_path(dir, sizeof dir, "/dry/%s.then", prog);
+    DIR *d = opendir(dir);
+    if (!d) return;
+    struct dirent *e;
+    while ((e = readdir(d))) {
+        if (e->d_name[0] == '.') continue;
+        char from[NET_PATH_MAX + 300], to[NET_PATH_MAX];
+        snprintf(from, sizeof from, "%s/%s", dir, e->d_name);
+        sys_path(to, sizeof to, "/dry/%s", e->d_name);
+        rename(from, to);
+    }
+    closedir(d);
+}
+
+/* dry/<program> is its output, dry/<program>.exit its exit status (0 without one) */
 static int dry_command(const char *const argv[], char *out, size_t n) {
-    char line[768] = "";
+    char line[768] = "", p[NET_PATH_MAX], code[16];
     for (int i = 0; argv[i]; i++) {
         size_t l = strlen(line);
         snprintf(line + l, sizeof line - l, "%s%s", i ? " " : "", argv[i]);
     }
     dry_log("%s", line);
+    const char *prog = strrchr(argv[0], '/');
+    prog = prog ? prog + 1 : argv[0];
     if (out && n) {
-        const char *prog = strrchr(argv[0], '/');
-        char p[NET_PATH_MAX];
-        sys_path(p, sizeof p, "/dry/%s", prog ? prog + 1 : argv[0]);
+        sys_path(p, sizeof p, "/dry/%s", prog);
         if (sys_read(p, out, n) < 0) out[0] = 0;
         trim(out);
     }
-    return 0;
+    sys_path(p, sizeof p, "/dry/%s.exit", prog);
+    int rc = sys_read(p, code, sizeof code) > 0 ? atoi(code) : 0;
+    dry_then(prog);
+    return rc;
 }
 
 /* Each capture has its own file, unlinked once open: the holder and `network signal` or `status --json` run
@@ -182,8 +235,14 @@ static int open_output(int capture) {
     return open("/dev/null", O_RDWR | O_CLOEXEC);
 }
 
+/* Set in udhcpc's script: its commands stay in udhcpc's process group, so the holder's kill of a cancelled
+ * DHCP run reaches an `ip addr add` the script started. */
+static int g_shared_group;
+
+void sys_share_group(void) { g_shared_group = 1; }
+
 static void exec_child(const char *const argv[], int outfd) {
-    setpgid(0, 0);
+    if (!g_shared_group) setpgid(0, 0);
     int nul = open("/dev/null", O_RDONLY);
     if (nul >= 0) dup2(nul, 0);
     dup2(outfd, 1);
@@ -194,7 +253,10 @@ static void exec_child(const char *const argv[], int outfd) {
     _exit(127);
 }
 
-/* its exit status, or a RUN_ value once it was killed (its whole process group) */
+#define GROUP_GONE_MS 1000
+
+/* Its exit status, or a RUN_ value once it was killed with its whole process group. A killed group is gone
+ * before this returns: what the caller undoes next must not be redone by a member still finishing. */
 static int wait_child(pid_t pid, int ms, int stoppable) {
     long long end = sys_ms() + ms;
     for (;;) {
@@ -204,8 +266,9 @@ static int wait_child(pid_t pid, int ms, int stoppable) {
         if (r < 0 && errno != EINTR) return RUN_FAILED;
         int why = stoppable && stopped() ? RUN_STOPPED : sys_ms() >= end ? RUN_TIMEOUT : 0;
         if (why) {
-            kill(-pid, SIGKILL);
+            kill(g_shared_group ? pid : -pid, SIGKILL);
             waitpid(pid, NULL, 0);
+            for (long long gone = sys_ms() + GROUP_GONE_MS; !g_shared_group && kill(-pid, 0) == 0 && sys_ms() < gone;) usleep(5000);
             return why;
         }
         usleep(5000);
@@ -223,7 +286,7 @@ static int run(const char *const argv[], int ms, int stoppable, char *out, size_
         return RUN_FAILED;
     }
     if (pid == 0) exec_child(argv, fd);
-    setpgid(pid, pid);
+    if (!g_shared_group) setpgid(pid, pid);
     int rc = wait_child(pid, ms, stoppable);
     if (out && n && fd >= 0) {
         ssize_t r = pread(fd, out, n - 1, 0);

@@ -83,6 +83,8 @@ void sys_path(char *out, size_t n, const char *fmt, ...) __attribute__((format(p
 void sys_run_path(char *out, size_t n, const char *name);
 int sys_read(const char *path, char *buf, size_t n);
 int sys_write(const char *path, mode_t mode, const char *text, size_t len);
+/* tmp, fsync, rename (link when exclusive), fsync dir: the file is whole or the old one, also after a power cut */
+int sys_publish(const char *path, mode_t mode, const char *text, size_t len, int exclusive);
 void sys_mkdirs(const char *path, mode_t mode);
 int sys_write_conf(const char *path, const char *text, int len, int for_daemon, char *err, size_t n);
 void sys_sockets_dir(char *out, size_t n);
@@ -95,6 +97,8 @@ int sys_run(const char *const argv[], int ms, char *out, size_t n);
 int sys_run_stoppable(const char *const argv[], int ms, char *out, size_t n);
 int sys_failed(const char *what, int rc, int ms, const char *out, char *err, size_t n);
 int sys_step(const char *what, const char *const argv[], int ms, char *err, size_t n);
+/* udhcpc's script: commands run in its caller's process group (a kill of the DHCP run reaches them) */
+void sys_share_group(void);
 
 pid_t proc_find(const char *comm);
 /* start time of pid (clock ticks since boot) in the /proc directory proc; 0 when it is gone */
@@ -116,7 +120,8 @@ int iface_up(const char *ifname, char *err, size_t n);
 void iface_reset(const char *ifname);
 
 /* wifi.c: refuses, touching nothing, while a hostapd or wpa_supplicant runs. alive: the daemon runs and a join
- * is still inside its band (the firmware roams without asking wpa_supplicant). */
+ * is associated (or reassociating for a bounded time) and still inside its band (the firmware roams without
+ * asking wpa_supplicant). */
 int wifi_up(const net_cfg_t *c, const volatile sig_atomic_t *stop, net_addr_t *a, char *err, size_t n);
 void wifi_down(void);
 int wifi_alive(const net_cfg_t *c, char *why, size_t n);
@@ -126,6 +131,8 @@ void wifi_adopt(const char *ifname);
 int ap_up(const net_cfg_t *c, net_addr_t *a, char *err, size_t n);
 int join_up(const net_cfg_t *c, net_addr_t *a, char *err, size_t n);
 int join_keep(void);
+/* wpa_supplicant reports wpa_state=COMPLETED */
+int join_associated(const char *ifname);
 /* the frequency (MHz) wpa_supplicant reports the join on, 0 when it reports none; lo and hi: the channel it
  * occupies (its width around its centre, signal_poll), else 20 MHz around it */
 int join_freq(const char *ifname, int *lo, int *hi);
