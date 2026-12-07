@@ -1,7 +1,9 @@
 // What `tg screencast` does with its output when the session ends: nothing is left unwritten,
 // and a sink that broke is reported.
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { closeSync, constants, mkdtempSync, openSync, readFileSync, writeFileSync } from "node:fs";
+import { finished } from "node:stream/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -90,4 +92,29 @@ test("closing the player sink lets it read everything before it ends", posix, as
     assert.deepEqual(stops, []);
   });
   assert.equal(readFileSync(out).length, 4 << 20);
+});
+
+test("a player that fails while it plays what was left is a failure", posix, async () => {
+  await withPlayer("cat > /dev/null; exit 1", async (sink, fails, stops) => {
+    sink.stream.write(Buffer.alloc(1 << 16, 1));
+    await sink.close();
+    assert.deepEqual(stops, []);
+    assert.equal(fails.length, 1);
+    assert.match(fails[0], /exited with 1/);
+  });
+});
+
+test("a recording not written out in time is a failure, not a clean end", posix, async () => {
+  // a FIFO nobody reads: the file's open, and so its flush, cannot finish
+  const fifo = join(mkdtempSync(join(tmpdir(), "tg-sink-")), "out.h264");
+  execFileSync("mkfifo", [fifo]);
+  const fails: string[] = [];
+  const sink = makeSink({ want: { format: "h264" }, sink: "file", file: fifo, log: () => {} }, info, (w) => fails.push(w), () => {});
+  sink.stream.write(Buffer.alloc(16, 1));
+  await sink.close();
+  assert.equal(fails.length, 1);
+  assert.match(fails[0], /not written out/);
+  const reader = openSync(fifo, constants.O_RDONLY | constants.O_NONBLOCK);   // lets the pending open finish
+  await finished(sink.stream).catch(() => {});
+  closeSync(reader);
 });
