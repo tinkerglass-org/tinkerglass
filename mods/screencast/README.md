@@ -112,5 +112,7 @@ In [bridge/bridge.h](bridge/bridge.h): length-prefixed records with a 4-byte tag
 reason the session ended. Bytes an earlier session left in the endpoints are skipped on both
 sides: the bridge waits for a `HELO`, the PC for the `INFO` with its nonce
 ([web/wire.ts](web/wire.ts), tested in [test/wire.test.ts](test/wire.test.ts)). A later `HELO`
-with the same request gets its own `INFO` (a stale one may have been answered first); one with
-other choices ends the session ([test/bridge_test.c](test/bridge_test.c)).
+for the same stream (defaults resolved) gets its own `INFO` (a stale one may have been answered
+first); one with other choices ends the session. A PC sends `QUIT` only after its `INFO`, and a
+`QUIT` followed by a `HELO` in what the bridge has read is the earlier session's
+([test/bridge_test.c](test/bridge_test.c)).
