@@ -200,15 +200,38 @@ static int holder_release(const state_t *me) {
     }
 }
 
-static void hold(const state_t *me, const net_link_t *link, const net_cfg_t *cfg) {
+static void up_again(void) {
+    char self[NET_PATH_MAX];
+    ssize_t len = readlink("/proc/self/exe", self, sizeof self - 1);
+    if (len <= 0) {
+        say("cannot bring the link up with the new settings: %s", strerror(errno));
+        return;
+    }
+    self[len] = 0;
+    if (fork() == 0) {
+        execl(self, TG_NETWORK_MOD, "up", (char *)NULL);
+        _exit(127);
+    }
+}
+
+static void hold(const state_t *me, const net_link_t *link, const net_cfg_t *cfg, const net_cfg_t *asked) {
     sys_stop_on(&g_stop);
     long long next = sys_ms() + TG_NETWORK_HOLD_POLL_MS;
+    net_cfg_t now = *asked;
+    int changed = 0;
     while (!g_stop) {
         sys_nap(200);
         if (g_stop || sys_ms() < next) continue;
         next = sys_ms() + TG_NETWORK_HOLD_POLL_MS;
         state_t cur;
         if (!state_names(me, &cur)) _exit(0);
+        net_config(&now);
+        if (!net_cfg_same(asked, &now)) {
+            say("%s %s: the settings changed (mode %s), taking it down%s", me->link, me->mode, mode_name(now.mode),
+                now.mode == NET_OFF ? "" : " to bring it up with them");
+            changed = 1;
+            break;
+        }
         char why[160];
         if (!link->alive(cfg, why, sizeof why)) {
             say("%s %s: %s, taking it down", me->link, me->mode, why);
@@ -219,6 +242,7 @@ static void hold(const state_t *me, const net_link_t *link, const net_cfg_t *cfg
         link->down();
         state_t cur;
         if (state_names(me, &cur)) state_remove();
+        if (changed && !g_stop && now.mode != NET_OFF) up_again();
     }
     _exit(0);
 }
@@ -302,7 +326,8 @@ static int cmd_up(const char *want) {
             return EXIT_FAIL;
         }
         net_config(&cfg);
-        if (want) cfg.mode = mode_parse(want);
+        const net_cfg_t asked = cfg;
+        if (want) net_config_mode(&cfg, mode_parse(want));
         const net_link_t *link = link_of(cfg.mode);
         if (!link) {
             close(lock);
@@ -382,7 +407,7 @@ static int cmd_up(const char *want) {
             if (!ack) _exit(1);
             /* a stop that arrived since the fork is delivered here and ends hold() at once */
             sigprocmask(SIG_SETMASK, &before, NULL);
-            hold(&mine, link, &cfg);
+            hold(&mine, link, &cfg, &asked);
         }
         close(pfd[1]);
         unsigned long long holder = 0;

@@ -69,8 +69,10 @@ static inline int wifi_dry_run(void) { return 0; }
 int net_cli(int argc, char **argv);
 
 /* net_config.c: $TG_CONFIG_FILE (config/network.conf); a missing or malformed value keeps the default */
+void net_config_mode(net_cfg_t *c, net_mode_t mode);
 void net_config(net_cfg_t *c);
 int net_cfg_check(const net_cfg_t *c, char *err, size_t n);
+int net_cfg_same(const net_cfg_t *a, const net_cfg_t *b);
 /* key's value in key=value text (the first line of it); 1 when there */
 int cfg_value(const char *text, const char *key, char *out, size_t n);
 

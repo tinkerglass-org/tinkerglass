@@ -3,7 +3,7 @@
 The goggles on a network, for other mods: Screen Cast streams over it. Other mods ask this one for
 a link instead of running radio code themselves.
 
-- **ap**: the goggles host a WPA2 hotspot `ssid` (default `tinkerglass`, password `psk`, default
+- **ap**: the goggles host a WPA2 hotspot `ap_ssid` (default `tinkerglass`, password `ap_psk`, default
   `tinkerglass`) on 2.4 GHz channel `channel` (1 to 13, default 6, Wi-Fi 4), or on 5 GHz channel
   `channel_5g` when that is not `off`; address `192.168.4.1/24`, DHCP 192.168.4.50 to .150 from
   dnsmasq. No gateway or DNS is handed out, so a PC keeps its own internet route.
@@ -15,7 +15,7 @@ a link instead of running radio code themselves.
   loaded. The check runs once, before the radio is touched: DJI's Wi-Fi turned on while a bring-up
   is under way, or while the link is up, is not refused (there is no lock both sides take); its
   daemons are never signalled, and `down` leaves the interface alone while they run.
-- **Security**: the default hotspot password is public; change `psk` (8 to 63 ASCII characters).
+- **Security**: the default hotspot password is public; change `ap_psk` (8 to 63 ASCII characters).
   Names and passwords with quotes, backslashes or control characters are refused rather than
   escaped.
 
@@ -24,14 +24,18 @@ a link instead of running radio code themselves.
 | Key | Default | |
 |---|---|---|
 | `mode` | `off` | what More → Network and a consumer's plain `network up` bring up: `off`, `ap`, `join` |
-| `ssid` | `tinkerglass` | 1 to 32 bytes, no quotes, backslashes or control characters |
-| `psk` | `tinkerglass` | a secret setting: empty (open) or 8 to 63 printable ASCII characters, same exclusions |
+| `ssid` | empty | `join` only: the network to join, 1 to 32 bytes, no quotes, backslashes or control characters |
+| `psk` | empty | `join` only, a secret setting: empty (open) or 8 to 63 printable ASCII characters, same exclusions |
+| `ap_ssid` | `tinkerglass` | `ap` only: the hotspot's name, same rules as `ssid` |
+| `ap_psk` | `tinkerglass` | `ap` only, a secret setting: the hotspot's password, same rules as `psk` |
 | `channel` | `6` | `ap` only: the 2.4 GHz channel, 1 to 13; used while `channel_5g` is `off` |
 | `channel_5g` | `off` | `ap` only: `off`, or `36`, `40`, `44`, `48` to host on 5 GHz instead (needs `country`) |
 | `band` | `auto` | where the radio may scan, join and host: `auto`, `5low`, `5`, `24` (below) |
 | `country` | empty | `ap` on 5 GHz only: two capitals (`US`, `DE`, `JP` …), the regulatory domain hostapd uses |
 
-They apply the next time the link comes up. `tg network` and the panel check them as the program
+They apply at once: while a link is up, its holder sees a change of the mode or of the settings that
+mode uses, takes the link down and runs `up` again (mode `off`: it stays down); a link that is down
+uses them when it next comes up. `tg network` and the panel check them as the program
 does ([web/settings.ts](web/settings.ts)) and save nothing it would refuse; `tg config network` hides
 the password unless `--show-secrets`. The goggles' settings app has the mode, the channels and the
 band, not the name, password or country. 5 GHz is a separate enum because the settings app shows at
@@ -39,7 +43,7 @@ most 12 options in one.
 
 ```sh
 tg network                                        # show (the password only with --show-psk)
-tg network --mode=ap --psk='a long passphrase' --channel=11
+tg network --mode=ap --ap_psk='a long passphrase' --channel=11
 tg network --mode=ap --channel_5g=36 --country=DE --band=5low
 tg network --mode=join --ssid=home --psk='…'      # --psk= for an open network
 tg network --mode=off
@@ -98,10 +102,13 @@ the interface has its address (a hotspot in under a second, a join in 4 to 8 s; 
 associate, 15 s for DHCP, each command at its limit) and leaves one process named `network` behind,
 the **holder**, whose pid and start time are in the state file. The holder takes the link down on
 SIGTERM (`network down`, or `tgd` stopping the session, which stops every program of the install
-area), when hostapd (and dnsmasq for `ap`) or wpa_supplicant is gone, or when a joined network
-moves outside `band`; before it does, it marks the state `stopping`, and an `up` meanwhile waits
-for the teardown and brings the link up again. SIGTERM to `up` while it brings the link up undoes
-whatever it started.
+area), when hostapd (and dnsmasq for `ap`) or wpa_supplicant is gone, when a joined network
+moves outside `band`, or when the settings it came up with change (it reads them every
+`network.hold_poll_ms`; a mode named on `up`'s command line is not a change). Before it does, it marks
+the state `stopping`, and an `up` meanwhile waits for the teardown and brings the link up again.
+After a settings change it runs `network up` itself unless the mode is now `off`: the new link has a
+new holder, so a consumer's `down --holder` leaves it alone. SIGTERM to `up` while it brings the link
+up undoes whatever it started.
 
 `down --holder=PID:START` checks the holder under the same lock `up` and `down` take: when the
 link is held by exactly that process (pid and start time), it is taken down and stdout is
@@ -125,7 +132,7 @@ driver gives hostapd no `signal=` per station and `/proc/net/wireless` has no ro
 hotspot answers `rssi_dbm: null` with `signal_error: "no signal reading"`. The link down is an
 answer (`signal_error: "the link is down"`, exit 0), not a failure. A hotspot whose `hostapd_cli
 status` gives no `freq` reports the channel of the `hostapd.conf` it was started with, not the
-settings (they apply at the next bring-up).
+settings (the holder brings it up again with those within a second).
 
 ### State file `$TG_RUN_ROOT/network/network.state`
 

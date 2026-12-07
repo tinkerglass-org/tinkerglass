@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { setTimeout as sleep } from "node:timers/promises";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { linuxC } from "../../../host/testing.ts";
@@ -104,7 +105,7 @@ test("config: the program takes exactly mod.json's hotspot channels and bands", 
 });
 
 test("AP: hostapd and dnsmasq configs, and the commands in order", () => {
-  const e = fakeRoot({ conf: "mode=ap\nssid=Goggles 5\npsk=secret123\nchannel=11\n" });
+  const e = fakeRoot({ conf: "mode=ap\nap_ssid=Goggles 5\nap_psk=secret123\nssid=home\npsk=joinpass1\nchannel=11\n" });
   assert.deepEqual(drive(e, "up"), ["rc=0 wlan0", "ip=192.168.4.1"]);
   assert.equal(file(e, "hostapd.conf"),
     `interface=wlan0\ndriver=nl80211\nctrl_interface=${e.run}/sockets\nssid=Goggles 5\nhw_mode=g\nchannel=11\n` +
@@ -127,7 +128,7 @@ test("AP: hostapd and dnsmasq configs, and the commands in order", () => {
 });
 
 test("AP: an empty psk is an open network", () => {
-  const e = fakeRoot({ conf: "mode=ap\npsk=\n" });
+  const e = fakeRoot({ conf: "mode=ap\nap_psk=\n" });
   assert.deepEqual(drive(e, "up"), ["rc=0 wlan0", "ip=192.168.4.1"]);
   assert.ok(!file(e, "hostapd.conf").includes("wpa"));
 });
@@ -472,7 +473,7 @@ const stateFile = (e: Env) => join(e.run, "network.state");
 const withoutChanged = (s: Record<string, string>) => Object.fromEntries(Object.entries(s).filter(([k]) => k !== "changed"));
 
 test("CLI: up ap prints the state, leaves a holder process and the state file; up again changes nothing; down ends it", () => {
-  const e = fakeRoot({ conf: "mode=ap\nssid=Goggles 5\npsk=secret123\n" });
+  const e = fakeRoot({ conf: "mode=ap\nap_ssid=Goggles 5\nap_psk=secret123\n" });
   const up = cli(e, "up");
   assert.equal(up.code, 0, up.err);
   const s = fields(up.out);
@@ -529,7 +530,7 @@ test("CLI: up join takes the configured network; an explicit mode overrides the 
   assert.equal(cli(e, "down").out.trim(), "down");
   const ap = fields(cli(e, "up", "ap").out);
   assert.equal(ap.mode, "ap");
-  assert.equal(ap.ssid, "Home Net");
+  assert.equal(ap.ssid, "tinkerglass", "the hotspot has its own name, not the joined network's");
   cli(e, "down");
 });
 
@@ -667,9 +668,6 @@ test("signal: ap picks the viewing client's station through the ARP table, else 
   setDry(e, "hostapd_cli", "");
   const h = signalOf(e);
   assert.deepEqual([h.rssi_dbm, h.channel, h.signal_error], [null, 11, "no signal reading"]);
-  // a setting saved since applies at the next bring-up: the running hotspot's channel is reported
-  writeFileSync(e.conf, "mode=ap\nchannel=1\n");
-  assert.equal(signalOf(e).channel, 11);
   assert.equal(cli(e, "signal", "--peer", "x;y").code, 2);
   assert.equal(cli(e, "signal", "--peer").code, 2);
   assert.equal(cli(e, "signal", "--peer", "192.168.4.50", "--json").code, 0);
@@ -856,4 +854,51 @@ test("CLI: up waits while the holder tears the link down instead of reporting it
   assert.equal(second.changed, "1");
   assert.notEqual(second.pid, first.pid);
   cli(e, "down");
+});
+
+const stateNow = (e: Env) => (existsSync(stateFile(e)) ? fields(readFileSync(stateFile(e), "utf8")) : {});
+
+test("CLI: a mode change while up applies at once: a new holder brings the link up in the new mode; off leaves it down", async () => {
+  const e = fakeRoot({ conf: "mode=ap\nssid=Home Net\npsk=hunter2hunter2\n" });
+  const ap = fields(cli(e, "up").out);
+  assert.equal(ap.mode, "ap");
+  writeFileSync(e.conf, "mode=join\nssid=Home Net\npsk=hunter2hunter2\n");
+  await until("up as join", () => stateNow(e).state === "up" && stateNow(e).mode === "join");
+  const joined = stateNow(e);
+  assert.ok(!running(Number(ap.pid)));
+  assert.notEqual(joined.pid, ap.pid);
+  assert.deepEqual([joined.address, joined.ssid], ["192.168.1.50", "Home Net"]);
+  assert.ok(!existsSync(join(e.run, "hostapd.conf")));
+  assert.ok(!existsSync(join(e.run, "dnsmasq.conf")));
+  const c = commands(e);
+  const hostapd = c.findIndex((l) => l.includes("hostapd")), reset = c.findIndex((l, i) => i > hostapd && l.endsWith("link set wlan0 down"));
+  const wpa = c.findIndex((l) => l.includes("wpa_supplicant"));
+  assert.ok(hostapd >= 0 && reset > hostapd && wpa > reset, c.join("\n"));
+  assert.match(readFileSync(join(e.run, "network.log.1"), "utf8"), /wifi ap: the settings changed \(mode join\), taking it down to bring it up with them/);
+
+  writeFileSync(e.conf, "mode=off\nssid=Home Net\npsk=hunter2hunter2\n");
+  await until("join holder gone", () => !running(Number(joined.pid)));
+  await sleep(1500);
+  assert.ok(!existsSync(stateFile(e)));
+  assert.equal(fields(cli(e, "status").out).state, "down");
+  assert.equal(commands(e).at(-1), "/system/bin/ip link set wlan0 down");
+});
+
+test("CLI: a mode named on up is no change; the other mode's settings are none either; the link's own are", async () => {
+  const e = fakeRoot({ conf: "mode=join\nssid=Home Net\npsk=hunter2hunter2\n" });
+  const ap = fields(cli(e, "up", "ap").out);
+  writeFileSync(e.conf, "mode=join\nssid=Home Net\npsk=hunter2hunter2\nchannel=11\nap_ssid=Elsewhere\n");
+  await sleep(2500);
+  assert.equal(stateNow(e).pid, ap.pid);
+  cli(e, "down");
+
+  const f = fakeRoot({ conf: "mode=ap\nssid=Home Net\n" });
+  const first = fields(cli(f, "up").out);
+  writeFileSync(f.conf, "mode=ap\nssid=Other Net\nband=auto\n");
+  await sleep(2500);
+  assert.equal(stateNow(f).pid, first.pid);
+  writeFileSync(f.conf, "mode=ap\nssid=Other Net\nchannel=11\n");
+  await until("a new hotspot", () => stateNow(f).state === "up" && stateNow(f).pid !== first.pid);
+  assert.match(readFileSync(join(f.run, "hostapd.conf"), "utf8"), /^channel=11$/m);
+  cli(f, "down");
 });
