@@ -1074,3 +1074,153 @@ test("CLI: a mode named on up is no change; the other mode's settings are none e
   assert.match(readFileSync(join(f.run, "hostapd.conf"), "utf8"), /^channel=11$/m);
   cli(f, "down");
 });
+
+test("udhcpc's script: a new address drops the old record first; an add that fails leaves no lease to keep the link for", () => {
+  const e = fakeRoot();
+  const lease = { interface: "wlan0", lease: "3600" };
+  assert.deepEqual(driveEnv(e, { ...lease, ip: "192.168.1.50" }, "dhcp", "bound"), ["rc=0"]);
+  assert.deepEqual(readdirSync(e.run).filter((f) => f.endsWith(".tmp")), []);
+  // the flush succeeds, the add after it fails
+  mkdirSync(join(e.root, "dry/ip.then"));
+  writeFileSync(join(e.root, "dry/ip.then/ip.exit"), "2\n");
+  assert.deepEqual(driveEnv(e, { ...lease, ip: "192.168.1.51", TG_DHCP_RENEWING: "1" }, "dhcp", "renew"), ["rc=1"]);
+  assert.deepEqual(commands(e).slice(-2), ["/system/bin/ip addr flush dev wlan0", "/system/bin/ip addr add 192.168.1.51/24 dev wlan0"]);
+  assert.ok(!existsSync(join(e.run, "dhcp.lease")));
+  assert.deepEqual(drive(e, "keep"), ["rc=0"]);
+});
+
+test("udhcpc's script: a lease record that cannot be replaced is kept whole, never truncated", () => {
+  if (process.getuid?.() === 0) return;     // root writes into a read-only directory
+  const e = fakeRoot();
+  const lease = { interface: "wlan0", ip: "192.168.1.50", lease: "3600" };
+  driveEnv(e, lease, "dhcp", "bound");
+  const before = file(e, "dhcp.lease");
+  chmodSync(e.run, 0o555);
+  try {
+    assert.deepEqual(driveEnv(e, lease, "dhcp", "renew"), ["rc=1"]);
+  } finally {
+    chmodSync(e.run, 0o755);
+  }
+  assert.equal(file(e, "dhcp.lease"), before);
+});
+
+test("JOIN: a lease record a dead holder left is dropped before DHCP: only this run's counts", () => {
+  const e = fakeRoot({ conf: "mode=join\nssid=Home\n" });
+  writeFileSync(join(e.run, "dhcp.lease"), `wlan0 10.0.0.9 3600 ${monoMs()}\n`);
+  assert.deepEqual(drive(e, "up"), ["rc=0 wlan0", "ip=192.168.1.50"]);
+  assert.ok(!existsSync(join(e.run, "dhcp.lease")));
+});
+
+test("JOIN with a band: a channel the AP widened into the O3 video band while DHCP ran fails the join, everything undone", () => {
+  const e = fakeRoot({ conf: "mode=join\nssid=Home\nband=5\n" });
+  setDry(e, "wpa_cli", "wpa_state=COMPLETED\nfreq=5700\n");
+  mkdirSync(join(e.root, "dry/busybox.then"));
+  writeFileSync(join(e.root, "dry/busybox.then/wpa_cli"), "wpa_state=COMPLETED\nfreq=5700\nFREQUENCY=5700\nWIDTH=80 MHz\nCENTER_FRQ1=5690\n");
+  assert.match(drive(e, "up")[0], /^rc=-1 connected to "Home" on channel 140 \(5700 MHz, 80 MHz wide: 5650 to 5730 MHz\), outside band=5 /);
+  assert.ok(!existsSync(join(e.run, "wpa_supplicant.conf")));
+  assert.deepEqual(commands(e).slice(-2), RESET);
+});
+
+test("udhcpc's script runs its commands in udhcpc's process group: a kill of the DHCP run reaches them", async () => {
+  for (const shared of [true, false]) {
+    const e = fakeRoot();
+    const mark = join(e.root, "late");
+    const inner = `${shared ? "TG_SHARE_GROUP=1 " : ""}"${BIN}" run 5000 0 0 0 /bin/sh -c "sleep 0.6; touch ${mark}"`;
+    assert.equal(runner(e, "300", "0", "0", "0", "/bin/sh", "-c", inner).lines[0], "rc=-2");
+    await sleep(1200);
+    // without the shared group the address command outlives the kill (what the script must not do)
+    assert.equal(existsSync(mark), !shared, shared ? "the script's command was killed with the DHCP run" : "control");
+  }
+});
+
+function cliEnv(e: Env, env: Record<string, string>, ...args: string[]) {
+  const r = spawnSync(CLI, args, { env: { ...envOf(e), ...env }, timeout: 20000 });
+  return { code: r.status, out: r.stdout.toString(), err: r.stderr.toString() };
+}
+
+test("CLI: a join that loses its network is kept while it reassociates, then taken down", async () => {
+  const e = fakeRoot({ conf: "mode=join\nssid=home\n" });
+  const up = cliEnv(e, { TG_WIFI_REASSOC_MS: "1500" }, "up");
+  assert.equal(up.code, 0, up.err);
+  const pid = holderPid(up.out);
+  setDry(e, "wpa_cli", "wpa_state=SCANNING\n");
+  await sleep(600);
+  setDry(e, "wpa_cli", "wpa_state=COMPLETED\n");
+  await sleep(2500);
+  assert.ok(running(pid), "a short loss is a reassociation");
+  setDry(e, "wpa_cli", "wpa_state=SCANNING\n");
+  await until("holder exited", () => !running(pid));
+  assert.ok(!existsSync(stateFile(e)));
+  assert.match(readFileSync(join(e.run, "network.log"), "utf8"), /wifi join: not connected to the network for 1 s, taking it down/);
+  assert.deepEqual(commands(e).slice(-2), RESET);
+});
+
+test("CLI: a holder that cannot mark its teardown keeps the state lock until the link is down", async () => {
+  const e = fakeRoot({ conf: "mode=ap\n" });
+  const pid = holderPid(cli(e, "up").out);
+  // the holder's temporary state file cannot be created
+  mkdirSync(join(e.run, `network.state.${pid}.tmp`));
+  process.kill(pid, "SIGTERM");
+  await until("holder exited", () => !running(pid));
+  assert.ok(!existsSync(stateFile(e)));
+  assert.match(readFileSync(join(e.run, "network.log"), "utf8"), /cannot mark the link stopping .*: holding the state lock while it goes down/);
+  assert.deepEqual(commands(e).slice(-2), RESET);
+  assert.equal(fields(cli(e, "up").out).changed, "1");
+  cli(e, "down");
+});
+
+test("CLI: down without the state lock changes nothing; without a run directory there is nothing to take down", () => {
+  const e = fakeRoot({ conf: "mode=ap\n" });
+  const owner = fakeHolder();
+  try {
+    const state = stateOf("up", owner.pid, owner.start);
+    writeFileSync(stateFile(e), state);
+    mkdirSync(`${stateFile(e)}.lock`);
+    for (const args of [["down"], ["down", `--holder=${owner.pid}:${owner.start}`]]) {
+      const r = cli(e, ...args);
+      assert.equal(r.code, 1, args.join(" "));
+      assert.match(r.err, /cannot lock the network state: .*: nothing changed/);
+      assert.ok(running(owner.pid));
+      assert.equal(readFileSync(stateFile(e), "utf8"), state);
+    }
+    assert.deepEqual(commands(e), []);
+  } finally {
+    owner.stop();
+  }
+  const none = cliEnv(e, { TG_RUN_DIR: join(e.root, "none") }, "down");
+  assert.deepEqual([none.code, none.out], [0, "already down\n"]);
+});
+
+test("CLI: an up that waits for another's startup leaves that startup's log in place", async () => {
+  const e = fakeRoot({ conf: "mode=ap\n" });
+  const other = fakeHolder();
+  try {
+    writeFileSync(stateFile(e), stateOf("starting", other.pid, other.start));
+    writeFileSync(join(e.run, "network.log"), "1 the other up's reason\n");
+    const c = spawn(CLI, ["up"], { env: envOf(e) });
+    const done = new Promise<number | null>((ok) => c.on("close", (code) => ok(code)));
+    await sleep(500);
+    other.stop();
+    rmSync(stateFile(e));
+    assert.equal(await done, 1);
+    assert.match(readFileSync(join(e.run, "network.log"), "utf8"), /^1 the other up's reason\n/);
+    assert.ok(!existsSync(join(e.run, "network.log.1")));
+  } finally {
+    other.stop();
+  }
+});
+
+test("signal --peer: only a complete ARP entry on the hotspot's interface names the station", () => {
+  const e = fakeRoot({ conf: "mode=ap\n" });
+  cli(e, "up");
+  setDry(e, "hostapd_cli", "aa:bb:cc:dd:ee:01\nflags=[AUTH]\nsignal=-48\naa:bb:cc:dd:ee:02\nflags=[AUTH]\nsignal=-67\n");
+  mkdirSync(join(e.root, "proc/net"), { recursive: true });
+  writeFileSync(join(e.root, "proc/net/arp"), "IP address       HW type     Flags       HW address            Mask     Device\n" +
+    "192.168.4.52     0x1         0x2         aa:bb:cc:dd:ee:01     *        eth0\n192.168.4.52     0x1         0x2         aa:bb:cc:dd:ee:02     *        wlan0\n" +
+    "192.168.4.53     0x1         0x0         aa:bb:cc:dd:ee:01     *        wlan0\n");
+  // .52 on wlan0 is the -67 station, not the eth0 row before it; .53 is incomplete: the weakest
+  assert.deepEqual([signalOf(e, "--peer", "192.168.4.52").rssi_dbm, signalOf(e, "--peer", "192.168.4.53").rssi_dbm], [-67, -67]);
+  setDry(e, "hostapd_cli", "aa:bb:cc:dd:ee:01\nflags=[AUTH]\nsignal=-67\naa:bb:cc:dd:ee:02\nflags=[AUTH]\nsignal=-48\n");
+  assert.equal(signalOf(e, "--peer", "192.168.4.52").rssi_dbm, -48);
+  cli(e, "down");
+});

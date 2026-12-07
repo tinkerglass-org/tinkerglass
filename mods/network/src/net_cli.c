@@ -52,11 +52,20 @@ static void say(const char *fmt, ...) {
     }
 }
 
+/* appends: an up that waits for or reuses another's startup leaves that startup's log alone (log_rotate) */
 static void log_open(void) {
+    char p[NET_PATH_MAX];
+    sys_run_path(p, sizeof p, TG_NETWORK_LOG_FILE);
+    g_log = fopen(p, "ae");
+}
+
+/* a new startup, reserved under the lock, gets a log of its own; the previous one is kept as .1 */
+static void log_rotate(void) {
     char p[NET_PATH_MAX], old[NET_PATH_MAX + 4];
     sys_run_path(p, sizeof p, TG_NETWORK_LOG_FILE);
     snprintf(old, sizeof old, "%s.1", p);
     rename(p, old);
+    if (g_log) fclose(g_log);
     g_log = fopen(p, "we");
 }
 
@@ -118,18 +127,11 @@ static int state_text(char *b, size_t n, const state_t *s) {
 }
 
 static int state_store(const state_t *s, int exclusive) {
-    char p[NET_PATH_MAX], tmp[NET_PATH_MAX + 24], text[1024];
+    char p[NET_PATH_MAX], text[1024];
     int len = state_text(text, sizeof text, s);
     if (len < 0 || (size_t)len >= sizeof text) return -1;
     state_path(p, sizeof p);
-    snprintf(tmp, sizeof tmp, "%s.%d.tmp", p, (int)getpid());
-    if (sys_write(tmp, 0644, text, (size_t)len) < 0) return -1;
-    /* the file appears complete or not at all: link() fails with EEXIST where rename() would replace */
-    int rc = exclusive ? link(tmp, p) : rename(tmp, p);
-    int e = errno;
-    if (rc < 0 || exclusive) unlink(tmp);
-    errno = e;
-    return rc;
+    return sys_publish(p, 0644, text, (size_t)len, exclusive);
 }
 
 /* One `up` or `down` at a time decides what the state file means: a stale state is removed and a new one
@@ -184,9 +186,11 @@ static void print_state(const state_t *s, const char *extra) {
 
 /* Before its teardown the holder makes sure the link is still its own (else a down or a newer up has it:
  * touch nothing) and marks it stopping, so that an up meanwhile waits for the teardown instead of reporting
- * the link. A down that signalled it holds the lock and has marked it already. */
-static int holder_release(const state_t *me) {
+ * the link. A down that signalled it holds the lock and has marked it already. When the mark cannot be
+ * written, *held keeps the lock through the teardown instead: an up then waits for it on the lock. */
+static int holder_release(const state_t *me, int *held) {
     long long end = sys_ms() + TG_NETWORK_STOP_WAIT_MS;
+    *held = -1;
     for (;;) {
         state_t cur;
         if (!state_names(me, &cur)) return 0;
@@ -196,7 +200,11 @@ static int holder_release(const state_t *me) {
             int mine = state_names(me, &cur);
             if (mine) {
                 cur.kind = ST_STOPPING;
-                state_store(&cur, 0);
+                if (state_store(&cur, 0) < 0) {
+                    say("cannot mark the link stopping (%s): holding the state lock while it goes down", strerror(errno));
+                    *held = lock;
+                    return 1;
+                }
             }
             close(lock);
             return mine;
@@ -209,8 +217,9 @@ static int holder_release(const state_t *me) {
 /* A link restarted with new settings: the holder hands the state to a new `up` under the lock (state starting,
  * the new process's pid and start time), so a down that comes meanwhile stops it like any up that is starting
  * instead of finding nothing and being undone by it. want: the mode the link was asked for, NULL for the
- * configured one. 0 when there is no restart; the caller then removes the state. */
-static int restart(const state_t *me, const char *want) {
+ * configured one; held: the lock when the holder kept it (holder_release), else -1. 0 when there is no
+ * restart; the caller then removes the state. */
+static int restart(const state_t *me, const char *want, int held) {
     char self[NET_PATH_MAX];
     ssize_t len = readlink("/proc/self/exe", self, sizeof self - 1);
     if (len <= 0) {
@@ -218,7 +227,7 @@ static int restart(const state_t *me, const char *want) {
         return 0;
     }
     self[len] = 0;
-    int lock = lock_take(-1, 1);    /* a down signals me while it holds the lock: then there is no restart */
+    int lock = held >= 0 ? held : lock_take(-1, 1);    /* a down signals me while it holds the lock: then there is no restart */
     if (lock < 0) return 0;
     state_t cur;
     int ok = 0;
@@ -234,7 +243,7 @@ static int restart(const state_t *me, const char *want) {
             if (!ok) kill(pid, SIGKILL);
         }
     }
-    close(lock);
+    if (held < 0) close(lock);
     return ok;
 }
 
@@ -284,11 +293,13 @@ static void hold(const state_t *held, const net_link_t *link, const net_cfg_t *c
         }
         publish_address(&me);
     }
-    if (holder_release(&me)) {
+    int lock;
+    if (holder_release(&me, &lock)) {
         link->down();
         state_t cur;
-        if (!(again != NET_OFF && restart(&me, want)) && state_names(&me, &cur)) state_remove();
+        if (!(again != NET_OFF && restart(&me, want, lock)) && state_names(&me, &cur)) state_remove();
     }
+    if (lock >= 0) close(lock);
     _exit(0);
 }
 
@@ -422,6 +433,7 @@ static int cmd_up(const char *want, int restarting) {
             close(lock);
             continue;
         }
+        log_rotate();
         close(lock);
         const state_t starter = mine;
         char err[400];
@@ -517,16 +529,26 @@ static int cmd_down(const state_t *want) {
     state_t s;
     install_handlers();
     log_open();
-    int lock = lock_take(-1, 1);    /* best effort: without a run directory there is nothing to serialize */
+    int lock = lock_take(-1, 1);
     if (lock < 0 && g_stop) {
         say("stopped while waiting for another network up or down: nothing changed");
+        return EXIT_FAIL;
+    }
+    /* without a run directory there is no state and no link of ours; anything else unlocked could undo a
+     * replacement link that came up meanwhile */
+    if (lock < 0 && errno == ENOENT) {
+        puts(want ? "changed=0" : "already down");
+        return 0;
+    }
+    if (lock < 0) {
+        say("cannot lock the network state: %s: nothing changed", strerror(errno));
         return EXIT_FAIL;
     }
     int k = state_live(&s);
     if (want && (k == ST_NONE || !same_holder(&s, want))) {
         if (k == ST_NONE) say("no link is up: nothing to release");
         else say("the link is held by %ld:%llu now, not %ld:%llu: left up", s.pid, s.start, want->pid, want->start);
-        if (lock >= 0) close(lock);
+        close(lock);
         puts("changed=0");
         return 0;
     }
@@ -545,7 +567,7 @@ static int cmd_down(const state_t *want) {
     }
     links_down();
     state_remove();
-    if (lock >= 0) close(lock);
+    close(lock);
     puts(want ? "changed=1" : k != ST_NONE ? "down" : "already down");
     return 0;
 }

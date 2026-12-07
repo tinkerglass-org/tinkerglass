@@ -74,8 +74,19 @@ void wifi_adopt(const char *ifname) {
     }
 }
 
+/* How long a join may stay disconnected (wpa_supplicant reassociating) before the link is lost: its DHCP lease
+ * and address outlive the access point, and a link without it is no link. The same allowance as joining. */
+static int reassoc_ms(void) {
+#ifdef TG_WIFI_HOST_TEST
+    const char *t = getenv("TG_WIFI_REASSOC_MS");
+    if (t && *t) return atoi(t);
+#endif
+    return TG_WIFI_JOIN_ASSOC_MS;
+}
+
 /* ap needs dnsmasq as well: without it no client gets an address; join needs its DHCP lease */
 int wifi_alive(const net_cfg_t *c, char *why, size_t n) {
+    static long long lost_at;
     if (!wifi_dry_run()) {
         const char *gone = c->mode == NET_AP ? (!daemon_alive("hostapd") ? "hostapd" : !daemon_alive("dnsmasq") ? "dnsmasq" : NULL)
                                              : !daemon_alive("wpa_supplicant") ? "wpa_supplicant" : NULL;
@@ -88,7 +99,15 @@ int wifi_alive(const net_cfg_t *c, char *why, size_t n) {
             return 0;
         }
     }
-    if (c->mode != NET_JOIN || c->band == BAND_AUTO || !g_if[0]) return 1;
+    if (c->mode != NET_JOIN || !g_if[0]) return 1;
+    if (!join_associated(g_if)) {
+        if (!lost_at) lost_at = sys_ms();
+        if (sys_ms() - lost_at < reassoc_ms()) return 1;
+        snprintf(why, n, "not connected to the network for %d s", reassoc_ms() / 1000);
+        return 0;
+    }
+    lost_at = 0;
+    if (c->band == BAND_AUTO) return 1;
     int lo, hi, mhz = join_freq(g_if, &lo, &hi);
     if (!mhz || band_allows_span(c->band, mhz, hi)) return 1;
     char wide[64] = "";

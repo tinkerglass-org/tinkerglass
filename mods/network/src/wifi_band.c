@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 /* The band setting. A DJI O3 air unit sends its video on 5725 to 5850 MHz and listens for the goggles on 2.4 and
- * 5.8 GHz (DJI's O3 specifications), from inside the same housing as this radio: 5low keeps the Wi-Fi on UNII-1,
- * 5 on every 5 GHz channel whose 20 MHz stays below 5725 MHz, 24 on 2.4 GHz only. */
+ * 5.8 GHz (DJI's O3 specifications), from inside the same housing as this radio: 5low keeps the primary channel
+ * on 36 to 48, 5 on every 5 GHz channel whose 20 MHz stays below 5725 MHz, 24 on 2.4 GHz only. With 5low or 5,
+ * a wider channel must also end below 5725 MHz (band_allows_span). */
 #define _GNU_SOURCE
 #include <stdio.h>
 #include <string.h>
