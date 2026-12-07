@@ -25,6 +25,8 @@ import { DEV, ROOT, register, type Args, type Out } from "./registry.ts";
 import { containerRuntime, nativeComplete, noRuntimeReason } from "./devtest.ts";
 import { ciBundle } from "./web.ts";
 import { screencast } from "./screencast.ts";
+import { NETWORK_USAGE, networkChanges, networkJson, networkText } from "./network.ts";
+import { fromConfig, toConfig } from "../../../mods/network/web/settings.ts";
 import { explainUnopenable, windowsDrivers } from "./winusb.ts";
 import { enablePlan } from "../../core/src/duml.ts";
 
@@ -519,6 +521,18 @@ register("doctor", {
       add("stock UI service", ui === "running" || !!s?.session.running, `init.svc.dji_glasses=${ui || "?"}${s?.session.running ? " (session running)" : ""}`);
     }
     out(checks.map((c) => `${c.ok ? "ok  " : "WARN"} ${c.name.padEnd(18)} ${c.detail}`).join("\n"), { ok: checks.every((c) => c.ok), checks });
+    return 0;
+  },
+});
+
+register("network", {
+  summary: "show or change the network mod's settings (off; ap: the goggles' own Wi-Fi hotspot; join: they join your Wi-Fi network), checked as the goggles' network program checks them, saved like tg config; the password shows only with --show-psk. More → Network on the goggles turns it on and off",
+  usage: NETWORK_USAGE,
+  run: async (a, out) => {
+    const r = await config(a, out, "network", toConfig(networkChanges(a.flags)));
+    const n = fromConfig(r.config);
+    const show = a.flags.has("show-psk");
+    out(networkText(n, show), { ok: true, network: networkJson(n, show), reload: r.reload });
     return 0;
   },
 });
