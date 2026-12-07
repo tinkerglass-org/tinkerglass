@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { setTimeout as sleep } from "node:timers/promises";
 import { dirname, join, resolve } from "node:path";
@@ -778,14 +778,16 @@ test("CLI: a join that moves outside its band (firmware roaming) is taken down b
   assert.deepEqual(commands(e).slice(-2), ["/system/bin/ip addr flush dev wlan0", "/system/bin/ip link set wlan0 down"]);
 });
 
-/** a live process named like the holder that, unlike a holder, does not watch the state file */
+/** A live process named like the holder that, unlike a holder, does not watch the state file. Built here: a
+ *  copied `sleep` is no fixture where coreutils is one multicall binary (uutils, busybox), which exits at once
+ *  when started under another name. */
 function fakeHolder() {
   const bin = join(TMP, "fake", "network");
   if (!existsSync(bin)) {
     mkdirSync(dirname(bin), { recursive: true });
-    copyFileSync(execFileSync("sh", ["-c", "command -v sleep"]).toString().trim(), bin);
+    execFileSync("cc", ["-x", "c", "-o", bin, "-"], { input: "#include <unistd.h>\nint main(void) { sleep(30); return 0; }\n" });
   }
-  const c = spawn(bin, ["30"]);
+  const c = spawn(bin);
   assert.ok(c.pid && c.pid > 1);
   return { pid: c.pid, start: startTime(c.pid), stop: () => c.kill("SIGKILL") };
 }
