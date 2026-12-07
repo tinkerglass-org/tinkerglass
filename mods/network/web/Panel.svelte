@@ -50,6 +50,7 @@
   async function save(f: Field, v: Network[Field]) {
     const values = toConfig({ [f]: v });
     const g = app.g;
+    reads++;      // a read that began before this save would bring back the value it replaces
     await app.setConfig("network", values);
     if (app.error) return;
     // a save that waited for a reload may finish on a connection that is gone: the new one reads its own

@@ -77,6 +77,9 @@ test("stored values read as the program reads them", () => {
   assert.deepEqual([fromConfig({ channel_5g: "52" }).channel_5g, fromConfig({ band: "x" }).band, fromConfig({ country: "jp" }).country], ["off", "auto", ""]);
   assert.deepEqual(toConfig({ mode: "ap", channel: 11 }), { mode: "ap", channel: "11" });
   assert.deepEqual(problems({ ...DEFAULTS, psk: "short", channel: 14 }), { psk: invalid("psk", "short"), channel: invalid("channel", "14") });
+  // an empty join name is fine while join is not the mode; the program refuses to join without one
+  assert.deepEqual(problems({ ...DEFAULTS, ssid: "" }), {});
+  assert.deepEqual(problems({ ...DEFAULTS, mode: "join", ssid: "" }), { ssid: "is needed to join a network" });
 });
 
 test("the password state", () => {

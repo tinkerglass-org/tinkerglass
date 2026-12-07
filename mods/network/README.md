@@ -35,8 +35,10 @@ code themselves.
 
 They apply at once: while a link is up, its holder sees a change of the mode or of the settings that
 mode uses, takes the link down and runs `up` again (mode `off`: it stays down); a link that is down
-uses them when it next comes up. `tg network` and the panel check them as the program
-does ([web/settings.ts](web/settings.ts)) and save nothing it would refuse; `tg config network` hides
+uses them when it next comes up. `tg network` and the panel check each value as the program
+does ([web/settings.ts](web/settings.ts)) and refuse a bad one; a combination the program refuses (a
+5 GHz hotspot channel without `country`) is saved with a warning, and a link that is up then goes
+down and stays down until it is fixed. `tg config network` hides
 the password unless `--show-secrets`. The goggles' settings app has the mode, the channels and the
 band, not the name, password or country. 5 GHz is a separate enum because the settings app shows at
 most 12 options in one.
