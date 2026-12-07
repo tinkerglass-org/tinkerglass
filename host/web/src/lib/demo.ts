@@ -118,13 +118,13 @@ export async function demo(name: string) {
       const cast = app.bundle?.meta.mods.find((m) => m.manifest.id === "screencast");
       if (cast) s.mods = [...(s.mods ?? []), { id: "screencast", version: cast.manifest.version, kind: "mod" as const }];
       app.status = s; app.screen = "overview";
-      // the replay is bound to this fake device: real goggles connected later in the page cast for real
-      const usb = {} as USBDevice;
-      app.usb = usb;
-      app.link = { launch: async () => ({ pid: 0 }), close: async () => {} } as unknown as typeof app.link;
+      // the replay is in place before Start can be pressed, and bound to this fake device as the
+      // panel sees it ($state wraps the object): real goggles connected later in the page cast for real
       const units = accessUnits(new Uint8Array(await (await fetch("/demo-liveview.h264")).arrayBuffer()));
-      seam.usb = usb;
+      app.usb = {} as USBDevice;
+      seam.usb = app.usb;
       seam.video = async () => replayInterface(units, { fps: 30 });
+      app.link = { launch: async () => ({ pid: 0 }), close: async () => {} } as unknown as typeof app.link;
       break;
     }
     case "more": connect(); app.status = status(); app.screen = "overview"; app.setDevMode(true); break;
