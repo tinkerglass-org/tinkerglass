@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 /* The bridge's session over a socketpair standing in for the USB video interface, with fake
- * sources: a stale HELO accepted first still lets the current PC start, a request the bridge
- * cannot serve is refused, a second request with other settings ends the session. */
+ * sources: a stale HELO accepted first still lets the current PC start (also when that HELO's
+ * QUIT came with it, or asked for the same stream in other words), a request the bridge cannot
+ * serve is refused, a second request with other settings ends the session. */
 #include <assert.h>
 #define main bridge_main
 #include "../bridge/screencast_bridge.c"
@@ -46,13 +47,28 @@ void bulk_close(void) {}
 
 /* ---- the PC side ---- */
 static int g_pc;
+static uint8_t g_batch[256];           /* records held back to go out in one write */
+static size_t g_batch_n;
+static int g_batching;
 
 static void pc_send(const char tag[4], const uint32_t *v, int n) {
     uint8_t b[64];
     put32(b, (uint32_t)(4 + 4 * n));
     memcpy(b + 4, tag, 4);
     for (int i = 0; i < n; i++) put32(b + 8 + 4 * i, v[i]);
+    if (g_batching) {
+        assert(g_batch_n + (size_t)(8 + 4 * n) <= sizeof g_batch);
+        memcpy(g_batch + g_batch_n, b, (size_t)(8 + 4 * n));
+        g_batch_n += (size_t)(8 + 4 * n);
+        return;
+    }
     assert(write(g_pc, b, (size_t)(8 + 4 * n)) == 8 + 4 * n);
+}
+
+static void pc_flush(void) {
+    assert(write(g_pc, g_batch, g_batch_n) == (ssize_t)g_batch_n);
+    g_batch_n = 0;
+    g_batching = 0;
 }
 
 static void helo(uint32_t nonce, uint32_t pixfmt, uint32_t scale, uint32_t fps) {
@@ -153,6 +169,25 @@ int main(void) {
     why = until_done(0, &frames);
     finish(t);
     assert(strstr(why, "other settings"));
+
+    /* a stale NV12 HELO with the defaults, then the current PC asking for them by value: the same stream */
+    t = start();
+    helo(666, SCREENCAST_PIXFMT_NV12, 0, 0);
+    helo(777, SCREENCAST_PIXFMT_NV12, 2, 30);
+    why = until_done(777, &frames);
+    finish(t);
+    assert(frames >= 3 && !strcmp(why, "the PC quit"));
+
+    /* an earlier session's HELO and its QUIT, then the current HELO, all in one read: the QUIT is not the current PC's */
+    t = start();
+    g_batching = 1;
+    helo(888, SCREENCAST_PIXFMT_H264, 0, 0);
+    pc_send("QUIT", NULL, 0);
+    helo(999, SCREENCAST_PIXFMT_H264, 0, 0);
+    pc_flush();
+    why = until_done(999, &frames);
+    finish(t);
+    assert(frames >= 3 && !strcmp(why, "the PC quit"));
 
     puts("screencast bridge ok");
     return 0;

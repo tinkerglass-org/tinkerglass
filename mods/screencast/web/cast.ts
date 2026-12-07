@@ -88,7 +88,9 @@ export async function startCast(o: CastOptions): Promise<Cast> {
   const stop = (why = "stopped") => stopping ??= (async () => {
     running = false;
     clearInterval(pinger);
-    send(quit());
+    // only once answered: a QUIT the bridge never read stays in the endpoint after the HELO before
+    // it, and a later bridge would answer that HELO and then end the next PC's cast on it
+    if (info) send(quit());
     // the bridge may be gone or not reading: QUIT and the close are best-effort, bounded
     await Promise.race([tail, new Promise((ok) => setTimeout(ok, STOP_WAIT_MS))]);
     await Promise.race([video.close().catch(() => {}), new Promise((ok) => setTimeout(ok, STOP_WAIT_MS))]);
