@@ -1,0 +1,33 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+/* Screen Cast asks the network mod for a link: it runs mods/network/bin/network (mods/network/README.md) and
+ * reads its stdout. */
+#ifndef TG_SCREENCAST_NET_ASK_H
+#define TG_SCREENCAST_NET_ASK_H
+
+#include <arpa/inet.h>
+#include <net/if.h>
+#include <signal.h>
+#include <stddef.h>
+
+typedef struct {
+    char ifname[IFNAMSIZ];
+    char ip[INET_ADDRSTRLEN];
+    char link[16];
+    char mode[8];
+    int changed;                /* this call brought it up */
+    char holder[48];            /* "pid:start" of the link's holder process, the link instance this call got */
+} net_link_t;
+
+/* the link is up or coming up, or the network mod's mode is not off */
+int net_wanted(void);
+/* `network up`: 0 with *link, -1 with err. Cancellation does not start an up; if one already
+ * acquired a holder when the stop arrived, its conditional release is attempted before returning. */
+int net_ask_up(const volatile sig_atomic_t *stop, net_link_t *link, char *err, size_t n);
+/* `network down --holder=`: takes the link down only while link's holder still holds it, checked by the network
+ * program under its own lock, so a link someone brought up since is left alone. 1 taken down, 0 left (another
+ * link or none), -1 no holder known or the program failed. */
+int net_ask_release(const net_link_t *link);
+/* the value of key in key=value lines (the first wins): 1, or 0 when missing */
+int conf_value(const char *text, const char *key, char *out, size_t n);
+
+#endif

@@ -2,6 +2,7 @@
 /* The bridge's session over a socketpair standing in for the USB video interface, with fake
  * sources: a stale HELO accepted first still lets the current PC start, a request the bridge
  * cannot serve is refused, a second request with other settings ends the session. */
+#define _GNU_SOURCE
 #include <assert.h>
 #define main bridge_main
 #include "../bridge/screencast_bridge.c"
@@ -85,7 +86,7 @@ static size_t next_record(char tag[5], uint8_t *body, size_t cap) {
     return n;
 }
 
-static void *run_session(void *unused) { (void)unused; session(); return NULL; }
+static void *run_session(void *unused) { (void)unused; session(NULL); return NULL; }
 
 static pthread_t start(void) {
     int sv[2];
@@ -122,7 +123,8 @@ static const char *until_done(uint32_t nonce, int *frames_after) {
     }
 }
 
-int main(void) {
+int main(int argc, char **argv) {
+    if (argc > 1 && !strcmp(argv[1], "--serve")) return bridge_main(argc - 1, argv + 1);
     signal(SIGPIPE, SIG_IGN);
     int frames;
 
