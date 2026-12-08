@@ -379,6 +379,8 @@ static int cmd_up(const char *want, int restarting, int was) {
     char dir[NET_PATH_MAX];
     sys_run_path(dir, sizeof dir, "");
     sys_mkdirs(dir, 0771);
+    /* this caller joined another up's attempt: its result is ours, never followed by a start of our own */
+    int joined = 0;
     for (int tries = 0;; tries++) {
         int lock = lock_take(-1, 1);
         if (lock < 0) {
@@ -415,8 +417,10 @@ static int cmd_up(const char *want, int restarting, int was) {
                 /* Behind another up, its result is ours: a second attempt after a failed one could take the
                  * caller twice the time it allows (contract network.up_ms). Behind a down, try. */
                 close(lock);
+                sys_test_pause("up.wait");
                 long long end = sys_ms() + TG_NETWORK_UP_MS;
-                int last = k, joined = 0;
+                int last = k;
+                joined |= k == ST_STARTING;     /* seen under the lock: it may be gone before the first look here */
                 long other = s.pid;
                 while ((k = state_live(&s)) == ST_STARTING || k == ST_STOPPING) {
                     last = k;
@@ -439,6 +443,11 @@ static int cmd_up(const char *want, int restarting, int was) {
                 }
                 continue;
             }
+        }
+        if (joined) {       /* the attempt it joined came up and went down again meanwhile */
+            close(lock);
+            say("the link another network up brought up went down again before it could be shared");
+            return EXIT_FAIL;
         }
         if (tries > 20) {
             close(lock);

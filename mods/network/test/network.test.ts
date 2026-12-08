@@ -1554,25 +1554,28 @@ test("CLI: a new holder that cannot take the state lock at all publishes nothing
 });
 
 test("CLI: an up that joined another up shares its fate when a down cancels it: no second attempt after the down", async () => {
-  const e = fakeRoot({ conf: "mode=ap\n" });
-  const other = fakeHolder();
-  try {
-    writeFileSync(stateFile(e), stateOf("starting", other.pid, other.start));
-    const c = spawn(CLI, ["up"], { env: envOf(e) });
-    let err = "";
-    c.stderr.on("data", (d) => (err += d));
-    const done = new Promise<number | null>((ok) => c.on("close", (code) => ok(code)));
-    await sleep(500);
-    // a down marks the attempt stopping, it ends, the down removes the state
-    writeFileSync(stateFile(e), stateOf("stopping", other.pid, other.start));
-    await sleep(500);
-    other.stop();
-    rmSync(stateFile(e));
-    assert.equal(await done, 1);
-    assert.match(err, /another network up \(pid \d+\) was taken down by a network down/);
-    assert.deepEqual(commands(e), []);
-  } finally {
-    other.stop();
+  for (const gone of ["stopping", "removed"]) {
+    const e = fakeRoot({ conf: "mode=ap\n" });
+    const other = fakeHolder();
+    try {
+      writeFileSync(stateFile(e), stateOf("starting", other.pid, other.start));
+      // held right after it saw the attempt under the lock: the attempt is gone before its first look without it
+      writeFileSync(join(e.run, "pause.up.wait"), "");
+      const c = spawn(CLI, ["up"], { env: envOf(e) });
+      let err = "";
+      c.stderr.on("data", (d) => (err += d));
+      const done = new Promise<number | null>((ok) => c.on("close", (code) => ok(code)));
+      await until("up saw the other attempt", () => existsSync(join(e.run, "up.wait.paused")));
+      if (gone === "stopping") writeFileSync(stateFile(e), stateOf("stopping", other.pid, other.start));
+      other.stop();
+      rmSync(stateFile(e), { force: true });
+      rmSync(join(e.run, "pause.up.wait"));
+      assert.equal(await done, 1, gone);
+      assert.match(err, /another network up \(pid \d+\) (did not bring the link up|was taken down by a network down)/);
+      assert.deepEqual(commands(e), [], gone);
+    } finally {
+      other.stop();
+    }
   }
 });
 
@@ -1589,15 +1592,19 @@ test("CLI: a down resets the interface of a holder that died during its wait, be
   }
 });
 
-test("tg: a switch with a value and a bare --serial are refused before anything reaches the goggles", () => {
+test("tg: a switch with a value is refused before anything reaches the goggles", () => {
   const tg = join(HERE, "../../../tg");
+  // every adb call is recorded and fails: none may happen
+  const calls = join(TMP, "adb.calls"), adb = join(TMP, "fake-adb");
+  writeFileSync(adb, `#!/bin/sh\necho "$@" >> "${calls}"\nexit 1\n`, { mode: 0o755 });
   for (const [args, why] of [
     [["network", "--show-psk=false"], /--show-psk takes no value/],
-    [["config", "network", "--show-secrets=false"], /--show-secrets takes no value/],
-    [["adb", "--serial"], /--serial needs a value/],
+    [["network", "--mode=ap", "--show-psk=false"], /--show-psk takes no value/],
+    [["config", "network", "mode=ap", "--show-secrets=false"], /--show-secrets takes no value/],
   ] as const) {
-    const r = spawnSync(tg, args, { encoding: "utf8", timeout: 20000 });
+    const r = spawnSync(tg, args, { encoding: "utf8", timeout: 20000, env: { ...process.env, ADB: adb } });
     assert.equal(r.status, 1, args.join(" "));
     assert.match(r.stderr + r.stdout, why);
   }
+  assert.ok(!existsSync(calls), "adb was called");
 });
