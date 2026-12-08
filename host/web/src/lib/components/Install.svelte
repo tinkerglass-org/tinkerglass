@@ -21,7 +21,12 @@
     for (const id of chosen) add(byId.get(id));
     return out;
   });
-  const selected = $derived(mods.filter((m) => chosen.includes(m.manifest.id) || required.has(m.manifest.id)).length);
+  /** What the install adds, counted from the whole bundle: a chosen experimental mod stays chosen with Developer mode off */
+  const picked = $derived(
+    (app.bundle?.meta.mods ?? []).filter((m) => !isCore(m.manifest.id) && (chosen.includes(m.manifest.id) || required.has(m.manifest.id))),
+  );
+  const selected = $derived(picked.length);
+  const hidden = $derived(picked.filter((m) => !mods.some((x) => x.manifest.id === m.manifest.id)).length);
   const reinstall = $derived(!!app.status?.installed);
   const blocked = $derived(!!app.busy);
   const icon = (m: Manifest): IconName => m.id === "pcdisplay" ? "monitor" : m.id === "background" ? "image" : m.id === "sounds" ? "bolt" : "puzzle";
@@ -102,6 +107,13 @@
         </li>
       {/each}
     </ul>
+
+    {#if hidden}
+      <p class="muted small" data-testid="hidden-selection">
+        {hidden} chosen experimental mod{hidden === 1 ? " is" : "s are"} not listed while Developer mode is off, and
+        {hidden === 1 ? "is" : "are"} installed with the rest.
+      </p>
+    {/if}
 
     <!-- natartos running: nothing can be installed until the goggles restart (see the note above) -->
     {#if !app.legacy?.running}
