@@ -57,9 +57,9 @@
 #define DRONE_DEFAULT_SCALE 2
 #define DRONE_DEFAULT_FPS 30
 #define CONFIG_MAX 4096
-/* A network bridge's stop: its sessions, then a cancelled cold join's rollback and the release of the link, each
- * within the network program's teardown grace. */
-#define NET_EXIT_MS (TG_CAST_NET_STOP_MS + 2 * TG_NETWORK_STOP_WAIT_MS)
+/* A network bridge's stop: a status probe under way, its sessions, then a cancelled cold join's rollback and the
+ * release of the link, each within the network program's teardown grace. */
+#define NET_EXIT_MS (TG_NETWORK_HOLD_POLL_MS + TG_CAST_NET_STOP_MS + 2 * TG_NETWORK_STOP_WAIT_MS)
 #define CLOSE_MS (TG_CAST_NET_STOP_MS / 4)       /* a stopped session's DONE: within the stop's grace, with close_stream */
 #define MAX_KIDS TG_CAST_NET_CLIENT_SLOTS
 
@@ -910,9 +910,10 @@ static int serve_net(void) {
                 vlog("%s no longer has %s: restart Screen Cast on the new link", link.ifname, link.ip);
                 break;
             }
-            /* the address can outlive the grant: the network mod leaves the interface to DJI's Wi-Fi as it is */
-            if (net_link_held(&link) == 0) {
-                vlog("the network mod no longer holds the link this bridge got (holder %s): stopping", link.holder);
+            /* the address can outlive the grant (the network mod leaves the interface to DJI's Wi-Fi as it is), and an
+             * unverified grant counts as ended: the stream has no password */
+            if (!net_link_held(&link)) {
+                vlog("the network mod does not confirm the link this bridge got (holder %s): stopping", link.holder);
                 break;
             }
             cast_config(&cfg);

@@ -39,7 +39,8 @@ const FIRST_FRAME_MS = 4000;
 /** Stopping waits this long for QUIT to go out, and again for the interface to close. */
 const STOP_WAIT_MS = 1000;
 const PING_MS = 1000;
-const LAUNCH_READY_MS = 10000;
+/** The most the control link waits: a running network bridge may take most of it to release its link. */
+const LAUNCH_READY_MS = device.limits.link_ready_max_ms;
 
 /** Replaces the USB video interface: the demo page and the host tests play a recorded stream.
  *  With `usb`, only for that device, so a real one connected later in the same page is not replaced. */

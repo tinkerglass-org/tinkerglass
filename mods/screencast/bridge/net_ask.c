@@ -16,6 +16,8 @@
 
 /* Allow the Network contract's whole cold join, with time for it to report a failure and unwind. */
 #define ASK_MS (TG_NETWORK_UP_MS + TG_NETWORK_STOP_WAIT_MS)
+/* `status` takes no lock and changes nothing: one that has not answered within a poll interval is killed */
+#define STATUS_MS TG_NETWORK_HOLD_POLL_MS
 #define OUT_MAX 2048
 
 extern char **environ;
@@ -65,8 +67,9 @@ static char **child_env(void) {
     return env;
 }
 
-/* `network <arg> [arg2]`: stdout and stderr (whose lines start with "network: ") in out; the exit status, or -1 */
-static int ask(const char *arg, const char *arg2, const volatile sig_atomic_t *stop, char *out, size_t n) {
+/* `network <arg> [arg2]`: stdout and stderr (whose lines start with "network: ") in out; the exit status, or -1.
+ * Past ms, or on a stop, the program gets SIGTERM and grace_ms to unwind before SIGKILL. */
+static int ask(const char *arg, const char *arg2, const volatile sig_atomic_t *stop, char *out, size_t n, int ms, int grace_ms) {
     out[0] = 0;
     if (stop && *stop) return -1;
     const char *override = getenv("TG_NETWORK_BIN");
@@ -109,7 +112,7 @@ static int ask(const char *arg, const char *arg2, const volatile sig_atomic_t *s
     size_t len = 0;
     int termed = 0, eof = 0, status = 0;
     pid_t w = 0;
-    long long end = now_ms() + ASK_MS, killat = 0;
+    long long end = now_ms() + ms, killat = 0;
     for (;;) {
         struct pollfd pf = { eof ? -1 : pfd[0], POLLIN, 0 };
         int r = poll(&pf, 1, 100);
@@ -128,7 +131,7 @@ static int ask(const char *arg, const char *arg2, const volatile sig_atomic_t *s
         if (!termed && ((stop && *stop) || t >= end)) {
             kill(pid, SIGTERM);
             termed = 1;
-            killat = t + TG_NETWORK_STOP_WAIT_MS;
+            killat = t + grace_ms;
         }
         if (termed && t >= killat) {
             kill(pid, SIGKILL);
@@ -144,7 +147,7 @@ static int ask(const char *arg, const char *arg2, const volatile sig_atomic_t *s
 
 int net_wanted(void) {
     char out[OUT_MAX], v[32];
-    if (ask("status", NULL, NULL, out, sizeof out) != 0) return 0;
+    if (ask("status", NULL, NULL, out, sizeof out, STATUS_MS, 0) != 0) return 0;
     /* a link that is stopping is not one an up can borrow: without a mode, that up would fail */
     if (conf_value(out, "state", v, sizeof v) && (!strcmp(v, "up") || !strcmp(v, "starting"))) return 1;
     return conf_value(out, "configured", v, sizeof v) && strcmp(v, "off");
@@ -153,7 +156,7 @@ int net_wanted(void) {
 int net_ask_up(const volatile sig_atomic_t *stop, net_link_t *link, char *err, size_t n) {
     char out[OUT_MAX], v[64];
     memset(link, 0, sizeof *link);
-    int rc = ask("up", NULL, stop, out, sizeof out);
+    int rc = ask("up", NULL, stop, out, sizeof out, ASK_MS, TG_NETWORK_STOP_WAIT_MS);
     conf_value(out, "interface", link->ifname, sizeof link->ifname);
     conf_value(out, "address", link->ip, sizeof link->ip);
     conf_value(out, "link", link->link, sizeof link->link);
@@ -180,8 +183,9 @@ int net_ask_up(const volatile sig_atomic_t *stop, net_link_t *link, char *err, s
 
 int net_link_held(const net_link_t *link) {
     char out[OUT_MAX], v[16], pid[16], start[32], holder[sizeof link->holder];
-    if (ask("status", NULL, NULL, out, sizeof out) != 0 || !conf_value(out, "state", v, sizeof v)) return -1;
-    if (strcmp(v, "up") || !conf_value(out, "pid", pid, sizeof pid) || !conf_value(out, "start", start, sizeof start)) return 0;
+    if (ask("status", NULL, NULL, out, sizeof out, STATUS_MS, 0) != 0 || !conf_value(out, "state", v, sizeof v) ||
+        strcmp(v, "up") || !conf_value(out, "pid", pid, sizeof pid) || !conf_value(out, "start", start, sizeof start))
+        return 0;
     snprintf(holder, sizeof holder, "%s:%s", pid, start);
     return !strcmp(holder, link->holder);
 }
@@ -191,6 +195,6 @@ int net_ask_release(const net_link_t *link) {
     if (!link->changed) return 0;
     if (!link->holder[0]) return -1;
     snprintf(arg, sizeof arg, "--holder=%s", link->holder);
-    if (ask("down", arg, NULL, out, sizeof out) != 0 || !conf_value(out, "changed", v, sizeof v)) return -1;
+    if (ask("down", arg, NULL, out, sizeof out, ASK_MS, TG_NETWORK_STOP_WAIT_MS) != 0 || !conf_value(out, "changed", v, sizeof v)) return -1;
     return !strcmp(v, "1");
 }

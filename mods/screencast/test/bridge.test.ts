@@ -45,14 +45,14 @@ const freePorts = async (n: number) => {
 
 let runs = 0;
 /** A run dir with a fake network program: up gives 127.0.0.1 on lo under holder 22:33; status says that holder
- *  holds the link until `status` is written into the network run dir. */
+ *  holds the link until a `status` script is written into the network run dir (then status runs it). */
 function goggles() {
   const dir = join(TMP, `run${runs++}`);
   const conf = join(dir, "screencast.conf"), network = join(dir, "network.sh");
   mkdirSync(join(dir, "network"), { recursive: true });
   writeFileSync(network, `#!/bin/sh
 case "$1" in
- status) if [ -f "$TG_RUN_DIR/status" ]; then cat "$TG_RUN_DIR/status"; else printf 'state=up\\npid=22\\nstart=33\\n'; fi; echo configured=ap;;
+ status) if [ -f "$TG_RUN_DIR/status" ]; then . "$TG_RUN_DIR/status"; else printf 'state=up\\npid=22\\nstart=33\\n'; fi; echo configured=ap;;
  up) printf 'interface=lo\\naddress=127.0.0.1\\nlink=wifi\\nmode=ap\\nchanged=1\\npid=22\\nstart=33\\n';;
  down) echo "$2" > "$TG_RUN_DIR/released"; echo changed=1;;
 esac\n`, { mode: 0o700 });
@@ -128,7 +128,11 @@ test("a serving bridge moves its listeners without dropping a viewer; a launch r
   }
 });
 
-test("when the network mod gives the link up, the bridge closes its listener and tells the viewer", { timeout: 20000 }, async () => {
+for (const [what, status] of [
+  ["gives the link up", "printf 'state=down\\npid=0\\nstart=0\\n'"],
+  ["cannot be asked", "exit 1"],
+  ["does not answer", "exec sleep 30"],
+]) test(`when the network mod ${what}, the bridge closes its listener and tells the viewer`, { timeout: 20000 }, async () => {
   const [port] = await freePorts(1);
   const g = goggles();
   g.save(port, null);
@@ -146,12 +150,12 @@ test("when the network mod gives the link up, the bridge closes its listener and
       });
       viewer.write(hello(7, { format: "h264" }));
       await g.until("casting", () => g.logText().includes("casting the liveview stream"));
-      // the address stays (DJI's Wi-Fi took the interface as it was): only the holder says the grant ended
-      writeFileSync(join(g.dir, "network/status"), "state=down\npid=0\nstart=0\n");
+      // the address stays (DJI's Wi-Fi took the interface as it was): only the holder confirms the grant
+      writeFileSync(join(g.dir, "network/status"), `${status}\n`);
       assert.equal(await done, "the bridge was stopped");
     } finally { viewer.destroy(); }
     assert.equal((await exited)[0], 0);
-    assert.match(g.logText(), /no longer holds the link/);
+    assert.match(g.logText(), /does not confirm the link/);
     const refused = connect(port, loop);
     try { await assert.rejects(once(refused, "connect"), { code: "ECONNREFUSED" }); } finally { refused.destroy(); }
   } finally {

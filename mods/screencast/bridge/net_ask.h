@@ -23,8 +23,8 @@ int net_wanted(void);
 /* `network up`: 0 with *link, -1 with err. Cancellation does not start an up; if one already
  * acquired a holder when the stop arrived, its conditional release is attempted before returning. */
 int net_ask_up(const volatile sig_atomic_t *stop, net_link_t *link, char *err, size_t n);
-/* `network status`: 1 the link is up under link's holder, 0 it is not (down, stopping, or another holder's: the
- * network mod gave it up, e.g. to DJI's Wi-Fi), -1 the program did not answer */
+/* `network status`, bounded to a poll interval: 1 the link is up under link's holder; 0 otherwise (down, stopping,
+ * another holder's after the network mod gave it up, e.g. to DJI's Wi-Fi, or no answer: unverified counts as gone) */
 int net_link_held(const net_link_t *link);
 /* `network down --holder=`: takes the link down only while link's holder still holds it, checked by the network
  * program under its own lock, so a link someone brought up since is left alone. 1 taken down, 0 left (another
