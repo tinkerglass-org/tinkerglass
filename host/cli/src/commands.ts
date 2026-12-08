@@ -597,9 +597,9 @@ async function stdoutErrors(a: Args, run: () => Promise<number>): Promise<number
 
 register("adb", {
   summary: "enable root ADB over USB (DUML); --scan: also try unknown cmd_ids (risky)",
-  usage: "tg adb [--scan] [--yes]",
+  usage: "tg adb [--serial=S] [--scan] [--yes]",
   run: async (a, out) => {
-    const ser = serial(a);      // a bad --serial is refused before the goggles are switched, not retried below
+    const ser = serial(a) ?? process.env.ANDROID_SERIAL;
     let usbMod: UsbModule;
     try {
       usbMod = (await import("usb")) as unknown as UsbModule;
@@ -609,10 +609,11 @@ register("adb", {
     const { enableAdb } = await import("../../core/src/usb.ts");
     const usb = new usbMod.WebUSB({ allowAllDevices: true });
     const devs = await usb.getDevices();
-    // DJI's VID is shared: the goggles and an air unit can be on the bus at the same
-    // time, and the air unit usually enumerates first. Prefer the goggles by name.
     const dji = devs.filter((x) => x.vendorId === device.usb.vid);
-    const d = dji.find((x) => /goggle/i.test(x.productName ?? "")) ?? dji[0];
+    const matches = ser ? dji.filter((x) => x.serialNumber === ser) : dji;
+    if (ser && !matches.length) throw new Error("no DJI USB device matches the requested serial; no device was switched");
+    if (ser && matches.length > 1) throw new Error("several DJI USB devices match the requested serial; no device was switched");
+    const d = matches.find((x) => /goggle/i.test(x.productName ?? "")) ?? matches[0];
     if (!d) throw new Error(unopenedReason(usbMod));
     const r = await enableAdb(usb, {
       log: progress(a, out),
