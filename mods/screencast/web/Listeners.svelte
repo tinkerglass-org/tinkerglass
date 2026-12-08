@@ -27,9 +27,12 @@
   async function save(k: string, v: string) {
     await app.setConfig("screencast", { [k]: v });
     if (app.error) return;
-    // a read begun before this save may still answer, with the value from before it
-    reads++;
+    // a read begun before this save may still answer, with the value from before it: it is dropped, the saved value
+    // shown, and the whole config read again (the other settings may not have been read yet)
     stored = { ...stored, [k]: v };
+    const g = app.g;
+    const read = ++reads;
+    g?.getConfig("screencast").then((all) => { if (read === reads && app.g === g) stored = all; }, () => {});
   }
   function left(k: Port, v: string) {
     typed[k] = v;
