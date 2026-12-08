@@ -66,6 +66,8 @@ int main(int argc, char **argv) {
         printf("down\n");
     } else if (!strcmp(cmd, "keep")) {
         printf("rc=%d\n", join_keep());
+    } else if (!strcmp(cmd, "now")) {
+        printf("%lld\n", sys_ms());     /* the clock leases are recorded on */
     } else if (!strcmp(cmd, "dhcp")) {
         printf("rc=%d\n", wifi_dhcp_event(argc - 1, argv + 1));
     } else if (!strcmp(cmd, "seen") && argc == 5) {

@@ -74,16 +74,16 @@ int poll_span(const char *text, int *mhz, int *lo, int *hi) {
     return 1;
 }
 
-/* the channel also when the RSSI is unusable: status and the band check need it */
-static int parse_poll(const char *text, wifi_signal_t *s) {
+/* the channel and link speed also when the RSSI is unusable: status and the band check need the channel, and
+ * /proc/net/wireless may still give the RSSI */
+static void parse_poll(const char *text, wifi_signal_t *s) {
     int rssi, v;
     poll_span(text, &s->freq_mhz, &s->lo_mhz, &s->hi_mhz);
+    if (int_key(text, "LINKSPEED", &v) && v > 0) s->link_mbps = v;
     if (int_key(text, "AVG_RSSI", &rssi) && dbm_ok(rssi)) s->rssi = rssi;
     else if (int_key(text, "RSSI", &rssi) && dbm_ok(rssi)) s->rssi = rssi;
-    else return 0;
+    else return;
     s->have_rssi = 1;
-    if (int_key(text, "LINKSPEED", &v) && v > 0) s->link_mbps = v;
-    return 1;
 }
 
 static int parse_proc_wireless(const char *text, const char *ifname, wifi_signal_t *s) {
@@ -180,16 +180,22 @@ static void fill_freq_from_running(wifi_signal_t *s, const char *mode) {
     if (sys_read(p, text, sizeof text) > 0 && cfg_value(text, "channel", ch, sizeof ch)) s->freq_mhz = chan_freq(atoi(ch));
 }
 
+/* The viewing client's station by its own record (`sta <mac>`), else the weakest of all_sta: only when all of it
+ * was read, a cut-off list may hold a weaker station after the cut */
 static void signal_ap(const char *ifname, const char *peer, wifi_signal_t *s) {
-    char sock[NET_PATH_MAX], st[4096], arp[4096], mac[18] = "";
+    static char st[16384];
+    char sock[NET_PATH_MAX], arp[4096], mac[18] = "";
     sys_sockets_dir(sock, sizeof sock);
+    const char *one[] = { TG_WIFI_HOSTAPD_CLI, "-p", sock, "-s", sock, "-i", ifname, "sta", mac, NULL };
     const char *sta[] = { TG_WIFI_HOSTAPD_CLI, "-p", sock, "-s", sock, "-i", ifname, "all_sta", NULL };
     const char *status[] = { TG_WIFI_HOSTAPD_CLI, "-p", sock, "-s", sock, "-i", ifname, "status", NULL };
     if (peer && *peer) {
         read_file(TG_WIFI_PROC_ARP, arp, sizeof arp);
         if (!mac_of_ip(arp, peer, ifname, mac)) mac[0] = 0;
     }
-    if (sys_run(sta, TG_WIFI_SIGNAL_MS, st, sizeof st) == 0) parse_all_sta(st, mac[0] ? mac : NULL, s);
+    if (mac[0] && sys_run(one, TG_WIFI_SIGNAL_MS, st, sizeof st) == 0) parse_all_sta(st, mac, s);
+    if (!s->have_rssi && sys_run(sta, TG_WIFI_SIGNAL_MS, st, sizeof st) == 0 && strlen(st) < sizeof st - 1)
+        parse_all_sta(st, NULL, s);
     if (sys_run(status, TG_WIFI_SIGNAL_MS, st, sizeof st) == 0) {
         int f;
         if (int_key(st, "freq", &f) && f > 0) s->freq_mhz = f;

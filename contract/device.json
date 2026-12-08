@@ -216,11 +216,12 @@
     "frame_max": 8388608
   },
   "network": {
-    "$comment": "The network mod's program (run with its run dir and config) and shared state file; see mods/network/README.md. hold_poll_ms is the holder's polling interval; stop_wait_ms is the teardown grace. up_ms is the consumer's budget for one bring-up attempt, including a preceding teardown and a cold join (driver, interface, association and DHCP). A caller behind another up shares its result, even on failure; behind a down it waits and then tries.",
+    "$comment": "The network mod's program (run with its run dir and config) and shared state file; see mods/network/README.md. hold_poll_ms is the holder's polling interval; stop_wait_ms is the teardown grace. up_ms is the consumer's budget for one bring-up attempt, including a preceding teardown and a cold join (driver, interface, association and DHCP). A caller behind another up shares its result, even on failure; behind a down it waits and then tries. The log starts anew (the last one kept as .1) with each bring-up and once it passes log_max_bytes.",
     "mod": "network",
     "bin": "mods/network/bin/network",
     "state_file": "network.state",
     "log_file": "network.log",
+    "log_max_bytes": 65536,
     "hold_poll_ms": 1000,
     "stop_wait_ms": 6000,
     "up_ms": 90000

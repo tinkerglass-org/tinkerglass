@@ -88,10 +88,13 @@ int sys_write(const char *path, mode_t mode, const char *text, size_t len);
 int sys_publish(const char *path, mode_t mode, const char *text, size_t len, int exclusive);
 void sys_mkdirs(const char *path, mode_t mode);
 int sys_write_conf(const char *path, const char *text, int len, int for_daemon, char *err, size_t n);
+/* the daemons' control socket directory; sys_sockets_prepare makes it (once per bring-up), -1 with the reason */
 void sys_sockets_dir(char *out, size_t n);
+int sys_sockets_prepare(char *err, size_t n);
 long long sys_ms(void);
 void sys_stop_on(const volatile sig_atomic_t *flag);
 int sys_nap(int ms);
+void sys_test_pause(const char *name);
 
 enum { RUN_FAILED = -1, RUN_TIMEOUT = -2, RUN_SIGNALED = -3, RUN_STOPPED = -4 };
 int sys_run(const char *const argv[], int ms, char *out, size_t n);
