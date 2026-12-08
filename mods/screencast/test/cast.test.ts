@@ -287,3 +287,60 @@ test("a start with its own control link, given up while the launch is pending, f
     delete seam.control;
   }
 });
+
+test("a start given up while its own control link closes after the launch says nothing on the video interface", async () => {
+  const iface = replayInterface(accessUnits(stream));
+  let writes = 0, closing!: () => void;
+  seam.video = async () => ({ ...iface, send: async (b: Uint8Array) => { writes++; return iface.send(b); } });
+  seam.control = async () => ({
+    launch: async () => ({ pid: 1 }),
+    close: () => new Promise<void>((ok) => { closing = ok; }),
+  }) as unknown as NonNullable<CastOptions["control"]>;
+  const ctl = new AbortController();
+  try {
+    const starting = startCast({ ...opts(new Health(false)), control: null, signal: ctl.signal });
+    while (!closing) await sleep(1);
+    ctl.abort();
+    closing();
+    await assert.rejects(starting, /cancelled/);
+    await sleep(20);
+    assert.equal(writes, 0);
+  } finally {
+    closing?.();
+    delete seam.video;
+    delete seam.control;
+  }
+});
+
+test("a retry is refused until an own control link whose release outlasts the cancel is released", async () => {
+  const usb = {} as USBDevice;
+  let links = 0, released!: () => void;
+  const replies: (() => void)[] = [];
+  seam.control = async () => {
+    const id = ++links;
+    return {
+      launch: () => (id === 1 ? new Promise((ok) => { replies.push(() => ok({ pid: 1 })); }) : Promise.resolve({ pid: 2 })),
+      close: () => (id === 1 ? new Promise<void>((ok) => { released = ok; }) : Promise.resolve()),
+    } as unknown as NonNullable<CastOptions["control"]>;
+  };
+  seam.video = async () => replayInterface(accessUnits(stream), { fps: 60 });
+  const ctl = new AbortController();
+  let retry: Cast | undefined;
+  try {
+    const first = startCast({ ...opts(new Health(false)), usb, control: null, signal: ctl.signal });
+    while (!replies.length) await sleep(1);
+    ctl.abort();
+    await assert.rejects(first, /cancelled/);                      // after the 1 s bound, control 0 not yet released
+    await assert.rejects(startCast({ ...opts(new Health(false)), usb, control: null }), /still being released/);
+    assert.equal(links, 1, "control 0 was not claimed again");
+    released();
+    await sleep(0);
+    retry = await startCast({ ...opts(new Health(false)), usb, control: null });
+    assert.equal(links, 2);
+  } finally {
+    released?.();
+    await retry?.stop();
+    delete seam.video;
+    delete seam.control;
+  }
+});

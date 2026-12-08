@@ -58,16 +58,29 @@ async function launch(control: ControlLink): Promise<number> {
 
 const CANCELLED = "the start was cancelled";
 
+/** Our own control links whose release has not settled, per device. WebUSB releases by interface
+ *  number, so control 0 stays ours until then, also after a start gave up waiting for it. */
+const releasing = new WeakMap<USBDevice, Promise<void>>();
+
+function release(usb: USBDevice, link: ControlLink): Promise<void> {
+  const done = link.close().catch(() => {});
+  releasing.set(usb, done);
+  void done.then(() => { if (releasing.get(usb) === done) releasing.delete(usb); });
+  return done;
+}
+
 export async function startCast(o: CastOptions): Promise<Cast> {
   const cancelled = new Promise<string>((ok) => {
     if (o.signal?.aborted) ok(CANCELLED);
     else o.signal?.addEventListener("abort", () => ok(CANCELLED), { once: true });
   });
+  if (!o.control && releasing.has(o.usb)) throw new Error("the control interface of the last start is still being released: try again");
   // Claim video first: a launch replaces a running bridge, which must not happen when this claim would be refused.
   const fake = seam.video && (!seam.usb || seam.usb === o.usb) ? seam.video : null;
   const video: UsbInterface = await (fake ?? (() => openInterface(o.usb, USB_PROTOCOL.video, "video interface")))();
   const own = !o.control;
   let control: ControlLink | null = o.control ?? null;
+  let released = false;
   try {
     if (o.signal?.aborted) throw new Error(CANCELLED);
     if (!control) control = await (fake && seam.control ? seam.control() : connectControl(o.usb, 0, o.role, o.client));
@@ -82,11 +95,15 @@ export async function startCast(o: CastOptions): Promise<Cast> {
     const pid = await Promise.race([launching, cancelled]);
     if (typeof pid === "string" || o.signal?.aborted) throw new Error(CANCELLED);
     o.onLog?.(`bridge started (pid ${pid})`);
-    if (own) await link.close();
+    if (own) {
+      released = true;
+      await release(o.usb, link);
+    }
+    if (o.signal?.aborted) throw new Error(CANCELLED);
   } catch (e) {
     // our own control pipe goes first: a retry that gets the video interface claims control 0
     // again, and a release of the old pipe after that would take the retry's claim with it
-    if (own && control) await Promise.race([control.close().catch(() => {}), new Promise((ok) => setTimeout(ok, STOP_WAIT_MS))]);
+    if (own && control && !released) await Promise.race([release(o.usb, control), new Promise((ok) => setTimeout(ok, STOP_WAIT_MS))]);
     await video.close().catch(() => {});
     throw e;
   }
