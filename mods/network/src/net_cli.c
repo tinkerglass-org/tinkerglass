@@ -29,7 +29,9 @@ typedef struct {
     char link[16];
     char mode[8];
     long pid;
-    unsigned long long start;   /* the holder's start time: a pid alone can be reused */
+    unsigned long long start;
+    long starter_pid;
+    unsigned long long starter_start;
     char ifname[IFNAMSIZ];
     char address[INET_ADDRSTRLEN];
     char ssid[64];
@@ -88,6 +90,14 @@ static void state_path(char *out, size_t n) { sys_run_path(out, n, TG_NETWORK_ST
 
 static int same_holder(const state_t *a, const state_t *b) { return a->pid == b->pid && a->start == b->start; }
 
+static int replaced_attempt(const state_t *joined, const state_t *now) {
+    long pid = now->starter_pid ? now->starter_pid : now->pid;
+    unsigned long long start = now->starter_pid ? now->starter_start : now->start;
+    if (!joined->pid || (joined->pid == pid && joined->start == start)) return 0;
+    say("another network up (pid %ld) was replaced before its link could be shared", joined->pid);
+    return 1;
+}
+
 /* the process the state file names, not a later one that got its pid, nor its zombie (proc_start) */
 static int proc_is_holder(const state_t *s) {
     char p[64], b[32];
@@ -113,6 +123,8 @@ static int state_read(state_t *s) {
         else if (!strcmp(l, "mode")) snprintf(s->mode, sizeof s->mode, "%s", eq);
         else if (!strcmp(l, "pid")) s->pid = strtol(eq, NULL, 10);
         else if (!strcmp(l, "start")) s->start = strtoull(eq, NULL, 10);
+        else if (!strcmp(l, "starter_pid")) s->starter_pid = strtol(eq, NULL, 10);
+        else if (!strcmp(l, "starter_start")) s->starter_start = strtoull(eq, NULL, 10);
         else if (!strcmp(l, "interface")) snprintf(s->ifname, sizeof s->ifname, "%s", eq);
         else if (!strcmp(l, "address")) snprintf(s->address, sizeof s->address, "%s", eq);
         else if (!strcmp(l, "ssid")) snprintf(s->ssid, sizeof s->ssid, "%s", eq);
@@ -145,6 +157,12 @@ static int state_store(const state_t *s, int exclusive) {
     char p[NET_PATH_MAX], text[1024];
     int len = state_text(text, sizeof text, s);
     if (len < 0 || (size_t)len >= sizeof text) return -1;
+    if (s->starter_pid) {
+        int extra = snprintf(text + len, sizeof text - (size_t)len, "starter_pid=%ld\nstarter_start=%llu\n",
+                             s->starter_pid, s->starter_start);
+        if (extra < 0 || (size_t)extra >= sizeof text - (size_t)len) return -1;
+        len += extra;
+    }
     state_path(p, sizeof p);
     return sys_publish(p, 0644, text, (size_t)len, exclusive);
 }
@@ -379,8 +397,7 @@ static int cmd_up(const char *want, int restarting, int was) {
     char dir[NET_PATH_MAX];
     sys_run_path(dir, sizeof dir, "");
     sys_mkdirs(dir, 0771);
-    /* this caller joined another up's attempt: its result is ours, never followed by a start of our own */
-    int joined = 0;
+    state_t joined = {0};
     for (int tries = 0;; tries++) {
         int lock = lock_take(-1, 1);
         if (lock < 0) {
@@ -399,6 +416,10 @@ static int cmd_up(const char *want, int restarting, int was) {
             restarting = 0;
         } else {
             int k = state_live(&s);
+            if (k != ST_NONE && replaced_attempt(&joined, &s)) {
+                close(lock);
+                return EXIT_FAIL;
+            }
             if (k == ST_UP) {
                 current_address(&s);
                 close(lock);
@@ -414,17 +435,18 @@ static int cmd_up(const char *want, int restarting, int was) {
                 return 0;
             }
             if (k == ST_STARTING || k == ST_STOPPING) {
-                /* Behind another up, its result is ours: a second attempt after a failed one could take the
-                 * caller twice the time it allows (contract network.up_ms). Behind a down, try. */
+                if (!joined.pid && k == ST_STARTING) joined = s;
                 close(lock);
                 sys_test_pause("up.wait");
                 long long end = sys_ms() + TG_NETWORK_UP_MS;
                 int last = k;
-                joined |= k == ST_STARTING;     /* seen under the lock: it may be gone before the first look here */
                 long other = s.pid;
-                while ((k = state_live(&s)) == ST_STARTING || k == ST_STOPPING) {
+                for (;;) {
+                    k = state_live(&s);
+                    if (k != ST_NONE && replaced_attempt(&joined, &s)) return EXIT_FAIL;
+                    if (k != ST_STARTING && k != ST_STOPPING) break;
                     last = k;
-                    joined |= k == ST_STARTING;
+                    if (!joined.pid && k == ST_STARTING) joined = s;
                     other = s.pid;
                     if (g_stop || sys_ms() >= end) break;
                     sys_nap(200);
@@ -434,9 +456,7 @@ static int cmd_up(const char *want, int restarting, int was) {
                     say("another network up or down (pid %ld) did not finish within %d s", other, TG_NETWORK_UP_MS / 1000);
                     return EXIT_FAIL;
                 }
-                /* an up this one joined, also one a down cancelled: its result is ours, not a new attempt after
-                 * the down. Only a caller that arrived behind a teardown tries. */
-                if (k == ST_NONE && joined) {
+                if (k == ST_NONE && joined.pid) {
                     say(last == ST_STARTING ? "another network up (pid %ld) did not bring the link up (the log says why)"
                                             : "another network up (pid %ld) was taken down by a network down", other);
                     return EXIT_FAIL;
@@ -444,7 +464,7 @@ static int cmd_up(const char *want, int restarting, int was) {
                 continue;
             }
         }
-        if (joined) {       /* the attempt it joined came up and went down again meanwhile */
+        if (joined.pid) {
             close(lock);
             say("the link another network up brought up went down again before it could be shared");
             return EXIT_FAIL;
@@ -504,6 +524,8 @@ static int cmd_up(const char *want, int restarting, int was) {
         snprintf(mine.ifname, sizeof mine.ifname, "%s", addr.ifname);
         snprintf(mine.address, sizeof mine.address, "%s", addr.ip);
         mine.kind = ST_UP;
+        mine.starter_pid = starter.pid;
+        mine.starter_start = starter.start;
         /* From here a stop must reach whoever holds the link: block it, so it is neither lost in the fork nor
          * missed between the check and the handoff, and act on it once the holder runs. */
         sigset_t stopsig, before;

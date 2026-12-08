@@ -555,9 +555,12 @@ test("CLI: up ap prints the state, leaves a holder process and the state file; u
   const pid = Number(s.pid);
   assert.ok(running(pid));
   assert.equal(readFileSync(`/proc/${pid}/comm`, "utf8").trim(), "network");
-  const stored = fields(readFileSync(stateFile(e), "utf8"));
+  const { starter_pid, starter_start, ...stored } = fields(readFileSync(stateFile(e), "utf8"));
   assert.match(s.start, /^[1-9]\d*$/);
   assert.equal(s.start, String(startTime(pid)));
+  assert.match(starter_pid, /^[1-9]\d*$/);
+  assert.match(starter_start, /^[1-9]\d*$/);
+  assert.notEqual(starter_pid, s.pid);
   assert.deepEqual(stored, withoutChanged(s));
   assert.ok(!readFileSync(stateFile(e), "utf8").includes("secret123"));
   assert.equal(statModeOf(stateFile(e)), 0o644);
@@ -1576,6 +1579,45 @@ test("CLI: an up that joined another up shares its fate when a down cancels it: 
     } finally {
       other.stop();
     }
+  }
+});
+
+test("CLI: an up waiter cannot report success for a replacement of its cancelled attempt", async () => {
+  const e = fakeRoot({ conf: "mode=ap\n" });
+  const pause = (name: string) => join(e.run, `pause.${name}`);
+  function startUp() {
+    const c = spawn(CLI, ["up"], { env: envOf(e) });
+    let err = "", out = "";
+    c.stderr.on("data", (d) => (err += d));
+    c.stdout.on("data", (d) => (out += d));
+    return new Promise<{ code: number | null; err: string; out: string }>((ok) =>
+      c.on("close", (code) => ok({ code, err, out })));
+  }
+  const paused = (name: string) => until(`${name} paused`, () => existsSync(join(e.run, `${name}.paused`)));
+  writeFileSync(pause("handoff"), "");
+  const first = startUp();
+  try {
+    await paused("handoff");
+    writeFileSync(pause("up.wait"), "");
+    const waiter = startUp();
+    await paused("up.wait");
+    writeFileSync(pause("down.mark"), "");
+    const down = spawn(CLI, ["down"], { env: envOf(e) });
+    const stopped = new Promise<number | null>((ok) => down.on("close", ok));
+    await paused("down.mark");
+    rmSync(pause("down.mark"));
+    rmSync(pause("handoff"));
+    assert.equal((await first).code, 1);
+    assert.equal(await stopped, 0);
+    assert.equal(cli(e, "up").code, 0);
+    rmSync(pause("up.wait"));
+    const result = await waiter;
+    assert.equal(result.code, 1, `waiter reported ${result.out || result.err}`);
+    assert.match(result.err, /another network up .* replaced/);
+  } finally {
+    for (const name of ["handoff", "up.wait", "down.mark"]) rmSync(pause(name), { force: true });
+    await first;
+    cli(e, "down");
   }
 });
 
