@@ -3,13 +3,15 @@
  * directions, a session ends when the stream breaks, and the interface can be opened again.
  * The interface lock: one program at a time, a second one learns who has it, and a holder
  * that dies gives it back. Replacing a holder signals only a live program of that name running
- * this binary, never a pid the lock merely mentions. */
+ * this binary, never a pid the lock merely mentions. A dead holder's text never names the
+ * next one, and a holder that cannot write its text lets go. */
 #include <assert.h>
 #include <poll.h>
 #include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 
@@ -167,6 +169,60 @@ static void signal_tests(void) {
     assert(bulk_signal_holder("screencast", NULL, SIGTERM) == 0);
 }
 
+/* a new holder that has not written its text yet: a dead holder's text is not passed on as its name */
+static void stale_tests(void) {
+    int st;
+    char now[96];
+    pid_t a = holder_child("screencast");
+    unsigned long long start = proc_start((int)a);
+    kill(a, SIGKILL);
+    siginfo_t si;
+    assert(waitid(P_PID, (id_t)a, &si, WEXITED | WNOWAIT) == 0);   /* exited, not reaped: a zombie */
+    pid_t b = holder_child("pcdisplay");
+    lock_text("screencast (pid %d, start %llu)\n", (int)a, start);
+    char holder[96] = "x";
+    errno = 0;
+    assert(lock_take("screencast", holder, sizeof holder) == -1 && errno == EBUSY && holder[0] == 0);
+    assert(waitpid(a, &st, 0) == a);                                   /* and once reaped */
+    strcpy(holder, "x");
+    assert(lock_take("screencast", holder, sizeof holder) == -1 && errno == EBUSY && holder[0] == 0);
+    lock_text("pcdisplay (pid %d, start %llu)\n", (int)b, proc_start((int)b));
+    assert(lock_take("screencast", holder, sizeof holder) == -1 && errno == EBUSY);
+    snprintf(now, sizeof now, "pcdisplay (pid %d, start %llu)", (int)b, proc_start((int)b));
+    assert(!strcmp(holder, now));
+    kill(b, SIGKILL);
+    assert(waitpid(b, &st, 0) == b);
+}
+
+/* a holder that cannot write its text does not keep the interface, even while it lives on */
+static void unwritten_tests(void) {
+    int result[2], hold[2];
+    assert(pipe(result) == 0 && pipe(hold) == 0);
+    pid_t p = fork();
+    assert(p >= 0);
+    if (p == 0) {
+        g_lock = -1;
+        close(hold[1]);
+        signal(SIGXFSZ, SIG_IGN);
+        struct rlimit rl = { 8, 8 };           /* shorter than any holder text: the write comes up short */
+        char r = setrlimit(RLIMIT_FSIZE, &rl) < 0 ? '2' : lock_take("screencast", NULL, 0) == -1 && g_lock < 0 ? '0' : '1';
+        (void)!write(result[1], &r, 1);
+        char c;
+        (void)!read(hold[0], &c, 1);           /* alive until the parent has taken the lock */
+        _exit(0);
+    }
+    close(result[1]);
+    close(hold[0]);
+    char r = 0;
+    assert(read(result[0], &r, 1) == 1 && r == '0');
+    assert(lock_take("pcdisplay", NULL, 0) == 0);
+    lock_release();
+    close(hold[1]);
+    close(result[0]);
+    int st;
+    assert(waitpid(p, &st, 0) == p && WIFEXITED(st) && WEXITSTATUS(st) == 0);
+}
+
 /* What this test creates in the fixture, removed without a shell (the path may hold spaces); the
  * directory itself only when empty, so a wrong path is never emptied. */
 static void fixture_clean(void) {
@@ -217,6 +273,8 @@ int main(void) {
     bulk_close();                                         /* closing twice is fine */
     lock_tests();
     signal_tests();
+    stale_tests();
+    unwritten_tests();
     fixture_clean();
     puts("usb video interface ok");
     return 0;

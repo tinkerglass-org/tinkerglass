@@ -167,6 +167,7 @@ void vlog(const char *fmt, ...) {
 }
 
 static void on_signal(int sig) { (void)sig; g_exit = 1; atomic_store(&g_stop, 1); }
+int stopping(void) { return g_exit; }
 
 /* ---- records ------------------------------------------------------------------------------ */
 
@@ -312,9 +313,11 @@ static void acc_frame(acc_t *a, size_t n, int key, uint64_t lag, uint64_t write_
     if (write_us > a->wmax) a->wmax = write_us;
 }
 
-/* once a second; in and dropped are the source's running totals */
-static int stat_send(acc_t *a, uint64_t in, uint64_t dropped, uint32_t queue) {
-    uint64_t t = now_us();
+/* once a second, from the source's running totals; the interval ends when they were read, so a
+ * callback after that is in the next one */
+static int stat_send(acc_t *a, const lv_counters_t *c) {
+    uint64_t t = c->t, in = c->callbacks, dropped = c->dropped;
+    uint32_t queue = c->queue;
     if (t < a->due) return 0;
     uint8_t b[SCREENCAST_STAT_BODY];
     uint32_t ms = (uint32_t)((t - (a->due - 1000000u)) / 1000u);
@@ -401,12 +404,12 @@ static void stream_h264(void) {
     acc_t acc;
     lv_counters_t c;
     liveview_counters(&c);
-    acc_reset(&acc, now_us(), c.callbacks, c.dropped);
+    acc_reset(&acc, c.t, c.callbacks, c.dropped);
     while (!atomic_load(&g_stop)) {
         handle_pc();
         if (atomic_load(&g_stop)) break;
         liveview_counters(&c);
-        if (stat_send(&acc, c.callbacks, c.dropped, c.queue) < 0) { end_session("the PC stopped reading"); break; }
+        if (stat_send(&acc, &c) < 0) { end_session("the PC stopped reading"); break; }
         au_t au;
         int r = liveview_next(&au, 20);
         if (r < 0) { end_session("liveview: the media data service died"); break; }
@@ -443,12 +446,12 @@ static void stream_nv12(void) {
     acc_t acc;
     lv_counters_t c;
     drone_counters(&c);
-    acc_reset(&acc, now_us(), c.callbacks, c.dropped);
+    acc_reset(&acc, c.t, c.callbacks, c.dropped);
     while (!atomic_load(&g_stop)) {
         handle_pc();
         if (atomic_load(&g_stop)) break;
         drone_counters(&c);
-        if (stat_send(&acc, c.callbacks, c.dropped, c.queue) < 0) { end_session("the PC stopped reading"); break; }
+        if (stat_send(&acc, &c) < 0) { end_session("the PC stopped reading"); break; }
         dframe_t fr;
         int r = 1;
         if (g_first.data) { fr = g_first; g_first.data = NULL; }
@@ -570,7 +573,8 @@ static pid_t read_pid(const char *path) {
     return (pid_t)atoi(b);
 }
 
-static void pid_write(char *path, size_t n, const char *name) {
+/* 0, or -1 (logged) */
+static int pid_write(char *path, size_t n, const char *name) {
     snprintf(path, n, "%s", tmp_path(name));
     char tmp[310], b[16];
     snprintf(tmp, sizeof tmp, "%s.tmp", path);
@@ -582,14 +586,17 @@ static void pid_write(char *path, size_t n, const char *name) {
         vlog("cannot write %s: %s", path, strerror(errno));
         unlink(tmp);
         path[0] = 0;
+        return -1;
     }
+    return 0;
 }
 
 static void pid_remove(const char *path) {
     if (path[0] && read_pid(path) == getpid()) unlink(path);
 }
 
-static void ready_write(void) { pid_write(g_ready, sizeof g_ready, TG_FILE_APP_READY); }
+/* without the marker no PC says HELO over USB */
+static int ready_write(void) { return pid_write(g_ready, sizeof g_ready, TG_FILE_APP_READY); }
 
 static void ready_remove(void) { pid_remove(g_ready); }
 
@@ -605,7 +612,7 @@ static int take_interface(void) {
     }
     uint64_t deadline = 0;
     char asked[96] = "";
-    int unverified = 0;
+    int unverified = 0, unnamed = 0;
     while (!g_exit) {
         char holder[96];
         int fd = bulk_open("screencast", holder, sizeof holder);
@@ -617,6 +624,8 @@ static int take_interface(void) {
                 vlog("asking the running Screen Cast bridge (%s) to exit", holder);
                 snprintf(asked, sizeof asked, "%s", holder);
                 deadline = now_us() + TAKEOVER_S * 1000000ull;
+            } else if (!holder[0] && ++unnamed < 10) {
+                /* the holder took the lock and has not written its name yet: up to a second for it */
             } else if (unverified++) {
                 vlog("the USB video interface is in use by %s: close it first", holder[0] ? holder : "another program");
                 return -1;
@@ -707,7 +716,10 @@ static int take_over(void) {
 static int serve_usb(void) {
     g_cfd = take_interface();
     if (g_cfd < 0) return 1;
-    ready_write();
+    if (ready_write() < 0) {
+        bulk_close();
+        return 1;
+    }
     vlog("waiting for a PC (%d s)", FIRST_CLIENT_S);
     session(NULL);
     ready_remove();

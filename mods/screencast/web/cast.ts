@@ -19,6 +19,8 @@ export interface CastOptions {
   health: Health;
   onFrame: (data: Uint8Array, info: Info, ptsUs: number, au: AccessUnit | null) => void;
   onLog?: (line: string) => void;
+  /** gives up the start: the interface goes back, and no bridge is launched after it */
+  signal?: AbortSignal;
 }
 
 export interface Cast {
@@ -47,7 +49,7 @@ const LAUNCH_READY_MS = device.limits.link_ready_max_ms;
 
 /** Replaces the USB video interface: the demo page and the host tests play a recorded stream.
  *  With `usb`, only for that device, so a real one connected later in the same page is not replaced. */
-export const seam: { video?: () => Promise<UsbInterface>; usb?: USBDevice } = {};
+export const seam: { video?: () => Promise<UsbInterface>; usb?: USBDevice; control?: () => Promise<ControlLink> } = {};
 
 const LOG = devPath("run", `screencast/${device.files.bridge_log}`);
 
@@ -63,20 +65,59 @@ async function launch(control: ControlLink): Promise<number> {
   }
 }
 
+const CANCELLED = "the start was cancelled";
+
+/** Resolves with CANCELLED once `signal` aborts; never without one. */
+function cancelledBy(signal?: AbortSignal): Promise<string> {
+  return new Promise<string>((ok) => {
+    if (signal?.aborted) ok(CANCELLED);
+    else signal?.addEventListener("abort", () => ok(CANCELLED), { once: true });
+  });
+}
+
+/** Our own control links whose release has not settled, per device. WebUSB releases by interface
+ *  number, so control 0 stays ours until then, also after a start gave up waiting for it. */
+const releasing = new WeakMap<USBDevice, Promise<void>>();
+
+function release(usb: USBDevice, link: ControlLink): Promise<void> {
+  const done = link.close().catch(() => {});
+  releasing.set(usb, done);
+  void done.then(() => { if (releasing.get(usb) === done) releasing.delete(usb); });
+  return done;
+}
+
 /** The video pipe over USB. The interface is claimed before the launch: a launch replaces a running bridge,
  * which must not happen when this claim would be refused. */
-async function usbVideo(usb: USBDevice, o: CastOptions): Promise<Pipe> {
+async function usbVideo(usb: USBDevice, o: CastOptions, cancelled: Promise<string>): Promise<Pipe> {
+  if (!o.control && releasing.has(usb)) throw new Error("the control interface of the last start is still being released: try again");
   const fake = seam.video && (!seam.usb || seam.usb === usb) ? seam.video : null;
   const video = await (fake ?? (() => openInterface(usb, USB_PROTOCOL.video, "video interface")))();
+  const own = !o.control;
+  let control: ControlLink | null = o.control ?? null;
+  let released = false;
   try {
-    const control = o.control ?? await connectControl(usb, 0, o.role, o.client);
-    try {
-      const pid = await launch(control);      // not inside onLog's arguments: `?.` skips them when there is no onLog
-      o.onLog?.(`bridge started (pid ${pid})`);
-    } finally {
-      if (!o.control) await control.close();
+    if (o.signal?.aborted) throw new Error(CANCELLED);
+    if (!control) control = await (fake && seam.control ? seam.control() : connectControl(usb, 0, o.role, o.client));
+    const link = control;
+    const launching = (async () => {
+      if (o.signal?.aborted) throw new Error(CANCELLED);
+      return await launch(link);
+    })();
+    // A cancel does not wait for a launch already sent: its bridge never gets a HELO and gives the
+    // interface back after FIRST_CLIENT_S. No QUIT for it either: an unanswered QUIT stays in the
+    // endpoint and would end the next PC's cast.
+    const pid = await Promise.race([launching, cancelled]);
+    if (typeof pid === "string" || o.signal?.aborted) throw new Error(CANCELLED);
+    o.onLog?.(`bridge started (pid ${pid})`);
+    if (own) {
+      released = true;
+      await release(usb, link);
     }
+    if (o.signal?.aborted) throw new Error(CANCELLED);
   } catch (e) {
+    // our own control pipe goes first: a retry that gets the video interface claims control 0
+    // again, and a release of the old pipe after that would take the retry's claim with it
+    if (own && control && !released) await Promise.race([release(usb, control), new Promise((ok) => setTimeout(ok, STOP_WAIT_MS))]);
     await video.close().catch(() => {});
     throw e;
   }
@@ -102,7 +143,12 @@ function signal<T>() {
 export async function startCast(o: CastOptions): Promise<Cast> {
   if (!o.usb && !o.pipe) throw new Error("startCast needs a USB device or a pipe");
   const where = o.pipe ? "network connection" : "USB video interface";
-  const video = o.pipe ?? await usbVideo(o.usb!, o);
+  const cancelled = cancelledBy(o.signal);
+  const video = o.pipe ?? await usbVideo(o.usb!, o, cancelled);
+  if (o.signal?.aborted) {
+    await video.close().catch(() => {});
+    throw new Error(CANCELLED);
+  }
   const h = o.health;
   const nonce = newNonce();
   const reader = new Reader(nonce);
@@ -167,7 +213,7 @@ export async function startCast(o: CastOptions): Promise<Cast> {
 
   /** The session up to `step`, or why it failed (the session is stopped then). */
   const until = async <T>(step: Promise<T>, d: Deadline): Promise<T> => {
-    const r = await Promise.race([step, ended.promise, d.expired]);
+    const r = await Promise.race([step, ended.promise, d.expired, cancelled]);
     d.cancel();
     if (typeof r !== "string") return r;
     await stop(r);

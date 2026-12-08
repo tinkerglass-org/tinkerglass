@@ -2,7 +2,9 @@
 /* The bridge's session over a socketpair standing in for the USB video interface, with fake
  * sources: a stale HELO accepted first still lets the current PC start (also when that HELO's
  * QUIT came with it, or asked for the same stream in other words), a request the bridge cannot
- * serve is refused, a second request with other settings ends the session. */
+ * serve is refused, a second request with other settings ends the session. Taking the interface
+ * waits for a holder still naming itself, the interface goes back when the ready marker cannot be
+ * written, and STAT's interval ends when the source's counters were read. */
 #define _GNU_SOURCE
 #include <assert.h>
 #include <limits.h>
@@ -26,7 +28,8 @@ int liveview_next(au_t *out, int ms) {
     g_au_n++;
     return 1;
 }
-void liveview_counters(lv_counters_t *c) { memset(c, 0, sizeof *c); }
+static uint64_t g_sample_age;            /* how long ago the fake counters were read */
+void liveview_counters(lv_counters_t *c) { memset(c, 0, sizeof *c); c->t = now_us() - g_sample_age; }
 void liveview_restart(void) { g_restarts++; }
 void liveview_close(void) {}
 int drone_open(int scale, int fps, char *why, size_t n) { (void)scale; (void)fps; (void)why; (void)n; return 0; }
@@ -39,13 +42,28 @@ int drone_next(dframe_t *out, int ms) {
     out->pts_us = now_us();
     return 1;
 }
-void drone_counters(lv_counters_t *c) { memset(c, 0, sizeof *c); }
+void drone_counters(lv_counters_t *c) { memset(c, 0, sizeof *c); c->t = now_us(); }
 void drone_close(void) {}
 int bulk_ready(void) { return 1; }
-int bulk_open(const char *who, char *holder, size_t holder_n) { (void)who; (void)holder; (void)holder_n; return -1; }
+static int g_busy;                      /* bulk_open says EBUSY this many times, naming g_busy_by */
+static const char *g_busy_by = "";
+static int g_iface = -1;                /* then gives this, or fails */
+static int g_opens, g_closes;
+int bulk_open(const char *who, char *holder, size_t holder_n) {
+    (void)who;
+    g_opens++;
+    if (g_busy) {
+        g_busy--;
+        snprintf(holder, holder_n, "%s", g_busy_by);
+        errno = EBUSY;
+        return -1;
+    }
+    if (g_iface < 0) errno = ENODEV;
+    return g_iface;
+}
 int bulk_signal_holder(const char *who, const char *holder, int sig) { (void)who; (void)holder; (void)sig; return 0; }
 int bulk_drain(int ms) { (void)ms; return 0; }
-void bulk_close(void) {}
+void bulk_close(void) { g_closes++; }
 
 /* ---- the PC side ---- */
 static int g_pc;
@@ -150,11 +168,57 @@ static int hold_usb(void) {
     for (;;) pause();
 }
 
+static atomic_int g_usb_done, g_usb_rc;
+static void *run_usb(void *unused) { (void)unused; atomic_store(&g_usb_rc, serve_usb()); atomic_store(&g_usb_done, 1); return NULL; }
+
+/* the interface: a holder that has not named itself yet is waited for, a named one other than us is not */
+static void interface_tests(void) {
+    int sv[2];
+    assert(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0);
+    g_iface = sv[0];
+    g_busy = 3;
+    g_busy_by = "";
+    g_opens = 0;
+    assert(take_interface() == sv[0] && g_opens == 4);
+    g_busy = 1000;
+    g_busy_by = "pcdisplay (pid 9, start 9)";
+    g_opens = 0;
+    assert(take_interface() == -1 && g_opens == 2);
+    g_busy = 1000;
+    g_busy_by = "";
+    uint64_t t0 = now_us();
+    assert(take_interface() == -1 && now_us() - t0 < 3000000u);
+    g_busy = 0;
+
+    /* no ready marker (its temporary file cannot be made): the interface goes back at once, not after FIRST_CLIENT_S */
+    char dir[] = "/tmp/screencast-ready-XXXXXX";
+    assert(mkdtemp(dir));
+    setenv("TG_RUN_DIR", dir, 1);
+    char blocker[320];
+    snprintf(blocker, sizeof blocker, "%s.tmp", tmp_path(TG_FILE_APP_READY));
+    assert(mkdir(blocker, 0755) == 0);
+    g_closes = 0;
+    pthread_t t;
+    assert(pthread_create(&t, NULL, run_usb, NULL) == 0);
+    for (int i = 0; i < 300 && !atomic_load(&g_usb_done); i++) usleep(10000);
+    assert(atomic_load(&g_usb_done));
+    pthread_join(t, NULL);
+    assert(atomic_load(&g_usb_rc) == 1 && g_closes == 1);
+    rmdir(blocker);
+    rmdir(dir);
+    unsetenv("TG_RUN_DIR");
+    close(sv[0]);
+    close(sv[1]);
+    g_iface = -1;
+}
+
 int main(int argc, char **argv) {
     if (argc > 1 && !strcmp(argv[1], "--serve")) return bridge_main(argc - 1, argv + 1);
     if (argc > 1 && !strcmp(argv[1], "--hold-usb")) return hold_usb();
     signal(SIGPIPE, SIG_IGN);
     int frames;
+
+    interface_tests();
 
     /* a stale HELO first: the current PC still gets its INFO, and the liveview restarts at a key frame */
     pthread_t t = start();
@@ -232,6 +296,23 @@ int main(int argc, char **argv) {
     rmdir(prev);
     unlink(g_log_path);
     rmdir(dir);
+
+    /* STAT covers the interval up to when the counters were read, not up to when it went out */
+    g_sample_age = 300000;
+    t = start();
+    helo(1010, SCREENCAST_PIXFMT_H264, 0, 0);
+    for (;;) {
+        uint8_t b[64];
+        next_record(tag, b, sizeof b);
+        if (strcmp(tag, "STAT")) continue;
+        uint64_t at = (uint64_t)get32(b) << 32 | get32(b + 4);
+        assert(now_us() - at >= g_sample_age);
+        break;
+    }
+    pc_send("QUIT", NULL, 0);
+    why = until_done(1010, &frames);
+    finish(t);
+    g_sample_age = 0;
 
     puts("screencast bridge ok");
     return 0;

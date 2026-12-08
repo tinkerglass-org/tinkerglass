@@ -19,7 +19,8 @@
 int  bulk_ready(void);
 /* Take the interface for `who` (a mod id), start the pumps; the fd to serve, or -1. errno
  * EBUSY: another program has it; `holder` (when given) gets its "<name> (pid <pid>, start <ticks>)", or "" when
- * it has not written it yet. Idempotent while open. */
+ * it has not written it yet (the text there is still a dead holder's, or none). A holder whose text cannot be
+ * written does not keep the interface (-1, that errno). Idempotent while open. */
 int  bulk_open(const char *who, char *holder, size_t holder_n);
 /* Send `sig` to the program holding the interface, only when it is a live `who` running a program
  * of the same file name as this one: the pid and start time it wrote are a running process's,
