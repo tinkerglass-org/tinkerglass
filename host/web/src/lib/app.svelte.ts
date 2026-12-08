@@ -428,8 +428,13 @@ class App {
   };
 
   private async reopenAdb(dev: WebAdbDevice) {
+    if (this.dev !== dev) return false;
     await dev.reconnect();
-    if (this.dev !== dev || this.link) return false;
+    if (this.dev !== dev) {
+      await dev.close();
+      return false;
+    }
+    if (this.link) return false;
     this.usb = dev.usb;
     this.noteSelinux(dev);
     return true;

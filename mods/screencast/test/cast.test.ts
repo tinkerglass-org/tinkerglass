@@ -88,8 +88,11 @@ test("the bridge is not launched when the video interface cannot be claimed", as
   seam.video = async () => { throw new Error("video interface is in use"); };
   try {
     const control = { launch: async () => { launched = true; return { pid: 1 }; } } as unknown as CastOptions["control"];
-    await assert.rejects(startCast({ ...opts(new Health(false)), control }), /in use/);
+    const health = new Health(false);
+    await assert.rejects(startCast({ ...opts(health), control }), /in use/);
     assert.equal(launched, false);
+    assert.equal(health.snapshot().state, "ended");                  // not left "connecting"
+    assert.match(health.snapshot().detail, /in use/);
   } finally { delete seam.video; }
 });
 
@@ -99,8 +102,11 @@ test("the video interface is released when the launch fails", async () => {
   seam.video = async () => ({ ...iface, close: async () => { closed = true; await iface.close(); } });
   try {
     const control = { launch: async () => { throw new Error("no such entry"); }, readWhole: async () => null } as unknown as CastOptions["control"];
-    await assert.rejects(startCast({ ...opts(new Health(false)), control }), /no such entry/);
+    const health = new Health(false);
+    await assert.rejects(startCast({ ...opts(health), control }), /no such entry/);
     assert.equal(closed, true);
+    assert.equal(health.snapshot().state, "ended");
+    assert.match(health.snapshot().detail, /no such entry/);
   } finally { delete seam.video; }
 });
 
@@ -345,6 +351,33 @@ test("a retry is refused until an own control link whose release outlasts the ca
   }
 });
 
+test("a start given up while its own control link never finishes closing still gives the video interface back", async () => {
+  const iface = replayInterface(accessUnits(stream));
+  let writes = 0, closed = false, closing = false;
+  seam.video = async () => ({
+    ...iface,
+    send: async (b: Uint8Array) => { writes++; return iface.send(b); },
+    close: async () => { closed = true; await iface.close(); },
+  });
+  seam.control = async () => ({
+    launch: async () => ({ pid: 1 }),
+    close: () => { closing = true; return new Promise<void>(() => {}); },
+  }) as unknown as NonNullable<CastOptions["control"]>;
+  const ctl = new AbortController();
+  try {
+    const starting = startCast({ ...opts(new Health(false)), control: null, signal: ctl.signal });
+    while (!closing) await sleep(1);
+    ctl.abort();
+    const outcome = await Promise.race([starting.then(() => "started", (e: Error) => e.message), sleep(500).then(() => "still waiting")]);
+    assert.match(outcome, /cancelled/);
+    assert.equal(closed, true);
+    assert.equal(writes, 0);
+  } finally {
+    delete seam.video;
+    delete seam.control;
+  }
+});
+
 test("a network start given up while waiting for the bridge ends at once and closes the connection", async () => {
   const ctl = new AbortController();
   let closed = false;
@@ -361,7 +394,9 @@ test("a network start given up before it began writes nothing", async () => {
   ctl.abort();
   let writes = 0, closed = false;
   const pipe = { send: async () => { writes++; }, recv: () => new Promise<Uint8Array>(() => {}), close: async () => { closed = true; } };
-  await assert.rejects(startCast({ ...opts(new Health(false)), usb: undefined, pipe, signal: ctl.signal }), /cancelled/);
+  const health = new Health(false);
+  await assert.rejects(startCast({ ...opts(health), usb: undefined, pipe, signal: ctl.signal }), /cancelled/);
   assert.equal(writes, 0);
   assert.equal(closed, true);
+  assert.equal(health.snapshot().state, "ended");
 });

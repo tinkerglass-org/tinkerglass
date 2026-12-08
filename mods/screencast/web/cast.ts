@@ -111,7 +111,7 @@ async function usbVideo(usb: USBDevice, o: CastOptions, cancelled: Promise<strin
     o.onLog?.(`bridge started (pid ${pid})`);
     if (own) {
       released = true;
-      await release(usb, link);
+      await Promise.race([release(usb, link), cancelled]);   // `releasing` still guards control 0 until it settles
     }
     if (o.signal?.aborted) throw new Error(CANCELLED);
   } catch (e) {
@@ -144,10 +144,12 @@ export async function startCast(o: CastOptions): Promise<Cast> {
   if (!o.usb && !o.pipe) throw new Error("startCast needs a USB device or a pipe");
   const where = o.pipe ? "network connection" : "USB video interface";
   const cancelled = cancelledBy(o.signal);
-  const video = o.pipe ?? await usbVideo(o.usb!, o, cancelled);
+  // a start that fails before the session ends the health it was given: the panel shows why, not "connecting"
+  const startFailed = (e: unknown) => { o.health.end(e instanceof Error ? e.message : String(e)); return e; };
+  const video = o.pipe ?? await usbVideo(o.usb!, o, cancelled).catch((e) => { throw startFailed(e); });
   if (o.signal?.aborted) {
     await video.close().catch(() => {});
-    throw new Error(CANCELLED);
+    throw startFailed(new Error(CANCELLED));
   }
   const h = o.health;
   const nonce = newNonce();
