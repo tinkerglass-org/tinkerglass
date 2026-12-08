@@ -81,7 +81,11 @@ export async function discover(log: (s: string) => void = () => {}, port: number
       if (e instanceof Error) failed(new Error(`discovery: ${e.message}`));
       else done(e);
     };
-    const ask = (hosts: string[]) => { for (const h of hosts) sock.send(REQUEST, port, h, () => {}); };
+    // a request that could not go anywhere (no route, no interface) is this PC's failure, not a missing bridge
+    let sent = 0, unsent: Error | null = null;
+    const ask = (hosts: string[]) => {
+      for (const h of hosts) sock.send(REQUEST, port, h, (e) => { if (e) unsent = e; else sent++; });
+    };
     sock.on("error", (e) => finish(e));
     let foreign = false;
     sock.on("message", (msg, rinfo) => {
@@ -100,7 +104,7 @@ export async function discover(log: (s: string) => void = () => {}, port: number
       if (batches) timers.push(setTimeout(() => log(`no answer to the broadcast: asking each of ${sweep.length} addresses`), BROADCAST_MS));
       for (let i = 0; i < batches; i++)
         timers.push(setTimeout(() => ask(sweep.slice(i * SWEEP_BATCH, (i + 1) * SWEEP_BATCH)), BROADCAST_MS + i * SWEEP_EVERY_MS));
-      timers.push(setTimeout(() => finish(null), BROADCAST_MS + batches * SWEEP_EVERY_MS + TAIL_MS));
+      timers.push(setTimeout(() => finish(!sent && unsent ? unsent : null), BROADCAST_MS + batches * SWEEP_EVERY_MS + TAIL_MS));
     });
   });
 }
