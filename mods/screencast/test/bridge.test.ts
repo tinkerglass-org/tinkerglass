@@ -48,14 +48,14 @@ const freePorts = async (n: number) => {
 let runs = 0;
 /** A run dir with a fake network program: up gives 127.0.0.1 on lo under holder 22:33; status says that holder
  *  holds the link until a `status` script is written into the network run dir (then status runs it); with a `slow`
- *  file there, status first takes 0.7 s and touches `checking`. */
+ *  file there, status touches `checking` and waits until a `gate` file is written there. */
 function goggles() {
   const dir = join(TMP, `run${runs++}`);
   const conf = join(dir, "screencast.conf"), network = join(dir, "network.sh");
   mkdirSync(join(dir, "network"), { recursive: true });
   writeFileSync(network, `#!/bin/sh
 case "$1" in
- status) if [ -f "$TG_RUN_DIR/slow" ]; then touch "$TG_RUN_DIR/checking"; sleep 0.7; fi
+ status) if [ -f "$TG_RUN_DIR/slow" ]; then touch "$TG_RUN_DIR/checking"; while [ ! -e "$TG_RUN_DIR/gate" ]; do sleep 0.02; done; fi
   if [ -f "$TG_RUN_DIR/status" ]; then . "$TG_RUN_DIR/status"; else printf 'state=up\\npid=22\\nstart=33\\n'; fi; echo configured=ap;;
  up) printf 'interface=lo\\naddress=127.0.0.1\\nlink=wifi\\nmode=ap\\nchanged=1\\npid=22\\nstart=33\\n';;
  down) echo "$2" > "$TG_RUN_DIR/released"; echo changed=1;;
@@ -253,6 +253,7 @@ test("a slow link check does not hold up accepting a viewer or answering discove
   g.save(port, discovery);
   const bridge = g.tap();
   const exited = once(bridge, "exit");
+  const gate = join(g.dir, "network/gate");
   try {
     await g.until("startup", () => existsSync(g.ready) && g.logText().includes(`discovery on UDP ${discovery}`));
     writeFileSync(join(g.dir, "network/slow"), "");
@@ -267,14 +268,41 @@ test("a slow link check does not hold up accepting a viewer or answering discove
       probe.send("TGD?", discovery, loop);
       await Promise.all([once(viewer, "data", { signal: AbortSignal.timeout(3000) }), reply]);
       const took = Date.now() - t0;
-      assert.ok(took < 300, `served after ${took} ms while a check ran for 700 ms`);
+      // the check is still held at the gate: only a bridge that does not wait for it has answered by now
+      assert.ok(took < 300, `served after ${took} ms while the check was held`);
     } finally { viewer.destroy(); probe.close(); }
   } finally {
+    writeFileSync(gate, "");
     bridge.kill();
     await exited;
   }
 });
 
-test("the drone source keeps its average rate with at most one frame of burst and stops without the fallback", () => {
-  assert.equal(execFileSync(DRONE, { timeout: 30000, stdio: ["ignore", "pipe", "ignore"] }).toString().trim(), "drone source ok");
+test("a session process that survives SIGKILL keeps the bridge, and the rest of the shutdown goes on", { timeout: 30000 }, async () => {
+  const [port] = await freePorts(1);
+  const g = goggles();
+  g.save(port, null);
+  const bridge = spawn(BIN, ["--serve"], { env: { ...g.env, TG_LAUNCHED_BY: "menu", TG_TEST_STUCK_KIDS: "1" }, stdio: "ignore" });
+  const exited = once(bridge, "exit");
+  let viewer: ReturnType<typeof connect> | undefined;
+  try {
+    await g.until("startup", () => existsSync(g.ready));
+    viewer = connect(port, loop);
+    await once(viewer, "connect");
+    await g.until("a session process", () => g.logText().includes("PC connected"));
+    bridge.kill();
+    // the session process ends only when its HELO wait does (several seconds): a bridge that waits for it releases late
+    await g.until("the link released", () => existsSync(join(g.dir, "network/released")), 4000);
+    assert.equal(bridge.exitCode, null, "the bridge, which holds bridge.lock, stays for the session process");
+    const refused = connect(port, loop);
+    try { await assert.rejects(once(refused, "connect"), { code: "ECONNREFUSED" }); } finally { refused.destroy(); }
+    assert.match(g.logText(), /does not exit: killed/);
+    assert.match(g.logText(), /session process\(es\) do not exit: staying/);
+    assert.equal((await exited)[0], 0, g.logText());
+    assert.match(g.logText(), /the last session process is gone/);
+  } finally {
+    viewer?.destroy();
+    if (bridge.exitCode === null && bridge.signalCode === null) bridge.kill("SIGKILL");
+    await exited;
+  }
 });

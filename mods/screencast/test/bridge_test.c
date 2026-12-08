@@ -8,9 +8,18 @@
 #define _GNU_SOURCE
 #include <assert.h>
 #include <limits.h>
+#include <signal.h>
+/* TG_TEST_STUCK_KIDS: the bridge's TERM and KILL to another process do not arrive, as for a session process stuck in the kernel */
+static int stuck_kill(pid_t pid, int sig);
+#define kill stuck_kill
 #define main bridge_main
 #include "../bridge/screencast_bridge.c"
 #undef main
+#undef kill
+static int stuck_kill(pid_t pid, int sig) {
+    if (getenv("TG_TEST_STUCK_KIDS") && pid > 1 && pid != getpid() && (sig == SIGTERM || sig == SIGKILL)) return 0;
+    return kill(pid, sig);
+}
 
 /* ---- fake sources and interface ---- */
 static int g_restarts;

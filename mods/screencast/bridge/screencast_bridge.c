@@ -734,6 +734,9 @@ static pid_t g_kid[MAX_KIDS];
 static int g_kid_busy[MAX_KIDS];
 static net_probe_t g_probe;   /* the running link check, if g_probe.pid */
 
+/* how long a SIGKILLed session process gets to be collected before the bridge goes on without it */
+#define KILL_REAP_MS 500
+
 static void on_child(int sig) { (void)sig; }
 
 static int kids_alive(int serving_only) {
@@ -761,6 +764,9 @@ static void reap_kids(void) {
     }
 }
 
+/* A session process that survives SIGKILL is stuck in the kernel with the source in its hands. It stays in g_kid, and
+ * serve_net keeps the bridge (and bridge.lock, which no session process holds) until it is gone: a second viewer
+ * must not start on a source the old one may still use. */
 static void stop_kids(void) {
     for (int i = 0; i < MAX_KIDS; i++) if (g_kid[i]) kill(g_kid[i], SIGTERM);
     for (int t = 0; t < TG_CAST_NET_STOP_MS / 20 && kids_alive(0); t++) {
@@ -771,9 +777,12 @@ static void stop_kids(void) {
         if (!g_kid[i]) continue;
         vlog("session process %d does not exit: killed", (int)g_kid[i]);
         kill(g_kid[i], SIGKILL);
-        waitpid(g_kid[i], NULL, 0);
-        g_kid[i] = 0;
     }
+    for (int t = 0; t < KILL_REAP_MS / 10 && kids_alive(0); t++) {
+        reap_kids();
+        if (kids_alive(0)) usleep(10000);
+    }
+    reap_kids();
 }
 
 static void close_stream(void) {
@@ -913,6 +922,20 @@ static void release_link(const net_link_t *link) {
     else if (r < 0) vlog("cannot take the network down (holder %s)", link->holder[0] ? link->holder : "unknown");
 }
 
+/* the link check's answer, if there is one: 1 the bridge stops (the link is not the one it got) */
+static int probe_answer(net_link_t *link, listeners_t *l, cast_cfg_t *cfg) {
+    int held = g_probe.pid ? net_probe_step(&g_probe, link) : -1;
+    if (held == 0) {
+        vlog("the network mod does not confirm the link this bridge got (holder %s): stopping", link->holder);
+        return 1;
+    }
+    if (held == 1) {
+        cast_config(cfg);
+        listeners_apply(l, link->ip, cfg);
+    }
+    return 0;
+}
+
 static int serve_net(void) {
     char msg[200] = "";
     net_link_t link;
@@ -956,15 +979,7 @@ static int serve_net(void) {
         /* the address can outlive the grant (the network mod leaves the interface to DJI's Wi-Fi as it is), and an
          * unverified grant counts as ended: the stream has no password. The check is a child in the poll set below,
          * so nothing waits for it: accepting and discovery go on. */
-        int held = g_probe.pid ? net_probe_step(&g_probe, &link) : -1;
-        if (held == 0) {
-            vlog("the network mod does not confirm the link this bridge got (holder %s): stopping", link.holder);
-            break;
-        }
-        if (held == 1) {
-            cast_config(&cfg);
-            listeners_apply(&l, link.ip, &cfg);
-        }
+        if (probe_answer(&link, &l, &cfg)) break;
         if (now >= check && !g_probe.pid) {
             if (!net_link_matches(l.tcp, link.ifname, ifindex, ip)) {
                 vlog("%s no longer has %s: restart Screen Cast on the new link", link.ifname, link.ip);
@@ -989,6 +1004,8 @@ static int serve_net(void) {
         int r = ppoll(pf, 3, &ts, &unblocked);
         if (r < 0 && errno != EINTR) { vlog("poll: %s", strerror(errno)); rc = 1; break; }
         if (r <= 0) continue;
+        /* an answer that came with a connection is read first: no session starts on a link already found lost */
+        if (probe_answer(&link, &l, &cfg)) break;
         if (pf[0].revents & (POLLERR | POLLHUP | POLLNVAL)) { vlog("the TCP listener failed"); rc = 1; break; }
         if (pf[1].revents & (POLLERR | POLLHUP | POLLNVAL)) {
             vlog("discovery stopped: the UDP socket failed");
@@ -1018,6 +1035,16 @@ static int serve_net(void) {
     /* after the viewers are stopped: a check stuck in the kernel must not keep them streaming */
     if (!net_probe_reap(&g_probe, 200)) vlog("the network check %d does not exit", (int)g_probe.pid);
     release_link(&link);
+    /* the source may still be in a stuck session process's hands: exiting would drop bridge.lock and let another
+     * launch start on it. A launch meanwhile finds this bridge and fails; it goes when the process does. */
+    if (kids_alive(0)) {
+        vlog("%d session process(es) do not exit: staying until they do", kids_alive(0));
+        while (kids_alive(0)) {
+            usleep(100000);
+            reap_kids();
+        }
+        vlog("the last session process is gone");
+    }
     return rc;
 }
 
