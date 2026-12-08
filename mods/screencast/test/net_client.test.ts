@@ -13,7 +13,7 @@ import type { Pipe } from "../../../host/core/src/link.ts";
 import { broadcastAddresses, parseReply, sweepAddresses } from "../../../host/cli/src/discover.ts";
 import { parseEndpoint } from "../../../host/cli/src/screencast.ts";
 import { device } from "../../../host/core/src/contract.ts";
-import { DEFAULTS } from "../web/settings.ts";
+import { DEFAULTS, portError } from "../web/settings.ts";
 import { startCast, type CastOptions } from "../web/cast.ts";
 import { Health } from "../web/health.ts";
 import { PIXFMT, VERSION } from "../web/wire.ts";
@@ -207,4 +207,9 @@ test("the sweep asks every other host of networks up to /22, nearest first", () 
   assert.deepEqual(lan.slice(0, 2), ["192.168.68.63", "192.168.68.61"]);
   assert.ok(lan.includes("192.168.71.254") && lan.includes("192.168.68.1") && !lan.includes("192.168.71.255") && !lan.includes("192.168.68.0"));
   assert.deepEqual(sweepAddresses({ wlan0: [nic("10.1.2.3", "255.255.248.0")], p2p: [nic("10.9.9.9", "255.255.255.255")] }), []);
+});
+
+test("a port setting is saved only when it is one", () => {
+  for (const ok of ["1", "47800", "65535"]) assert.equal(portError(ok), null, ok);
+  for (const bad of ["", "0", "65536", "080", "47800 ", "-1", "4e4", "port"]) assert.ok(portError(bad), bad);
 });

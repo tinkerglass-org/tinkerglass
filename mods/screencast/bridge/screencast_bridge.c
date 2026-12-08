@@ -722,28 +722,36 @@ typedef struct {
     int discovery_port;
 } cast_cfg_t;
 
-static int port_or(const char *s, int def) {
+/* a value that is not a port keeps def and is named in bad */
+static int port_or(const char *key, const char *s, int def, char *bad, size_t n) {
     char *end;
     errno = 0;
     long v = strtol(s, &end, 10);
-    return !*s || *end || errno || v < 1 || v > 65535 ? def : (int)v;
+    if (*s && !*end && !errno && v >= 1 && v <= 65535) return (int)v;
+    size_t l = strlen(bad);
+    snprintf(bad + l, n - l, "%s%s=%.20s", l ? ", " : "", key, s);
+    return def;
 }
 
-/* $TG_CONFIG_FILE; a missing or malformed value keeps the default */
+/* $TG_CONFIG_FILE; a missing or malformed value keeps the default (a malformed one is logged once) */
 static void cast_config(cast_cfg_t *c) {
+    static char reported[100];
     *c = (cast_cfg_t){ TG_CAST_NET_PORT, 1, TG_CAST_NET_DISCOVERY_PORT };
-    char path[300], text[CONFIG_MAX], v[32];
+    char path[300], text[CONFIG_MAX], v[32], bad[100] = "";
     const char *env = getenv("TG_CONFIG_FILE");
     snprintf(path, sizeof path, "%s", env && *env ? env : TG_PATH_CONFIG "/screencast.conf");
     int fd = open(path, O_RDONLY | O_CLOEXEC);
-    if (fd < 0) return;
-    ssize_t n = read(fd, text, sizeof text - 1);
-    close(fd);
-    if (n <= 0) return;
-    text[n] = 0;
-    if (conf_value(text, "port", v, sizeof v)) c->port = port_or(v, c->port);
-    if (conf_value(text, "discovery", v, sizeof v)) c->discovery = strcmp(v, "0") != 0;
-    if (conf_value(text, "discovery_port", v, sizeof v)) c->discovery_port = port_or(v, c->discovery_port);
+    ssize_t n = fd < 0 ? -1 : read(fd, text, sizeof text - 1);
+    if (fd >= 0) close(fd);
+    if (n > 0) {
+        text[n] = 0;
+        if (conf_value(text, "port", v, sizeof v)) c->port = port_or("port", v, c->port, bad, sizeof bad);
+        if (conf_value(text, "discovery", v, sizeof v)) c->discovery = strcmp(v, "0") != 0;
+        if (conf_value(text, "discovery_port", v, sizeof v))
+            c->discovery_port = port_or("discovery_port", v, c->discovery_port, bad, sizeof bad);
+    }
+    if (strcmp(bad, reported) && bad[0]) vlog("not a port from 1 to 65535: %s (the default is used)", bad);
+    snprintf(reported, sizeof reported, "%s", bad);
 }
 
 typedef struct {
