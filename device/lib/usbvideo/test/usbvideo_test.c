@@ -176,11 +176,15 @@ static void stale_tests(void) {
     pid_t a = holder_child("screencast");
     unsigned long long start = proc_start((int)a);
     kill(a, SIGKILL);
-    assert(waitpid(a, &st, 0) == a);
+    siginfo_t si;
+    assert(waitid(P_PID, (id_t)a, &si, WEXITED | WNOWAIT) == 0);   /* exited, not reaped: a zombie */
     pid_t b = holder_child("pcdisplay");
     lock_text("screencast (pid %d, start %llu)\n", (int)a, start);
     char holder[96] = "x";
     errno = 0;
+    assert(lock_take("screencast", holder, sizeof holder) == -1 && errno == EBUSY && holder[0] == 0);
+    assert(waitpid(a, &st, 0) == a);                                   /* and once reaped */
+    strcpy(holder, "x");
     assert(lock_take("screencast", holder, sizeof holder) == -1 && errno == EBUSY && holder[0] == 0);
     lock_text("pcdisplay (pid %d, start %llu)\n", (int)b, proc_start((int)b));
     assert(lock_take("screencast", holder, sizeof holder) == -1 && errno == EBUSY);
@@ -190,22 +194,33 @@ static void stale_tests(void) {
     assert(waitpid(b, &st, 0) == b);
 }
 
-/* a holder that cannot write its text does not keep the interface */
+/* a holder that cannot write its text does not keep the interface, even while it lives on */
 static void unwritten_tests(void) {
+    int result[2], hold[2];
+    assert(pipe(result) == 0 && pipe(hold) == 0);
     pid_t p = fork();
     assert(p >= 0);
     if (p == 0) {
         g_lock = -1;
+        close(hold[1]);
         signal(SIGXFSZ, SIG_IGN);
         struct rlimit rl = { 8, 8 };           /* shorter than any holder text: the write comes up short */
-        if (setrlimit(RLIMIT_FSIZE, &rl) < 0) _exit(2);
-        int r = lock_take("screencast", NULL, 0);
-        _exit(r == -1 && g_lock < 0 ? 0 : 1);
+        char r = setrlimit(RLIMIT_FSIZE, &rl) < 0 ? '2' : lock_take("screencast", NULL, 0) == -1 && g_lock < 0 ? '0' : '1';
+        (void)!write(result[1], &r, 1);
+        char c;
+        (void)!read(hold[0], &c, 1);           /* alive until the parent has taken the lock */
+        _exit(0);
     }
-    int st;
-    assert(waitpid(p, &st, 0) == p && WIFEXITED(st) && WEXITSTATUS(st) == 0);
+    close(result[1]);
+    close(hold[0]);
+    char r = 0;
+    assert(read(result[0], &r, 1) == 1 && r == '0');
     assert(lock_take("pcdisplay", NULL, 0) == 0);
     lock_release();
+    close(hold[1]);
+    close(result[0]);
+    int st;
+    assert(waitpid(p, &st, 0) == p && WIFEXITED(st) && WEXITSTATUS(st) == 0);
 }
 
 /* What this test creates in the fixture, removed without a shell (the path may hold spaces); the

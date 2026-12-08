@@ -58,7 +58,8 @@ static void wake_handler(int sig) { (void)sig; }
 
 int bulk_ready(void) { return access(EP_OUT, F_OK) == 0 && access(EP_IN, F_OK) == 0; }
 
-/* /proc/<pid>/stat field 22: the start time in clock ticks since boot; 0 when unknown */
+/* /proc/<pid>/stat field 22: the start time in clock ticks since boot; 0 when unknown or when the
+ * process has exited (a zombie not yet reaped keeps its start time but holds nothing) */
 static unsigned long long proc_start(int pid) {
     char p[40], st[512];
     snprintf(p, sizeof p, "/proc/%d/stat", pid);
@@ -69,8 +70,9 @@ static unsigned long long proc_start(int pid) {
     st[n > 0 ? n : 0] = 0;
     const char *f = strrchr(st, ')');      /* comm may hold spaces and parentheses */
     unsigned long long v = 0;
-    if (!f || sscanf(f + 1, "%*s %*s %*s %*s %*s %*s %*s %*s %*s %*s %*s %*s %*s %*s %*s %*s %*s %*s %*s %llu", &v) != 1) return 0;
-    return v;
+    char state = 0;
+    if (!f || sscanf(f + 1, " %c %*s %*s %*s %*s %*s %*s %*s %*s %*s %*s %*s %*s %*s %*s %*s %*s %*s %*s %llu", &state, &v) != 2) return 0;
+    return state == 'Z' || state == 'X' || state == 'x' ? 0 : v;
 }
 
 /* the file name of the program a process runs; -1 when unknown (gone, a zombie) */
