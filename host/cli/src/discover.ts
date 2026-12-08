@@ -65,23 +65,24 @@ export function sweepAddresses(nets: Nets = networkInterfaces()): string[] {
   return [...out];
 }
 
-/** The first bridge that answers, or null. */
+/** The first bridge that answers, or null; rejects when this PC's socket fails (not a missing bridge). */
 export async function discover(log: (s: string) => void = () => {}, port: number = DISCOVERY_PORT): Promise<Endpoint | null> {
   const broadcast = [...broadcastAddresses(), AP_ADDRESS];
   const sweep = sweepAddresses();
   const sock = createSocket("udp4");
-  return new Promise<Endpoint | null>((done) => {
+  return new Promise<Endpoint | null>((done, failed) => {
     const timers: ReturnType<typeof setTimeout>[] = [];
     let over = false;
-    const finish = (e: Endpoint | null) => {
+    const finish = (e: Endpoint | null | Error) => {
       if (over) return;
       over = true;
       for (const t of timers) clearTimeout(t);
       try { sock.close(); } catch {}
-      done(e);
+      if (e instanceof Error) failed(new Error(`discovery: ${e.message}`));
+      else done(e);
     };
     const ask = (hosts: string[]) => { for (const h of hosts) sock.send(REQUEST, port, h, () => {}); };
-    sock.on("error", () => finish(null));
+    sock.on("error", (e) => finish(e));
     let foreign = false;
     sock.on("message", (msg, rinfo) => {
       const e = parseReply(msg, rinfo.address);
@@ -92,7 +93,7 @@ export async function discover(log: (s: string) => void = () => {}, port: number
       }
     });
     sock.bind(0, () => {
-      try { sock.setBroadcast(true); } catch { return finish(null); }
+      try { sock.setBroadcast(true); } catch (e) { return finish(e as Error); }
       ask(broadcast);
       timers.push(setInterval(() => ask(broadcast), RESEND_MS));
       const batches = Math.ceil(sweep.length / SWEEP_BATCH);
