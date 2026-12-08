@@ -131,23 +131,19 @@ int bulk_signal_holder(const char *who, const char *holder, int sig) {
         pid <= 1 || pid == (int)getpid() || !start)
         return 0;
     /* A pidfd pins the process: checked after it is open, the identity cannot change before the
-     * signal. Without pidfds (kernels before 5.3) the checks run right before kill(). */
-    int pfd = -1;
-#ifdef SYS_pidfd_open
-    pfd = (int)syscall(SYS_pidfd_open, pid, 0);
-    if (pfd < 0 && errno != ENOSYS) return 0;
-#endif
+     * signal. Without pidfds (kernels before 5.3) nothing is sent: kill() after the checks could
+     * still reach a reused pid, so that holder has to be closed by hand. */
+    int pfd = (int)syscall(SYS_pidfd_open, pid, 0);
+    if (pfd < 0) {
+        if (errno == ENOSYS) vlog("no pidfd on this kernel: %s is not signalled", text);
+        else vlog("pidfd_open for %s: %s; not signalled", text, strerror(errno));
+        return 0;
+    }
     int ok = proc_start(pid) == start && exe_name(pid, its, sizeof its) == 0 &&
              exe_name((int)getpid(), mine, sizeof mine) == 0 && !strcmp(its, mine);
-    int sent = 0;
-    if (ok && pfd >= 0) {
-#ifdef SYS_pidfd_send_signal
-        sent = syscall(SYS_pidfd_send_signal, pfd, sig, NULL, 0) == 0;
-#endif
-    } else if (ok) {
-        sent = kill(pid, sig) == 0;
-    }
-    if (pfd >= 0) close(pfd);
+    int sent = ok && syscall(SYS_pidfd_send_signal, pfd, sig, NULL, 0) == 0;
+    if (ok && !sent) vlog("pidfd_send_signal to %s: %s", text, strerror(errno));
+    close(pfd);
     return sent;
 }
 

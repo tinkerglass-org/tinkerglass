@@ -23,9 +23,9 @@ int  bulk_ready(void);
 int  bulk_open(const char *who, char *holder, size_t holder_n);
 /* Send `sig` to the program holding the interface, only when it is a live `who` running a program
  * of the same file name as this one: the pid and start time it wrote are a running process's,
- * checked right before the signal. With `holder` (bulk_open's text), only while the lock still
- * names that holder, so a later holder never gets a signal meant for an earlier one.
- * 1 sent, 0 not (someone else, gone, or nothing to check). */
+ * checked through a pidfd (none on kernels before 5.3: nothing is sent). With `holder`
+ * (bulk_open's text), only while the lock still names that holder, so a later holder never gets
+ * a signal meant for an earlier one. 1 sent, 0 not (someone else, gone, or nothing to check). */
 int  bulk_signal_holder(const char *who, const char *holder, int sig);
 /* Wait, for at most `ms`, until what the program wrote to the fd has gone out on the endpoint
  * (or the pumps stopped); 0 when it has, -1 when not. Call before bulk_close, which drops the rest. */
