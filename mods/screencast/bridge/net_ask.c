@@ -78,14 +78,19 @@ static int ask(const char *arg, const char *arg2, const volatile sig_atomic_t *s
         return -1;
     }
     char *argv[] = { (char *)path, (char *)arg, (char *)arg2, NULL };
+    /* A stop that reached the child before execve would run the caller's handler there and be lost: the
+     * child starts with the stop signals at their defaults, and a pending one then ends it before it runs. */
+    sigset_t stops, old, none;
+    sigemptyset(&stops);
+    sigaddset(&stops, SIGTERM);
+    sigaddset(&stops, SIGINT);
+    sigemptyset(&none);
+    sigprocmask(SIG_BLOCK, &stops, &old);
     pid_t pid = fork();
-    if (pid < 0) {
-        close(pfd[0]);
-        close(pfd[1]);
-        free(env);
-        return -1;
-    }
     if (pid == 0) {
+        signal(SIGTERM, SIG_DFL);
+        signal(SIGINT, SIG_DFL);
+        sigprocmask(SIG_SETMASK, &none, NULL);
         int nul = open("/dev/null", O_RDONLY);
         if (nul >= 0) dup2(nul, 0);
         dup2(pfd[1], 1);
@@ -94,8 +99,13 @@ static int ask(const char *arg, const char *arg2, const volatile sig_atomic_t *s
         dprintf(2, "network: cannot run %s: %s\n", path, strerror(errno));
         _exit(127);
     }
+    sigprocmask(SIG_SETMASK, &old, NULL);
     free(env);
     close(pfd[1]);
+    if (pid < 0) {
+        close(pfd[0]);
+        return -1;
+    }
     size_t len = 0;
     int termed = 0, eof = 0, status = 0;
     pid_t w = 0;
