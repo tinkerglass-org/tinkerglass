@@ -30,6 +30,9 @@ int net_link_held(const net_link_t *link);
  * program under its own lock, so a link someone brought up since is left alone. 1 taken down, 0 left (another
  * link or none), -1 no holder known or the program failed. */
 int net_ask_release(const net_link_t *link);
+/* its bound: `down` waits up to a teardown grace for the state lock (stopped there, it changes nothing), then the
+ * holder's teardown grace and the radio's down */
+#define NET_RELEASE_MS (2 * TG_NETWORK_STOP_WAIT_MS + 2 * TG_WIFI_DOWN_MS)
 /* the value of key in key=value lines (the first wins): 1, or 0 when missing */
 int conf_value(const char *text, const char *key, char *out, size_t n);
 

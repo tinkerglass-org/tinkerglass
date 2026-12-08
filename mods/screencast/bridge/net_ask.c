@@ -195,6 +195,6 @@ int net_ask_release(const net_link_t *link) {
     if (!link->changed) return 0;
     if (!link->holder[0]) return -1;
     snprintf(arg, sizeof arg, "--holder=%s", link->holder);
-    if (ask("down", arg, NULL, out, sizeof out, ASK_MS, TG_NETWORK_STOP_WAIT_MS) != 0 || !conf_value(out, "changed", v, sizeof v)) return -1;
+    if (ask("down", arg, NULL, out, sizeof out, TG_NETWORK_STOP_WAIT_MS, NET_RELEASE_MS - TG_NETWORK_STOP_WAIT_MS) != 0 || !conf_value(out, "changed", v, sizeof v)) return -1;
     return !strcmp(v, "1");
 }
