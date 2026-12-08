@@ -97,7 +97,7 @@ typedef struct {
     uint8_t *data;              /* malloc'd, w*h*3/2 bytes (Y plane, then interleaved UV); the receiver frees it */
     size_t n;
     int w, h;
-    uint64_t pts_us;            /* now_us() when it arrived */
+    uint64_t pts_us;            /* now_us() when its callback came, before the copy: the N+1 bound holds on these */
 } dframe_t;
 
 /* scale 1, 2 or 4; fps frames a second on average, at most N+1 in any N/fps seconds. 0 once a first frame is queued, or -1 with the reason in why */

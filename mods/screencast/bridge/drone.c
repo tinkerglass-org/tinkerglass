@@ -64,7 +64,7 @@ static void on_buffer(void *attr, void *buf, int flag, void *ctx) {
     unsigned gen = g_gen;
     int describe = !g_described;
     g_described = 1;
-    uint64_t t = now_us();
+    uint64_t t = now_us(), arrived = t;   /* the frame's stamp: copy times vary, slots do not */
     /* The rate is an average: slots are one period apart, a frame takes the first open one, and a
      * late frame does not move the next slot (the ~50 fps source would otherwise give 25 of 30
      * fps). So two frames may come less than a period apart, but any N periods hold at most N+1. */
@@ -121,8 +121,7 @@ static void on_buffer(void *attr, void *buf, int flag, void *ctx) {
         g_count--;
         g_dropped++;
     }
-    t = now_us();
-    g_q[(g_head + g_count++) % TG_LIVEVIEW_CLEAN_QUEUE_FRAMES] = (dframe_t){ out, (size_t)ow * oh * 3 / 2, (int)ow, (int)oh, t };
+    g_q[(g_head + g_count++) % TG_LIVEVIEW_CLEAN_QUEUE_FRAMES] = (dframe_t){ out, (size_t)ow * oh * 3 / 2, (int)ow, (int)oh, arrived };
     pthread_cond_signal(&g_cv);
     pthread_mutex_unlock(&g_mu);
 }
