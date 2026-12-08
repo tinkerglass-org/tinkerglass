@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <sys/resource.h>
+#include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -82,7 +83,11 @@ int main(int argc, char **argv) {
         long long t0 = now_ms();
         int rc = net_ask_up(&stop, &l, err, sizeof err);
         long long took = now_ms() - t0;
-        if (last_swallowed > 0) { __real_kill(last_swallowed, SIGKILL); __real_waitpid(last_swallowed, NULL, 0); }
+        /* only a child still unreaped is ours to kill: a reaped pid may already be someone else's */
+        if (last_swallowed > 0 && __real_waitpid(last_swallowed, NULL, WNOHANG) == 0) {
+            __real_kill(last_swallowed, SIGKILL);
+            __real_waitpid(last_swallowed, NULL, 0);
+        }
         printf("rc=%d err=%s took_ok=%d bad_calls=%d\n", rc, err, took >= 6000 && took < 9000, bad_calls);
     } else if (!strcmp(argv[1], "stuck")) {
         net_link_t l = { .changed = 1 };

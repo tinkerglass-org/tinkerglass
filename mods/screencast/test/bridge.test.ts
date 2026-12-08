@@ -306,3 +306,7 @@ test("a session process that survives SIGKILL keeps the bridge, and the rest of 
     await exited;
   }
 });
+
+test("the drone source keeps its average rate with at most one frame of burst and stops without the fallback", () => {
+  assert.equal(execFileSync(DRONE, { timeout: 30000, stdio: ["ignore", "pipe", "ignore"] }).toString().trim(), "drone source ok");
+});
