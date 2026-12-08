@@ -86,12 +86,12 @@ test("an empty port is the default without a log line; a bad one is logged", { t
     const g = goggles();
     writeFileSync(join(g.dir, "screencast.conf"), `port=${value}\ndiscovery=0\n`);
     const bridge = g.tap();
+    const exited = once(bridge, "exit");
     try {
       await g.until("startup", () => existsSync(g.ready));
       assert.equal(g.logText().includes("not a port from 1 to 65535"), logged, g.logText());
     } finally {
-      const exited = once(bridge, "exit");
-      bridge.kill();
+      if (bridge.exitCode === null && bridge.signalCode === null) bridge.kill();
       await exited;
     }
   }
