@@ -129,10 +129,12 @@ async function timeline(dev: Device, lines: number): Promise<{ t: number; line: 
     note("bridge and kernel lines left out: the goggles' uptime is not readable");
     return out.sort((x, y) => x.t - y.t);
   }
-  const bridge = await dev.sh(`tail -n ${lines} ${shq(devPath("run", "pcdisplay/bridge.log"))} 2>/dev/null`);
-  for (const l of bridge.out.split("\n")) {
-    const m = /^(\d+) (.*)$/.exec(l);
-    if (m) { const t = boot + Number(m[1]); out.push({ t, line: `${iso(t)} B bridge ${m[2]}` }); }
+  for (const [mod, tag] of [["pcdisplay", "bridge"], ["screencast", "screencast"]]) {
+    const bridge = await dev.sh(`tail -n ${lines} ${shq(devPath("run", `${mod}/bridge.log`))} 2>/dev/null`);
+    for (const l of bridge.out.split("\n")) {
+      const m = /^(\d+) (.*)$/.exec(l);
+      if (m) { const t = boot + Number(m[1]); out.push({ t, line: `${iso(t)} B ${tag} ${m[2]}` }); }
+    }
   }
   // periodic chatter of the radio, the DSPs, the clock and /blackbox, at every few seconds
   const noise = "WCN BASE: info: (tx|rx):|\\[DSPF\\]: dsp:[0-9] monitor thread|\\(sys_time_record\\)|\\(spc_manager\\) INFO, path";
@@ -148,7 +150,7 @@ async function timeline(dev: Device, lines: number): Promise<{ t: number; line: 
 }
 
 register("logs", {
-  summary: "the goggles' tinkerglass log (-f: follow; --mod=<id>: one module; --since=90s|5m|session|<date>; --grep=<regex>; --all: one timeline with the bridge (B) and kernel (K) logs, in wall time; --bridge: PC Display bridge log alone; --report=file.json: every log, whole, as the app's report)",
+  summary: "the goggles' tinkerglass log (-f: follow; --mod=<id>: one module; --since=90s|5m|session|<date>; --grep=<regex>; --all: one timeline with the PC Display and Screen Cast bridge (B) and kernel (K) logs, in wall time; --bridge: PC Display bridge log alone; --report=file.json: every log, whole, as the app's report)",
   usage: "tg logs [-f|--follow] [--mod=<id>] [--lines=N] [--since=90s|5m|session|<date>] [--grep=<regex>] [--all] [--bridge] [--report=file.json]",
   run: async (a, out) => {
     const dev = await connectDevice(serial(a));
