@@ -45,6 +45,9 @@ static unsigned long g_dropped, g_callbacks, g_bad;
 static int g_described;
 static void *g_svc, *g_rx;
 
+/* rounded up, so N periods are never shorter than N/fps seconds */
+static uint64_t period_us(int fps) { return (1000000u + (uint64_t)fps - 1) / (uint64_t)fps; }
+
 static uint32_t rd32(const uint8_t *p) { uint32_t v; memcpy(&v, p, 4); return v; }
 static uint64_t rd64(const uint8_t *p) { uint64_t v; memcpy(&v, p, 8); return v; }
 
@@ -213,7 +216,7 @@ int drone_open(int scale, int fps, char *why, size_t n) {
     g_dropped = g_callbacks = g_bad = 0;
     g_described = 0;
     g_scale = scale;
-    g_period_us = 1000000u / (uint64_t)fps;
+    g_period_us = period_us(fps);
     g_next_us = 0;
     g_open = 1;
     pthread_mutex_unlock(&g_mu);

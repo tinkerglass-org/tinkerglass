@@ -47,11 +47,12 @@ static int frame_at(uint64_t t) {
     return r == 1;
 }
 
-/* N+2 frames never fit in N periods (N up to 30): at most one frame of burst */
-static int burst_ok(const uint64_t *got, int n) {
+/* N+2 frames never fit in N/fps seconds (N up to 30), measured against the requested rate: at
+ * most one frame of burst */
+static int burst_ok(const uint64_t *got, int n, int fps) {
     for (int i = 0; i < n; i++)
         for (int k = 1; k <= 30 && i + k + 1 < n; k++)
-            if (got[i + k + 1] - got[i] < (uint64_t)k * g_period_us) return 0;
+            if ((got[i + k + 1] - got[i]) * (uint64_t)fps < (uint64_t)k * 1000000u) return 0;
     return 1;
 }
 
@@ -70,23 +71,32 @@ int main(void) {
     int n = 0;
 
     /* 1 fps, a frame late in its slot: the next slot does not move, and still no burst past one frame */
-    g_period_us = 1000000u;
+    g_period_us = period_us(1);
     g_next_us = 20000000u;
     const uint64_t late[] = { 20999000u, 21000000u, 21750000u, 22000000u, 22999999u, 23000000u };
     for (size_t i = 0; i < sizeof late / sizeof late[0]; i++) if (frame_at(late[i])) got[n++] = late[i];
-    assert(burst_ok(got, n) && n == 4);
+    assert(burst_ok(got, n, 1) && n == 4);
 
     /* the source's 50 fps with jitter at --fps=30: 30 fps on average */
     n = 0;
     uint32_t seed = 12345;
-    g_period_us = 1000000u / 30;
+    g_period_us = period_us(30);
     g_next_us = 0;
     for (int i = 0; i < 500; i++) {
         seed = seed * 1103515245u + 12345u;
         uint64_t t = 100000000u + (uint64_t)i * 20000u + (seed >> 16) % 4001u;   /* 20 ms apart, 0 to 4 ms late */
         if (frame_at(t)) got[n++] = t;
     }
-    assert(burst_ok(got, n) && n >= 298 && n <= 301);
+    assert(burst_ok(got, n, 30) && n >= 298 && n <= 301);
+
+    /* 30 fps, a source that hits every slot exactly after one frame late in its slot: 32 frames
+     * would fit in just under a second if the period were rounded down */
+    n = 0;
+    g_next_us = 200000000u;
+    uint64_t t = g_next_us + g_period_us - 1;
+    if (frame_at(t)) got[n++] = t;
+    for (int i = 0; i < 40; i++) { t = g_next_us; if (frame_at(t)) got[n++] = t; }
+    assert(n == 41 && burst_ok(got, n, 30));
     g_open = 0;
     g_clock = 0;
 
