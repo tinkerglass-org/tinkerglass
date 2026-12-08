@@ -10,12 +10,15 @@ const OTHER = ["show-psk", "json", "serial"];
 export function networkChanges(flags: Map<string, string | true>, pos: string[] = []): Partial<Network> {
   // the word itself is not repeated: `--psk secret` puts the password there
   if (pos.length) throw new Error(`unexpected word after the flags: they take their value with = (--ssid=NAME, --psk=PASSWORD, --serial=SERIAL)`);
+  // before unknown flags are named: `--psk --my-pass` parses as a bare --psk and a flag that is the password
+  for (const field of ["psk", "ap_psk"])
+    if (flags.get(field) === true) throw new Error(`--${field} needs a value: --${field}=PASSWORD, or --${field}= for an open network`);
   for (const k of flags.keys()) if (!(FIELDS as readonly string[]).includes(k) && !OTHER.includes(k)) throw new Error(`unknown flag --${k}`);
   const out: Partial<Network> = {};
   for (const field of FIELDS) {
     const v = flags.get(field);
     if (v === undefined) continue;
-    if (v === true) throw new Error(field === "psk" || field === "ap_psk" ? `--${field} needs a value: --${field}=PASSWORD, or --${field}= for an open network` : `--${field} needs a value`);
+    if (v === true) throw new Error(`--${field} needs a value`);
     const why = invalid(field, v);
     if (why) throw new Error(`--${field} ${why}`);
     if (field === "mode") out.mode = v as Mode;

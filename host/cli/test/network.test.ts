@@ -49,8 +49,11 @@ test("the band and country show, and a 5 GHz hotspot without a country or outsid
 
 test("tg network refuses a stray word (`--serial S`, `--psk secret`) without repeating it, and goggles without the network mod", () => {
   assert.throws(() => networkChanges(flags({ serial: true }), ["ABC123"]), /unexpected word after the flags: they take their value with =/);
-  for (const field of ["psk", "ap_psk"])
+  for (const field of ["psk", "ap_psk"]) {
     assert.throws(() => networkChanges(flags({ [field]: true }), ["sentinel-passphrase"]), (e) => !String(e).includes("sentinel-passphrase"), field);
+    // `--psk --sentinel-passphrase`: the password parses as a flag of its own
+    assert.throws(() => networkChanges(flags({ [field]: true, "sentinel-passphrase": true })), (e) => !String(e).includes("sentinel-passphrase"), field);
+  }
   assert.throws(() => installedNetwork({}), /no network mod/);
   assert.equal(installedNetwork({ mode: "ap" }).mode, "ap");
 });
