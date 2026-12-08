@@ -212,9 +212,9 @@ int join_keep(void) {
     sys_run_stoppable(argv, ms, NULL, 0);
     unsetenv("TG_DHCP_RENEWING");
     if (lease_read(&renewed)) return 0;
-    if (renewed.got > l.got && sys_ms() < renewed.got + renewed.secs * 1000LL) {
+    if (renewed.got > l.got) {     /* a newer record is the lease now, also one that ran out already */
         retry_at = 0;
-        return 1;
+        return sys_ms() < renewed.got + renewed.secs * 1000LL;
     }
     retry_at = sys_ms() + TG_WIFI_DHCP_RETRY_MS;
     return sys_ms() < end;

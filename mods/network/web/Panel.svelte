@@ -46,6 +46,23 @@
     if (g) readConfig(g);
   });
 
+  // What was typed, shown or read belongs to the goggles it came from: other goggles attached (or restored)
+  // start clean. The same ones after a re-enumeration or a mode switch keep it: same USB serial, or without
+  // one the same USBDevice.
+  let owner: USBDevice | null = null;
+  $effect(() => {
+    const u = app.usb;
+    if (!u || u === owner) return;
+    const same = owner !== null && !!u.serialNumber && u.serialNumber === owner.serialNumber;
+    if (owner !== null && !same) {
+      typed = {};
+      refused = {};
+      stored = {};
+      showPsk = false;
+    }
+    owner = u;
+  });
+
   const shown = (f: Field) => typed[f] ?? String(n[f]);
   const error = (f: Field) => (refused[f] && typed[f] !== undefined ? invalid(f, typed[f]) : null);
 

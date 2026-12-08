@@ -127,7 +127,7 @@ Exit status: `0` done; `1` failed (the reason on stderr, lines starting `network
 `up` without a mode while `mode` is `off` (nothing was touched). The same lines go to
 `$TG_RUN_DIR/network.log` (the earlier run in `network.log.1`).
 
-Stdout of `up` and `status` is the state file plus one line: `changed=0|1` for `up`,
+Stdout of `up` and `status` is the state without internal starter identity, plus one line: `changed=0|1` for `up`,
 `configured=off|ap|join` for `status`. `status --json` prints one object with the same fields but
 `start` (`pid` and `since` as numbers, `null` when down) and the band fields above. The password is
 never printed or stored in the state.
@@ -158,6 +158,8 @@ address=192.168.68.70    empty while starting
 ssid=home
 since=1764937000         unix seconds
 band=5low                the band setting the link came up with
+starter_pid=1233         the process that reserved this attempt, retained when the holder takes over
+starter_start=8812300    its /proc start time, paired with starter_pid
 ```
 
 A reader checks `state=up`, that `pid` is alive (not a zombie) with comm `network` and the recorded

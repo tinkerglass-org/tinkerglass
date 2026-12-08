@@ -38,6 +38,12 @@ const serial = (a: Args) => {
   if (typeof s !== "string" || !s) throw new Error("--serial needs a value: --serial=SERIAL");
   return s;
 };
+/** A bare switch such as --show-secrets; `--show-secrets=false` is refused, not taken as yes */
+const shows = (a: Args, k: string) => {
+  const v = a.flags.get(k);
+  if (typeof v === "string") throw new Error(`--${k} takes no value`);
+  return v === true;
+};
 const flagStr = (a: Args, k: string) => (typeof a.flags.get(k) === "string" ? String(a.flags.get(k)) : undefined);
 /** Progress lines, each with the seconds since the command started (where the time goes). */
 const T0 = Date.now();
@@ -402,9 +408,10 @@ register("config", {
       if (i < 1) throw new Error(`expected key=value, got ${s}`);
       values[s.slice(0, i)] = s.slice(i + 1);
     }
+    const showAll = shows(a, "show-secrets");
     const r = await config(a, out, mod, values);
     const manifest = localManifest(mod);
-    const hidden = a.flags.has("show-secrets") ? [] : hiddenSettings(manifest, r.config);
+    const hidden = showAll ? [] : hiddenSettings(manifest, r.config);
     const shown = Object.fromEntries(Object.entries(r.config).filter(([k]) => !hidden.includes(k)));
     const text = Object.entries(r.config).map(([k, v]) => {
       if (!hidden.includes(k)) return `${k}=${v}`;
@@ -538,9 +545,9 @@ register("network", {
   summary: "show or change the Network mod's hotspot or join settings; passwords show only with --show-psk. More → Network turns the link on or off; More → Screen Cast can use it to stream to tg screencast --discover",
   usage: NETWORK_USAGE,
   run: async (a, out) => {
+    const show = shows(a, "show-psk");
     const r = await config(a, out, "network", toConfig(networkChanges(a.flags, a.pos)));
     const n = installedNetwork(r.config);
-    const show = a.flags.has("show-psk");
     out(networkText(n, show), { ok: true, network: networkJson(n, show), reload: r.reload });
     return 0;
   },
@@ -601,8 +608,9 @@ async function stdoutErrors(a: Args, run: () => Promise<number>): Promise<number
 
 register("adb", {
   summary: "enable root ADB over USB (DUML); --scan: also try unknown cmd_ids (risky)",
-  usage: "tg adb [--scan] [--yes]",
+  usage: "tg adb [--serial=S] [--scan] [--yes]",
   run: async (a, out) => {
+    const ser = serial(a) ?? process.env.ANDROID_SERIAL;
     let usbMod: UsbModule;
     try {
       usbMod = (await import("usb")) as unknown as UsbModule;
@@ -612,10 +620,11 @@ register("adb", {
     const { enableAdb } = await import("../../core/src/usb.ts");
     const usb = new usbMod.WebUSB({ allowAllDevices: true });
     const devs = await usb.getDevices();
-    // DJI's VID is shared: the goggles and an air unit can be on the bus at the same
-    // time, and the air unit usually enumerates first. Prefer the goggles by name.
     const dji = devs.filter((x) => x.vendorId === device.usb.vid);
-    const d = dji.find((x) => /goggle/i.test(x.productName ?? "")) ?? dji[0];
+    const matches = ser ? dji.filter((x) => x.serialNumber === ser) : dji;
+    if (ser && !matches.length) throw new Error("no DJI USB device matches the requested serial; no device was switched");
+    if (ser && matches.length > 1) throw new Error("several DJI USB devices match the requested serial; no device was switched");
+    const d = matches.find((x) => /goggle/i.test(x.productName ?? "")) ?? matches[0];
     if (!d) throw new Error(unopenedReason(usbMod));
     const r = await enableAdb(usb, {
       log: progress(a, out),
@@ -630,7 +639,7 @@ register("adb", {
     // wait until the goggles are back in ADB mode
     let up = false, last: Error | null = null;
     for (let i = 0; i < 20 && !up; i++) {
-      try { await connectDevice(serial(a)); up = true; } catch (e) { last = e as Error; await sleep(1000); }
+      try { await connectDevice(ser); up = true; } catch (e) { last = e as Error; await sleep(1000); }
     }
     if (!up) throw new Error(`ADB did not come up${last ? `: ${last.message}` : " (adb devices)"}`);
     out(r.alreadyEnabled ? "ADB already enabled" : `ADB enabled; firmware ${r.firmware.version}`, { ok: true, ...r });
