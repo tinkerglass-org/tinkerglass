@@ -746,31 +746,43 @@ static void cast_config(cast_cfg_t *c) {
     if (conf_value(text, "discovery_port", v, sizeof v)) c->discovery_port = port_or(v, c->discovery_port);
 }
 
-typedef struct { int tcp, port, udp; } listeners_t;
+typedef struct {
+    int tcp, port, udp, udp_port;
+    char tcp_why[200], udp_why[200];
+} listeners_t;
 
-/* Swap listening sockets, not accepted connections. Remember what actually bound: if a new
- * port is taken the old stream must still be reachable at the endpoint discovery advertises. */
-static void listeners_apply(listeners_t *l, const char *ip, const cast_cfg_t *cfg, const cast_cfg_t *prev) {
+static void bind_failed(char *last, size_t n, const char *why) {
+    if (strcmp(last, why)) vlog("%s", why);
+    snprintf(last, n, "%s", why);
+}
+
+/* Swap listening sockets, not accepted connections. Compare with what actually bound, so a port
+ * that was taken is tried again on every poll while the old stream stays reachable at the endpoint
+ * discovery advertises. */
+static void listeners_apply(listeners_t *l, const char *ip, const cast_cfg_t *cfg) {
     char why[200];
-    if (!prev || cfg->port != prev->port) {
+    if (l->tcp < 0 || cfg->port != l->port) {
         int fd = net_listen(ip, cfg->port, why, sizeof why);
         if (fd >= 0) {
             if (l->tcp >= 0) close(l->tcp);
             l->tcp = fd;
             l->port = cfg->port;
+            l->tcp_why[0] = 0;
             vlog("listening on %s TCP %d", ip, l->port);
-        } else vlog("%s", why);
+        } else bind_failed(l->tcp_why, sizeof l->tcp_why, why);
     }
     if (l->tcp < 0) return;
     if (!cfg->discovery) {
         if (l->udp >= 0) { close(l->udp); l->udp = -1; }
-    } else if (!prev || !prev->discovery || cfg->discovery_port != prev->discovery_port) {
+    } else if (l->udp < 0 || cfg->discovery_port != l->udp_port) {
         int fd = net_discovery_open(cfg->discovery_port, why, sizeof why);
         if (fd >= 0) {
             if (l->udp >= 0) close(l->udp);
             l->udp = fd;
+            l->udp_port = cfg->discovery_port;
+            l->udp_why[0] = 0;
             vlog("discovery on UDP %d", cfg->discovery_port);
-        } else vlog("%s", why);
+        } else bind_failed(l->udp_why, sizeof l->udp_why, why);
     }
 }
 
@@ -795,7 +807,7 @@ static int serve_net(void) {
     unsigned ifindex = if_nametoindex(link.ifname);
     struct in_addr ip;
     listeners_t l = { .tcp = -1, .udp = -1 };
-    if (!g_exit && ifindex && inet_pton(AF_INET, link.ip, &ip) == 1) listeners_apply(&l, link.ip, &cfg, NULL);
+    if (!g_exit && ifindex && inet_pton(AF_INET, link.ip, &ip) == 1) listeners_apply(&l, link.ip, &cfg);
     if (l.tcp < 0) {
         if (!ifindex) vlog("the network's interface is gone");
         release_link(&link);
@@ -826,10 +838,8 @@ static int serve_net(void) {
                 vlog("%s no longer has %s: restart Screen Cast on the new link", link.ifname, link.ip);
                 break;
             }
-            cast_cfg_t next;
-            cast_config(&next);
-            listeners_apply(&l, link.ip, &next, &cfg);
-            cfg = next;
+            cast_config(&cfg);
+            listeners_apply(&l, link.ip, &cfg);
             check = now + TG_NETWORK_HOLD_POLL_MS * 1000ull;
         }
         reap_kids();

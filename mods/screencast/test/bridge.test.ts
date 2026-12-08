@@ -84,6 +84,16 @@ esac\n`, { mode: 0o700 });
       const old = connect(first, loop);
       try { await assert.rejects(once(old, "connect"), { code: "ECONNREFUSED" }); } finally { old.destroy(); }
       await once(viewer, "data", { signal: AbortSignal.timeout(2000) });
+      const blocker = await reserve();
+      const taken = (blocker.address() as AddressInfo).port;
+      save(taken, true);
+      await until("taken port reported", () => readFileSync(log, "utf8").includes(`cannot listen on TCP port ${taken}`));
+      const freed = once(blocker, "close");
+      blocker.close();
+      await freed;
+      await until("freed port bound without a new save", () => readFileSync(log, "utf8").includes(`listening on ${loop} TCP ${taken}`));
+      assert.equal(readFileSync(log, "utf8").split(`cannot listen on TCP port ${taken}`).length, 2, "a failure is logged once");
+      await once(viewer, "data", { signal: AbortSignal.timeout(2000) });
     } finally { viewer.destroy(); probe.close(); }
     // Control launches append "usb" to the menu's "toggle". No fake USB endpoints: the new
     // bridge must attempt USB (and fail), not simply stop the old bridge and report success.
