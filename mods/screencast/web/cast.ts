@@ -74,10 +74,17 @@ export async function startCast(o: CastOptions): Promise<Cast> {
     if (o.signal?.aborted) ok(CANCELLED);
     else o.signal?.addEventListener("abort", () => ok(CANCELLED), { once: true });
   });
-  if (!o.control && releasing.has(o.usb)) throw new Error("the control interface of the last start is still being released: try again");
+  // a start that fails before the session ends the health it was given: the panel shows why, not "connecting"
+  const startFailed = (e: unknown) => { o.health.end(e instanceof Error ? e.message : String(e)); return e; };
   // Claim video first: a launch replaces a running bridge, which must not happen when this claim would be refused.
   const fake = seam.video && (!seam.usb || seam.usb === o.usb) ? seam.video : null;
-  const video: UsbInterface = await (fake ?? (() => openInterface(o.usb, USB_PROTOCOL.video, "video interface")))();
+  let video: UsbInterface;
+  try {
+    if (!o.control && releasing.has(o.usb)) throw new Error("the control interface of the last start is still being released: try again");
+    video = await (fake ?? (() => openInterface(o.usb, USB_PROTOCOL.video, "video interface")))();
+  } catch (e) {
+    throw startFailed(e);
+  }
   const own = !o.control;
   let control: ControlLink | null = o.control ?? null;
   let released = false;
@@ -105,7 +112,7 @@ export async function startCast(o: CastOptions): Promise<Cast> {
     // again, and a release of the old pipe after that would take the retry's claim with it
     if (own && control && !released) await Promise.race([release(o.usb, control), new Promise((ok) => setTimeout(ok, STOP_WAIT_MS))]);
     await video.close().catch(() => {});
-    throw e;
+    throw startFailed(e);
   }
   const nonce = newNonce();
   const reader = new Reader(nonce);

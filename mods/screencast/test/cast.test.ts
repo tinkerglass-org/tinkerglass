@@ -88,8 +88,11 @@ test("the bridge is not launched when the video interface cannot be claimed", as
   seam.video = async () => { throw new Error("video interface is in use"); };
   try {
     const control = { launch: async () => { launched = true; return { pid: 1 }; } } as unknown as CastOptions["control"];
-    await assert.rejects(startCast({ ...opts(new Health(false)), control }), /in use/);
+    const health = new Health(false);
+    await assert.rejects(startCast({ ...opts(health), control }), /in use/);
     assert.equal(launched, false);
+    assert.equal(health.snapshot().state, "ended");                  // not left "connecting"
+    assert.match(health.snapshot().detail, /in use/);
   } finally { delete seam.video; }
 });
 
@@ -99,8 +102,11 @@ test("the video interface is released when the launch fails", async () => {
   seam.video = async () => ({ ...iface, close: async () => { closed = true; await iface.close(); } });
   try {
     const control = { launch: async () => { throw new Error("no such entry"); }, readWhole: async () => null } as unknown as CastOptions["control"];
-    await assert.rejects(startCast({ ...opts(new Health(false)), control }), /no such entry/);
+    const health = new Health(false);
+    await assert.rejects(startCast({ ...opts(health), control }), /no such entry/);
     assert.equal(closed, true);
+    assert.equal(health.snapshot().state, "ended");
+    assert.match(health.snapshot().detail, /no such entry/);
   } finally { delete seam.video; }
 });
 
