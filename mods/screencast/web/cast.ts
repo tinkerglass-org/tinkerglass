@@ -70,13 +70,20 @@ export async function startCast(o: CastOptions): Promise<Cast> {
   try {
     if (o.signal?.aborted) throw new Error(CANCELLED);
     const control = o.control ?? await connectControl(o.usb, 0, o.role, o.client);
-    try {
-      if (o.signal?.aborted) throw new Error(CANCELLED);
-      const pid = await launch(control);
-      o.onLog?.(`bridge started (pid ${pid})`);
-    } finally {
-      if (own) await control.close();
-    }
+    const launching = (async () => {
+      try {
+        if (o.signal?.aborted) throw new Error(CANCELLED);
+        return await launch(control);
+      } finally {
+        if (own) await control.close();
+      }
+    })();
+    // A cancel does not wait for a launch already sent: its bridge never gets a HELO and gives the
+    // interface back after FIRST_CLIENT_S. No QUIT for it either: an unanswered QUIT stays in the
+    // endpoint and would end the next PC's cast.
+    const pid = await Promise.race([launching, cancelled]);
+    if (typeof pid === "string" || o.signal?.aborted) throw new Error(CANCELLED);
+    o.onLog?.(`bridge started (pid ${pid})`);
   } catch (e) {
     await video.close().catch(() => {});
     throw e;

@@ -216,3 +216,36 @@ test("a start given up while waiting for the bridge ends at once and gives the i
     assert.equal(closed, true);
   } finally { delete seam.video; }
 });
+
+test("a start given up while the launch is pending gives the interface back at once and never says HELO", async () => {
+  const iface = replayInterface(accessUnits(stream));
+  const ctl = new AbortController();
+  let closed = false, writes = 0, controlClosed = false;
+  seam.video = async () => ({
+    ...iface,
+    send: async (b: Uint8Array) => { writes++; return iface.send(b); },
+    close: async () => { closed = true; await iface.close(); },
+  });
+  let reply!: (r: { pid: number }) => void;
+  const control = {
+    launch: () => new Promise((ok) => { reply = ok; }),
+    close: async () => { controlClosed = true; },
+  } as unknown as CastOptions["control"];
+  try {
+    const starting = startCast({ ...opts(new Health(false)), control, signal: ctl.signal });
+    await sleep(20);
+    const t0 = performance.now();
+    ctl.abort();
+    const outcome = await Promise.race([starting.then(() => "started", (e: Error) => e.message), sleep(500).then(() => "still waiting")]);
+    assert.match(outcome, /cancelled/);
+    assert.ok(performance.now() - t0 < 200, `${performance.now() - t0} ms`);
+    assert.equal(closed, true);
+    reply({ pid: 1 });                                            // the launch answers after the cancel
+    await sleep(50);
+    assert.equal(writes, 0);
+    assert.equal(controlClosed, false, "the shared control link stays open");
+  } finally {
+    reply?.({ pid: 1 });
+    delete seam.video;
+  }
+});
