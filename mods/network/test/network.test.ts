@@ -174,7 +174,9 @@ test("JOIN: wpa_supplicant config, udhcpc with this program as its script, comma
     "/system/bin/wpa_cli -p <root>/run/sockets -s <root>/run/sockets -i wlan0 status",
   ]);
   assert.equal(commands(e)[4], `/system/xbin/busybox udhcpc -n -q -t 4 -T 3 -i wlan0 -s ${BIN}`);
-  assert.equal(commands(e).length, 5);
+  // still connected after DHCP
+  assert.equal(commands(e)[5], "/system/bin/wpa_cli -p <root>/run/sockets -s <root>/run/sockets -i wlan0 status");
+  assert.equal(commands(e).length, 6);
   const o = fakeRoot({ conf: "mode=join\nssid=Cafe\npsk=\n" });
   drive(o, "up");
   assert.ok(file(o, "wpa_supplicant.conf").endsWith("scan_ssid=1\nbgscan=\"\"\nkey_mgmt=NONE\n}\n"));
@@ -484,7 +486,7 @@ test("a command's exit status and output (stdout and stderr, first line in the m
 test("a command past its timeout is killed with its process group", async () => {
   const e = fakeRoot();
   const pidfile = join(e.root, "bg.pid");
-  const r = runner(e, "300", "0", "0", "0", "/bin/sh", "-c", `sleep 30 & echo $! > ${pidfile}; wait`);
+  const r = runner(e, "300", "0", "0", "0", "/bin/sh", "-c", `sleep 30 & echo $! > "$1"; wait`, "sh", pidfile);
   assert.deepEqual(r.lines, ["rc=-2", "err=the command failed (timed out after 300 ms)"]);
   assert.ok(r.ms < 5000, `took ${r.ms} ms`);
   const bg = Number(readFileSync(pidfile, "utf8"));
@@ -505,15 +507,15 @@ test("a stop kills a stoppable command only; captures leave no file behind", () 
 test("two programs capturing at once (the holder and `network signal`) each read their own command's output", async () => {
   const e = fakeRoot();
   // Promise.withResolvers is not in the TypeScript lib this repo targets
-  const run = (script: string) => new Promise<string>((ok) => {
-    const c = spawn(BIN, ["run", "5000", "0", "0", "1", "/bin/sh", "-c", script], { env: { ...envOf(e), TG_WIFI_DRY_RUN: "" } });
+  const run = (script: string, ...args: string[]) => new Promise<string>((ok) => {
+    const c = spawn(BIN, ["run", "5000", "0", "0", "1", "/bin/sh", "-c", script, "sh", ...args], { env: { ...envOf(e), TG_WIFI_DRY_RUN: "" } });
     let out = "";
     c.stdout.on("data", (d) => (out += d));
     c.on("close", () => ok(out.trim()));
   });
   const started = join(e.root, "started"), done = join(e.root, "done");
   // the slow command writes its output only after the fast one has finished, both captures open
-  const slow = run(`touch ${started}; while [ ! -e ${done} ]; do sleep 0.02; done; echo a`);
+  const slow = run(`touch "$1"; while [ ! -e "$2" ]; do sleep 0.02; done; echo a`, started, done);
   await until("slow command started", () => existsSync(started));
   const fast = await run("echo bbbbbbbbbbbbbbbb");
   writeFileSync(done, "");
@@ -865,9 +867,10 @@ test("CLI: --restart brings nothing up unless the state reserves it for this ver
 test("CLI: a down stopped while it waits for the lock changes nothing", async () => {
   const e = fakeRoot({ conf: "mode=ap\n" });
   const pid = holderPid(cli(e, "up").out);
-  const lock = spawn("flock", ["-o", `${stateFile(e)}.lock`, "sleep", "30"]);
+  // one process group holds the lock (flock and the shell it runs): ready once it says so, killed as a whole
+  const lock = spawn("flock", [`${stateFile(e)}.lock`, "/bin/sh", "-c", "echo ready; exec sleep 30"], { detached: true, stdio: ["ignore", "pipe", "ignore"] });
   try {
-    await sleep(300);
+    await new Promise((ok) => lock.stdout.once("data", ok));
     const c = spawn(CLI, ["down"], { env: envOf(e) });
     const done = new Promise<number | null>((ok) => c.on("close", (code) => ok(code)));
     await sleep(300);
@@ -876,7 +879,8 @@ test("CLI: a down stopped while it waits for the lock changes nothing", async ()
     assert.equal(stateNow(e).state, "up");
     assert.ok(running(pid));
   } finally {
-    lock.kill("SIGKILL");
+    process.kill(-lock.pid!, "SIGKILL");
+    await new Promise((ok) => lock.once("close", ok));
   }
   cli(e, "down");
 });
@@ -1125,8 +1129,8 @@ test("udhcpc's script runs its commands in udhcpc's process group: a kill of the
   for (const shared of [true, false]) {
     const e = fakeRoot();
     const mark = join(e.root, "late");
-    const inner = `${shared ? "TG_SHARE_GROUP=1 " : ""}"${BIN}" run 5000 0 0 0 /bin/sh -c "sleep 0.6; touch ${mark}"`;
-    assert.equal(runner(e, "300", "0", "0", "0", "/bin/sh", "-c", inner).lines[0], "rc=-2");
+    const inner = `${shared ? "TG_SHARE_GROUP=1 " : ""}"$1" run 5000 0 0 0 /bin/sh -c 'sleep 0.6; touch "$1"' sh "$2"`;
+    assert.equal(runner(e, "300", "0", "0", "0", "/bin/sh", "-c", inner, "sh", BIN, mark).lines[0], "rc=-2");
     await sleep(1200);
     // without the shared group the address command outlives the kill (what the script must not do)
     assert.equal(existsSync(mark), !shared, shared ? "the script's command was killed with the DHCP run" : "control");
@@ -1223,4 +1227,61 @@ test("signal --peer: only a complete ARP entry on the hotspot's interface names 
   setDry(e, "hostapd_cli", "aa:bb:cc:dd:ee:01\nflags=[AUTH]\nsignal=-67\naa:bb:cc:dd:ee:02\nflags=[AUTH]\nsignal=-48\n");
   assert.equal(signalOf(e, "--peer", "192.168.4.52").rssi_dbm, -48);
   cli(e, "down");
+});
+
+test("udhcpc's script: nak drops the lease record (the server took the address back); leasefail keeps it", () => {
+  const e = fakeRoot();
+  const lease = { interface: "wlan0", ip: "192.168.1.50", lease: "3600" };
+  driveEnv(e, lease, "dhcp", "bound");
+  assert.deepEqual(driveEnv(e, { ...lease, TG_DHCP_RENEWING: "1" }, "dhcp", "leasefail"), ["rc=0"]);
+  assert.ok(existsSync(join(e.run, "dhcp.lease")));
+  assert.deepEqual(driveEnv(e, { ...lease, TG_DHCP_RENEWING: "1" }, "dhcp", "nak"), ["rc=0"]);
+  assert.ok(!existsSync(join(e.run, "dhcp.lease")));
+  assert.deepEqual(drive(e, "keep"), ["rc=0"]);
+});
+
+test("a command ended by a signal is cleaned up with its process group", async () => {
+  const e = fakeRoot();
+  const pidfile = join(e.root, "bg.pid");
+  const r = runner(e, "10000", "0", "0", "0", "/bin/sh", "-c", `sleep 30 & echo $! > "$1"; kill -9 $$`, "sh", pidfile);
+  assert.equal(r.lines[0], "rc=-3");
+  const bg = Number(readFileSync(pidfile, "utf8"));
+  await until("the signalled command's background child ended", () => !running(bg));
+});
+
+test("JOIN: after DHCP the join must still be connected and, with a band, show a frequency inside it", () => {
+  const lost = fakeRoot({ conf: "mode=join\nssid=Home\n" });
+  mkdirSync(join(lost.root, "dry/busybox.then"));
+  writeFileSync(join(lost.root, "dry/busybox.then/wpa_cli"), "wpa_state=SCANNING\n");
+  assert.match(drive(lost, "up")[0], /^rc=-1 the connection to "Home" dropped while DHCP ran/);
+  assert.deepEqual(commands(lost).slice(-2), RESET);
+  const blind = fakeRoot({ conf: "mode=join\nssid=Home\nband=5low\n" });
+  setDry(blind, "wpa_cli", "wpa_state=COMPLETED\nfreq=5240\n");
+  mkdirSync(join(blind.root, "dry/busybox.then"));
+  writeFileSync(join(blind.root, "dry/busybox.then/wpa_cli"), "wpa_state=COMPLETED\n");
+  assert.match(drive(blind, "up")[0], /^rc=-1 connected to "Home", but wpa_supplicant reported no frequency after DHCP: band=5low/);
+});
+
+test("CLI: a banded join that reports no frequency is kept for the join allowance, then taken down", async () => {
+  const e = fakeRoot({ conf: "mode=join\nssid=home\nband=5low\n" });
+  setDry(e, "wpa_cli", "wpa_state=COMPLETED\nfreq=5240\n");
+  const up = cliEnv(e, { TG_WIFI_REASSOC_MS: "1500" }, "up");
+  assert.equal(up.code, 0, up.err);
+  const pid = holderPid(up.out);
+  setDry(e, "wpa_cli", "wpa_state=COMPLETED\n");
+  await until("holder exited", () => !running(pid));
+  assert.match(readFileSync(join(e.run, "network.log"), "utf8"), /wifi join: no frequency reported for 1 s: band=5low cannot be checked, taking it down/);
+});
+
+test("CLI: down after a holder died resets the interface it recorded, also when a lower-numbered one appeared since", () => {
+  const e = fakeRoot({ conf: "mode=ap\n" });
+  mkdirSync(join(e.root, "sys/class/net/wlan1/phy80211"), { recursive: true });
+  writeFileSync(stateFile(e), "state=up\nlink=wifi\nmode=ap\npid=999999\nstart=1\ninterface=wlan1\naddress=192.168.4.1\nssid=x\nsince=1\n");
+  assert.equal(cli(e, "down").out.trim(), "already down");
+  assert.deepEqual(commands(e), ["/system/bin/ip addr flush dev wlan1", "/system/bin/ip link set wlan1 down"]);
+});
+
+test("config: a channel is digits only, as the panel reads it", () => {
+  const e = fakeRoot({ conf: "mode=ap\nchannel=+11\nchannel_5g=+36\n" });
+  assert.match(drive(e, "config")[0], /channel=6 /);
 });

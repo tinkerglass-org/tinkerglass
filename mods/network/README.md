@@ -47,7 +47,7 @@ most 12 options in one.
 tg network                                        # show (the password only with --show-psk)
 tg network --mode=ap --ap_psk='a long passphrase' --channel=11
 tg network --mode=ap --channel_5g=36 --country=DE --band=5low
-tg network --mode=join --ssid=home --psk='…'      # --psk= for an open network
+tg network --mode=join --ssid=home --psk='example-passphrase'   # --psk= for an open network
 tg network --mode=off
 ```
 
@@ -97,7 +97,8 @@ network toggle                    the menu entry: down when up, else up
 ```
 
 Run it with the environment of a mod's program (`TG_RUN_DIR` = `$TG_RUN_ROOT/network`,
-`TG_CONFIG_FILE` = `config/network.conf`); a program of another mod sets these two for the child.
+`TG_CONFIG_FILE` = the absolute `TG_PATH_CONFIG "/network.conf"`, as the menu passes it); a program of
+another mod sets these two for the child.
 
 `up` is idempotent: when the link is already up it changes nothing and prints the state with
 `changed=0` (a different requested mode fails: `network down` first). A caller behind another
