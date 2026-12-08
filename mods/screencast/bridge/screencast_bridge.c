@@ -39,6 +39,7 @@
 #include <net/if.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
+#include <sys/file.h>
 #include <sys/mman.h>
 #include <sys/socket.h>
 #include <sys/prctl.h>
@@ -89,6 +90,37 @@ const char *tmp_path(const char *name) {
     return out;
 }
 
+/* The bridge and its session processes share the log. I7: the lines that reach /data are counted across them, so
+ * a connection rate does not become a write rate. */
+typedef struct { atomic_llong window_ms; atomic_int lines, left_out; } log_quota_t;
+static log_quota_t *g_quota;
+
+/* -1 over the quota; else how many lines were left out before this one */
+static int log_quota(void) {
+    if (!g_quota) return 0;
+    long long t = (long long)(now_us() / 1000), w = atomic_load(&g_quota->window_ms);
+    int left = 0;
+    if (t - w >= 60000 && atomic_compare_exchange_strong(&g_quota->window_ms, &w, t)) {
+        atomic_store(&g_quota->lines, 0);
+        left = atomic_exchange(&g_quota->left_out, 0);
+    }
+    if (atomic_fetch_add(&g_quota->lines, 1) < TG_CAST_NET_LOG_LINES_PER_MIN) return left;
+    atomic_fetch_add(&g_quota->left_out, 1);
+    return -1;
+}
+
+static int same_file(const struct stat *a, const struct stat *b) { return a->st_dev == b->st_dev && a->st_ino == b->st_ino; }
+
+/* another process may have moved the log to .1: write to the one at the path */
+static void log_follow(void) {
+    struct stat ours, cur;
+    if (fstat(fileno(g_log), &ours) == 0 && stat(g_log_path, &cur) == 0 && same_file(&ours, &cur)) return;
+    FILE *f = fopen(g_log_path, "ae");
+    if (!f) return;
+    fclose(g_log);
+    g_log = f;
+}
+
 void vlog(const char *fmt, ...) {
     char buf[512];
     va_list ap;
@@ -97,16 +129,24 @@ void vlog(const char *fmt, ...) {
     va_end(ap);
     pthread_mutex_lock(&g_log_mu);
     fprintf(stderr, "[screencast] %s\n", buf);
-    if (g_log) {
-        fprintf(g_log, "%llu %s\n", (unsigned long long)(now_us() / 1000), buf);
+    int left = g_log ? log_quota() : -1;
+    if (left >= 0) {
+        log_follow();
+        unsigned long long t = now_us() / 1000;
+        if (left) fprintf(g_log, "%llu (%d lines left out: over %d a minute)\n", t, left, TG_CAST_NET_LOG_LINES_PER_MIN);
+        fprintf(g_log, "%llu %s\n", t, buf);
         fflush(g_log);
-        /* a cast of hours must not fill /data (I7): past the cap the log moves to .1 */
-        if (ftell(g_log) > TG_LIMIT_LOG_BYTES) {
+        /* a cast of hours must not fill /data (I7): past the cap the log moves to .1, by one process (the lock and
+         * the check), and the others follow */
+        struct stat ours, cur;
+        int fd = fileno(g_log);
+        if (fstat(fd, &ours) == 0 && ours.st_size > TG_LIMIT_LOG_BYTES) {
             char prev[300];
             snprintf(prev, sizeof prev, "%s.1", g_log_path);
-            fclose(g_log);
-            rename(g_log_path, prev);
-            g_log = fopen(g_log_path, "we");
+            flock(fd, LOCK_EX);
+            if (stat(g_log_path, &cur) == 0 && same_file(&ours, &cur)) rename(g_log_path, prev);
+            flock(fd, LOCK_UN);
+            log_follow();
         }
     }
     pthread_mutex_unlock(&g_log_mu);
@@ -941,6 +981,8 @@ int main(int argc, char **argv) {
     snprintf(prevlog, sizeof prevlog, "%s.1", g_log_path);
     rename(g_log_path, prevlog);
     g_log = fopen(g_log_path, "we");
+    void *quota = mmap(NULL, sizeof *g_quota, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+    g_quota = quota == MAP_FAILED ? NULL : quota;
 
     if (!usb) g_net = net_wanted();
     vlog("mode %s", usb ? "usb (asked)" : g_net ? "network" : "usb (network mode off)");
