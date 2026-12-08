@@ -88,11 +88,14 @@ test("a pipe session reassembles INFO and FRAM records from small chunks and sto
   const frames: Frame[] = [];
   const o = options(pipe, frames, 3);
   const cast = await startCast(o);
-  assert.deepEqual({ w: cast.info.w, h: cast.info.h, fps: cast.info.fps, pixfmt: cast.info.pixfmt }, { w: 1920, h: 1080, fps: 30, pixfmt: PIXFMT.H264 });
-  await o.enough;
-  assert.deepEqual(frames, [{ key: true, size: keyUnit.length }, { key: false, size: deltaUnit.length }, { key: false, size: deltaUnit.length }]);
-  assert.ok(pipe.sent.includes("HELO"));
-  await cast.stop("done");
+  try {
+    assert.deepEqual({ w: cast.info.w, h: cast.info.h, fps: cast.info.fps, pixfmt: cast.info.pixfmt }, { w: 1920, h: 1080, fps: 30, pixfmt: PIXFMT.H264 });
+    await o.enough;
+    assert.deepEqual(frames, [{ key: true, size: keyUnit.length }, { key: false, size: deltaUnit.length }, { key: false, size: deltaUnit.length }]);
+    assert.ok(pipe.sent.includes("HELO"));
+  } finally {
+    await cast.stop("done");
+  }
   assert.equal(await cast.ended, "done");
   assert.equal(cast.failed(), false);
   assert.equal(pipe.sent.at(-1), "QUIT");
