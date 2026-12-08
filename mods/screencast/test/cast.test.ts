@@ -249,3 +249,41 @@ test("a start given up while the launch is pending gives the interface back at o
     delete seam.video;
   }
 });
+
+test("a start with its own control link, given up while the launch is pending, frees control 0 before a retry claims it", async () => {
+  // WebUSB releases an interface by number: a late release of the first link would drop the retry's claim
+  let holder = 0, links = 0;
+  const lost: number[] = [];
+  const replies: ((r: { pid: number }) => void)[] = [];
+  seam.control = async () => {
+    const id = ++links;
+    holder = id;
+    return {
+      launch: () => new Promise((ok, fail) => {
+        replies.push((r) => (holder === id ? ok(r) : fail(new Error(`control 0 is no longer link ${id}'s`))));
+      }),
+      close: async () => { if (holder !== id && holder) lost.push(holder); holder = 0; },
+    } as unknown as NonNullable<CastOptions["control"]>;
+  };
+  seam.video = async () => replayInterface(accessUnits(stream), { fps: 60 });
+  const ctl = new AbortController();
+  let retry: Cast | undefined;
+  try {
+    const first = startCast({ ...opts(new Health(false)), control: null, signal: ctl.signal });
+    await sleep(20);
+    ctl.abort();
+    await assert.rejects(first, /cancelled/);
+    const second = startCast({ ...opts(new Health(false)), control: null });
+    while (replies.length < 2) await sleep(1);
+    replies[0]({ pid: 1 });                                       // the first launch answers while the retry's is pending
+    await sleep(10);
+    replies[1]({ pid: 2 });
+    retry = await second;
+    assert.deepEqual(lost, [], "no link released another one's claim");
+    assert.equal(links, 2);
+  } finally {
+    await retry?.stop();
+    delete seam.video;
+    delete seam.control;
+  }
+});

@@ -41,7 +41,7 @@ export interface Cast {
 
 /** Replaces the USB video interface: the demo page and the host tests play a recorded stream.
  *  With `usb`, only for that device, so a real one connected later in the same page is not replaced. */
-export const seam: { video?: () => Promise<UsbInterface>; usb?: USBDevice } = {};
+export const seam: { video?: () => Promise<UsbInterface>; usb?: USBDevice; control?: () => Promise<ControlLink> } = {};
 
 const LOG = devPath("run", `screencast/${device.files.bridge_log}`);
 
@@ -67,16 +67,14 @@ export async function startCast(o: CastOptions): Promise<Cast> {
   const fake = seam.video && (!seam.usb || seam.usb === o.usb) ? seam.video : null;
   const video: UsbInterface = await (fake ?? (() => openInterface(o.usb, USB_PROTOCOL.video, "video interface")))();
   const own = !o.control;
+  let control: ControlLink | null = o.control ?? null;
   try {
     if (o.signal?.aborted) throw new Error(CANCELLED);
-    const control = o.control ?? await connectControl(o.usb, 0, o.role, o.client);
+    if (!control) control = await (fake && seam.control ? seam.control() : connectControl(o.usb, 0, o.role, o.client));
+    const link = control;
     const launching = (async () => {
-      try {
-        if (o.signal?.aborted) throw new Error(CANCELLED);
-        return await launch(control);
-      } finally {
-        if (own) await control.close();
-      }
+      if (o.signal?.aborted) throw new Error(CANCELLED);
+      return await launch(link);
     })();
     // A cancel does not wait for a launch already sent: its bridge never gets a HELO and gives the
     // interface back after FIRST_CLIENT_S. No QUIT for it either: an unanswered QUIT stays in the
@@ -84,7 +82,11 @@ export async function startCast(o: CastOptions): Promise<Cast> {
     const pid = await Promise.race([launching, cancelled]);
     if (typeof pid === "string" || o.signal?.aborted) throw new Error(CANCELLED);
     o.onLog?.(`bridge started (pid ${pid})`);
+    if (own) await link.close();
   } catch (e) {
+    // our own control pipe goes first: a retry that gets the video interface claims control 0
+    // again, and a release of the old pipe after that would take the retry's claim with it
+    if (own && control) await Promise.race([control.close().catch(() => {}), new Promise((ok) => setTimeout(ok, STOP_WAIT_MS))]);
     await video.close().catch(() => {});
     throw e;
   }
