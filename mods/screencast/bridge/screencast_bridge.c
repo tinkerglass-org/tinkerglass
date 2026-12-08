@@ -833,9 +833,10 @@ typedef struct {
     int discovery_port;
 } cast_cfg_t;
 
-/* a value that is not a port keeps def and is named in bad */
+/* an empty value is the default, quietly; any other value that is not a port keeps def and is named in bad */
 static int port_or(const char *key, const char *s, int def, char *bad, size_t n) {
     char *end;
+    if (!*s) return def;
     errno = 0;
     long v = strtol(s, &end, 10);
     if (*s && !*end && !errno && v >= 1 && v <= 65535) return (int)v;

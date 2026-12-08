@@ -138,8 +138,8 @@ always uses USB.
 
 Changing `port`, `discovery` or `discovery_port` while serving updates the listeners without
 restarting the session or interrupting a connected viewer. The panel saves a port only when it is
-one (1 to 65535); a value set otherwise (`tg config`) that is not a port is logged and the default
-is used. A stopped bridge stays stopped. If a requested port cannot bind, the old listener stays
+one (1 to 65535); an empty value is the default, and any other value set with `tg config` that is not a
+port is logged and the default is used. A stopped bridge stays stopped. If a requested port cannot bind, the old listener stays
 active and the bridge logs the reason; choose a free port instead.
 
 - **Discovery**: while `discovery` is on the bridge answers a UDP datagram `TGD?` on `discovery_port`

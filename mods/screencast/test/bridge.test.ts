@@ -81,6 +81,22 @@ esac\n`, { mode: 0o700 });
   };
 }
 
+test("an empty port is the default without a log line; a bad one is logged", { timeout: 20000 }, async () => {
+  for (const [value, logged] of [["", false], ["abc", true]] as const) {
+    const g = goggles();
+    writeFileSync(join(g.dir, "screencast.conf"), `port=${value}\ndiscovery=0\n`);
+    const bridge = g.tap();
+    try {
+      await g.until("startup", () => existsSync(g.ready));
+      assert.equal(g.logText().includes("not a port from 1 to 65535"), logged, g.logText());
+    } finally {
+      const exited = once(bridge, "exit");
+      bridge.kill();
+      await exited;
+    }
+  }
+});
+
 test("a serving bridge moves its listeners without dropping a viewer; a launch request replaces it with USB", { timeout: 20000 }, async () => {
   const [first, next, discovery] = await freePorts(3);
   const g = goggles();
