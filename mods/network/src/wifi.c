@@ -65,17 +65,17 @@ void wifi_down(void) {
     g_if[0] = 0;
 }
 
-/* only the interface this link would use: a damaged state file names nothing else */
+/* only a name this link could have used: a damaged state file names nothing else */
 void wifi_adopt(const char *ifname) {
-    char found[IFNAMSIZ];
-    if (iface_find(found, sizeof found) == 0 && !strcmp(found, ifname)) {
-        snprintf(g_if, sizeof g_if, "%s", found);
+    if (iface_wifi(ifname)) {
+        snprintf(g_if, sizeof g_if, "%s", ifname);
         g_used = 1;
     }
 }
 
-/* How long a join may stay disconnected (wpa_supplicant reassociating) before the link is lost: its DHCP lease
- * and address outlive the access point, and a link without it is no link. The same allowance as joining. */
+/* How long a join may stay disconnected (wpa_supplicant reassociating), or with a band unproven (no frequency
+ * reported: it may have roamed out), before the link is lost: its DHCP lease and address outlive the access
+ * point, and a link without it is no link. The same allowance as joining. */
 static int reassoc_ms(void) {
 #ifdef TG_WIFI_HOST_TEST
     const char *t = getenv("TG_WIFI_REASSOC_MS");
@@ -86,7 +86,7 @@ static int reassoc_ms(void) {
 
 /* ap needs dnsmasq as well: without it no client gets an address; join needs its DHCP lease */
 int wifi_alive(const net_cfg_t *c, char *why, size_t n) {
-    static long long lost_at;
+    static long long lost_at, blind_at;
     if (!wifi_dry_run()) {
         const char *gone = c->mode == NET_AP ? (!daemon_alive("hostapd") ? "hostapd" : !daemon_alive("dnsmasq") ? "dnsmasq" : NULL)
                                              : !daemon_alive("wpa_supplicant") ? "wpa_supplicant" : NULL;
@@ -109,7 +109,14 @@ int wifi_alive(const net_cfg_t *c, char *why, size_t n) {
     lost_at = 0;
     if (c->band == BAND_AUTO) return 1;
     int lo, hi, mhz = join_freq(g_if, &lo, &hi);
-    if (!mhz || band_allows_span(c->band, mhz, hi)) return 1;
+    if (!mhz) {
+        if (!blind_at) blind_at = sys_ms();
+        if (sys_ms() - blind_at < reassoc_ms()) return 1;
+        snprintf(why, n, "no frequency reported for %d s: band=%s cannot be checked", reassoc_ms() / 1000, band_name(c->band));
+        return 0;
+    }
+    blind_at = 0;
+    if (band_allows_span(c->band, mhz, hi)) return 1;
     char wide[64] = "";
     if (hi - lo > 20) snprintf(wide, sizeof wide, ", %d MHz wide: %d to %d MHz", hi - lo, lo, hi);
     snprintf(why, n, "moved to channel %d (%d MHz%s), outside band=%s", freq_chan(mhz), mhz, wide, band_name(c->band));

@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 /* udhcpc's script is this program itself, so the mod ships no shell script and sets the leased address with the
  * same code as ap. bound and renew set the leased address and record the lease (the holder renews it, wifi_join.c),
- * deconfig clears it, leasefail and nak change nothing. A renewal run (TG_DHCP_RENEWING set) keeps the address
+ * deconfig clears it, nak drops the record (the server took the address back: RFC 2131 4.4.4), leasefail changes
+ * nothing (an unanswered renewal keeps the lease until it ends). A renewal run (TG_DHCP_RENEWING set) keeps the address
  * through deconfig, and a lease for the address and prefix the interface has leaves it in place: connections on
  * it survive. A lease that cannot be recorded fails the event: the holder could not renew it. A new address
  * drops the old record first: a failure from there on leaves no lease the holder would keep the link for. */
@@ -36,10 +37,13 @@ static int lease_record(const char *ifname, const char *ip) {
 
 int wifi_dhcp_event(int argc, char **argv) {
     if (argc < 2) return -1;
-    sys_share_group();
     const char *ev = argv[1];
-    int set = !strcmp(ev, "bound") || !strcmp(ev, "renew");
-    if (!set && strcmp(ev, "deconfig")) return !strcmp(ev, "leasefail") || !strcmp(ev, "nak") ? 0 : -1;
+    int set = !strcmp(ev, "bound") || !strcmp(ev, "renew"), nak = !strcmp(ev, "nak");
+    if (!set && !nak && strcmp(ev, "deconfig") && strcmp(ev, "leasefail")) return -1;
+    /* only once this is udhcpc's script (net_main calls this first for every command line) */
+    sys_share_group();
+    if (nak) lease_drop();
+    if (nak || !strcmp(ev, "leasefail")) return 0;
     const char *ifname = getenv("interface");
     if (!ifname || !*ifname) return 1;
     if (!set) {

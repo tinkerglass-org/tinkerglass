@@ -2,6 +2,7 @@
 /* The mod's config file (key=value lines; the first of a key wins), and what hostapd and wpa_supplicant
  * accept unescaped. */
 #define _GNU_SOURCE
+#include <ctype.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -32,11 +33,11 @@ int cfg_value(const char *text, const char *key, char *out, size_t n) {
     return 0;
 }
 
-/* a decimal number, else -1 */
+/* digits only, else -1: strtol alone would take "+11" or " 11", which the panel (settings.ts) reads as unset */
 static long number(const char *s) {
     char *end;
     long v = strtol(s, &end, 10);
-    return *s && !*end && v >= 0 ? v : -1;
+    return isdigit((unsigned char)*s) && !*end ? v : -1;
 }
 
 static int channel_or(const char *s, int def) {

@@ -186,7 +186,7 @@ int join_keep(void) {
     sys_run_stoppable(argv, ms, NULL, 0);
     unsetenv("TG_DHCP_RENEWING");
     if (lease_read(&renewed)) return 0;
-    if (renewed.got > l.got) {
+    if (renewed.got > l.got && sys_ms() < renewed.got + renewed.secs * 1000LL) {
         retry_at = 0;
         return 1;
     }
@@ -209,8 +209,17 @@ int join_up(const net_cfg_t *c, net_addr_t *a, char *err, size_t n) {
     if (start_wpa_supplicant(c, ifname, sock, err, n) || wait_associated(c, ifname, sock, err, n) ||
         lease(c, ifname, ip, sizeof ip, err, n) || (!wifi_dry_run() && has_address(ifname, ip, err, n)))
         return -1;
-    /* the AP may have moved or widened its channel while DHCP ran */
-    if (c->band != BAND_AUTO && band_check(c, ifname, err, n) < 0) return -1;
+    /* the rule of wait_associated still holds after DHCP: the connection may have dropped, or the AP moved or
+     * widened its channel, while DHCP ran */
+    if (!join_associated(ifname))
+        return net_fail(err, n, "the connection to \"%s\" dropped while DHCP ran: disconnected", c->ssid);
+    if (c->band != BAND_AUTO) {
+        int in = band_check(c, ifname, err, n);
+        if (in < 0) return -1;
+        if (!in)
+            return net_fail(err, n, "connected to \"%s\", but wpa_supplicant reported no frequency after DHCP: band=%s cannot be checked",
+                            c->ssid, band_name(c->band));
+    }
     snprintf(a->ip, sizeof a->ip, "%s", ip);
     return 0;
 }

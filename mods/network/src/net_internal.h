@@ -83,7 +83,8 @@ void sys_path(char *out, size_t n, const char *fmt, ...) __attribute__((format(p
 void sys_run_path(char *out, size_t n, const char *name);
 int sys_read(const char *path, char *buf, size_t n);
 int sys_write(const char *path, mode_t mode, const char *text, size_t len);
-/* tmp, fsync, rename (link when exclusive), fsync dir: the file is whole or the old one, also after a power cut */
+/* tmp, fsync, rename (link when exclusive): readers see the whole file or the old one. The directory sync after
+ * it is best effort: success does not prove the new entry survives a power cut. */
 int sys_publish(const char *path, mode_t mode, const char *text, size_t len, int exclusive);
 void sys_mkdirs(const char *path, mode_t mode);
 int sys_write_conf(const char *path, const char *text, int len, int for_daemon, char *err, size_t n);
@@ -111,6 +112,8 @@ int daemons_stop(int ms);
 
 /* wifi_iface.c */
 int iface_find(char *out, size_t n);
+/* the name is one iface_find could pick: interface_prefix + digits, wireless */
+int iface_wifi(const char *ifname);
 int iface_bring(char *out, size_t n, char *err, size_t en);
 int iface_addr(const char *ifname, char *out, size_t n);
 int iface_prefix(const char *ifname);

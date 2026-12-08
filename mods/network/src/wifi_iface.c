@@ -16,12 +16,19 @@
 
 #define RESET_MS 500
 
-static int wireless(const char *ifname) {
-    char a[NET_PATH_MAX], b[NET_PATH_MAX];
-    sys_path(a, sizeof a, "/sys/class/net/%s/phy80211", ifname);
-    sys_path(b, sizeof b, "/sys/class/net/%s/wireless", ifname);
-    return access(a, F_OK) == 0 || access(b, F_OK) == 0;
+/* interface_prefix + digits, with a wireless entry: -1 for any other name, else its number */
+static long wifi_number(const char *name) {
+    size_t pl = strlen(TG_WIFI_INTERFACE_PREFIX);
+    if (strncmp(name, TG_WIFI_INTERFACE_PREFIX, pl) || strlen(name) >= IFNAMSIZ || !isdigit((unsigned char)name[pl])) return -1;
+    char *end, a[NET_PATH_MAX], b[NET_PATH_MAX];
+    long num = strtol(name + pl, &end, 10);
+    if (*end) return -1;
+    sys_path(a, sizeof a, "/sys/class/net/%s/phy80211", name);
+    sys_path(b, sizeof b, "/sys/class/net/%s/wireless", name);
+    return access(a, F_OK) == 0 || access(b, F_OK) == 0 ? num : -1;
 }
+
+int iface_wifi(const char *ifname) { return wifi_number(ifname) >= 0; }
 
 /* the lowest-numbered one */
 int iface_find(char *out, size_t n) {
@@ -29,19 +36,13 @@ int iface_find(char *out, size_t n) {
     sys_path(p, sizeof p, "/sys/class/net");
     DIR *d = opendir(p);
     if (!d) return -1;
-    size_t pl = strlen(TG_WIFI_INTERFACE_PREFIX);
     long best = -1;
     struct dirent *e;
     while ((e = readdir(d))) {
-        const char *name = e->d_name;
-        if (strncmp(name, TG_WIFI_INTERFACE_PREFIX, pl) || strlen(name) >= IFNAMSIZ || !isdigit((unsigned char)name[pl]))
-            continue;
-        char *end;
-        long num = strtol(name + pl, &end, 10);
-        if (*end || !wireless(name)) continue;
-        if (best < 0 || num < best) {
+        long num = wifi_number(e->d_name);
+        if (num >= 0 && (best < 0 || num < best)) {
             best = num;
-            snprintf(out, n, "%s", name);
+            snprintf(out, n, "%s", e->d_name);
         }
     }
     closedir(d);

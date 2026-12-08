@@ -152,6 +152,10 @@ static int lock_take(int ms, int stoppable) {
         }
         usleep(20000);
     }
+    if (stoppable && g_stop) {      /* a stop during the last wait still means: change nothing */
+        close(fd);
+        return -1;
+    }
     return fd;
 }
 
@@ -428,10 +432,13 @@ static int cmd_up(const char *want, int restarting) {
             return EXIT_FAIL;
         }
         if (!reserved && state_store(&mine, 1) < 0) {
+            int e = errno;
             state_t other;
-            if (errno == EEXIST && state_live(&other) == ST_NONE) state_remove();
+            if (e == EEXIST && state_live(&other) == ST_NONE) state_remove();
             close(lock);
-            continue;
+            if (e == EEXIST) continue;
+            say("cannot write the network state: %s", strerror(e));
+            return EXIT_FAIL;
         }
         log_rotate();
         close(lock);

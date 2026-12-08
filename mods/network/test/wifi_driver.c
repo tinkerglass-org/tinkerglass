@@ -19,6 +19,8 @@ static void run(char **argv) {
     static volatile sig_atomic_t stop;
     stop = atoi(argv[4]);
     sys_stop_on(&stop);
+    /* net_main asks the DHCP script first for every command line: that must leave the runner alone */
+    if (wifi_dhcp_event(2, argv) != -1) return;
     if (getenv("TG_SHARE_GROUP")) sys_share_group();
     char out[256];
     int want = atoi(argv[5]);

@@ -20,7 +20,9 @@ static const char *const DAEMONS[] = { "hostapd", "dnsmasq", "wpa_supplicant" };
 #define NDAEMONS (sizeof DAEMONS / sizeof *DAEMONS)
 
 static const volatile sig_atomic_t *g_stop;
-static pid_t g_stopped[NDAEMONS];      /* signalled by the last daemons_stop: may still be in /proc */
+/* signalled by the last daemons_stop, with their start times: they may still be in /proc, and only that instance
+ * is excused, not a later process (DJI's) that got its pid */
+static struct { pid_t pid; unsigned long long start; } g_stopped[NDAEMONS];
 static size_t g_nstopped;
 
 int net_fail(char *err, size_t n, const char *fmt, ...) {
@@ -255,20 +257,31 @@ static void exec_child(const char *const argv[], int outfd) {
 
 #define GROUP_GONE_MS 1000
 
-/* Its exit status, or a RUN_ value once it was killed with its whole process group. A killed group is gone
- * before this returns: what the caller undoes next must not be redone by a member still finishing. */
+/* A process group this runner made and killed is gone before the runner returns */
+static void group_gone(pid_t pid) {
+    if (g_shared_group) return;
+    kill(-pid, SIGKILL);
+    for (long long gone = sys_ms() + GROUP_GONE_MS; kill(-pid, 0) == 0 && sys_ms() < gone;) usleep(5000);
+}
+
+/* Its exit status, or a RUN_ value once it was killed with its whole process group, also when a signal ended it
+ * (its group may still run): what the caller undoes next must not be redone by a member still finishing. */
 static int wait_child(pid_t pid, int ms, int stoppable) {
     long long end = sys_ms() + ms;
     for (;;) {
         int st;
         pid_t r = waitpid(pid, &st, WNOHANG);
-        if (r == pid) return WIFEXITED(st) ? WEXITSTATUS(st) : RUN_SIGNALED;
+        if (r == pid && WIFEXITED(st)) return WEXITSTATUS(st);
+        if (r == pid) {
+            group_gone(pid);
+            return RUN_SIGNALED;
+        }
         if (r < 0 && errno != EINTR) return RUN_FAILED;
         int why = stoppable && stopped() ? RUN_STOPPED : sys_ms() >= end ? RUN_TIMEOUT : 0;
         if (why) {
             kill(g_shared_group ? pid : -pid, SIGKILL);
             waitpid(pid, NULL, 0);
-            for (long long gone = sys_ms() + GROUP_GONE_MS; !g_shared_group && kill(-pid, 0) == 0 && sys_ms() < gone;) usleep(5000);
+            group_gone(pid);
             return why;
         }
         usleep(5000);
@@ -374,9 +387,9 @@ static int alive(pid_t pid, unsigned long long start, const char *comm) {
     return pid > 1 && start && comm_is(pid, comm) && proc_start(proc, pid) == start && cmdline_has(pid, comm) && (wifi_dry_run() || kill(pid, 0) == 0);
 }
 
-static int was_stopped(pid_t pid) {
+static int was_stopped(pid_t pid, unsigned long long start) {
     for (size_t i = 0; i < g_nstopped; i++)
-        if (g_stopped[i] == pid) return 1;
+        if (g_stopped[i].pid == pid && g_stopped[i].start == start) return 1;
     return 0;
 }
 
@@ -393,8 +406,8 @@ static pid_t proc_scan(const char *comm, int ours) {
         char *end;
         long pid = strtol(e->d_name, &end, 10);
         if (e->d_name[0] < '0' || e->d_name[0] > '9' || *end || pid <= 1) continue;
-        if (!was_stopped((pid_t)pid) && comm_is((pid_t)pid, comm) && proc_start(p, (pid_t)pid) && (!ours || cmdline_has((pid_t)pid, comm)))
-            found = (pid_t)pid;
+        unsigned long long start = comm_is((pid_t)pid, comm) ? proc_start(p, (pid_t)pid) : 0;
+        if (start && !was_stopped((pid_t)pid, start) && (!ours || cmdline_has((pid_t)pid, comm))) found = (pid_t)pid;
     }
     closedir(d);
     return found;
@@ -483,7 +496,9 @@ int daemons_stop(int ms) {
             pidfile_remove(DAEMONS[i]);
             continue;
         }
-        pids[i] = g_stopped[g_nstopped++] = pid;
+        pids[i] = pid;
+        g_stopped[g_nstopped].pid = pid;
+        g_stopped[g_nstopped++].start = starts[i];
         ours++;
         if (wifi_dry_run()) {
             dry_log("kill %s %d", DAEMONS[i], (int)pid);
