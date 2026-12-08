@@ -297,7 +297,7 @@ test("a session process that survives SIGKILL keeps the bridge, and the rest of 
     const refused = connect(port, loop);
     try { await assert.rejects(once(refused, "connect"), { code: "ECONNREFUSED" }); } finally { refused.destroy(); }
     assert.match(g.logText(), /does not exit: killed/);
-    assert.match(g.logText(), /session process\(es\) do not exit: staying/);
+    await g.until("the bridge says it stays", () => /session process\(es\) do not exit: staying/.test(g.logText()));
     assert.equal((await exited)[0], 0, g.logText());
     assert.match(g.logText(), /the last session process is gone/);
   } finally {
