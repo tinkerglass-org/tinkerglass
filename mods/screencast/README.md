@@ -81,10 +81,12 @@ them rather than a fake one.
 - **The bridge** connects only once a PC has said HELO and disconnects when the PC goes. It
   takes the USB video interface through `device/lib/usbvideo` (shared with PC Display), which
   holds `run/video.lock`: one program at a time. A newer Screen Cast bridge replaces an older
-  one: it signals the holder only after checking that the pid and start time written in the lock
-  name a live process running the Screen Cast bridge binary, so a stale or reused pid is never
-  signalled. While PC Display has the interface the bridge exits with "the USB video interface
-  is in use by pcdisplay (pid N, start T): close it first", and the PC shows that line.
+  one: it signals the holder through a pidfd, only after checking that the pid and start time
+  written in the lock name a live process running the Screen Cast bridge binary, so a stale or
+  reused pid is never signalled. On a kernel without pidfds (before 5.3) it signals nothing and
+  exits with "close it first". While PC Display has the interface the bridge exits with "the USB
+  video interface is in use by pcdisplay (pid N, start T): close it first", and the PC shows that
+  line.
 - **The liveview source** (`bridge/liveview.c`) subscribes to the media data channel of the phone
   app's liveview (`zv900_app_liveview_chn`, registration values under `liveview` in
   `contract/device.json`) through DJI's own client libraries, loaded at run time from

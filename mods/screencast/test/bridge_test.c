@@ -124,7 +124,7 @@ static void finish(pthread_t t) {
     close(g_pc);
 }
 
-/* reads up to DONE; the reason, and how many FRAM records came after INFO(nonce) */
+/* reads up to DONE; the reason, and how many FRAM records came after INFO(nonce) (-1: no such INFO) */
 static const char *until_done(uint32_t nonce, int *frames_after) {
     static uint8_t body[512];
     char tag[5];
@@ -134,7 +134,7 @@ static const char *until_done(uint32_t nonce, int *frames_after) {
         next_record(tag, body, sizeof body);
         if (!strcmp(tag, "INFO") && get32(body + 4) == nonce) seen = 1;
         else if (!strcmp(tag, "FRAM") && seen && ++*frames_after == 3) pc_send("QUIT", NULL, 0);
-        else if (!strcmp(tag, "DONE")) return (const char *)body;
+        else if (!strcmp(tag, "DONE")) { if (!seen) *frames_after = -1; return (const char *)body; }
     }
 }
 
@@ -166,9 +166,9 @@ int main(void) {
     next_record(tag, body, sizeof body);
     assert(!strcmp(tag, "INFO") && get32(body + 4) == 444 && get32(body + 8) == 720 && get32(body + 12) == 540);
     helo(555, SCREENCAST_PIXFMT_H264, 0, 0);
-    why = until_done(0, &frames);
+    why = until_done(555, &frames);
     finish(t);
-    assert(strstr(why, "other settings"));
+    assert(frames == 0 && strstr(why, "other settings"));   /* the current PC sees the reason, not a silence */
 
     /* a stale NV12 HELO with the defaults, then the current PC asking for them by value: the same stream */
     t = start();
