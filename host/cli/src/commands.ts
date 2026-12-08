@@ -25,12 +25,19 @@ import { DEV, ROOT, register, type Args, type Out } from "./registry.ts";
 import { containerRuntime, nativeComplete, noRuntimeReason } from "./devtest.ts";
 import { ciBundle } from "./web.ts";
 import { screencast } from "./screencast.ts";
-import { NETWORK_USAGE, networkChanges, networkJson, networkText } from "./network.ts";
-import { fromConfig, toConfig } from "../../../mods/network/web/settings.ts";
+import { installedNetwork, NETWORK_USAGE, networkChanges, networkJson, networkText } from "./network.ts";
+import { toConfig } from "../../../mods/network/web/settings.ts";
 import { explainUnopenable, windowsDrivers } from "./winusb.ts";
 import { enablePlan } from "../../core/src/duml.ts";
 
-const serial = (a: Args) => (typeof a.flags.get("serial") === "string" ? String(a.flags.get("serial")) : undefined);
+/** `--serial S` (with a space) parses as a bare flag and a positional: refused, or the command would act on
+ *  whichever goggles are connected */
+const serial = (a: Args) => {
+  const s = a.flags.get("serial");
+  if (s === undefined) return undefined;
+  if (typeof s !== "string" || !s) throw new Error("--serial needs a value: --serial=SERIAL");
+  return s;
+};
 const flagStr = (a: Args, k: string) => (typeof a.flags.get(k) === "string" ? String(a.flags.get(k)) : undefined);
 /** Progress lines, each with the seconds since the command started (where the time goes). */
 const T0 = Date.now();
@@ -529,8 +536,8 @@ register("network", {
   summary: "show or change the network mod's settings (off; ap: the goggles' own Wi-Fi hotspot; join: they join your Wi-Fi network), checked as the goggles' network program checks them, saved like tg config; the password shows only with --show-psk. More → Network on the goggles turns it on and off",
   usage: NETWORK_USAGE,
   run: async (a, out) => {
-    const r = await config(a, out, "network", toConfig(networkChanges(a.flags)));
-    const n = fromConfig(r.config);
+    const r = await config(a, out, "network", toConfig(networkChanges(a.flags, a.pos)));
+    const n = installedNetwork(r.config);
     const show = a.flags.has("show-psk");
     out(networkText(n, show), { ok: true, network: networkJson(n, show), reload: r.reload });
     return 0;

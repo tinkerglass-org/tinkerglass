@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { networkChanges, networkJson, networkText } from "../src/network.ts";
+import { installedNetwork, networkChanges, networkJson, networkText } from "../src/network.ts";
+import { tgd } from "../../core/src/tgd.ts";
+import type { Device } from "../../core/src/device.ts";
 import { DEFAULTS } from "../../../mods/network/web/settings.ts";
 
 const flags = (o: Record<string, string | true>) => new Map(Object.entries(o));
@@ -43,4 +45,18 @@ test("the band and country show, and a 5 GHz hotspot without a country or outsid
   assert.doesNotMatch(networkText({ ...n, country: "US" }, false), /warning/);
   assert.match(networkText({ ...n, channel_5g: "off" }, false), /channel: {3}6 \(2\.4 GHz, hotspot only\)[^]*refuses the stored --channel: it is outside band 5low/);
   assert.match(networkText({ ...n, country: "US", band: "24" }, false), /refuses the stored --channel_5g: it is outside band 24/);
+});
+
+test("tg network refuses a stray word (`--serial S`) and goggles without the network mod", () => {
+  assert.throws(() => networkChanges(flags({ serial: true, psk: "my secret pass" }), ["ABC123"]), /unexpected "ABC123": flags take their value with =/);
+  assert.throws(() => installedNetwork({}), /no network mod/);
+  assert.equal(installedNetwork({ mode: "ap" }).mode, "ap");
+});
+
+test("a tgd answer that is not JSON is not echoed: it can be a config with its passwords", async () => {
+  const cut = '{"ok":true,"config":{"ap_psk":"my secret pass';
+  const dev = { label: "test", sh: async () => ({ out: cut, code: 0 }) } as unknown as Device;
+  const r = await tgd(dev, "config get network");
+  assert.equal(r.ok, false);
+  assert.doesNotMatch(JSON.stringify(r), /my secret pass/);
 });

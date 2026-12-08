@@ -1,13 +1,14 @@
 // `tg network`: the network mod's settings from the command line, checked as the goggles' program checks them
 // (mods/network/web/settings.ts); the password is shown only when asked for.
-import { AP_ADDRESS, apChannel, BANDS, CHANNELS_5G, FIELDS, invalid, LIMITS, MODES, problems, pskState, type Band, type Mode, type Network } from "../../../mods/network/web/settings.ts";
+import { AP_ADDRESS, apChannel, BANDS, CHANNELS_5G, FIELDS, fromConfig, invalid, LIMITS, MODES, problems, pskState, type Band, type Mode, type Network } from "../../../mods/network/web/settings.ts";
 
 /** Flags the command takes besides the settings. */
 const OTHER = ["show-psk", "json", "serial"];
 
-/** The settings the flags change, checked; an unknown flag is refused rather than ignored (a
- *  mistyped password flag must not look like it worked). */
-export function networkChanges(flags: Map<string, string | true>): Partial<Network> {
+/** The settings the flags change, checked; an unknown flag or a stray word is refused rather than ignored (a
+ *  mistyped password flag must not look like it worked; `--serial S` would leave S a word and the serial unset). */
+export function networkChanges(flags: Map<string, string | true>, pos: string[] = []): Partial<Network> {
+  if (pos.length) throw new Error(`unexpected ${JSON.stringify(pos[0])}: flags take their value with = (--ssid=NAME)`);
   for (const k of flags.keys()) if (!(FIELDS as readonly string[]).includes(k) && !OTHER.includes(k)) throw new Error(`unknown flag --${k}`);
   const out: Partial<Network> = {};
   for (const field of FIELDS) {
@@ -22,6 +23,12 @@ export function networkChanges(flags: Map<string, string | true>): Partial<Netwo
     else out[field] = v;
   }
   return out;
+}
+
+/** The installed network mod's settings; the goggles answer an empty set for a mod they do not have. */
+export function installedNetwork(config: Record<string, string>): Network {
+  if (!Object.keys(config).length) throw new Error("the tinkerglass on the goggles has no network mod: install a build with it");
+  return fromConfig(config);
 }
 
 const MODE: Record<Mode, string> = {

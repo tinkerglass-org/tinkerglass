@@ -47,7 +47,8 @@ export async function tgd(dev: Device, args: string, bin = TGD): Promise<TgdResu
   try {
     return JSON.parse(line) as TgdResult;
   } catch {
-    return { ok: false, error: `tgd ${args.split(" ")[0]}: bad answer ${line.slice(0, 200)}` };
+    // not echoed: an answer cut short can be a mod's config with its passwords (config get)
+    return { ok: false, error: `tgd ${args.split(" ")[0]}: bad answer (${line.length} bytes, not JSON)` };
   }
 }
 

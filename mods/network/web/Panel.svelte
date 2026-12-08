@@ -106,7 +106,9 @@
       <label class="small field">{n.mode === "ap" ? "Hotspot name" : "Network name"}
         <input id="network-ssid" type="text" value={shown(sf)} disabled={locked} autocomplete="off" spellcheck="false"
           aria-invalid={!!error(sf)} oninput={(e) => typing(sf, e.currentTarget.value, false)} onchange={(e) => typing(sf, e.currentTarget.value, true)} />
-        {#if error(sf)}<span class="err">Not saved: {error(sf)}.</span>{:else}<span class="muted">1 to {LIMITS.ssidMax} bytes, no quotes or backslashes.</span>{/if}
+        {#if error(sf)}<span class="err">Not saved: {error(sf)}.</span>
+        {:else if refusals[sf] && typed[sf] === undefined}<span class="err">{n.mode === "ap" ? "The hotspot" : "The link"} will not start: the name {refusals[sf]}.</span>
+        {:else}<span class="muted">1 to {LIMITS.ssidMax} bytes, no quotes or backslashes.</span>{/if}
       </label>
       <div class="field small">
         <label for="network-psk">{n.mode === "ap" ? "Hotspot password" : "Network password"}</label>
