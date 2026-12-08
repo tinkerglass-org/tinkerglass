@@ -24,12 +24,15 @@ export interface CastOptions {
 const FIRST_FRAME_MS = 4000;
 /** Stopping waits this long for QUIT to go out, and again for the interface to close. */
 const STOP_WAIT_MS = 1000;
+/** A started cast that hears nothing this long has lost its bridge (STAT comes every second): one
+ *  that was replaced or killed sends no DONE, and the read just waits while tg-usbd keeps ep0. */
+const SILENT_MS = 4000;
 
 export interface Cast {
   info: Info;
   /** resolves with why the session ended */
   ended: Promise<string>;
-  /** the session ended on a USB or parsing error, not because either side ended it */
+  /** the session ended on a USB or parsing error or a bridge gone silent, not because either side ended it */
   failed: () => boolean;
   stop: (why?: string) => Promise<void>;
 }
@@ -77,8 +80,14 @@ export async function startCast(o: CastOptions): Promise<Cast> {
   let gotInfo!: (i: Info) => void;
   const infoSeen = new Promise<Info>((ok) => { gotInfo = ok; });
   let tail: Promise<void> = Promise.resolve();
-  const send = (b: Uint8Array) => (tail = tail.then(() => video.send(b)).catch(() => {}));
-  const pinger = setInterval(() => send(ping(performance.now() * 1000)), 1000);
+  let heard = performance.now();
+  // a USB failure or a silent bridge after the start ends the cast as failed and releases the interface
+  const lost = (why: string) => { if (running) { failed = true; void stop(why); } };
+  const send = (b: Uint8Array) => (tail = tail.then(() => video.send(b)).catch((e) => lost(`USB: ${(e as Error).message}`)));
+  const pinger = setInterval(() => {
+    if (info && performance.now() - heard > SILENT_MS) lost(`the Screen Cast bridge sent nothing for ${SILENT_MS / 1000} s`);
+    else send(ping(performance.now() * 1000));
+  }, 1000);
   const h = o.health;
   let gotFrame!: () => void;
   const firstFrame = new Promise<void>((ok) => { gotFrame = ok; });
@@ -102,6 +111,7 @@ export async function startCast(o: CastOptions): Promise<Cast> {
       while (running) {
         const chunk = await video.recv();
         if (!running) break;              // stop() ran while the read was pending: nothing more reaches the caller
+        heard = performance.now();
         h.rx(chunk.length);
         for (const m of reader.push(chunk)) {
           if (!running) break;
@@ -118,8 +128,7 @@ export async function startCast(o: CastOptions): Promise<Cast> {
         }
       }
     } catch (e) {
-      failed = running;
-      await stop(running ? `USB: ${(e as Error).message}` : "stopped");
+      lost(`USB: ${(e as Error).message}`);
     }
   })();
   send(ping(performance.now() * 1000));

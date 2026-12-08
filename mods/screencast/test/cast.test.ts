@@ -149,3 +149,39 @@ test("a replay held up by a paused timer resumes at a key frame instead of queui
   assert.ok(frames.length > 0 && frames.length < 10, `${frames.length} frames queued`);
   assert.equal(frames[0][4], 0x67, "resumes at a key frame");
 });
+
+test("a bridge that goes silent after the start fails the cast and gives the interface back", async () => {
+  const iface = replayInterface(accessUnits(stream), { fps: 60 });
+  let silent = false, closed = false;
+  seam.video = async () => ({
+    ...iface,
+    recv: async () => silent ? new Promise<Uint8Array>(() => {}) : iface.recv(),   // replaced: no DONE, the read never ends
+    close: async () => { closed = true; await iface.close(); },
+  });
+  try {
+    const cast = await startCast(opts(new Health(false)));
+    silent = true;
+    assert.match(await cast.ended, /sent nothing for 4 s/);
+    assert.equal(cast.failed(), true);
+    assert.equal(closed, true);
+  } finally { delete seam.video; }
+});
+
+test("a failed USB write after the start fails the cast", async () => {
+  const iface = replayInterface(accessUnits(stream), { fps: 60 });
+  let broken = false;
+  seam.video = async () => ({ ...iface, send: async (b: Uint8Array) => { if (broken) throw new Error("LIBUSB_ERROR_PIPE"); return iface.send(b); } });
+  try {
+    const cast = await startCast(opts(new Health(false)));
+    broken = true;
+    assert.match(await cast.ended, /^USB: LIBUSB_ERROR_PIPE/);
+    assert.equal(cast.failed(), true);
+  } finally { delete seam.video; }
+});
+
+test("the demo's liveview recording refuses the drone source instead of showing nothing", async () => {
+  seam.video = async () => replayInterface(accessUnits(stream), { fps: 60 });
+  try {
+    await assert.rejects(startCast({ ...opts(new Health(false)), want: { format: "nv12" } }), /the drone source needs goggles/);
+  } finally { delete seam.video; }
+});
