@@ -47,10 +47,11 @@ export const seam: { video?: () => Promise<UsbInterface>; usb?: USBDevice } = {}
 
 const LOG = devPath("run", `screencast/${device.files.bridge_log}`);
 
-/** Start the bridge for USB; a refusal carries the last line of its log (it says why). */
+/** Start the bridge for USB (a launch request always is; a tap in the menu may serve the network); a refusal carries
+ *  the last line of its log (it says why). */
 async function launch(control: ControlLink): Promise<number> {
   try {
-    return (await control.launch({ entry: "screencast", args: ["usb"], replace: true, readyTimeoutMs: LAUNCH_READY_MS })).pid;
+    return (await control.launch({ entry: "screencast", replace: true, readyTimeoutMs: LAUNCH_READY_MS })).pid;
   } catch (e) {
     const log = await control.readWhole(LOG).catch(() => null);
     const last = log ? new TextDecoder().decode(log).trim().split("\n").pop()?.replace(/^\d+ /, "") : undefined;

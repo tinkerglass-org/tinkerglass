@@ -105,15 +105,19 @@ them rather than a fake one.
 
 ## Over the network
 
-The link is the [Network mod](../network/README.md)'s (Screen Cast requires it). When its link is
-up, or its mode is `ap` or `join`, the menu entry asks it for the link (`network up`, which waits
-for the address) and serves the same protocol as over USB (the wire format below, no new records)
-on TCP port `port` (47800) of the link's address instead of the USB interface. Choosing the menu
-entry again stops the bridge; it takes the link down only when it brought it up, and only while
-that link is still the one it got (`network down --holder=`): a link the user took down and
-brought up again meanwhile stays up. After 30 minutes without a casting PC or a discovery request
-on the link the bridge exits. `tg screencast` without `--host` or `--discover` always starts the
-bridge for USB (`usb`).
+The link is the [Network mod](../network/README.md)'s (Screen Cast requires it: a build or install
+of Screen Cast carries it). When its link is up or coming up, or its mode is `ap` or `join`, the
+menu entry asks it for the link (`network up`, which waits for the address) and serves the same
+protocol as over USB (the wire format below, no new records) on TCP port `port` (47800) of the
+link's address instead of the USB interface. Choosing the menu entry again stops the bridge (a
+watching PC gets DONE); it takes the link down only when it brought it up, and only while that
+link is still the one it got (`network down --holder=`): a link the user took down and brought up
+again meanwhile stays up. When the Network mod no longer holds that link (taken down, replaced, or
+given up to DJI's own Wi-Fi, which may keep the address), the bridge closes its listeners and
+ends the session. After 30 minutes without a casting PC or a discovery request on the link the
+bridge exits. Only a tap in the menu serves the network: a launch request (`tg screencast` without
+`--host` or `--discover`, the panel, `tg dev open`) always starts the bridge for USB, replacing a
+running one.
 
 ```sh
 tg network --mode=ap --ap_psk='a long passphrase'  # or --mode=join --ssid=home --psk='…'
@@ -127,9 +131,10 @@ A web page cannot play the network stream (a browser opens no raw TCP or UDP con
 always uses USB.
 
 Changing `port`, `discovery` or `discovery_port` while serving updates the listeners without
-restarting the session or interrupting a connected viewer. A stopped bridge stays stopped. If a
-requested port cannot bind, the old listener stays active and the bridge logs the reason; choose
-a free port instead.
+restarting the session or interrupting a connected viewer. The panel saves a port only when it is
+one (1 to 65535); a value set otherwise (`tg config`) that is not a port is logged and the default
+is used. A stopped bridge stays stopped. If a requested port cannot bind, the old listener stays
+active and the bridge logs the reason; choose a free port instead.
 
 - **Discovery**: while `discovery` is on the bridge answers a UDP datagram `TGD?` on `discovery_port`
   (47801) with `TGD! <ipv4> <port>\n`, the address and port of its TCP listener. Only requests on the

@@ -139,8 +139,19 @@ static const char *until_done(uint32_t nonce, int *frames_after) {
     }
 }
 
+/* a USB bridge stuck where SIGTERM does not end it (DJI's library): it holds bridge.lock and says it serves USB */
+static int hold_usb(void) {
+    signal(SIGTERM, SIG_IGN);
+    int fd = open(tmp_path(TG_FILE_SCREENCAST_LOCK), O_RDWR | O_CREAT | O_CLOEXEC, 0644);
+    struct flock claim = { .l_type = F_WRLCK, .l_whence = SEEK_SET };
+    if (fd < 0 || fcntl(fd, F_SETLK, &claim) < 0 || ftruncate(fd, 0) < 0 || pwrite(fd, "usb\n", 4, 0) != 4) return 1;
+    close(open(tmp_path("held"), O_WRONLY | O_CREAT | O_CLOEXEC, 0644));
+    for (;;) pause();
+}
+
 int main(int argc, char **argv) {
     if (argc > 1 && !strcmp(argv[1], "--serve")) return bridge_main(argc - 1, argv + 1);
+    if (argc > 1 && !strcmp(argv[1], "--hold-usb")) return hold_usb();
     signal(SIGPIPE, SIG_IGN);
     int frames;
 

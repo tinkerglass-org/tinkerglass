@@ -9,7 +9,8 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { setTimeout as pause } from "node:timers/promises";
-import { hello } from "../web/wire.ts";
+import { hello, Reader } from "../web/wire.ts";
+import { device } from "../../../host/core/src/contract.ts";
 import { linuxC } from "../../../host/testing.ts";
 
 const { after, before, test } = linuxC;
@@ -29,53 +30,69 @@ test("a stale HELO, a refused request and a changed request", () => {
   assert.equal(execFileSync(BIN, { timeout: 30000, stdio: ["ignore", "pipe", "ignore"] }).toString().trim(), "screencast bridge ok");
 });
 
-test("a serving bridge moves its listeners without dropping a viewer; an explicit USB launch replaces it", { timeout: 20000 }, async () => {
-  const loop = "127.0.0.1";
-  const reserve = async () => {
-    const s = createServer().listen(0, loop);
-    await once(s, "listening");
-    return s;
-  };
-  const [a, b] = await Promise.all([reserve(), reserve()]);
-  const [first, next] = [a, b].map((s) => (s.address() as AddressInfo).port);
-  const udp = createSocket("udp4");
-  udp.bind(0, loop);
-  await once(udp, "listening");
-  const discovery = udp.address().port;
-  await Promise.all([a, b, udp].map(async (s) => { const closed = once(s, "close"); s.close(); await closed; }));
+const loop = "127.0.0.1";
+const reserve = async () => {
+  const s = createServer().listen(0, loop);
+  await once(s, "listening");
+  return s;
+};
+const freePorts = async (n: number) => {
+  const s = await Promise.all(Array.from({ length: n }, reserve));
+  const ports = s.map((x) => (x.address() as AddressInfo).port);
+  await Promise.all(s.map(async (x) => { const closed = once(x, "close"); x.close(); await closed; }));
+  return ports;
+};
 
-  const conf = join(TMP, "screencast.conf"), network = join(TMP, "network.sh");
-  mkdirSync(join(TMP, "network"));
-  const save = (p: number, on: boolean) => {
-    writeFileSync(conf + ".tmp", `port=${p}\ndiscovery=${Number(on)}\ndiscovery_port=${discovery}\n`);
-    renameSync(conf + ".tmp", conf);
-  };
+let runs = 0;
+/** A run dir with a fake network program: up gives 127.0.0.1 on lo under holder 22:33; status says that holder
+ *  holds the link until `status` is written into the network run dir. */
+function goggles() {
+  const dir = join(TMP, `run${runs++}`);
+  const conf = join(dir, "screencast.conf"), network = join(dir, "network.sh");
+  mkdirSync(join(dir, "network"), { recursive: true });
   writeFileSync(network, `#!/bin/sh
 case "$1" in
- status) echo configured=ap;;
+ status) if [ -f "$TG_RUN_DIR/status" ]; then cat "$TG_RUN_DIR/status"; else printf 'state=up\\npid=22\\nstart=33\\n'; fi; echo configured=ap;;
  up) printf 'interface=lo\\naddress=127.0.0.1\\nlink=wifi\\nmode=ap\\nchanged=1\\npid=22\\nstart=33\\n';;
  down) echo "$2" > "$TG_RUN_DIR/released"; echo changed=1;;
 esac\n`, { mode: 0o700 });
-  save(first, false);
-  const env = { ...process.env, TG_CONFIG_FILE: conf, TG_NETWORK_BIN: network, TG_RUN_ROOT: TMP, TG_RUN_DIR: TMP };
-  const bridge = spawn(BIN, ["--serve", "toggle"], { env, stdio: "ignore" });
-  const exited = once(bridge, "exit");
-  const ready = join(TMP, "ready"), log = join(TMP, "bridge.log");
-  const until = async (why: string, ok: () => boolean) => {
-    const end = Date.now() + 5000;
-    while (bridge.exitCode === null && !ok() && Date.now() < end) await pause(25);
-    assert.ok(ok(), `${why}: ${existsSync(log) ? readFileSync(log, "utf8") : "no log"}`);
+  const env = { ...process.env, TG_CONFIG_FILE: conf, TG_NETWORK_BIN: network, TG_RUN_ROOT: dir, TG_RUN_DIR: dir };
+  const log = join(dir, "bridge.log"), ready = join(dir, "ready");
+  const logText = () => (existsSync(log) ? readFileSync(log, "utf8") : "no log");
+  return {
+    dir, env, log, ready, logText,
+    save: (port: number, discovery: number | null) => {
+      writeFileSync(conf + ".tmp", `port=${port}\ndiscovery=${Number(discovery !== null)}\ndiscovery_port=${discovery ?? 1}\n`);
+      renameSync(conf + ".tmp", conf);
+    },
+    /** a tap in the menu */
+    tap: () => spawn(BIN, ["--serve"], { env: { ...env, TG_LAUNCHED_BY: "menu" }, stdio: "ignore" }),
+    /** a launch request, as from tg screencast or the panel */
+    request: () => spawn(BIN, ["--serve"], { env: { ...env, TG_LAUNCHED_BY: "request" }, stdio: "ignore" }),
+    until: async (why: string, ok: () => boolean, ms = 5000) => {
+      const end = Date.now() + ms;
+      while (!ok() && Date.now() < end) await pause(25);
+      assert.ok(ok(), `${why}: ${logText()}`);
+    },
   };
+}
+
+test("a serving bridge moves its listeners without dropping a viewer; a launch request replaces it with USB", { timeout: 20000 }, async () => {
+  const [first, next, discovery] = await freePorts(3);
+  const g = goggles();
+  g.save(first, null);
+  const bridge = g.tap();
+  const exited = once(bridge, "exit");
   try {
-    await until("startup", () => existsSync(ready));
+    await g.until("startup", () => existsSync(g.ready));
     const viewer = connect(first, loop);
     const probe = createSocket("udp4");
     try {
       await once(viewer, "connect");
       viewer.write(hello(42, { format: "h264" }));
       await once(viewer, "data", { signal: AbortSignal.timeout(3000) });
-      save(next, true);
-      await until("new UDP listener", () => readFileSync(log, "utf8").includes(`discovery on UDP ${discovery}`));
+      g.save(next, discovery);
+      await g.until("new UDP listener", () => g.logText().includes(`discovery on UDP ${discovery}`));
       const reply = once(probe, "message", { signal: AbortSignal.timeout(2000) });
       probe.send("TGD?", discovery, loop);
       assert.equal(String((await reply)[0]), `TGD! ${loop} ${next}\n`);
@@ -86,25 +103,113 @@ esac\n`, { mode: 0o700 });
       await once(viewer, "data", { signal: AbortSignal.timeout(2000) });
       const blocker = await reserve();
       const taken = (blocker.address() as AddressInfo).port;
-      save(taken, true);
-      await until("taken port reported", () => readFileSync(log, "utf8").includes(`cannot listen on TCP port ${taken}`));
-      const freed = once(blocker, "close");
-      blocker.close();
-      await freed;
-      await until("freed port bound without a new save", () => readFileSync(log, "utf8").includes(`listening on ${loop} TCP ${taken}`));
-      assert.equal(readFileSync(log, "utf8").split(`cannot listen on TCP port ${taken}`).length, 2, "a failure is logged once");
+      try {
+        g.save(taken, discovery);
+        await g.until("taken port reported", () => g.logText().includes(`cannot listen on TCP port ${taken}`));
+      } finally {
+        const freed = once(blocker, "close");
+        blocker.close();
+        await freed;
+      }
+      await g.until("freed port bound without a new save", () => g.logText().includes(`listening on ${loop} TCP ${taken}`));
+      assert.equal(g.logText().split(`cannot listen on TCP port ${taken}`).length, 2, "a failure is logged once");
       await once(viewer, "data", { signal: AbortSignal.timeout(2000) });
     } finally { viewer.destroy(); probe.close(); }
-    // Control launches append "usb" to the menu's "toggle". No fake USB endpoints: the new
-    // bridge must attempt USB (and fail), not simply stop the old bridge and report success.
-    const replacement = spawn(BIN, ["--serve", "toggle", "usb"], { env, stdio: "ignore" });
+    // No fake USB endpoints: the new bridge must attempt USB (and fail), not simply stop the old bridge and report success.
+    const replacement = g.request();
     assert.equal((await once(replacement, "exit", { signal: AbortSignal.timeout(10000) }))[0], 1);
-    assert.match(readFileSync(log, "utf8"), /mode usb \(asked\)/);
+    assert.match(g.logText(), /mode usb \(asked\)/);
     assert.equal((await exited)[0], 0);
-    assert.equal(readFileSync(join(TMP, "network/released"), "utf8").trim(), "--holder=22:33");
-    assert.ok(!existsSync(ready));
+    assert.equal(readFileSync(join(g.dir, "network/released"), "utf8").trim(), "--holder=22:33");
+    assert.ok(!existsSync(g.ready));
   } finally {
     if (bridge.exitCode === null && bridge.signalCode === null) bridge.kill();
+    await exited;
+  }
+});
+
+test("when the network mod gives the link up, the bridge closes its listener and tells the viewer", { timeout: 20000 }, async () => {
+  const [port] = await freePorts(1);
+  const g = goggles();
+  g.save(port, null);
+  const bridge = g.tap();
+  const exited = once(bridge, "exit");
+  try {
+    await g.until("startup", () => existsSync(g.ready));
+    const viewer = connect(port, loop);
+    try {
+      await once(viewer, "connect");
+      const reader = new Reader(7);
+      const done = new Promise<string>((ok, fail) => {
+        viewer.on("data", (b: Buffer) => { for (const m of reader.push(new Uint8Array(b))) if (m.type === "done") ok(m.reason); });
+        viewer.on("close", () => fail(new Error(`closed without DONE: ${g.logText()}`)));
+      });
+      viewer.write(hello(7, { format: "h264" }));
+      await g.until("casting", () => g.logText().includes("casting the liveview stream"));
+      // the address stays (DJI's Wi-Fi took the interface as it was): only the holder says the grant ended
+      writeFileSync(join(g.dir, "network/status"), "state=down\npid=0\nstart=0\n");
+      assert.equal(await done, "the bridge was stopped");
+    } finally { viewer.destroy(); }
+    assert.equal((await exited)[0], 0);
+    assert.match(g.logText(), /no longer holds the link/);
+    const refused = connect(port, loop);
+    try { await assert.rejects(once(refused, "connect"), { code: "ECONNREFUSED" }); } finally { refused.destroy(); }
+  } finally {
+    if (bridge.exitCode === null && bridge.signalCode === null) bridge.kill();
+    await exited;
+  }
+});
+
+test("a USB bridge that does not exit is killed by its replacement; a tap stops a running bridge", { timeout: 30000 }, async () => {
+  const g = goggles();
+  const stuck = spawn(BIN, ["--hold-usb"], { env: g.env, stdio: "ignore" });
+  const gone = once(stuck, "exit");
+  try {
+    await g.until("holder", () => existsSync(join(g.dir, "held")));
+    const replacement = g.request();
+    assert.equal((await once(replacement, "exit", { signal: AbortSignal.timeout(15000) }))[0], 1, g.logText());
+    assert.equal((await gone)[1], "SIGKILL");
+    assert.match(g.logText(), /mode usb \(asked\)/);
+  } finally {
+    if (stuck.exitCode === null && stuck.signalCode === null) stuck.kill("SIGKILL");
+    await gone;
+  }
+  const [port] = await freePorts(1);
+  g.save(port, null);
+  const bridge = g.tap();
+  const exited = once(bridge, "exit");
+  try {
+    await g.until("startup", () => existsSync(g.ready));
+    const second = g.tap();
+    assert.equal((await once(second, "exit", { signal: AbortSignal.timeout(10000) }))[0], 0);
+    assert.equal((await exited)[0], 0);
+  } finally {
+    if (bridge.exitCode === null && bridge.signalCode === null) bridge.kill();
+    await exited;
+  }
+});
+
+test("connections at any rate write at most the per-minute quota of log lines (I7)", { timeout: 20000 }, async () => {
+  const [port] = await freePorts(1);
+  const g = goggles();
+  g.save(port, null);
+  const bridge = g.tap();
+  const exited = once(bridge, "exit");
+  try {
+    await g.until("startup", () => existsSync(g.ready));
+    for (let i = 0; i < 2 * device.screencast_net.log_lines_per_min; i++) {
+      const c = connect(port, loop);
+      await once(c, "connect");
+      c.destroy();
+      await once(c, "close");
+    }
+    const lines = () => g.logText().trim().split("\n").length;
+    await g.until("the quota reached", () => lines() >= device.screencast_net.log_lines_per_min);
+    await pause(500);
+    // each connection makes two or three lines: the quota, not the connections, sets how many reach the file
+    assert.equal(lines(), device.screencast_net.log_lines_per_min, g.logText());
+  } finally {
+    bridge.kill();
     await exited;
   }
 });
