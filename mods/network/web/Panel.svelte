@@ -46,6 +46,19 @@
     if (g) readConfig(g);
   });
 
+  // drafts belong to the goggles they were typed for: other goggles attached (or restored) start clean, the
+  // same ones after a re-enumeration or a mode switch (same USB serial) keep them
+  let draftsOf: string | null = null;
+  $effect(() => {
+    const id = app.usb ? (app.usb.serialNumber ?? "") : null;
+    if (id === null || id === draftsOf) return;
+    if (draftsOf !== null) {
+      typed = {};
+      refused = {};
+    }
+    draftsOf = id;
+  });
+
   const shown = (f: Field) => typed[f] ?? String(n[f]);
   const error = (f: Field) => (refused[f] && typed[f] !== undefined ? invalid(f, typed[f]) : null);
 

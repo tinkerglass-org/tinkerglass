@@ -38,6 +38,12 @@ const serial = (a: Args) => {
   if (typeof s !== "string" || !s) throw new Error("--serial needs a value: --serial=SERIAL");
   return s;
 };
+/** A bare switch such as --show-secrets; `--show-secrets=false` is refused, not taken as yes */
+const shows = (a: Args, k: string) => {
+  const v = a.flags.get(k);
+  if (typeof v === "string") throw new Error(`--${k} takes no value`);
+  return v === true;
+};
 const flagStr = (a: Args, k: string) => (typeof a.flags.get(k) === "string" ? String(a.flags.get(k)) : undefined);
 /** Progress lines, each with the seconds since the command started (where the time goes). */
 const T0 = Date.now();
@@ -402,9 +408,10 @@ register("config", {
       if (i < 1) throw new Error(`expected key=value, got ${s}`);
       values[s.slice(0, i)] = s.slice(i + 1);
     }
+    const showAll = shows(a, "show-secrets");
     const r = await config(a, out, mod, values);
     const manifest = localManifest(mod);
-    const hidden = a.flags.has("show-secrets") ? [] : hiddenSettings(manifest, r.config);
+    const hidden = showAll ? [] : hiddenSettings(manifest, r.config);
     const shown = Object.fromEntries(Object.entries(r.config).filter(([k]) => !hidden.includes(k)));
     const text = Object.entries(r.config).map(([k, v]) => {
       if (!hidden.includes(k)) return `${k}=${v}`;
@@ -538,9 +545,9 @@ register("network", {
   summary: "show or change the network mod's settings (off; ap: the goggles' own Wi-Fi hotspot; join: they join your Wi-Fi network), checked as the goggles' network program checks them, saved like tg config; the password shows only with --show-psk. More → Network on the goggles turns it on and off",
   usage: NETWORK_USAGE,
   run: async (a, out) => {
+    const show = shows(a, "show-psk");
     const r = await config(a, out, "network", toConfig(networkChanges(a.flags, a.pos)));
     const n = installedNetwork(r.config);
-    const show = a.flags.has("show-psk");
     out(networkText(n, show), { ok: true, network: networkJson(n, show), reload: r.reload });
     return 0;
   },
@@ -592,6 +599,7 @@ register("adb", {
   summary: "enable root ADB over USB (DUML); --scan: also try unknown cmd_ids (risky)",
   usage: "tg adb [--scan] [--yes]",
   run: async (a, out) => {
+    const ser = serial(a);      // a bad --serial is refused before the goggles are switched, not retried below
     let usbMod: UsbModule;
     try {
       usbMod = (await import("usb")) as unknown as UsbModule;
@@ -619,7 +627,7 @@ register("adb", {
     // wait until the goggles are back in ADB mode
     let up = false, last: Error | null = null;
     for (let i = 0; i < 20 && !up; i++) {
-      try { await connectDevice(serial(a)); up = true; } catch (e) { last = e as Error; await sleep(1000); }
+      try { await connectDevice(ser); up = true; } catch (e) { last = e as Error; await sleep(1000); }
     }
     if (!up) throw new Error(`ADB did not come up${last ? `: ${last.message}` : " (adb devices)"}`);
     out(r.alreadyEnabled ? "ADB already enabled" : `ADB enabled; firmware ${r.firmware.version}`, { ok: true, ...r });
