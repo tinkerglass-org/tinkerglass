@@ -130,7 +130,7 @@
       {/if}
     </div>
     {/if}
-    <p class="small muted">{selected} of {mods.length} selected. The display and menu services come with every install.</p>
+    <p class="small muted">{selected - hidden} of {mods.length} selected. The display and menu services come with every install.</p>
   </div>
 
   {#if app.lines.length}
