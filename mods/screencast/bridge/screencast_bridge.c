@@ -645,6 +645,21 @@ static int signal_owner(int pfd, pid_t pid, int sig) {
     return kill(pid, sig) == 0;
 }
 
+/* /proc/<pid>/stat's start time: with the pid, the process itself; 0 when gone */
+static unsigned long long start_of(pid_t pid) {
+    char p[48], b[512];
+    snprintf(p, sizeof p, "/proc/%d/stat", (int)pid);
+    int fd = open(p, O_RDONLY | O_CLOEXEC);
+    ssize_t n = fd < 0 ? -1 : read(fd, b, sizeof b - 1);
+    if (fd >= 0) close(fd);
+    if (n <= 0) return 0;
+    b[n] = 0;
+    unsigned long long t = 0;
+    const char *rp = strrchr(b, ')');
+    if (!rp || sscanf(rp + 1, " %*c %*d %*d %*d %*d %*d %*u %*u %*u %*u %*u %*u %*u %*d %*d %*d %*d %*d %*d %llu", &t) != 1) return 0;
+    return t;
+}
+
 static int take_over(void) {
     pid_t pid = bridge_owner();
     if (pid <= 1) return pid == 0 ? 0 : -1;
@@ -656,6 +671,7 @@ static int take_over(void) {
     char exe[48];
     struct stat ours, theirs;
     snprintf(exe, sizeof exe, "/proc/%d/exe", (int)pid);
+    unsigned long long started = start_of(pid);
     int same = stat("/proc/self/exe", &ours) == 0 && stat(exe, &theirs) == 0 && same_file(&ours, &theirs);
     if (!same || bridge_owner() != pid || !signal_owner(pfd, pid, SIGTERM)) {
         if (pfd >= 0) close(pfd);
@@ -666,7 +682,10 @@ static int take_over(void) {
     int usb = owner_serves_usb();
     uint64_t deadline = now_us() + (usb ? TAKEOVER_S * 1000ull : NET_EXIT_MS) * 1000ull;
     while (bridge_owner() == pid && now_us() < deadline && !g_exit) usleep(50000);
-    if (usb && bridge_owner() == pid && !g_exit && signal_owner(pfd, pid, SIGKILL)) {
+    /* without a pidfd only the same process (start time, executable) still holding the lock gets the SIGKILL */
+    int still = bridge_owner() == pid && (pfd >= 0 || (started && start_of(pid) == started &&
+                stat(exe, &theirs) == 0 && same_file(&ours, &theirs) && bridge_owner() == pid));
+    if (usb && still && !g_exit && signal_owner(pfd, pid, SIGKILL)) {
         fprintf(stderr, "[screencast] the running Screen Cast bridge did not exit: killed it\n");
         deadline = now_us() + 3000000u;
         while (bridge_owner() == pid && now_us() < deadline) usleep(50000);
@@ -982,10 +1001,13 @@ int main(int argc, char **argv) {
     sigaction(SIGINT, &sa, NULL);
     signal(SIGPIPE, SIG_IGN);
 
-    /* held from before the takeover to exit: two launches cannot both find no bridge and start one */
-    g_lock = open(tmp_path(TG_FILE_SCREENCAST_LOCK), O_RDWR | O_CREAT | O_CLOEXEC, 0644);
-    if (g_lock < 0) {
-        fprintf(stderr, "[screencast] cannot open %s: %s\n", tmp_path(TG_FILE_SCREENCAST_LOCK), strerror(errno));
+    /* held from before the takeover to exit: two launches cannot both find no bridge and start one. It is written
+     * (the mode, below): only a regular file of its own, never through a link. */
+    g_lock = open(tmp_path(TG_FILE_SCREENCAST_LOCK), O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0644);
+    struct stat ls;
+    if (g_lock < 0 || fstat(g_lock, &ls) < 0 || !S_ISREG(ls.st_mode) || ls.st_nlink != 1) {
+        fprintf(stderr, "[screencast] cannot use %s: %s\n", tmp_path(TG_FILE_SCREENCAST_LOCK),
+                g_lock < 0 ? strerror(errno) : "not a regular file of its own");
         return 1;
     }
     uint64_t deadline = now_us() + 2 * NET_EXIT_MS * 1000ull;
@@ -1008,7 +1030,10 @@ int main(int argc, char **argv) {
         if (!prev) usleep(50000);
     }
     /* what take_over reads: the holder serves "usb\n" (may be killed when it does not exit), "net\n", or "" undecided */
-    int marked = ftruncate(g_lock, 0) == 0;
+    if (ftruncate(g_lock, 0) < 0) {
+        fprintf(stderr, "[screencast] cannot write %s: %s\n", TG_FILE_SCREENCAST_LOCK, strerror(errno));
+        return 1;
+    }
     /* the PC reads it for a refusal's reason (web/cast.ts) */
     snprintf(g_log_path, sizeof g_log_path, "%s", tmp_path(TG_FILE_BRIDGE_LOG));
     char prevlog[300];
@@ -1019,8 +1044,11 @@ int main(int argc, char **argv) {
     g_quota = quota == MAP_FAILED ? NULL : quota;
 
     if (tap) g_net = net_wanted();
-    if (!marked || pwrite(g_lock, g_net ? "net\n" : "usb\n", 4, 0) != 4)
+    if (pwrite(g_lock, g_net ? "net\n" : "usb\n", 4, 0) != 4) {
         vlog("cannot write %s: %s", TG_FILE_SCREENCAST_LOCK, strerror(errno));
+        if (g_log) fclose(g_log);
+        return 1;
+    }
     vlog("mode %s", g_net ? "network" : !tap ? "usb (asked)" : "usb (the network mod has no link to give)");
     int rc;
     if (g_net) {
