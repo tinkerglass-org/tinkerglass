@@ -1474,3 +1474,59 @@ int main(int argc, char **argv) {
     s.kill("SIGKILL");
   }
 });
+
+test("a wpa_supplicant that stopped reading its socket fails the probe instead of hanging the holder", async () => {
+  const e = fakeRoot();
+  const stuck = join(TMP, "stuck_wpa");
+  if (!existsSync(stuck))
+    execFileSync("cc", ["-x", "c", "-o", stuck, "-"], { input: `#include <stdio.h>
+#include <sys/socket.h>
+#include <sys/un.h>
+#include <unistd.h>
+int main(int argc, char **argv) {
+  (void)argc;
+  int fd = socket(AF_UNIX, SOCK_DGRAM, 0);
+  struct sockaddr_un a = { .sun_family = AF_UNIX };
+  snprintf(a.sun_path, sizeof a.sun_path, "%s", argv[1]);
+  if (bind(fd, (struct sockaddr *)&a, sizeof a)) return 1;
+  /* its receive queue full, and nobody reads it: senders until a fresh one cannot send at all (one sender alone
+   * runs out of its own send buffer first) */
+  for (int sent = 1; sent;) {
+    int w = socket(AF_UNIX, SOCK_DGRAM, 0);
+    if (connect(w, (struct sockaddr *)&a, sizeof a)) return 1;
+    sent = 0;
+    while (send(w, "x", 1, MSG_DONTWAIT) == 1) sent++;
+  }
+  puts("ready");
+  fflush(stdout);
+  pause();
+}
+` });
+  mkdirSync(join(e.run, "sockets"));
+  const s = spawn(stuck, [join(e.run, "sockets/wlan0")], { stdio: ["ignore", "pipe", "ignore"] });
+  try {
+    await new Promise((ok) => s.stdout.once("data", ok));
+    const t0 = Date.now();
+    assert.deepEqual(driveEnv(e, { TG_WIFI_DRY_RUN: "" }, "assoc", "wlan0"), ["associated=0 freq=0"]);
+    assert.ok(Date.now() - t0 < 5000, `took ${Date.now() - t0} ms`);
+  } finally {
+    s.kill("SIGKILL");
+  }
+});
+
+test("CLI: a new holder that cannot take the state lock at all publishes nothing; the starter undoes the link", async () => {
+  const e = fakeRoot({ conf: "mode=ap\n" });
+  writeFileSync(join(e.run, "pause.handoff"), "");
+  const c = spawn(CLI, ["up"], { env: envOf(e) });
+  let err = "";
+  c.stderr.on("data", (b) => (err += b));
+  const up = new Promise<number | null>((ok) => c.on("close", (code) => ok(code)));
+  await until("the new holder is about to take over", () => existsSync(join(e.run, "handoff.paused")));
+  rmSync(`${stateFile(e)}.lock`);
+  mkdirSync(`${stateFile(e)}.lock`);     // the lock cannot even be opened now
+  rmSync(join(e.run, "pause.handoff"));
+  assert.equal(await up, 1);
+  assert.match(err, /cannot lock the network state to hand the link over: it was taken down again/);
+  assert.ok(!existsSync(stateFile(e)));
+  assert.deepEqual(commands(e).slice(-2), RESET);
+});

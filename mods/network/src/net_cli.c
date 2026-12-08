@@ -6,6 +6,7 @@
 #include <ctype.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
@@ -20,6 +21,8 @@
 
 enum { EXIT_FAIL = 1, EXIT_USAGE = 2, EXIT_OFF = 3 };
 enum { ST_NONE, ST_STARTING, ST_UP, ST_STOPPING };
+/* the new holder's answer when it could not take the lock at all: never a start time */
+#define NOT_TAKEN ULLONG_MAX
 
 typedef struct {
     int kind;
@@ -329,13 +332,14 @@ static void hold(const state_t *held, const net_link_t *link, const net_cfg_t *c
  * A down that came meanwhile has marked it stopping or removed it and takes the link down itself, and a newer
  * up may own the link by now: then it touches nothing. A failed publication is undone before it answers, so the
  * starter stays the owner until the rollback is done. A down holds the lock while it waits for the starter, and
- * the starter waits for this answer: a reservation that is no longer the starter's is answered without the lock. */
+ * the starter waits for this answer: a reservation that is no longer the starter's is answered without the lock.
+ * -2 when the lock cannot be taken at all: nothing is published or undone without it, the starter undoes its own. */
 static int handoff(const state_t *mine, const state_t *starter, const net_link_t *link) {
     int lock;
     state_t cur;
     sys_test_pause("handoff");
-    /* contention only: a lock that cannot be taken at all (no lock file) is no reason to wait, as before */
-    while ((lock = lock_take(0, 0)) < 0 && (errno == EWOULDBLOCK || errno == EINTR)) {
+    while ((lock = lock_take(0, 0)) < 0) {
+        if (errno != EWOULDBLOCK && errno != EINTR) return -2;
         if (state_read(&cur) != ST_STARTING || !same_holder(&cur, starter)) return -1;
         usleep(20000);
     }
@@ -345,7 +349,7 @@ static int handoff(const state_t *mine, const state_t *starter, const net_link_t
         link->down();
         state_remove();
     }
-    if (lock >= 0) close(lock);
+    close(lock);
     return rc;
 }
 
@@ -525,12 +529,13 @@ static int cmd_up(const char *want, int restarting, int was) {
             }
             mine.pid = getpid();
             mine.start = proc_start("/proc", getpid());
-            /* the answer is the holder's start time, 0 when it undid the link */
-            unsigned long long ack = mine.start && handoff(&mine, &starter, link) == 0 ? mine.start : 0;
+            /* the answer is the holder's start time, 0 when it undid the link, NOT_TAKEN when the starter must */
+            int h = mine.start ? handoff(&mine, &starter, link) : -1;
+            unsigned long long ack = h == 0 ? mine.start : h == -2 ? NOT_TAKEN : 0;
             if (!mine.start) link->down();
             if (write(pfd[1], &ack, sizeof ack) < 0) {}
             close(pfd[1]);
-            if (!ack) _exit(1);
+            if (ack == 0 || ack == NOT_TAKEN) _exit(1);
             /* a stop that arrived since the fork is delivered here and ends hold() at once */
             sigprocmask(SIG_SETMASK, &before, NULL);
             hold(&mine, link, &cfg, &asked, want);
@@ -540,6 +545,15 @@ static int cmd_up(const char *want, int restarting, int was) {
         ssize_t got;
         while ((got = read(pfd[0], &holder, sizeof holder)) < 0 && errno == EINTR) {}
         close(pfd[0]);
+        if (holder == NOT_TAKEN) {
+            /* no process can take the lock now, so nobody else can have reserved or released the link meanwhile */
+            waitpid(pid, NULL, 0);
+            link->down();
+            state_t cur;
+            if (state_read(&cur) != ST_NONE && same_holder(&cur, &starter)) state_remove();
+            say("cannot lock the network state to hand the link over: it was taken down again");
+            return EXIT_FAIL;
+        }
         if (got != (ssize_t)sizeof holder || !holder) {
             if (got != (ssize_t)sizeof holder) handoff_lost(pid, &starter, link);
             say("the process that holds the link up did not start");

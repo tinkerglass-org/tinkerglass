@@ -55,12 +55,14 @@ static int wpa_request(const char *ifname, const char *cli, const char *wire, ch
     }
     struct sockaddr_un to = { .sun_family = AF_UNIX }, me = { .sun_family = AF_UNIX };
     if ((size_t)snprintf(to.sun_path, sizeof to.sun_path, "%s/%s", sock, ifname) >= sizeof to.sun_path) return -1;
-    int fd = socket(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+    /* nonblocking: a wpa_supplicant that stopped reading its socket fills its queue, and a blocking send would
+     * then hang the poll (and with it every other check of the holder) instead of failing this one probe */
+    int fd = socket(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
     if (fd < 0) return -1;
     struct pollfd p = { .fd = fd, .events = POLLIN };
     ssize_t r = -1;
     if (bind(fd, (struct sockaddr *)&me, sizeof me.sun_family) == 0 && connect(fd, (struct sockaddr *)&to, sizeof to) == 0 &&
-        send(fd, wire, strlen(wire), 0) == (ssize_t)strlen(wire) && poll(&p, 1, 1000) == 1)
+        send(fd, wire, strlen(wire), 0) == (ssize_t)strlen(wire) && poll(&p, 1, 1000) == 1 && (p.revents & POLLIN))
         r = recv(fd, out, n - 1, 0);
     close(fd);
     if (r < 0) return -1;
