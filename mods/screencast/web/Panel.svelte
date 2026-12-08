@@ -32,6 +32,7 @@
   let tick: ReturnType<typeof setInterval> | undefined;
 
   let destroyed = false;
+  let pending: AbortController | null = null;
   let decoding = false;
   let player: H264Player | null = null;
 
@@ -78,6 +79,7 @@
     starting = true;
     health.reset();
     refresh();
+    pending = new AbortController();
     try {
       if (format === "h264" && canvas) player = newPlayer();
       const started = await startCast({
@@ -85,6 +87,7 @@
         want: format === "h264" ? { format } : { format, scale, fps },
         onFrame: frame,
         onLog: (l) => app.log(`screencast: ${l}`),
+        signal: pending.signal,
       });
       if (destroyed) { await started.stop("page left"); return; }      // the panel went away while starting
       cast = started;
@@ -97,11 +100,12 @@
       refresh();
     } finally {
       starting = false;
+      pending = null;
     }
   }
   const stop = () => cast?.stop("stopped");
   const pick = (f: Format) => { format = f; try { localStorage.setItem(FORMAT_KEY, f); } catch { /* not kept */ } };
-  onDestroy(() => { destroyed = true; clearInterval(tick); void cast?.stop("page left"); player?.close(); });
+  onDestroy(() => { destroyed = true; clearInterval(tick); pending?.abort(); void cast?.stop("page left"); player?.close(); });
 </script>
 
 {#if app.usbStock}

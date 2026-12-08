@@ -18,6 +18,8 @@ export interface CastOptions {
   /** `au`: what the H.264 access unit holds (null for other formats) */
   onFrame: (data: Uint8Array, info: Info, ptsUs: number, au: AccessUnit | null) => void;
   onLog?: (line: string) => void;
+  /** gives up the start: the interface goes back, and no bridge is launched after it */
+  signal?: AbortSignal;
 }
 
 /** A liveview source that gives no frame within this long is taken as unavailable. */
@@ -39,7 +41,7 @@ export interface Cast {
 
 /** Replaces the USB video interface: the demo page and the host tests play a recorded stream.
  *  With `usb`, only for that device, so a real one connected later in the same page is not replaced. */
-export const seam: { video?: () => Promise<UsbInterface>; usb?: USBDevice } = {};
+export const seam: { video?: () => Promise<UsbInterface>; usb?: USBDevice; control?: () => Promise<ControlLink> } = {};
 
 const LOG = devPath("run", `screencast/${device.files.bridge_log}`);
 
@@ -54,20 +56,54 @@ async function launch(control: ControlLink): Promise<number> {
   }
 }
 
+const CANCELLED = "the start was cancelled";
+
+/** Our own control links whose release has not settled, per device. WebUSB releases by interface
+ *  number, so control 0 stays ours until then, also after a start gave up waiting for it. */
+const releasing = new WeakMap<USBDevice, Promise<void>>();
+
+function release(usb: USBDevice, link: ControlLink): Promise<void> {
+  const done = link.close().catch(() => {});
+  releasing.set(usb, done);
+  void done.then(() => { if (releasing.get(usb) === done) releasing.delete(usb); });
+  return done;
+}
+
 export async function startCast(o: CastOptions): Promise<Cast> {
+  const cancelled = new Promise<string>((ok) => {
+    if (o.signal?.aborted) ok(CANCELLED);
+    else o.signal?.addEventListener("abort", () => ok(CANCELLED), { once: true });
+  });
+  if (!o.control && releasing.has(o.usb)) throw new Error("the control interface of the last start is still being released: try again");
   // Claim video first: a launch replaces a running bridge, which must not happen when this claim would be refused.
   const fake = seam.video && (!seam.usb || seam.usb === o.usb) ? seam.video : null;
   const video: UsbInterface = await (fake ?? (() => openInterface(o.usb, USB_PROTOCOL.video, "video interface")))();
   const own = !o.control;
+  let control: ControlLink | null = o.control ?? null;
+  let released = false;
   try {
-    const control = o.control ?? await connectControl(o.usb, 0, o.role, o.client);
-    try {
-      const pid = await launch(control);
-      o.onLog?.(`bridge started (pid ${pid})`);
-    } finally {
-      if (own) await control.close();
+    if (o.signal?.aborted) throw new Error(CANCELLED);
+    if (!control) control = await (fake && seam.control ? seam.control() : connectControl(o.usb, 0, o.role, o.client));
+    const link = control;
+    const launching = (async () => {
+      if (o.signal?.aborted) throw new Error(CANCELLED);
+      return await launch(link);
+    })();
+    // A cancel does not wait for a launch already sent: its bridge never gets a HELO and gives the
+    // interface back after FIRST_CLIENT_S. No QUIT for it either: an unanswered QUIT stays in the
+    // endpoint and would end the next PC's cast.
+    const pid = await Promise.race([launching, cancelled]);
+    if (typeof pid === "string" || o.signal?.aborted) throw new Error(CANCELLED);
+    o.onLog?.(`bridge started (pid ${pid})`);
+    if (own) {
+      released = true;
+      await release(o.usb, link);
     }
+    if (o.signal?.aborted) throw new Error(CANCELLED);
   } catch (e) {
+    // our own control pipe goes first: a retry that gets the video interface claims control 0
+    // again, and a release of the old pipe after that would take the retry's claim with it
+    if (own && control && !released) await Promise.race([release(o.usb, control), new Promise((ok) => setTimeout(ok, STOP_WAIT_MS))]);
     await video.close().catch(() => {});
     throw e;
   }
@@ -138,7 +174,7 @@ export async function startCast(o: CastOptions): Promise<Cast> {
   // the drone source answers once its first frame is in: the bridge waits for each of two channels
   const answerMs = o.want.format === "nv12" ? 2 * device.liveview_clean.first_frame_ms + 6000 : 5000;
   const timer = setTimeout(() => timedOut("the Screen Cast bridge did not answer on the USB video interface"), answerMs);
-  const first = await Promise.race([infoSeen, ended, timeout]);
+  const first = await Promise.race([infoSeen, ended, timeout, cancelled]);
   clearTimeout(timer);
   if (typeof first === "string") {
     await stop(first);
@@ -148,7 +184,7 @@ export async function startCast(o: CastOptions): Promise<Cast> {
     let late!: (why: string) => void;
     const lateness = new Promise<string>((ok) => { late = ok; });
     const t = setTimeout(() => late(`no frame within ${FIRST_FRAME_MS / 1000} s`), FIRST_FRAME_MS);
-    const r = await Promise.race([firstFrame, ended, lateness]);
+    const r = await Promise.race([firstFrame, ended, lateness, cancelled]);
     clearTimeout(t);
     if (typeof r === "string") {
       await stop(r);
