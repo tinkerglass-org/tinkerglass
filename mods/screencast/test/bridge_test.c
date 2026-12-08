@@ -224,7 +224,12 @@ int main(int argc, char **argv) {
     struct stat cur, old;
     assert(stat(g_log_path, &cur) == 0 && stat(prev, &old) == 0);
     assert(old.st_size > TG_LIMIT_LOG_BYTES && cur.st_size <= TG_LIMIT_LOG_BYTES + 1024);
+    /* a .1 that cannot be replaced: the log stops at its cap instead of growing on */
     unlink(prev);
+    assert(mkdir(prev, 0755) == 0);
+    for (int i = 0; i < 1500; i++) vlog("bridge %d %0400d", i, 0);
+    assert(!g_log && stat(g_log_path, &cur) == 0 && cur.st_size <= TG_LIMIT_LOG_BYTES + 1024);
+    rmdir(prev);
     unlink(g_log_path);
     rmdir(dir);
 

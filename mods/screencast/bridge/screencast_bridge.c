@@ -146,13 +146,20 @@ void vlog(const char *fmt, ...) {
         struct stat ours, cur;
         int fd = fileno(g_log);
         struct flock lk = { .l_type = F_WRLCK, .l_whence = SEEK_SET };
-        if (fstat(fd, &ours) == 0 && ours.st_size > TG_LIMIT_LOG_BYTES && fcntl(fd, F_SETLKW, &lk) == 0) {
-            char prev[300];
-            snprintf(prev, sizeof prev, "%s.1", g_log_path);
-            if (lstat(g_log_path, &cur) == 0 && same_file(&ours, &cur)) rename(g_log_path, prev);
-            lk.l_type = F_UNLCK;
-            fcntl(fd, F_SETLK, &lk);
-            log_follow();
+        if (fstat(fd, &ours) == 0 && ours.st_size > TG_LIMIT_LOG_BYTES) {
+            if (fcntl(fd, F_SETLKW, &lk) == 0) {
+                char prev[300];
+                snprintf(prev, sizeof prev, "%s.1", g_log_path);
+                if (lstat(g_log_path, &cur) == 0 && same_file(&ours, &cur)) rename(g_log_path, prev);
+                lk.l_type = F_UNLCK;
+                fcntl(fd, F_SETLK, &lk);
+                log_follow();
+            }
+            /* a log that could not be moved or replaced is not written on past its cap */
+            if (fstat(fileno(g_log), &cur) != 0 || cur.st_size > TG_LIMIT_LOG_BYTES) {
+                fclose(g_log);
+                g_log = NULL;
+            }
         }
     }
     pthread_mutex_unlock(&g_log_mu);
