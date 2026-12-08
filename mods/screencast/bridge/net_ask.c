@@ -145,7 +145,8 @@ static int ask(const char *arg, const char *arg2, const volatile sig_atomic_t *s
 int net_wanted(void) {
     char out[OUT_MAX], v[32];
     if (ask("status", NULL, NULL, out, sizeof out) != 0) return 0;
-    if (conf_value(out, "state", v, sizeof v) && strcmp(v, "down")) return 1;
+    /* a link that is stopping is not one an up can borrow: without a mode, that up would fail */
+    if (conf_value(out, "state", v, sizeof v) && (!strcmp(v, "up") || !strcmp(v, "starting"))) return 1;
     return conf_value(out, "configured", v, sizeof v) && strcmp(v, "off");
 }
 
@@ -175,6 +176,14 @@ int net_ask_up(const volatile sig_atomic_t *stop, net_link_t *link, char *err, s
         return -1;
     }
     return 0;
+}
+
+int net_link_held(const net_link_t *link) {
+    char out[OUT_MAX], v[16], pid[16], start[32], holder[sizeof link->holder];
+    if (ask("status", NULL, NULL, out, sizeof out) != 0 || !conf_value(out, "state", v, sizeof v)) return -1;
+    if (strcmp(v, "up") || !conf_value(out, "pid", pid, sizeof pid) || !conf_value(out, "start", start, sizeof start)) return 0;
+    snprintf(holder, sizeof holder, "%s:%s", pid, start);
+    return !strcmp(holder, link->holder);
 }
 
 int net_ask_release(const net_link_t *link) {

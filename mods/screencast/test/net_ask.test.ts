@@ -84,6 +84,31 @@ test("release takes down only the link this bridge brought up, not one brought u
   assert.equal(g.ask("release", theirs), "release=0");
 });
 
+test("held: only while the holder this bridge got still has the link up", () => {
+  const g = goggles("mode=ap\n");
+  const mine = g.ask("up").match(HOLDER)![1];
+  assert.equal(g.ask("held", mine), "held=1");
+  assert.equal(g.ask("held", "1:2"), "held=0");
+  assert.equal(g.ask("release", mine), "release=1");
+  assert.equal(g.ask("held", mine), "held=0");
+  const theirs = g.ask("up").match(HOLDER)![1];
+  assert.equal(g.ask("held", mine), "held=0");
+  assert.equal(g.ask("release", theirs), "release=1");
+});
+
+test("a link that is stopping does not count as wanted when the mode is off", () => {
+  const g = goggles("mode=ap\n");
+  const holder = g.ask("up").match(HOLDER)![1];
+  const state = join(g.root, "run/network/network.state");
+  writeFileSync(state, readFileSync(state, "utf8").replace("state=up", "state=stopping"));
+  writeFileSync(join(g.root, "config/network.conf"), "mode=off\n");
+  assert.equal(g.ask("wanted"), "wanted=0");
+  assert.equal(g.ask("held", holder), "held=0");
+  writeFileSync(state, readFileSync(state, "utf8").replace("state=stopping", "state=up"));
+  assert.equal(g.ask("wanted"), "wanted=1");
+  assert.equal(g.ask("release", holder), "release=1");
+});
+
 test("a refusal comes back as the network program's reason", () => {
   const g = goggles("mode=join\nssid=a\"b\n");
   assert.equal(g.ask("up"), "rc=-1 err=ssid cannot contain quotes, backslashes or control characters");

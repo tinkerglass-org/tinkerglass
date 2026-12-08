@@ -23,6 +23,10 @@ int main(int argc, char **argv) {
         net_link_t l = { .changed = 1 };
         snprintf(l.holder, sizeof l.holder, "%s", argv[2]);
         printf("release=%d\n", net_ask_release(&l));
+    } else if (!strcmp(argv[1], "held") && argc == 3) {
+        net_link_t l = { .changed = 1 };
+        snprintf(l.holder, sizeof l.holder, "%s", argv[2]);
+        printf("held=%d\n", net_link_held(&l));
     } else return 2;
     return 0;
 }
