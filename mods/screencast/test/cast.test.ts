@@ -344,3 +344,30 @@ test("a retry is refused until an own control link whose release outlasts the ca
     delete seam.control;
   }
 });
+
+test("a start given up while its own control link never finishes closing still gives the video interface back", async () => {
+  const iface = replayInterface(accessUnits(stream));
+  let writes = 0, closed = false, closing = false;
+  seam.video = async () => ({
+    ...iface,
+    send: async (b: Uint8Array) => { writes++; return iface.send(b); },
+    close: async () => { closed = true; await iface.close(); },
+  });
+  seam.control = async () => ({
+    launch: async () => ({ pid: 1 }),
+    close: () => { closing = true; return new Promise<void>(() => {}); },
+  }) as unknown as NonNullable<CastOptions["control"]>;
+  const ctl = new AbortController();
+  try {
+    const starting = startCast({ ...opts(new Health(false)), control: null, signal: ctl.signal });
+    while (!closing) await sleep(1);
+    ctl.abort();
+    const outcome = await Promise.race([starting.then(() => "started", (e: Error) => e.message), sleep(500).then(() => "still waiting")]);
+    assert.match(outcome, /cancelled/);
+    assert.equal(closed, true);
+    assert.equal(writes, 0);
+  } finally {
+    delete seam.video;
+    delete seam.control;
+  }
+});

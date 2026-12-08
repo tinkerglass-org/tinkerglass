@@ -97,7 +97,7 @@ export async function startCast(o: CastOptions): Promise<Cast> {
     o.onLog?.(`bridge started (pid ${pid})`);
     if (own) {
       released = true;
-      await release(o.usb, link);
+      await Promise.race([release(o.usb, link), cancelled]);   // `releasing` still guards control 0 until it settles
     }
     if (o.signal?.aborted) throw new Error(CANCELLED);
   } catch (e) {
