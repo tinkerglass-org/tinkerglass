@@ -1408,3 +1408,69 @@ test("signal: ap asks hostapd for the viewing client's own record; a cut-off sta
   assert.deepEqual([g.rssi_dbm, g.signal_error], [null, "no signal reading"]);
   cli(e, "down");
 });
+
+test("CLI: a down that cannot mark the link stopping changes nothing (a holder taking over could not see it)", async () => {
+  const e = fakeRoot({ conf: "mode=ap\n" });
+  const pid = holderPid(cli(e, "up").out);
+  const state = readFileSync(stateFile(e), "utf8");
+  writeFileSync(join(e.run, "pause.down.mark"), "");
+  const d = spawn(CLI, ["down"], { env: envOf(e) });
+  let err = "";
+  d.stderr.on("data", (b) => (err += b));
+  const down = new Promise<number | null>((ok) => d.on("close", (code) => ok(code)));
+  await until("down is about to mark the link", () => existsSync(join(e.run, "down.mark.paused")));
+  mkdirSync(join(e.run, `network.state.${d.pid}.tmp`));
+  rmSync(join(e.run, "pause.down.mark"));
+  assert.equal(await down, 1);
+  assert.match(err, /cannot mark the link stopping .*: nothing changed/);
+  assert.ok(running(pid));
+  assert.equal(readFileSync(stateFile(e), "utf8"), state);
+  cli(e, "down");
+});
+
+test("a command that writes without pause still ends at its deadline", () => {
+  const e = fakeRoot();
+  const r = runner(e, "300", "0", "0", "1", "/bin/sh", "-c", "yes & yes & yes & yes & yes & yes & yes & yes & wait");
+  assert.equal(r.lines[0], "rc=-2");
+  assert.ok(r.ms < 5000, `took ${r.ms} ms`);
+});
+
+test("the holder asks wpa_supplicant directly, from an address no filesystem holds", async () => {
+  const e = fakeRoot();
+  const server = join(TMP, "fake_wpa");
+  if (!existsSync(server))
+    execFileSync("cc", ["-x", "c", "-o", server, "-"], { input: `#include <stdio.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <sys/un.h>
+#include <unistd.h>
+int main(int argc, char **argv) {
+  (void)argc;
+  int fd = socket(AF_UNIX, SOCK_DGRAM, 0);
+  struct sockaddr_un a = { .sun_family = AF_UNIX };
+  snprintf(a.sun_path, sizeof a.sun_path, "%s", argv[1]);
+  if (bind(fd, (struct sockaddr *)&a, sizeof a)) return 1;
+  puts("ready");
+  fflush(stdout);
+  for (;;) {
+    char b[64];
+    struct sockaddr_un from;
+    socklen_t l = sizeof from;
+    ssize_t n = recvfrom(fd, b, sizeof b - 1, 0, (struct sockaddr *)&from, &l);
+    if (n < 0) return 1;
+    b[n] = 0;
+    const char *r = !strcmp(b, "STATUS") ? "wpa_state=COMPLETED\\nfreq=5180\\n" : "FAIL\\n";
+    sendto(fd, r, strlen(r), 0, (struct sockaddr *)&from, l);
+  }
+}
+` });
+  mkdirSync(join(e.run, "sockets"));
+  const s = spawn(server, [join(e.run, "sockets/wlan0")], { stdio: ["ignore", "pipe", "ignore"] });
+  try {
+    await new Promise((ok) => s.stdout.once("data", ok));
+    assert.deepEqual(driveEnv(e, { TG_WIFI_DRY_RUN: "" }, "assoc", "wlan0"), ["associated=1 freq=5180"]);
+    assert.deepEqual(readdirSync(join(e.run, "sockets")), ["wlan0"]);
+  } finally {
+    s.kill("SIGKILL");
+  }
+});

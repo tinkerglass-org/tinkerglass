@@ -159,7 +159,9 @@ static int lock_take(int ms, int stoppable) {
     long long end = sys_ms() + ms;
     while (flock(fd, LOCK_EX | LOCK_NB) < 0) {
         if ((errno != EWOULDBLOCK && errno != EINTR) || (stoppable && g_stop) || (ms >= 0 && sys_ms() >= end)) {
+            int e = errno;
             close(fd);
+            errno = e;
             return -1;
         }
         usleep(20000);
@@ -332,7 +334,8 @@ static int handoff(const state_t *mine, const state_t *starter, const net_link_t
     int lock;
     state_t cur;
     sys_test_pause("handoff");
-    while ((lock = lock_take(0, 0)) < 0) {
+    /* contention only: a lock that cannot be taken at all (no lock file) is no reason to wait, as before */
+    while ((lock = lock_take(0, 0)) < 0 && (errno == EWOULDBLOCK || errno == EINTR)) {
         if (state_read(&cur) != ST_STARTING || !same_holder(&cur, starter)) return -1;
         usleep(20000);
     }
@@ -342,7 +345,7 @@ static int handoff(const state_t *mine, const state_t *starter, const net_link_t
         link->down();
         state_remove();
     }
-    close(lock);
+    if (lock >= 0) close(lock);
     return rc;
 }
 
@@ -587,9 +590,16 @@ static int cmd_down(const state_t *want) {
         return 0;
     }
     if (k != ST_NONE) {
+        /* Without the mark a holder taking over (handoff) could not tell its reservation is cancelled and would
+         * wait for this lock while its starter waits for it: change nothing instead */
+        sys_test_pause("down.mark");
         if (k != ST_STOPPING) {
             s.kind = ST_STOPPING;
-            state_store(&s, 0);
+            if (state_store(&s, 0) < 0) {
+                say("cannot mark the link stopping (%s): nothing changed", strerror(errno));
+                close(lock);
+                return EXIT_FAIL;
+            }
         }
         /* the identity is checked again right before each signal: the stopping mark was synced to flash between */
         if (proc_is_holder(&s)) kill((pid_t)s.pid, SIGTERM);

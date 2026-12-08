@@ -68,6 +68,9 @@ int main(int argc, char **argv) {
         printf("rc=%d\n", join_keep());
     } else if (!strcmp(cmd, "now")) {
         printf("%lld\n", sys_ms());     /* the clock leases are recorded on */
+    } else if (!strcmp(cmd, "assoc") && argc == 3) {
+        int lo, hi, mhz = join_freq(argv[2], &lo, &hi);
+        printf("associated=%d freq=%d\n", join_associated(argv[2]), mhz);
     } else if (!strcmp(cmd, "dhcp")) {
         printf("rc=%d\n", wifi_dhcp_event(argc - 1, argv + 1));
     } else if (!strcmp(cmd, "seen") && argc == 5) {

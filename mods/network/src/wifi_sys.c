@@ -243,21 +243,25 @@ static int dry_command(const char *const argv[], char *out, size_t n) {
 }
 
 /* A capture reads the command's output from a pipe while it runs (nothing is written to the run dir, which is
- * on flash); beyond n - 1 bytes it is read and dropped, so the command never blocks on a full pipe. */
+ * on flash); beyond n - 1 bytes it is read and dropped, so the command never blocks on a full pipe. One pass
+ * reads at most a pipe's worth: a command that writes without pause must not keep the runner from its deadline. */
 typedef struct {
     int fd;
     char *out;
     size_t n, len;
 } capture_t;
 
+#define DRAIN_MAX 65536
+
 static void capture_drain(capture_t *c) {
     if (c->fd < 0) return;
-    for (;;) {
-        char sink[256];
+    for (size_t got = 0; got < DRAIN_MAX;) {
+        char sink[4096];
         size_t room = c->n - 1 - c->len;
         ssize_t r = room ? read(c->fd, c->out + c->len, room) : read(c->fd, sink, sizeof sink);
         if (r <= 0) return;
         if (room) c->len += (size_t)r;
+        got += (size_t)r;
     }
 }
 
@@ -319,10 +323,16 @@ static int run(const char *const argv[], int ms, int stoppable, char *out, size_
     if (wifi_dry_run()) return dry_command(argv, out, n);
     capture_t c = { .fd = -1, .out = out, .n = n };
     int pfd[2], outfd;
+    /* nonblocking on the read end only (the command's stdout stays blocking); without it, no capture */
     if (out && n && pipe2(pfd, O_CLOEXEC) == 0) {
-        fcntl(pfd[0], F_SETFL, O_NONBLOCK);     /* the read end only: the command's stdout stays blocking */
-        c.fd = pfd[0];
-        outfd = pfd[1];
+        if (fcntl(pfd[0], F_SETFL, O_NONBLOCK) == 0) {
+            c.fd = pfd[0];
+            outfd = pfd[1];
+        } else {
+            close(pfd[0]);
+            close(pfd[1]);
+            outfd = open("/dev/null", O_RDWR | O_CLOEXEC);
+        }
     } else {
         outfd = open("/dev/null", O_RDWR | O_CLOEXEC);
     }
