@@ -19,6 +19,8 @@
 /* `status` takes no lock and changes nothing: one that has not answered within a poll interval is killed */
 #define STATUS_MS TG_NETWORK_HOLD_POLL_MS
 #define OUT_MAX 2048
+/* how long a SIGKILLed child gets to be collected */
+#define KILL_REAP_MS 500
 
 extern char **environ;
 
@@ -108,6 +110,17 @@ static pid_t spawn_ask(const char *arg, const char *arg2, int pfd[2]) {
     return pid;
 }
 
+/* waitpid without blocking, for at most ms: pid when collected, 0 when it is still there, -1 when it is not ours */
+static pid_t reap_for(pid_t pid, int *status, int ms) {
+    long long end = now_ms() + ms;
+    for (;;) {
+        pid_t w = waitpid(pid, status, WNOHANG);
+        if (w != 0 && !(w < 0 && errno == EINTR)) return w;
+        if (now_ms() >= end) return 0;
+        usleep(5000);
+    }
+}
+
 /* `network <arg> [arg2]`: stdout and stderr (whose lines start with "network: ") in out; the exit status, or -1.
  * Past ms, or on a stop, the program gets SIGTERM and grace_ms to unwind before SIGKILL. */
 static int ask(const char *arg, const char *arg2, const volatile sig_atomic_t *stop, char *out, size_t n, int ms, int grace_ms) {
@@ -117,7 +130,7 @@ static int ask(const char *arg, const char *arg2, const volatile sig_atomic_t *s
     pid_t pid = spawn_ask(arg, arg2, pfd);
     if (pid < 0) return -1;
     size_t len = 0;
-    int termed = 0, eof = 0, status = 0;
+    int termed = 0, eof = 0, status = 0, gone = 0;
     pid_t w = 0;
     long long end = now_ms() + ms, killat = 0;
     for (;;) {
@@ -133,7 +146,10 @@ static int ask(const char *arg, const char *arg2, const volatile sig_atomic_t *s
         }
         if (eof) {
             w = waitpid(pid, &status, WNOHANG);
-            if (w == pid || (w < 0 && errno != EINTR)) break;
+            if (w == pid || (w < 0 && errno != EINTR)) {
+                gone = 1;
+                break;
+            }
         }
         long long t = now_ms();
         if (!termed && ((stop && *stop) || t >= end)) {
@@ -148,8 +164,10 @@ static int ask(const char *arg, const char *arg2, const volatile sig_atomic_t *s
     }
     close(pfd[0]);
     out[len] = 0;
-    if (w == 0 || (w < 0 && errno == EINTR))
-        do { w = waitpid(pid, &status, 0); } while (w < 0 && errno == EINTR);
+    /* only reached unreaped after the SIGKILL: a child stuck in the kernel must not hold the caller (the bridge, and
+     * with it bridge.lock) past the bound. It stays a child, collected by init when the bridge exits. */
+    if (!gone && (w = reap_for(pid, &status, KILL_REAP_MS)) != pid)
+        fprintf(stderr, "[screencast] network %s (pid %d) does not exit after SIGKILL: left\n", arg, (int)pid);
     return w == pid && WIFEXITED(status) ? WEXITSTATUS(status) : -1;
 }
 
@@ -227,15 +245,10 @@ void net_probe_kill(net_probe_t *p) {
 }
 
 int net_probe_reap(net_probe_t *p, int ms) {
-    long long end = now_ms() + ms;
-    while (p->pid > 0) {
-        pid_t w = waitpid(p->pid, NULL, WNOHANG);
-        if (w == p->pid || (w < 0 && errno != EINTR)) {
-            probe_end(p, 0);
-            break;
-        }
-        if (w == 0 && now_ms() >= end) return 0;
-        if (w == 0) usleep(5000);
+    if (p->pid > 0) {
+        pid_t w = reap_for(p->pid, NULL, ms);
+        if (w == 0) return 0;
+        probe_end(p, 0);
     }
     return 1;
 }

@@ -16,10 +16,11 @@
 int __real_kill(pid_t pid, int sig);
 pid_t __real_waitpid(pid_t pid, int *status, int options);
 static int bad_calls;
-static pid_t swallow_pid;
+static pid_t swallow_pid, last_swallowed;
+static int swallow_all;       /* every child's SIGKILL: processes stuck in the kernel */
 int __wrap_kill(pid_t pid, int sig) {
     if (pid <= 0) { bad_calls++; errno = ESRCH; return -1; }
-    if (sig == SIGKILL && pid == swallow_pid) return 0;
+    if (sig == SIGKILL && (pid == swallow_pid || (swallow_all && pid != getpid()))) { last_swallowed = pid; return 0; }
     return __real_kill(pid, sig);
 }
 pid_t __wrap_waitpid(pid_t pid, int *status, int options) {
@@ -72,6 +73,17 @@ int main(int argc, char **argv) {
         net_probe_kill(&p);
         int reaped = net_probe_reap(&p, 10);
         printf("start=%d reaped=%d bad_calls=%d\n", r, reaped, bad_calls);
+    } else if (!strcmp(argv[1], "upstuck")) {
+        net_link_t l;
+        char err[300];
+        swallow_all = 1;
+        signal(SIGALRM, stopped);
+        ualarm(200000, 0);
+        long long t0 = now_ms();
+        int rc = net_ask_up(&stop, &l, err, sizeof err);
+        long long took = now_ms() - t0;
+        if (last_swallowed > 0) { __real_kill(last_swallowed, SIGKILL); __real_waitpid(last_swallowed, NULL, 0); }
+        printf("rc=%d err=%s took_ok=%d bad_calls=%d\n", rc, err, took >= 6000 && took < 9000, bad_calls);
     } else if (!strcmp(argv[1], "stuck")) {
         net_link_t l = { .changed = 1 };
         net_probe_t p;

@@ -109,6 +109,14 @@ test("a status that does not answer loses the grant at its bound, and its proces
   assert.equal(g.ask("stuck"), "held=0 took_ok=1 pid_kept=1 reaped_while_stuck=0 reaped_after=1 bad_calls=0");
 });
 
+test("a network up that survives SIGKILL is given up on at the bound, not waited for", () => {
+  const g = goggles("mode=ap\n");
+  const hang = join(g.root, "hang-up");
+  writeFileSync(hang, "#!/bin/sh\ntrap '' TERM\nexec sleep 30\n", { mode: 0o700 });
+  g.env.TG_NETWORK_BIN = hang;
+  assert.equal(g.ask("upstuck"), "rc=-1 err=cancelled took_ok=1 bad_calls=0");
+});
+
 test("a status that exits at once fails the stuck-probe test cleanly: nothing is signalled, no pid is left to clean up", () => {
   const g = goggles("mode=ap\n");
   const quick = join(g.root, "quick");
