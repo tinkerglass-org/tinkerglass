@@ -95,4 +95,39 @@ test("losing a control link cannot fall back to another pair of goggles' ADB set
   assert.equal(await password(), undefined);
   assert.equal(app.dev, null);
   assert.equal(stale.closes, 1);
+
+  await t.test("a discarded ADB reconnect releases its newly opened transport", { timeout: 2000 }, async () => {
+    class ReopeningAdb extends AdbFixture {
+      claimed = true;
+      entered = Promise.withResolvers<void>();
+      resume = Promise.withResolvers<void>();
+      async sh(): Promise<never> { throw new Error("ADB status read failed"); }
+      async reconnect() {
+        this.entered.resolve();
+        await this.resume.promise;
+        this.claimed = true;
+      }
+      async close() {
+        await super.close();
+        this.claimed = false;
+      }
+    }
+    for (const serial of ["a", "b"]) {
+      const adb = new ReopeningAdb(new Usb(serial));
+      app.dev = asAdb(adb);
+      app.usb = adb.usb as unknown as USBDevice;
+      app.disconnected = false;
+      const refreshed = app.refresh();
+      await adb.entered.promise;
+      await app.reconnect();
+      assert.equal(app.usb, b);
+      adb.resume.resolve();
+      await refreshed;
+      assert.equal(adb.claimed, serial === "b", `ADB for ${serial} after B's link takes over`);
+      assert.equal(app.dev, serial === "b" ? asAdb(adb) : null);
+      assert.equal(adb.closes, serial === "b" ? 0 : 2);
+      await app.disconnect();
+      assert.equal(adb.claimed, false);
+    }
+  });
 });
