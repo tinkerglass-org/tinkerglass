@@ -86,7 +86,7 @@ int main(int argc, char **argv) {
         long long took = now_ms() - t0;
         int pid_kept = p.pid > 0, early = net_probe_reap(&p, 50);
         swallow_pid = 0;
-        __real_kill(p.pid, SIGKILL);
+        if (p.pid > 0) kill(p.pid, SIGKILL);
         int late = net_probe_reap(&p, 2000);
         printf("held=%d took_ok=%d pid_kept=%d reaped_while_stuck=%d reaped_after=%d bad_calls=%d\n", r, took >= 900 && took < 1500, pid_kept, early, late, bad_calls);
     } else return 2;
