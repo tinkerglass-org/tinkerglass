@@ -17,13 +17,16 @@ function manager() {
   return m;
 }
 
-/** An already granted goggle in ADB mode (no click needed), or undefined. */
+export function sameUsbDevice(a: USBDevice, b: USBDevice): boolean {
+  return a === b || (!!a.serialNumber && a.vendorId === b.vendorId && a.serialNumber === b.serialNumber);
+}
+
 export async function grantedAdbDevice(expected?: USBDevice): Promise<AdbDaemonWebUsbDevice | undefined> {
   const devices = await manager().getDevices({ filters });
   if (!expected) return devices[0];
   const same = devices.find((d) => d.raw === expected);
-  if (same || !expected.serialNumber) return same;
-  const matches = devices.filter((d) => d.raw.vendorId === expected.vendorId && d.raw.serialNumber === expected.serialNumber);
+  if (same) return same;
+  const matches = devices.filter((d) => sameUsbDevice(d.raw, expected));
   return matches.length === 1 ? matches[0] : undefined;
 }
 

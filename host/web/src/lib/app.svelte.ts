@@ -26,7 +26,7 @@ import { connection } from "./connection.svelte.ts";
 import { timeline, type Timeline } from "./progress.ts";
 import { BUNDLE_PATH, BUNDLE_SHA256, PREVIEW_PR, SOURCE } from "./site.ts";
 import { BUSY_LOCK } from "./update.svelte.ts";
-import { WebAdbDevice, grantedAdbDevice } from "./webadb.ts";
+import { WebAdbDevice, grantedAdbDevice, sameUsbDevice } from "./webadb.ts";
 
 export type Screen = "start" | "connecting" | "install" | "working" | "overview";
 /** where a connect is: enabling ADB over DUML, waiting for the goggles to come back, reading */
@@ -221,6 +221,7 @@ class App {
    *  (the mods are not running). */
   private async openLink(d: USBDevice) {
     const link = await connectControl(d, 0, Role.WEB_APP, `tinkerglass web app ${SOURCE}`);
+    this.discardOtherAdb(d);
     this.usb = d;
     this.link = link;
     this.g = new LinkGoggles(link);
@@ -242,9 +243,18 @@ class App {
   private linkGone() {
     void this.link?.close().catch(() => {});
     this.link = null;
+    this.discardOtherAdb(this.usb);
     this.g = this.dev ? new AdbGoggles(this.dev) : null;
     if (this.status && !this.dev) this.status = { ...this.status, session: { running: false, info: null, health: null } };
     void this.findLink();
+  }
+
+  private discardOtherAdb(usb: USBDevice | null) {
+    const dev = this.dev;
+    if (dev && (!usb || !sameUsbDevice(dev.usb, usb))) {
+      this.dev = null;
+      void dev.close();
+    }
   }
 
   private finding = false;
@@ -504,7 +514,6 @@ class App {
     try {
       const d = await this.tinkerglassDevice();
       if (d) {
-        this.usb = d;
         try {
           await this.openLink(d);
           connection.connected = true;
