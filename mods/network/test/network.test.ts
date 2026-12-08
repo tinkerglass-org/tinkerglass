@@ -1343,6 +1343,8 @@ test("CLI: a down while the new holder waits to take over cancels it at once, no
   assert.ok(Date.now() - t0 < 3000, `down took ${Date.now() - t0} ms`);
   assert.equal(await up, 1);
   assert.ok(!existsSync(stateFile(e)));
+  // the starter, the only one that knew the interface, reset it before it exited
+  assert.deepEqual(commands(e).slice(-2), RESET);
 });
 
 test("CLI: a holder that outlives SIGTERM is killed and its interface reset by down", async () => {
@@ -1435,6 +1437,24 @@ test("a command that writes without pause still ends at its deadline", () => {
   assert.ok(r.ms < 5000, `took ${r.ms} ms`);
 });
 
+/** A run dir whose socket paths fit sun_path (108 bytes) whatever TMPDIR is; the test removes it. */
+function shortRunDir() {
+  const run = mkdtempSync("/tmp/tgw-");
+  mkdirSync(join(run, "sockets"));
+  return run;
+}
+
+/** Resolves once the fixture says "ready"; rejects when it fails to start, exits first or takes over 5 s. */
+function fixtureReady(p: ReturnType<typeof spawn>) {
+  return new Promise<void>((ok, fail) => {
+    const t = setTimeout(() => fail(new Error("the fixture was not ready within 5 s")), 5000);
+    const done = (e?: Error) => { clearTimeout(t); if (e) fail(e); else ok(); };
+    p.stdout!.once("data", () => done());
+    p.once("error", done);
+    p.once("exit", (code) => done(new Error(`the fixture exited (${code}) before it was ready`)));
+  });
+}
+
 test("the holder asks wpa_supplicant directly, from an address no filesystem holds", async () => {
   const e = fakeRoot();
   const server = join(TMP, "fake_wpa");
@@ -1464,14 +1484,15 @@ int main(int argc, char **argv) {
   }
 }
 ` });
-  mkdirSync(join(e.run, "sockets"));
-  const s = spawn(server, [join(e.run, "sockets/wlan0")], { stdio: ["ignore", "pipe", "ignore"] });
+  const run = shortRunDir();
+  const s = spawn(server, [join(run, "sockets/wlan0")], { stdio: ["ignore", "pipe", "ignore"] });
   try {
-    await new Promise((ok) => s.stdout.once("data", ok));
-    assert.deepEqual(driveEnv(e, { TG_WIFI_DRY_RUN: "" }, "assoc", "wlan0"), ["associated=1 freq=5180"]);
-    assert.deepEqual(readdirSync(join(e.run, "sockets")), ["wlan0"]);
+    await fixtureReady(s);
+    assert.deepEqual(driveEnv(e, { TG_WIFI_DRY_RUN: "", TG_RUN_DIR: run }, "assoc", "wlan0"), ["associated=1 freq=5180"]);
+    assert.deepEqual(readdirSync(join(run, "sockets")), ["wlan0"]);
   } finally {
     s.kill("SIGKILL");
+    rmSync(run, { recursive: true, force: true });
   }
 });
 
@@ -1502,15 +1523,16 @@ int main(int argc, char **argv) {
   pause();
 }
 ` });
-  mkdirSync(join(e.run, "sockets"));
-  const s = spawn(stuck, [join(e.run, "sockets/wlan0")], { stdio: ["ignore", "pipe", "ignore"] });
+  const run = shortRunDir();
+  const s = spawn(stuck, [join(run, "sockets/wlan0")], { stdio: ["ignore", "pipe", "ignore"] });
   try {
-    await new Promise((ok) => s.stdout.once("data", ok));
+    await fixtureReady(s);
     const t0 = Date.now();
-    assert.deepEqual(driveEnv(e, { TG_WIFI_DRY_RUN: "" }, "assoc", "wlan0"), ["associated=0 freq=0"]);
+    assert.deepEqual(driveEnv(e, { TG_WIFI_DRY_RUN: "", TG_RUN_DIR: run }, "assoc", "wlan0"), ["associated=0 freq=0"]);
     assert.ok(Date.now() - t0 < 5000, `took ${Date.now() - t0} ms`);
   } finally {
     s.kill("SIGKILL");
+    rmSync(run, { recursive: true, force: true });
   }
 });
 
@@ -1529,4 +1551,53 @@ test("CLI: a new holder that cannot take the state lock at all publishes nothing
   assert.match(err, /cannot lock the network state to hand the link over: it was taken down again/);
   assert.ok(!existsSync(stateFile(e)));
   assert.deepEqual(commands(e).slice(-2), RESET);
+});
+
+test("CLI: an up that joined another up shares its fate when a down cancels it: no second attempt after the down", async () => {
+  const e = fakeRoot({ conf: "mode=ap\n" });
+  const other = fakeHolder();
+  try {
+    writeFileSync(stateFile(e), stateOf("starting", other.pid, other.start));
+    const c = spawn(CLI, ["up"], { env: envOf(e) });
+    let err = "";
+    c.stderr.on("data", (d) => (err += d));
+    const done = new Promise<number | null>((ok) => c.on("close", (code) => ok(code)));
+    await sleep(500);
+    // a down marks the attempt stopping, it ends, the down removes the state
+    writeFileSync(stateFile(e), stateOf("stopping", other.pid, other.start));
+    await sleep(500);
+    other.stop();
+    rmSync(stateFile(e));
+    assert.equal(await done, 1);
+    assert.match(err, /another network up \(pid \d+\) was taken down by a network down/);
+    assert.deepEqual(commands(e), []);
+  } finally {
+    other.stop();
+  }
+});
+
+test("CLI: a down resets the interface of a holder that died during its wait, before its own teardown", async () => {
+  const e = fakeRoot({ conf: "mode=ap\n" });
+  const other = fakeHolder();
+  try {
+    writeFileSync(stateFile(e), stateOf("up", other.pid, other.start));
+    // the fake holder dies on SIGTERM without any teardown of its own
+    assert.equal(cli(e, "down").out.trim(), "down");
+    assert.deepEqual(commands(e), RESET);
+  } finally {
+    other.stop();
+  }
+});
+
+test("tg: a switch with a value and a bare --serial are refused before anything reaches the goggles", () => {
+  const tg = join(HERE, "../../../tg");
+  for (const [args, why] of [
+    [["network", "--show-psk=false"], /--show-psk takes no value/],
+    [["config", "network", "--show-secrets=false"], /--show-secrets takes no value/],
+    [["adb", "--serial"], /--serial needs a value/],
+  ] as const) {
+    const r = spawnSync(tg, args, { encoding: "utf8", timeout: 20000 });
+    assert.equal(r.status, 1, args.join(" "));
+    assert.match(r.stderr + r.stdout, why);
+  }
 });

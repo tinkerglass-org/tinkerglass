@@ -416,10 +416,11 @@ static int cmd_up(const char *want, int restarting, int was) {
                  * caller twice the time it allows (contract network.up_ms). Behind a down, try. */
                 close(lock);
                 long long end = sys_ms() + TG_NETWORK_UP_MS;
-                int last = k;
+                int last = k, joined = 0;
                 long other = s.pid;
                 while ((k = state_live(&s)) == ST_STARTING || k == ST_STOPPING) {
                     last = k;
+                    joined |= k == ST_STARTING;
                     other = s.pid;
                     if (g_stop || sys_ms() >= end) break;
                     sys_nap(200);
@@ -429,8 +430,11 @@ static int cmd_up(const char *want, int restarting, int was) {
                     say("another network up or down (pid %ld) did not finish within %d s", other, TG_NETWORK_UP_MS / 1000);
                     return EXIT_FAIL;
                 }
-                if (k == ST_NONE && last == ST_STARTING) {
-                    say("another network up (pid %ld) did not bring the link up (the log says why)", other);
+                /* an up this one joined, also one a down cancelled: its result is ours, not a new attempt after
+                 * the down. Only a caller that arrived behind a teardown tries. */
+                if (k == ST_NONE && joined) {
+                    say(last == ST_STARTING ? "another network up (pid %ld) did not bring the link up (the log says why)"
+                                            : "another network up (pid %ld) was taken down by a network down", other);
                     return EXIT_FAIL;
                 }
                 continue;
@@ -554,8 +558,17 @@ static int cmd_up(const char *want, int restarting, int was) {
             say("cannot lock the network state to hand the link over: it was taken down again");
             return EXIT_FAIL;
         }
-        if (got != (ssize_t)sizeof holder || !holder) {
-            if (got != (ssize_t)sizeof holder) handoff_lost(pid, &starter, link);
+        if (got == (ssize_t)sizeof holder && !holder) {
+            /* Cancelled by a down (it marked the state stopping and waits for this process under the lock, so no
+             * replacement can exist yet), or the holder undid it already: only this process knows the interface. */
+            state_t cur;
+            waitpid(pid, NULL, 0);
+            if (state_read(&cur) != ST_NONE && same_holder(&cur, &starter)) link->down();
+            say("the link was taken down before it was handed over (a network down, or the log says why)");
+            return EXIT_FAIL;
+        }
+        if (got != (ssize_t)sizeof holder) {
+            handoff_lost(pid, &starter, link);
             say("the process that holds the link up did not start");
             return EXIT_FAIL;
         }
@@ -619,13 +632,14 @@ static int cmd_down(const state_t *want) {
         if (proc_is_holder(&s)) kill((pid_t)s.pid, SIGTERM);
         long long end = sys_ms() + TG_NETWORK_STOP_WAIT_MS;
         while (proc_is_holder(&s) && sys_ms() < end) usleep(50000);
-        if (proc_is_holder(&s)) {
-            kill((pid_t)s.pid, SIGKILL);
-            /* killed before its own teardown: its interface is reset here, as after a holder that died */
-            const net_link_t *l = link_named(s.link);
-            if (l && s.ifname[0]) l->adopt(s.ifname);
-        }
-    } else if (s.kind != ST_NONE && s.ifname[0]) {
+        if (proc_is_holder(&s)) kill((pid_t)s.pid, SIGKILL);
+    }
+    /* A holder removes the state once its teardown is done; one killed (here, or by a session stop) before it
+     * left its interface configured: it is reset here, as after a holder that died. Nobody can have configured
+     * it since: this down holds the lock. */
+    state_t after;
+    if (k != ST_NONE && !(state_read(&after) != ST_NONE && same_holder(&after, &s))) s.ifname[0] = 0;
+    if (s.kind != ST_NONE && s.ifname[0]) {
         const net_link_t *l = link_named(s.link);
         if (l) l->adopt(s.ifname);
     }
