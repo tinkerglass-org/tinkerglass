@@ -8,7 +8,8 @@ const OTHER = ["show-psk", "json", "serial"];
 /** The settings the flags change, checked; an unknown flag or a stray word is refused rather than ignored (a
  *  mistyped password flag must not look like it worked; `--serial S` would leave S a word and the serial unset). */
 export function networkChanges(flags: Map<string, string | true>, pos: string[] = []): Partial<Network> {
-  if (pos.length) throw new Error(`unexpected ${JSON.stringify(pos[0])}: flags take their value with = (--ssid=NAME)`);
+  // the word itself is not repeated: `--psk secret` puts the password there
+  if (pos.length) throw new Error(`unexpected word after the flags: they take their value with = (--ssid=NAME, --psk=PASSWORD, --serial=SERIAL)`);
   for (const k of flags.keys()) if (!(FIELDS as readonly string[]).includes(k) && !OTHER.includes(k)) throw new Error(`unknown flag --${k}`);
   const out: Partial<Network> = {};
   for (const field of FIELDS) {
