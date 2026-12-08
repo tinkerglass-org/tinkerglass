@@ -38,7 +38,6 @@
 #include <net/if.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
-#include <sys/file.h>
 #include <sys/mman.h>
 #include <sys/socket.h>
 #include <sys/prctl.h>
@@ -97,9 +96,9 @@ const char *tmp_path(const char *name) {
 typedef struct { atomic_llong window_ms; atomic_int lines, left_out; } log_quota_t;
 static log_quota_t *g_quota;
 
-/* -1 over the quota; else how many lines were left out before this one */
+/* -1 over the quota (or no quota: then nothing goes to the file); else how many lines were left out before this one */
 static int log_quota(void) {
-    if (!g_quota) return 0;
+    if (!g_quota) return -1;
     long long t = (long long)(now_us() / 1000), w = atomic_load(&g_quota->window_ms);
     int left = 0;
     if (t - w >= 60000 && atomic_compare_exchange_strong(&g_quota->window_ms, &w, t)) {
@@ -113,12 +112,16 @@ static int log_quota(void) {
 
 static int same_file(const struct stat *a, const struct stat *b) { return a->st_dev == b->st_dev && a->st_ino == b->st_ino; }
 
-/* another process may have moved the log to .1: write to the one at the path */
+/* another process may have moved the log to .1: write to the one at the path (never through a link) */
 static void log_follow(void) {
     struct stat ours, cur;
-    if (fstat(fileno(g_log), &ours) == 0 && stat(g_log_path, &cur) == 0 && same_file(&ours, &cur)) return;
-    FILE *f = fopen(g_log_path, "ae");
-    if (!f) return;
+    if (fstat(fileno(g_log), &ours) == 0 && lstat(g_log_path, &cur) == 0 && same_file(&ours, &cur)) return;
+    int fd = open(g_log_path, O_WRONLY | O_APPEND | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0644);
+    FILE *f = fd < 0 ? NULL : fdopen(fd, "a");
+    if (!f) {
+        if (fd >= 0) close(fd);
+        return;
+    }
     fclose(g_log);
     g_log = f;
 }
@@ -138,16 +141,17 @@ void vlog(const char *fmt, ...) {
         if (left) fprintf(g_log, "%llu (%d lines left out: over %d a minute)\n", t, left, TG_CAST_NET_LOG_LINES_PER_MIN);
         fprintf(g_log, "%llu %s\n", t, buf);
         fflush(g_log);
-        /* a cast of hours must not fill /data (I7): past the cap the log moves to .1, by one process (the lock and
-         * the check), and the others follow */
+        /* a cast of hours must not fill /data (I7): past the cap the log moves to .1, by one process (a record lock is
+         * per process, where the session processes share the file description), and the others follow */
         struct stat ours, cur;
         int fd = fileno(g_log);
-        if (fstat(fd, &ours) == 0 && ours.st_size > TG_LIMIT_LOG_BYTES) {
+        struct flock lk = { .l_type = F_WRLCK, .l_whence = SEEK_SET };
+        if (fstat(fd, &ours) == 0 && ours.st_size > TG_LIMIT_LOG_BYTES && fcntl(fd, F_SETLKW, &lk) == 0) {
             char prev[300];
             snprintf(prev, sizeof prev, "%s.1", g_log_path);
-            flock(fd, LOCK_EX);
-            if (stat(g_log_path, &cur) == 0 && same_file(&ours, &cur)) rename(g_log_path, prev);
-            flock(fd, LOCK_UN);
+            if (lstat(g_log_path, &cur) == 0 && same_file(&ours, &cur)) rename(g_log_path, prev);
+            lk.l_type = F_UNLCK;
+            fcntl(fd, F_SETLK, &lk);
             log_follow();
         }
     }

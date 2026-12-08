@@ -5,6 +5,7 @@
  * serve is refused, a second request with other settings ends the session. */
 #define _GNU_SOURCE
 #include <assert.h>
+#include <limits.h>
 #define main bridge_main
 #include "../bridge/screencast_bridge.c"
 #undef main
@@ -201,6 +202,31 @@ int main(int argc, char **argv) {
     why = until_done(999, &frames);
     finish(t);
     assert(frames >= 3 && !strcmp(why, "the PC quit"));
+
+    /* the log past its cap, written by the bridge and a session process that inherited it: each rotation moves a
+     * full log to .1, never the file another process has just reopened */
+    char dir[] = "/tmp/screencast-rotate-XXXXXX";
+    assert(mkdtemp(dir));
+    snprintf(g_log_path, sizeof g_log_path, "%s/bridge.log", dir);
+    assert((g_log = fopen(g_log_path, "we")));
+    g_quota = mmap(NULL, sizeof *g_quota, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+    assert(g_quota != MAP_FAILED);
+    atomic_store(&g_quota->window_ms, (long long)(now_us() / 1000));
+    atomic_store(&g_quota->lines, INT_MIN);         /* no quota here: lines enough for several rotations */
+    pid_t kid = fork();
+    assert(kid >= 0);
+    for (int i = 0; i < 1500; i++) vlog("%s %d %0400d", kid ? "bridge" : "session", i, 0);
+    if (!kid) _exit(0);
+    int st;
+    assert(waitpid(kid, &st, 0) == kid && WIFEXITED(st) && !WEXITSTATUS(st));
+    char prev[320];
+    snprintf(prev, sizeof prev, "%s.1", g_log_path);
+    struct stat cur, old;
+    assert(stat(g_log_path, &cur) == 0 && stat(prev, &old) == 0);
+    assert(old.st_size > TG_LIMIT_LOG_BYTES && cur.st_size <= TG_LIMIT_LOG_BYTES + 1024);
+    unlink(prev);
+    unlink(g_log_path);
+    rmdir(dir);
 
     puts("screencast bridge ok");
     return 0;
