@@ -46,17 +46,21 @@
     if (g) readConfig(g);
   });
 
-  // drafts belong to the goggles they were typed for: other goggles attached (or restored) start clean, the
-  // same ones after a re-enumeration or a mode switch (same USB serial) keep them
-  let draftsOf: string | null = null;
+  // What was typed, shown or read belongs to the goggles it came from: other goggles attached (or restored)
+  // start clean. The same ones after a re-enumeration or a mode switch keep it: same USB serial, or without
+  // one the same USBDevice.
+  let owner: USBDevice | null = null;
   $effect(() => {
-    const id = app.usb ? (app.usb.serialNumber ?? "") : null;
-    if (id === null || id === draftsOf) return;
-    if (draftsOf !== null) {
+    const u = app.usb;
+    if (!u || u === owner) return;
+    const same = owner !== null && !!u.serialNumber && u.serialNumber === owner.serialNumber;
+    if (owner !== null && !same) {
       typed = {};
       refused = {};
+      stored = {};
+      showPsk = false;
     }
-    draftsOf = id;
+    owner = u;
   });
 
   const shown = (f: Field) => typed[f] ?? String(n[f]);
