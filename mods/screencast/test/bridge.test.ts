@@ -201,11 +201,17 @@ test("connections at any rate write at most the per-minute quota of log lines (I
   const exited = once(bridge, "exit");
   try {
     await g.until("startup", () => existsSync(g.ready));
-    for (let i = 0; i < 2 * device.screencast_net.log_lines_per_min; i++) {
+    // While the bridge asks the network mod for the link (once a second) it does not accept, and the listen backlog
+    // is client_slots: a connection past it loses its SYN and the kernel retries it only after 1 s. A client that
+    // gives up after 100 ms and connects again is accepted when the bridge is back, at any speed of the machine.
+    for (let made = 0; made < 2 * device.screencast_net.log_lines_per_min;) {
       const c = connect(port, loop);
-      await once(c, "connect");
+      const up = await Promise.race([once(c, "connect").then(() => true), pause(100).then(() => false)]);
       c.destroy();
-      await once(c, "close");
+      if (up) {
+        await once(c, "close");
+        made++;
+      }
     }
     const lines = () => g.logText().trim().split("\n").length;
     await g.until("the quota reached", () => lines() >= device.screencast_net.log_lines_per_min);
