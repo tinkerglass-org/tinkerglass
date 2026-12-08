@@ -35,13 +35,15 @@
   // read again when the settings changed anywhere (the goggles' settings app too); only the latest read
   // of the current connection counts, not one that resolves after a reconnect or a newer read
   let reads = 0;
+  function readConfig(g: NonNullable<typeof app.g>) {
+    const read = ++reads;
+    g.getConfig("network").then((c) => { if (read === reads && app.g === g) stored = c; }, () => {});
+  }
   $effect(() => {
     const g = app.g;
     void app.configTick;
     void app.status;
-    if (!g) return;
-    const read = ++reads;
-    g.getConfig("network").then((c) => { if (read === reads && app.g === g) stored = c; }, () => {});
+    if (g) readConfig(g);
   });
 
   const shown = (f: Field) => typed[f] ?? String(n[f]);
@@ -50,11 +52,14 @@
   async function save(f: Field, v: Network[Field]) {
     const values = toConfig({ [f]: v });
     const g = app.g;
-    reads++;      // a read that began before this save would bring back the value it replaces
     await app.setConfig("network", values);
     if (app.error) return;
-    // a save that waited for a reload may finish on a connection that is gone: the new one reads its own
-    if (app.g === g) stored = { ...stored, ...values };
+    // a save that waited for a reload may finish on a connection that is gone: the new one reads its own. A
+    // read that began before the save would bring back the value it replaced: a new read supersedes it.
+    if (app.g === g && g) {
+      stored = { ...stored, ...values };
+      readConfig(g);
+    }
     // text typed while the save ran is a newer draft: keep it
     if (typed[f] === undefined || typed[f] === String(v)) {
       delete typed[f];
