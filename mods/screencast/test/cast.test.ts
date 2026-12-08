@@ -185,3 +185,34 @@ test("the demo's liveview recording refuses the drone source instead of showing 
     await assert.rejects(startCast({ ...opts(new Health(false)), want: { format: "nv12" } }), /the drone source needs goggles/);
   } finally { delete seam.video; }
 });
+
+test("a start given up while the interface is claimed launches no bridge and gives the interface back", async () => {
+  const iface = replayInterface(accessUnits(stream));
+  const ctl = new AbortController();
+  let closed = false, launched = false;
+  seam.video = async () => { ctl.abort(); return { ...iface, close: async () => { closed = true; await iface.close(); } }; };
+  try {
+    const control = { launch: async () => { launched = true; return { pid: 1 }; } } as unknown as CastOptions["control"];
+    await assert.rejects(startCast({ ...opts(new Health(false)), control, signal: ctl.signal }), /cancelled/);
+    assert.equal(launched, false);
+    assert.equal(closed, true);
+  } finally { delete seam.video; }
+});
+
+test("a start given up while waiting for the bridge ends at once and gives the interface back", async () => {
+  const iface = replayInterface(accessUnits(stream));
+  const ctl = new AbortController();
+  let closed = false;
+  seam.video = async () => ({
+    ...iface,
+    recv: () => new Promise<Uint8Array>(() => {}),                 // a bridge that never answers
+    close: async () => { closed = true; await iface.close(); },
+  });
+  try {
+    const t0 = performance.now();
+    setTimeout(() => ctl.abort(), 100);
+    await assert.rejects(startCast({ ...opts(new Health(false)), signal: ctl.signal }), /cancelled/);
+    assert.ok(performance.now() - t0 < 3000, `${performance.now() - t0} ms`);
+    assert.equal(closed, true);
+  } finally { delete seam.video; }
+});

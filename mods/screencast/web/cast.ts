@@ -18,6 +18,8 @@ export interface CastOptions {
   /** `au`: what the H.264 access unit holds (null for other formats) */
   onFrame: (data: Uint8Array, info: Info, ptsUs: number, au: AccessUnit | null) => void;
   onLog?: (line: string) => void;
+  /** gives up the start: the interface goes back, and no bridge is launched after it */
+  signal?: AbortSignal;
 }
 
 /** A liveview source that gives no frame within this long is taken as unavailable. */
@@ -54,14 +56,22 @@ async function launch(control: ControlLink): Promise<number> {
   }
 }
 
+const CANCELLED = "the start was cancelled";
+
 export async function startCast(o: CastOptions): Promise<Cast> {
+  const cancelled = new Promise<string>((ok) => {
+    if (o.signal?.aborted) ok(CANCELLED);
+    else o.signal?.addEventListener("abort", () => ok(CANCELLED), { once: true });
+  });
   // Claim video first: a launch replaces a running bridge, which must not happen when this claim would be refused.
   const fake = seam.video && (!seam.usb || seam.usb === o.usb) ? seam.video : null;
   const video: UsbInterface = await (fake ?? (() => openInterface(o.usb, USB_PROTOCOL.video, "video interface")))();
   const own = !o.control;
   try {
+    if (o.signal?.aborted) throw new Error(CANCELLED);
     const control = o.control ?? await connectControl(o.usb, 0, o.role, o.client);
     try {
+      if (o.signal?.aborted) throw new Error(CANCELLED);
       const pid = await launch(control);
       o.onLog?.(`bridge started (pid ${pid})`);
     } finally {
@@ -138,7 +148,7 @@ export async function startCast(o: CastOptions): Promise<Cast> {
   // the drone source answers once its first frame is in: the bridge waits for each of two channels
   const answerMs = o.want.format === "nv12" ? 2 * device.liveview_clean.first_frame_ms + 6000 : 5000;
   const timer = setTimeout(() => timedOut("the Screen Cast bridge did not answer on the USB video interface"), answerMs);
-  const first = await Promise.race([infoSeen, ended, timeout]);
+  const first = await Promise.race([infoSeen, ended, timeout, cancelled]);
   clearTimeout(timer);
   if (typeof first === "string") {
     await stop(first);
@@ -148,7 +158,7 @@ export async function startCast(o: CastOptions): Promise<Cast> {
     let late!: (why: string) => void;
     const lateness = new Promise<string>((ok) => { late = ok; });
     const t = setTimeout(() => late(`no frame within ${FIRST_FRAME_MS / 1000} s`), FIRST_FRAME_MS);
-    const r = await Promise.race([firstFrame, ended, lateness]);
+    const r = await Promise.race([firstFrame, ended, lateness, cancelled]);
     clearTimeout(t);
     if (typeof r === "string") {
       await stop(r);
