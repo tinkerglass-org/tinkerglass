@@ -191,10 +191,11 @@ int net_ask_up(const volatile sig_atomic_t *stop, net_link_t *link, char *err, s
 
 int net_probe_start(net_probe_t *p) {
     memset(p, 0, sizeof *p);
-    int pfd[2];
-    p->pid = spawn_ask("status", NULL, pfd);
     p->fd = -1;
-    if (p->pid < 0) return -1;
+    int pfd[2];
+    pid_t pid = spawn_ask("status", NULL, pfd);
+    if (pid <= 0) return -1;
+    p->pid = pid;
     p->fd = pfd[0];
     fcntl(p->fd, F_SETFL, O_NONBLOCK);
     p->end = now_ms() + STATUS_MS;
@@ -213,10 +214,37 @@ static int probe_end(net_probe_t *p, int held) {
     if (p->fd >= 0) close(p->fd);
     p->fd = -1;
     p->pid = 0;
+    p->killed = 0;
     return held;
 }
 
+void net_probe_kill(net_probe_t *p) {
+    if (p->pid <= 0) return;
+    if (p->fd >= 0) close(p->fd);
+    p->fd = -1;
+    if (!p->killed) kill(p->pid, SIGKILL);
+    p->killed = 1;
+}
+
+int net_probe_reap(net_probe_t *p, int ms) {
+    long long end = now_ms() + ms;
+    while (p->pid > 0) {
+        pid_t w = waitpid(p->pid, NULL, WNOHANG);
+        if (w == p->pid || (w < 0 && errno != EINTR)) {
+            probe_end(p, 0);
+            break;
+        }
+        if (w == 0 && now_ms() >= end) return 0;
+        if (w == 0) usleep(5000);
+    }
+    return 1;
+}
+
 int net_probe_step(net_probe_t *p, const net_link_t *link) {
+    if (p->killed) {
+        net_probe_reap(p, 0);
+        return 0;
+    }
     while (p->fd >= 0) {
         char discard[256];
         size_t left = sizeof p->out - 1 - p->len;
@@ -231,10 +259,11 @@ int net_probe_step(net_probe_t *p, const net_link_t *link) {
     int status = 0;
     pid_t w = p->fd < 0 ? waitpid(p->pid, &status, WNOHANG) : 0;
     if (w == 0 && now_ms() >= p->end) {
-        /* no lock and no change to wait for: a status that has not answered in an interval is not an answer */
-        kill(p->pid, SIGKILL);
-        waitpid(p->pid, &status, 0);
-        return probe_end(p, 0);
+        /* no lock and no change to wait for: a status that has not answered in an interval is not an answer, and
+         * the grant is lost now: the process is reaped without waiting, whenever it dies (it may be stuck in the kernel) */
+        net_probe_kill(p);
+        net_probe_reap(p, 0);
+        return 0;
     }
     if (w == 0 || (w < 0 && errno == EINTR)) return -1;
     p->out[p->len] = 0;
@@ -244,13 +273,6 @@ int net_probe_step(net_probe_t *p, const net_link_t *link) {
         return probe_end(p, 0);
     snprintf(holder, sizeof holder, "%s:%s", pid, start);
     return probe_end(p, !strcmp(holder, link->holder));
-}
-
-void net_probe_abort(net_probe_t *p) {
-    if (!p->pid) return;
-    kill(p->pid, SIGKILL);
-    waitpid(p->pid, NULL, 0);
-    probe_end(p, 0);
 }
 
 int net_ask_release(const net_link_t *link) {

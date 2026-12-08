@@ -33,14 +33,18 @@ typedef struct {
     int fd;
     size_t len;
     long long end;
+    int killed;                 /* SIGKILL sent; pid stays until it is reaped */
     char out[2048];
 } net_probe_t;
 int net_probe_start(net_probe_t *p);
 int net_probe_fd(const net_probe_t *p);
 int net_probe_wait_ms(const net_probe_t *p);
 int net_probe_step(net_probe_t *p, const net_link_t *link);
-/* kills a probe still running and collects it */
-void net_probe_abort(net_probe_t *p);
+/* A probe past its bound is killed and step answers 0 at once; the process is collected without waiting (it may be
+ * stuck in the kernel), so pid stays positive until then. net_probe_kill signals one still running (nothing to do for
+ * none); net_probe_reap collects it for at most ms: 1 collected or none, 0 still there. */
+void net_probe_kill(net_probe_t *p);
+int net_probe_reap(net_probe_t *p, int ms);
 /* `network down --holder=`: takes the link down only while link's holder still holds it, checked by the network
  * program under its own lock, so a link someone brought up since is left alone. 1 taken down, 0 left (another
  * link or none), -1 no holder known or the program failed. */

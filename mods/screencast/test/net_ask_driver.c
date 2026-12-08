@@ -1,9 +1,37 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
+#define _GNU_SOURCE
+#include <errno.h>
 #include <poll.h>
+#include <signal.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/resource.h>
+#include <time.h>
+#include <unistd.h>
 
 #include "net_ask.h"
+
+/* linked with --wrap=kill,waitpid: a call on a nonpositive pid (every process, or this one's group) is counted and not
+ * made; a SIGKILL to swallow_pid is not delivered, as for a process stuck in the kernel */
+int __real_kill(pid_t pid, int sig);
+pid_t __real_waitpid(pid_t pid, int *status, int options);
+static int bad_calls;
+static pid_t swallow_pid;
+int __wrap_kill(pid_t pid, int sig) {
+    if (pid <= 0) { bad_calls++; errno = ESRCH; return -1; }
+    if (sig == SIGKILL && pid == swallow_pid) return 0;
+    return __real_kill(pid, sig);
+}
+pid_t __wrap_waitpid(pid_t pid, int *status, int options) {
+    if (pid <= 0) { bad_calls++; errno = ECHILD; return -1; }
+    return __real_waitpid(pid, status, options);
+}
+
+static long long now_ms(void) {
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return t.tv_sec * 1000LL + t.tv_nsec / 1000000;
+}
 
 static volatile sig_atomic_t stop;
 static void stopped(int sig) { (void)sig; stop = 1; }
@@ -36,6 +64,31 @@ int main(int argc, char **argv) {
             }
         }
         printf("held=%d\n", r);
+    } else if (!strcmp(argv[1], "spawnfail")) {
+        struct rlimit rl = { 3, 3 };
+        setrlimit(RLIMIT_NOFILE, &rl);
+        net_probe_t p;
+        int r = net_probe_start(&p);
+        net_probe_kill(&p);
+        int reaped = net_probe_reap(&p, 10);
+        printf("start=%d reaped=%d bad_calls=%d\n", r, reaped, bad_calls);
+    } else if (!strcmp(argv[1], "stuck")) {
+        net_link_t l = { .changed = 1 };
+        net_probe_t p;
+        if (net_probe_start(&p) < 0) return 1;
+        swallow_pid = p.pid;
+        long long t0 = now_ms();
+        int r;
+        while ((r = net_probe_step(&p, &l)) < 0) {
+            struct pollfd pf = { net_probe_fd(&p), POLLIN, 0 };
+            poll(&pf, 1, net_probe_wait_ms(&p));
+        }
+        long long took = now_ms() - t0;
+        int pid_kept = p.pid > 0, early = net_probe_reap(&p, 50);
+        swallow_pid = 0;
+        __real_kill(p.pid, SIGKILL);
+        int late = net_probe_reap(&p, 2000);
+        printf("held=%d took_ok=%d pid_kept=%d reaped_while_stuck=%d reaped_after=%d bad_calls=%d\n", r, took >= 900 && took < 1500, pid_kept, early, late, bad_calls);
     } else return 2;
     return 0;
 }

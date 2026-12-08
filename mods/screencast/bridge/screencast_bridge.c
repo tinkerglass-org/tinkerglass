@@ -996,12 +996,14 @@ static int serve_net(void) {
     }
     sigprocmask(SIG_SETMASK, &unblocked, NULL);
     signal(SIGCHLD, SIG_DFL);
-    net_probe_abort(&g_probe);
+    net_probe_kill(&g_probe);
     vlog("stopping");
     ready_remove();
     if (l.udp >= 0) close(l.udp);
     close(l.tcp);
     stop_kids();
+    /* after the viewers are stopped: a check stuck in the kernel must not keep them streaming */
+    if (!net_probe_reap(&g_probe, 200)) vlog("the network check %d does not exit", (int)g_probe.pid);
     release_link(&link);
     return rc;
 }

@@ -20,7 +20,7 @@ const PROGRAM = join(TMP, "network");
 before(() => {
   const flags = ["-O1", "-Wall", "-Wextra", "-Werror", "-std=gnu11", "-I", SDK];
   execFileSync("cc", [...flags, "-DTG_WIFI_HOST_TEST", "-I", NET, "-o", PROGRAM, ...readdirSync(NET).filter((f) => f.endsWith(".c")).map((f) => join(NET, f))]);
-  execFileSync("cc", [...flags, "-I", resolve(HERE, "../bridge"), "-o", ASK, resolve(HERE, "../bridge/net_ask.c"), join(HERE, "net_ask_driver.c")]);
+  execFileSync("cc", [...flags, "-I", resolve(HERE, "../bridge"), "-Wl,--wrap=kill,--wrap=waitpid", "-o", ASK, resolve(HERE, "../bridge/net_ask.c"), join(HERE, "net_ask_driver.c")]);
 });
 after(() => rmSync(TMP, { recursive: true, force: true }));
 
@@ -94,6 +94,19 @@ test("held: only while the holder this bridge got still has the link up", () => 
   const theirs = g.ask("up").match(HOLDER)![1];
   assert.equal(g.ask("held", mine), "held=0");
   assert.equal(g.ask("release", theirs), "release=1");
+});
+
+test("a probe that cannot be started is never signalled or waited for as pid -1", () => {
+  const g = goggles("mode=ap\n");
+  assert.equal(g.ask("spawnfail"), "start=-1 reaped=1 bad_calls=0");
+});
+
+test("a status that does not answer loses the grant at its bound, and its process is reaped without waiting for it", () => {
+  const g = goggles("mode=ap\n");
+  const hang = join(g.root, "hang");
+  writeFileSync(hang, "#!/bin/sh\nexec sleep 30\n", { mode: 0o700 });
+  g.env.TG_NETWORK_BIN = hang;
+  assert.equal(g.ask("stuck"), "held=0 took_ok=1 pid_kept=1 reaped_while_stuck=0 reaped_after=1 bad_calls=0");
 });
 
 test("a link that is stopping does not count as wanted when the mode is off", () => {

@@ -205,14 +205,18 @@ test("connections at any rate write at most the per-minute quota of log lines (I
     await g.until("startup", () => existsSync(g.ready));
     // A connection the listen backlog cannot hold loses its SYN, and the kernel retries it only after 1 s: a client
     // that gives up after 100 ms and connects again does not make the test wait for a loaded machine.
+    const deadline = Date.now() + 15000;
     for (let made = 0; made < 2 * device.screencast_net.log_lines_per_min;) {
+      assert.ok(Date.now() < deadline, `${made} connections in 15 s: ${g.logText()}`);
       const c = connect(port, loop);
-      const up = await Promise.race([once(c, "connect").then(() => true), pause(100).then(() => false)]);
-      c.destroy();
-      if (up) {
-        await once(c, "close");
-        made++;
-      }
+      try {
+        const up = await Promise.race([once(c, "connect").then(() => true), pause(100).then(() => false)]);
+        c.destroy();
+        if (up) {
+          await once(c, "close");
+          made++;
+        }
+      } finally { c.destroy(); }
     }
     const lines = () => g.logText().trim().split("\n").length;
     await g.until("the quota reached", () => lines() >= device.screencast_net.log_lines_per_min);
