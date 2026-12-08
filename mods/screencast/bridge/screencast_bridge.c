@@ -616,7 +616,10 @@ static int take_interface(void) {
     while (!g_exit) {
         char holder[96];
         int fd = bulk_open("screencast", holder, sizeof holder);
-        if (fd >= 0) return fd;
+        if (fd >= 0) {
+            if (asked[0]) vlog("took the USB video interface from the Screen Cast bridge %s, signalled through its pidfd", asked);
+            return fd;
+        }
         if (errno != EBUSY) { vlog("cannot open the USB video interface: %s", strerror(errno)); return -1; }
         if (asked[0] && strcmp(asked, holder)) asked[0] = 0;
         if (!asked[0]) {

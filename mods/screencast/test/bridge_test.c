@@ -70,7 +70,8 @@ int bulk_open(const char *who, char *holder, size_t holder_n) {
     if (g_iface < 0) errno = ENODEV;
     return g_iface;
 }
-int bulk_signal_holder(const char *who, const char *holder, int sig) { (void)who; (void)holder; (void)sig; return 0; }
+static int g_signal_ok;                 /* bulk_signal_holder reports a signal sent through the pidfd */
+int bulk_signal_holder(const char *who, const char *holder, int sig) { (void)who; (void)holder; (void)sig; return g_signal_ok; }
 int bulk_drain(int ms) { (void)ms; return 0; }
 void bulk_close(void) { g_closes++; }
 
@@ -189,6 +190,22 @@ static void interface_tests(void) {
     g_busy_by = "";
     g_opens = 0;
     assert(take_interface() == sv[0] && g_opens == 4);
+    /* a signalled holder is named in the log when the interface comes free */
+    g_log = tmpfile();
+    assert(g_log);
+    g_signal_ok = 1;
+    g_busy = 2;
+    g_busy_by = "screencast (pid 7, start 77)";
+    assert(take_interface() == sv[0]);
+    g_signal_ok = 0;
+    char logged[512] = "";
+    rewind(g_log);
+    size_t got = fread(logged, 1, sizeof logged - 1, g_log);
+    logged[got] = 0;
+    assert(strstr(logged, "asking the running Screen Cast bridge (screencast (pid 7, start 77))"));
+    assert(strstr(logged, "took the USB video interface from the Screen Cast bridge screencast (pid 7, start 77), signalled through its pidfd"));
+    fclose(g_log);
+    g_log = NULL;
     g_busy = 1000;
     g_busy_by = "pcdisplay (pid 9, start 9)";
     g_opens = 0;
