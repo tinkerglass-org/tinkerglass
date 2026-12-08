@@ -272,6 +272,8 @@ static void second_hello(const uint8_t *body) {
                (pixfmt == SCREENCAST_PIXFMT_H264 ? !scale && !fps
                 : (scale ? scale : DRONE_DEFAULT_SCALE) == (uint32_t)g_scale && (fps ? fps : DRONE_DEFAULT_FPS) == (uint32_t)g_fps);
     if (!same) {
+        /* this PC skips a DONE before the INFO with its nonce: it gets one, then the reason */
+        send_info(get32(body + 4), g_w, g_h);
         end_session("the PC asked again with other settings: start the cast again");
         return;
     }
