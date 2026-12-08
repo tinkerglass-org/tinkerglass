@@ -26,7 +26,10 @@
 
   async function save(k: string, v: string) {
     await app.setConfig("screencast", { [k]: v });
-    if (!app.error) stored = { ...stored, [k]: v };
+    if (app.error) return;
+    // a read begun before this save may still answer, with the value from before it
+    reads++;
+    stored = { ...stored, [k]: v };
   }
   function left(k: Port, v: string) {
     typed[k] = v;
