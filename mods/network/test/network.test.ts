@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { setTimeout as sleep } from "node:timers/promises";
 import { dirname, join, resolve } from "node:path";
@@ -326,6 +326,8 @@ test("without an interface: the board ini is created once, never over DJI's, the
   const e = fakeRoot({ iface: false, conf: "mode=ap\n" });
   assert.deepEqual(drive(e, "up"), ["rc=0 wlan0", "ip=192.168.4.1"]);
   assert.equal(readFileSync(join(e.root, "data/misc/wifi/wifi_board_config.ini"), "utf8"), "world\n");
+  // no other name ever appeared in DJI's directory: the copy was unnamed until it became the INI
+  assert.deepEqual(readdirSync(join(e.root, "data/misc/wifi")), ["wifi_board_config.ini"]);
   assert.deepEqual(commands(e).slice(0, 2), [
     "/system/bin/insmod /system/lib/modules/cfg80211.ko",
     "/system/bin/insmod /system/lib/modules/sprdwl_ng.ko",
@@ -412,7 +414,8 @@ test("udhcpc's script: bound and renew set the leased address, deconfig clears i
   for (const ev of ["leasefail", "nak"]) assert.deepEqual(driveEnv(q, lease, "dhcp", ev), ["rc=0"]);
   assert.deepEqual(driveEnv(q, { ip: "1.2.3.4" }, "dhcp", "bound"), ["rc=1"]);
   assert.deepEqual(driveEnv(q, {}, "dhcp", "toggle"), ["rc=-1"]);
-  assert.deepEqual(commands(q), []);
+  // nak takes the address back as well
+  assert.deepEqual(commands(q), ["/system/bin/ip addr flush dev wlan0"]);
 });
 
 test("udhcpc's script: a lease that cannot be recorded fails the event (the holder could not renew it)", () => {
@@ -422,8 +425,8 @@ test("udhcpc's script: a lease that cannot be recorded fails the event (the hold
   assert.deepEqual(driveEnv(e, { interface: "wlan0", ip: "192.168.1.50", lease: "3600" }, "dhcp", "bound"), ["rc=1"]);
 });
 
-/** CLOCK_MONOTONIC in ms, the clock the program records leases on */
-const monoMs = () => Number(process.hrtime.bigint() / 1000000n);
+/** CLOCK_BOOTTIME in ms, the clock the program records leases on */
+const monoMs = () => Number(execFileSync(BIN, ["now"], { encoding: "utf8" }));
 
 test("the lease: the script records it, the holder renews the same address at half time, a renewal keeps the address", () => {
   const e = fakeRoot();
@@ -1236,6 +1239,7 @@ test("udhcpc's script: nak drops the lease record (the server took the address b
   assert.deepEqual(driveEnv(e, { ...lease, TG_DHCP_RENEWING: "1" }, "dhcp", "leasefail"), ["rc=0"]);
   assert.ok(existsSync(join(e.run, "dhcp.lease")));
   assert.deepEqual(driveEnv(e, { ...lease, TG_DHCP_RENEWING: "1" }, "dhcp", "nak"), ["rc=0"]);
+  assert.equal(commands(e).at(-1), "/system/bin/ip addr flush dev wlan0");
   assert.ok(!existsSync(join(e.run, "dhcp.lease")));
   assert.deepEqual(drive(e, "keep"), ["rc=0"]);
 });
@@ -1284,4 +1288,245 @@ test("CLI: down after a holder died resets the interface it recorded, also when 
 test("config: a channel is digits only, as the panel reads it", () => {
   const e = fakeRoot({ conf: "mode=ap\nchannel=+11\nchannel_5g=+36\n" });
   assert.match(drive(e, "config")[0], /channel=6 /);
+});
+
+/** Holds the state lock from another process group until `release()`: ready once it says so. */
+async function holdLock(e: Env) {
+  const p = spawn("flock", [`${stateFile(e)}.lock`, "/bin/sh", "-c", "echo ready; exec sleep 30"], { detached: true, stdio: ["ignore", "pipe", "ignore"] });
+  await new Promise((ok) => p.stdout.once("data", ok));
+  return async () => {
+    process.kill(-p.pid!, "SIGKILL");
+    await new Promise((ok) => p.once("close", ok));
+  };
+}
+
+test("CLI: a restart of a named mode yields to a mode saved meanwhile: mode off keeps the link down", async () => {
+  // the holder of `up ap` (configured ap) decided a restart; the user saves mode=off before the new up reads it
+  const e = fakeRoot({ conf: "mode=off\n" });
+  const release = await holdLock(e);
+  const c = spawn(CLI, ["up", "ap", "--restart=ap"], { env: envOf(e) });
+  const done = new Promise<number | null>((ok) => c.on("close", (code) => ok(code)));
+  try {
+    writeFileSync(stateFile(e), stateOf("starting", c.pid!, startTime(c.pid!)));
+  } finally {
+    await release();
+  }
+  assert.equal(await done, 3);
+  assert.ok(!existsSync(stateFile(e)));
+  assert.ok(!commands(e).some((l) => l.includes("hostapd")));
+  // the configured mode as the old link had it: the named mode still counts
+  const same = fakeRoot({ conf: "mode=join\nssid=home\n" });
+  const unlock = await holdLock(same);
+  const d = spawn(CLI, ["up", "ap", "--restart=join"], { env: envOf(same) });
+  const out = new Promise<string>((ok) => { let s = ""; d.stdout.on("data", (b) => (s += b)); d.on("close", () => ok(s)); });
+  try {
+    writeFileSync(stateFile(same), stateOf("starting", d.pid!, startTime(d.pid!)));
+  } finally {
+    await unlock();
+  }
+  assert.equal(fields(await out).mode, "ap");
+  cli(same, "down");
+});
+
+test("CLI: a down while the new holder waits to take over cancels it at once, not after the stop wait", async () => {
+  const e = fakeRoot({ conf: "mode=ap\n" });
+  writeFileSync(join(e.run, "pause.handoff"), "");
+  const c = spawn(CLI, ["up"], { env: envOf(e) });
+  const up = new Promise<number | null>((ok) => c.on("close", (code) => ok(code)));
+  await until("the new holder is about to take over", () => existsSync(join(e.run, "handoff.paused")));
+  const d = spawn(CLI, ["down"], { env: envOf(e) });
+  const down = new Promise<number | null>((ok) => d.on("close", (code) => ok(code)));
+  await until("down marked the link stopping", () => stateNow(e).state === "stopping");
+  const t0 = Date.now();
+  rmSync(join(e.run, "pause.handoff"));
+  assert.equal(await down, 0);
+  assert.ok(Date.now() - t0 < 3000, `down took ${Date.now() - t0} ms`);
+  assert.equal(await up, 1);
+  assert.ok(!existsSync(stateFile(e)));
+});
+
+test("CLI: a holder that outlives SIGTERM is killed and its interface reset by down", async () => {
+  const bin = join(TMP, "stubborn", "network");
+  mkdirSync(dirname(bin), { recursive: true });
+  execFileSync("cc", ["-x", "c", "-o", bin, "-"], { input: "#include <signal.h>\n#include <unistd.h>\nint main(void) { signal(SIGTERM, SIG_IGN); sleep(30); return 0; }\n" });
+  const h = spawn(bin);
+  try {
+    await sleep(100);
+    const e = fakeRoot({ conf: "mode=ap\n" });
+    writeFileSync(stateFile(e), stateOf("up", h.pid!, startTime(h.pid!)));
+    assert.equal(cli(e, "down").out.trim(), "down");
+    assert.deepEqual(commands(e), RESET);
+  } finally {
+    h.kill("SIGKILL");
+  }
+});
+
+test("the control sockets directory is a real one of ours: a symlink there refuses the bring-up", () => {
+  const e = fakeRoot({ conf: "mode=ap\n" });
+  mkdirSync(join(e.root, "elsewhere"));
+  symlinkSync(join(e.root, "elsewhere"), join(e.run, "sockets"));
+  assert.match(drive(e, "up")[0], /^rc=-1 .*sockets is not a directory of ours/);
+  assert.ok(!commands(e).some((l) => l.includes("hostapd ")));
+});
+
+test("CLI: the log is never written through a symlink, and one past its limit starts anew", () => {
+  const e = fakeRoot({ conf: "mode=off\n" });
+  const other = join(e.root, "other.txt");
+  writeFileSync(other, "keep\n");
+  symlinkSync(other, join(e.run, "network.log"));
+  assert.equal(cli(e, "up").code, 3);
+  assert.equal(readFileSync(other, "utf8"), "keep\n");
+  rmSync(join(e.run, "network.log"));
+  writeFileSync(join(e.run, "network.log"), "x".repeat(70000));
+  assert.equal(cli(e, "up").code, 3);
+  assert.equal(statSync(join(e.run, "network.log.1")).size, 70000);
+  assert.ok(statSync(join(e.run, "network.log")).size < 1000);
+});
+
+test("signal: join keeps the link speed when the RSSI comes from /proc/net/wireless", () => {
+  const e = fakeRoot({ conf: "mode=join\nssid=home\n" });
+  cli(e, "up");
+  setDry(e, "wpa_cli", "RSSI=9999\nLINKSPEED=433\nFREQUENCY=5180\n");
+  mkdirSync(join(e.root, "proc/net"), { recursive: true });
+  writeFileSync(join(e.root, "proc/net/wireless"), "Inter-| sta-|   Quality\n face | tus | link level noise\n wlan0: 0000   70.  -52.  -256        0\n");
+  const g = signalOf(e);
+  assert.deepEqual([g.rssi_dbm, g.link_mbps], [-52, 433]);
+  cli(e, "down");
+});
+
+test("signal: ap asks hostapd for the viewing client's own record; a cut-off station list gives no weakest", () => {
+  const e = fakeRoot({ conf: "mode=ap\n" });
+  cli(e, "up");
+  mkdirSync(join(e.root, "proc/net"), { recursive: true });
+  writeFileSync(join(e.root, "proc/net/arp"), "IP address       HW type     Flags       HW address            Mask     Device\n192.168.4.50     0x1         0x2         aa:bb:cc:dd:ee:02     *        wlan0\n");
+  setDry(e, "hostapd_cli", "aa:bb:cc:dd:ee:02\nflags=[AUTH]\nsignal=-61\n");
+  assert.equal(signalOf(e, "--peer", "192.168.4.50").rssi_dbm, -61);
+  assert.ok(commands(e).some((l) => l.endsWith(" sta aa:bb:cc:dd:ee:02")));
+  const station = (i: number) => `aa:bb:cc:dd:${String(i % 100).padStart(2, "0")}:01\nflags=[AUTH]\nsignal=-50\n${"x=0\n".repeat(60)}`;
+  setDry(e, "hostapd_cli", Array.from({ length: 100 }, (_, i) => station(i)).join(""));
+  const g = signalOf(e);
+  assert.deepEqual([g.rssi_dbm, g.signal_error], [null, "no signal reading"]);
+  cli(e, "down");
+});
+
+test("CLI: a down that cannot mark the link stopping changes nothing (a holder taking over could not see it)", async () => {
+  const e = fakeRoot({ conf: "mode=ap\n" });
+  const pid = holderPid(cli(e, "up").out);
+  const state = readFileSync(stateFile(e), "utf8");
+  writeFileSync(join(e.run, "pause.down.mark"), "");
+  const d = spawn(CLI, ["down"], { env: envOf(e) });
+  let err = "";
+  d.stderr.on("data", (b) => (err += b));
+  const down = new Promise<number | null>((ok) => d.on("close", (code) => ok(code)));
+  await until("down is about to mark the link", () => existsSync(join(e.run, "down.mark.paused")));
+  mkdirSync(join(e.run, `network.state.${d.pid}.tmp`));
+  rmSync(join(e.run, "pause.down.mark"));
+  assert.equal(await down, 1);
+  assert.match(err, /cannot mark the link stopping .*: nothing changed/);
+  assert.ok(running(pid));
+  assert.equal(readFileSync(stateFile(e), "utf8"), state);
+  cli(e, "down");
+});
+
+test("a command that writes without pause still ends at its deadline", () => {
+  const e = fakeRoot();
+  const r = runner(e, "300", "0", "0", "1", "/bin/sh", "-c", "yes & yes & yes & yes & yes & yes & yes & yes & wait");
+  assert.equal(r.lines[0], "rc=-2");
+  assert.ok(r.ms < 5000, `took ${r.ms} ms`);
+});
+
+test("the holder asks wpa_supplicant directly, from an address no filesystem holds", async () => {
+  const e = fakeRoot();
+  const server = join(TMP, "fake_wpa");
+  if (!existsSync(server))
+    execFileSync("cc", ["-x", "c", "-o", server, "-"], { input: `#include <stdio.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <sys/un.h>
+#include <unistd.h>
+int main(int argc, char **argv) {
+  (void)argc;
+  int fd = socket(AF_UNIX, SOCK_DGRAM, 0);
+  struct sockaddr_un a = { .sun_family = AF_UNIX };
+  snprintf(a.sun_path, sizeof a.sun_path, "%s", argv[1]);
+  if (bind(fd, (struct sockaddr *)&a, sizeof a)) return 1;
+  puts("ready");
+  fflush(stdout);
+  for (;;) {
+    char b[64];
+    struct sockaddr_un from;
+    socklen_t l = sizeof from;
+    ssize_t n = recvfrom(fd, b, sizeof b - 1, 0, (struct sockaddr *)&from, &l);
+    if (n < 0) return 1;
+    b[n] = 0;
+    const char *r = !strcmp(b, "STATUS") ? "wpa_state=COMPLETED\\nfreq=5180\\n" : "FAIL\\n";
+    sendto(fd, r, strlen(r), 0, (struct sockaddr *)&from, l);
+  }
+}
+` });
+  mkdirSync(join(e.run, "sockets"));
+  const s = spawn(server, [join(e.run, "sockets/wlan0")], { stdio: ["ignore", "pipe", "ignore"] });
+  try {
+    await new Promise((ok) => s.stdout.once("data", ok));
+    assert.deepEqual(driveEnv(e, { TG_WIFI_DRY_RUN: "" }, "assoc", "wlan0"), ["associated=1 freq=5180"]);
+    assert.deepEqual(readdirSync(join(e.run, "sockets")), ["wlan0"]);
+  } finally {
+    s.kill("SIGKILL");
+  }
+});
+
+test("a wpa_supplicant that stopped reading its socket fails the probe instead of hanging the holder", async () => {
+  const e = fakeRoot();
+  const stuck = join(TMP, "stuck_wpa");
+  if (!existsSync(stuck))
+    execFileSync("cc", ["-x", "c", "-o", stuck, "-"], { input: `#include <stdio.h>
+#include <sys/socket.h>
+#include <sys/un.h>
+#include <unistd.h>
+int main(int argc, char **argv) {
+  (void)argc;
+  int fd = socket(AF_UNIX, SOCK_DGRAM, 0);
+  struct sockaddr_un a = { .sun_family = AF_UNIX };
+  snprintf(a.sun_path, sizeof a.sun_path, "%s", argv[1]);
+  if (bind(fd, (struct sockaddr *)&a, sizeof a)) return 1;
+  /* its receive queue full, and nobody reads it: senders until a fresh one cannot send at all (one sender alone
+   * runs out of its own send buffer first) */
+  for (int sent = 1; sent;) {
+    int w = socket(AF_UNIX, SOCK_DGRAM, 0);
+    if (connect(w, (struct sockaddr *)&a, sizeof a)) return 1;
+    sent = 0;
+    while (send(w, "x", 1, MSG_DONTWAIT) == 1) sent++;
+  }
+  puts("ready");
+  fflush(stdout);
+  pause();
+}
+` });
+  mkdirSync(join(e.run, "sockets"));
+  const s = spawn(stuck, [join(e.run, "sockets/wlan0")], { stdio: ["ignore", "pipe", "ignore"] });
+  try {
+    await new Promise((ok) => s.stdout.once("data", ok));
+    const t0 = Date.now();
+    assert.deepEqual(driveEnv(e, { TG_WIFI_DRY_RUN: "" }, "assoc", "wlan0"), ["associated=0 freq=0"]);
+    assert.ok(Date.now() - t0 < 5000, `took ${Date.now() - t0} ms`);
+  } finally {
+    s.kill("SIGKILL");
+  }
+});
+
+test("CLI: a new holder that cannot take the state lock at all publishes nothing; the starter undoes the link", async () => {
+  const e = fakeRoot({ conf: "mode=ap\n" });
+  writeFileSync(join(e.run, "pause.handoff"), "");
+  const c = spawn(CLI, ["up"], { env: envOf(e) });
+  let err = "";
+  c.stderr.on("data", (b) => (err += b));
+  const up = new Promise<number | null>((ok) => c.on("close", (code) => ok(code)));
+  await until("the new holder is about to take over", () => existsSync(join(e.run, "handoff.paused")));
+  rmSync(`${stateFile(e)}.lock`);
+  mkdirSync(`${stateFile(e)}.lock`);     // the lock cannot even be opened now
+  rmSync(join(e.run, "pause.handoff"));
+  assert.equal(await up, 1);
+  assert.match(err, /cannot lock the network state to hand the link over: it was taken down again/);
+  assert.ok(!existsSync(stateFile(e)));
+  assert.deepEqual(commands(e).slice(-2), RESET);
 });

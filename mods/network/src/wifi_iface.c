@@ -5,10 +5,12 @@
 #include <ctype.h>
 #include <dirent.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/ioctl.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include "net_internal.h"
@@ -49,19 +51,27 @@ int iface_find(char *out, size_t n) {
     return best < 0 ? -1 : 0;
 }
 
-/* Created once from board_ini_source, complete or not at all; DJI's own is never replaced: link() fails where
- * dji_network created it meanwhile, where rename() would overwrite it. The directory is DJI's: never created. */
+/* Created once from board_ini_source, complete or not at all; DJI's own is never replaced: linkat() fails where
+ * dji_network created it meanwhile, where rename() would overwrite it. The directory is DJI's: never created, and
+ * no other name ever appears in it (I1): the copy is an unnamed O_TMPFILE until it is linked as the INI. */
 static int board_ini(char *err, size_t n) {
     static char buf[32768];
-    char dst[NET_PATH_MAX], src[NET_PATH_MAX];
+    char dst[NET_PATH_MAX], src[NET_PATH_MAX], dir[NET_PATH_MAX], fdpath[32];
     sys_path(dst, sizeof dst, "%s", TG_WIFI_BOARD_INI);
     if (access(dst, F_OK) == 0) return 0;
     sys_path(src, sizeof src, "%s", TG_WIFI_BOARD_INI_SOURCE);
     int len = sys_read(src, buf, sizeof buf);
     if (len < 0) return net_fail(err, n, "no %s to copy to %s: %s", TG_WIFI_BOARD_INI_SOURCE, TG_WIFI_BOARD_INI, strerror(errno));
     if (len == 0 || (size_t)len == sizeof buf - 1) return net_fail(err, n, "cannot read %s", TG_WIFI_BOARD_INI_SOURCE);
-    if (sys_publish(dst, 0644, buf, (size_t)len, 1) < 0 && errno != EEXIST)
-        return net_fail(err, n, "cannot write %s: %s", TG_WIFI_BOARD_INI, strerror(errno));
+    snprintf(dir, sizeof dir, "%s", dst);
+    *strrchr(dir, '/') = 0;
+    int fd = open(dir, O_TMPFILE | O_WRONLY | O_CLOEXEC, 0644);
+    if (fd < 0) return net_fail(err, n, "cannot write %s: %s", TG_WIFI_BOARD_INI, strerror(errno));
+    snprintf(fdpath, sizeof fdpath, "/proc/self/fd/%d", fd);
+    int rc = write(fd, buf, (size_t)len) == len && fchmod(fd, 0644) == 0 && fsync(fd) == 0 ? linkat(AT_FDCWD, fdpath, AT_FDCWD, dst, AT_SYMLINK_FOLLOW) : -1;
+    int e = errno;
+    close(fd);
+    if (rc < 0 && e != EEXIST) return net_fail(err, n, "cannot write %s: %s", TG_WIFI_BOARD_INI, strerror(e));
     return 0;
 }
 

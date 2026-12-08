@@ -3,8 +3,11 @@
  * with this program as its script (wifi_dhcp.c), and the holder renews it (join_keep). */
 #define _GNU_SOURCE
 #include <errno.h>
+#include <poll.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/socket.h>
+#include <sys/un.h>
 #include <unistd.h>
 
 #include "net_internal.h"
@@ -39,14 +42,39 @@ static int start_wpa_supplicant(const net_cfg_t *c, const char *ifname, const ch
     return daemon_start("wpa_supplicant", argv, err, n);
 }
 
-int join_freq(const char *ifname, int *lo, int *hi) {
-    char sock[NET_PATH_MAX], st[512], f[16];
-    int mhz;
+/* What the holder asks every poll, straight from wpa_supplicant's control socket. wpa_cli would bind a client
+ * socket in the run dir (-s: DJI's default directory is off limits) and unlink it, every second, on flash; this
+ * binds an abstract-namespace name instead (autobind), which no filesystem holds. The dry run keeps the
+ * command line. cli: wpa_cli's word for it; wire: the request itself. */
+static int wpa_request(const char *ifname, const char *cli, const char *wire, char *out, size_t n) {
+    char sock[NET_PATH_MAX];
     sys_sockets_dir(sock, sizeof sock);
-    const char *poll[] = { TG_WIFI_WPA_CLI, "-p", sock, "-s", sock, "-i", ifname, "signal_poll", NULL };
-    const char *status[] = { TG_WIFI_WPA_CLI, "-p", sock, "-s", sock, "-i", ifname, "status", NULL };
-    if (sys_run(poll, 1000, st, sizeof st) == 0 && poll_span(st, &mhz, lo, hi)) return mhz;
-    if (sys_run(status, 1000, st, sizeof st) || !cfg_value(st, "freq", f, sizeof f) || (mhz = atoi(f)) <= 0) return 0;
+    if (wifi_dry_run()) {
+        const char *argv[] = { TG_WIFI_WPA_CLI, "-p", sock, "-s", sock, "-i", ifname, cli, NULL };
+        return sys_run(argv, 1000, out, n);
+    }
+    struct sockaddr_un to = { .sun_family = AF_UNIX }, me = { .sun_family = AF_UNIX };
+    if ((size_t)snprintf(to.sun_path, sizeof to.sun_path, "%s/%s", sock, ifname) >= sizeof to.sun_path) return -1;
+    /* nonblocking: a wpa_supplicant that stopped reading its socket fills its queue, and a blocking send would
+     * then hang the poll (and with it every other check of the holder) instead of failing this one probe */
+    int fd = socket(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
+    if (fd < 0) return -1;
+    struct pollfd p = { .fd = fd, .events = POLLIN };
+    ssize_t r = -1;
+    if (bind(fd, (struct sockaddr *)&me, sizeof me.sun_family) == 0 && connect(fd, (struct sockaddr *)&to, sizeof to) == 0 &&
+        send(fd, wire, strlen(wire), 0) == (ssize_t)strlen(wire) && poll(&p, 1, 1000) == 1 && (p.revents & POLLIN))
+        r = recv(fd, out, n - 1, 0);
+    close(fd);
+    if (r < 0) return -1;
+    out[r] = 0;
+    return 0;
+}
+
+int join_freq(const char *ifname, int *lo, int *hi) {
+    char st[512], f[16];
+    int mhz;
+    if (wpa_request(ifname, "signal_poll", "SIGNAL_POLL", st, sizeof st) == 0 && poll_span(st, &mhz, lo, hi)) return mhz;
+    if (wpa_request(ifname, "status", "STATUS", st, sizeof st) || !cfg_value(st, "freq", f, sizeof f) || (mhz = atoi(f)) <= 0) return 0;
     *lo = mhz - 10;
     *hi = mhz + 10;
     return mhz;
@@ -75,10 +103,8 @@ static int why_not_found(const net_cfg_t *c, const char *ifname, const char *soc
 }
 
 int join_associated(const char *ifname) {
-    char sock[NET_PATH_MAX], st[512], v[32];
-    sys_sockets_dir(sock, sizeof sock);
-    const char *status[] = { TG_WIFI_WPA_CLI, "-p", sock, "-s", sock, "-i", ifname, "status", NULL };
-    return sys_run(status, 1000, st, sizeof st) == 0 && cfg_value(st, "wpa_state", v, sizeof v) && !strcmp(v, "COMPLETED");
+    char st[512], v[32];
+    return wpa_request(ifname, "status", "STATUS", st, sizeof st) == 0 && cfg_value(st, "wpa_state", v, sizeof v) && !strcmp(v, "COMPLETED");
 }
 
 /* 1 on a frequency the band allows, in a channel that stays out of the O3 video band; 0 when no frequency is

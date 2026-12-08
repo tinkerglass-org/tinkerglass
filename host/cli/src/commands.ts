@@ -25,12 +25,19 @@ import { DEV, ROOT, register, type Args, type Out } from "./registry.ts";
 import { containerRuntime, nativeComplete, noRuntimeReason } from "./devtest.ts";
 import { ciBundle } from "./web.ts";
 import { screencast } from "./screencast.ts";
-import { NETWORK_USAGE, networkChanges, networkJson, networkText } from "./network.ts";
-import { fromConfig, toConfig } from "../../../mods/network/web/settings.ts";
+import { installedNetwork, NETWORK_USAGE, networkChanges, networkJson, networkText } from "./network.ts";
+import { toConfig } from "../../../mods/network/web/settings.ts";
 import { explainUnopenable, windowsDrivers } from "./winusb.ts";
 import { enablePlan } from "../../core/src/duml.ts";
 
-const serial = (a: Args) => (typeof a.flags.get("serial") === "string" ? String(a.flags.get("serial")) : undefined);
+/** `--serial S` (with a space) parses as a bare flag and a positional: refused, or the command would act on
+ *  whichever goggles are connected */
+const serial = (a: Args) => {
+  const s = a.flags.get("serial");
+  if (s === undefined) return undefined;
+  if (typeof s !== "string" || !s) throw new Error("--serial needs a value: --serial=SERIAL");
+  return s;
+};
 const flagStr = (a: Args, k: string) => (typeof a.flags.get(k) === "string" ? String(a.flags.get(k)) : undefined);
 /** Progress lines, each with the seconds since the command started (where the time goes). */
 const T0 = Date.now();
@@ -132,10 +139,12 @@ async function timeline(dev: Device, lines: number): Promise<{ t: number; line: 
     note("bridge and kernel lines left out: the goggles' uptime is not readable");
     return out.sort((x, y) => x.t - y.t);
   }
-  const bridge = await dev.sh(`tail -n ${lines} ${shq(devPath("run", "pcdisplay/bridge.log"))} 2>/dev/null`);
-  for (const l of bridge.out.split("\n")) {
-    const m = /^(\d+) (.*)$/.exec(l);
-    if (m) { const t = boot + Number(m[1]); out.push({ t, line: `${iso(t)} B bridge ${m[2]}` }); }
+  for (const [mod, tag] of [["pcdisplay", "bridge"], ["screencast", "screencast"]]) {
+    const bridge = await dev.sh(`tail -n ${lines} ${shq(devPath("run", `${mod}/bridge.log`))} 2>/dev/null`);
+    for (const l of bridge.out.split("\n")) {
+      const m = /^(\d+) (.*)$/.exec(l);
+      if (m) { const t = boot + Number(m[1]); out.push({ t, line: `${iso(t)} B ${tag} ${m[2]}` }); }
+    }
   }
   // periodic chatter of the radio, the DSPs, the clock and /blackbox, at every few seconds
   const noise = "WCN BASE: info: (tx|rx):|\\[DSPF\\]: dsp:[0-9] monitor thread|\\(sys_time_record\\)|\\(spc_manager\\) INFO, path";
@@ -151,7 +160,7 @@ async function timeline(dev: Device, lines: number): Promise<{ t: number; line: 
 }
 
 register("logs", {
-  summary: "the goggles' tinkerglass log (-f: follow; --mod=<id>: one module; --since=90s|5m|session|<date>; --grep=<regex>; --all: one timeline with the bridge (B) and kernel (K) logs, in wall time; --bridge: PC Display bridge log alone; --report=file.json: every log, whole, as the app's report)",
+  summary: "the goggles' tinkerglass log (-f: follow; --mod=<id>: one module; --since=90s|5m|session|<date>; --grep=<regex>; --all: one timeline with the PC Display and Screen Cast bridge (B) and kernel (K) logs, in wall time; --bridge: PC Display bridge log alone; --report=file.json: every log, whole, as the app's report)",
   usage: "tg logs [-f|--follow] [--mod=<id>] [--lines=N] [--since=90s|5m|session|<date>] [--grep=<regex>] [--all] [--bridge] [--report=file.json]",
   run: async (a, out) => {
     const dev = await connectDevice(serial(a));
@@ -529,8 +538,8 @@ register("network", {
   summary: "show or change the Network mod's hotspot or join settings; passwords show only with --show-psk. More → Network turns the link on or off; More → Screen Cast can use it to stream to tg screencast --discover",
   usage: NETWORK_USAGE,
   run: async (a, out) => {
-    const r = await config(a, out, "network", toConfig(networkChanges(a.flags)));
-    const n = fromConfig(r.config);
+    const r = await config(a, out, "network", toConfig(networkChanges(a.flags, a.pos)));
+    const n = installedNetwork(r.config);
     const show = a.flags.has("show-psk");
     out(networkText(n, show), { ok: true, network: networkJson(n, show), reload: r.reload });
     return 0;

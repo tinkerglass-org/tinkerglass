@@ -133,23 +133,28 @@ int sys_write_conf(const char *path, const char *text, int len, int for_daemon, 
     return 0;
 }
 
-/* the daemons' control sockets: our own directory in the run dir, theirs to create sockets in. Changed only
- * when it is a real directory: a symlink there would hand its target to the daemon user. */
-void sys_sockets_dir(char *out, size_t n) {
-    sys_run_path(out, n, TG_WIFI_SOCKETS_NAME);
-    mkdir(out, 0770);
-    if (wifi_dry_run() || geteuid() != 0) return;
-    int fd = open(out, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
-    if (fd < 0) return;
-    if (fchown(fd, TG_WIFI_DAEMON_UID, TG_WIFI_DAEMON_UID) < 0 || fchmod(fd, 0770) < 0) {}
+void sys_sockets_dir(char *out, size_t n) { sys_run_path(out, n, TG_WIFI_SOCKETS_NAME); }
+
+/* The daemons' control sockets: our own directory in the run dir, theirs to create sockets in. Made once per
+ * bring-up, and only a real directory: a symlink there would hand its target to the daemon user. */
+int sys_sockets_prepare(char *err, size_t n) {
+    char p[NET_PATH_MAX];
+    sys_sockets_dir(p, sizeof p);
+    if (mkdir(p, 0770) < 0 && errno != EEXIST) return net_fail(err, n, "cannot create %s: %s", p, strerror(errno));
+    int fd = open(p, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (fd < 0) return net_fail(err, n, "%s is not a directory of ours: %s", p, strerror(errno));
+    int rc = wifi_dry_run() || geteuid() != 0 ? 0 : fchown(fd, TG_WIFI_DAEMON_UID, TG_WIFI_DAEMON_UID) || fchmod(fd, 0770);
+    int e = errno;
     close(fd);
+    return rc ? net_fail(err, n, "cannot hand %s to the daemon user: %s", p, strerror(e)) : 0;
 }
 
 /* ---- time --------------------------------------------------------------------------------- */
 
+/* CLOCK_BOOTTIME: a DHCP lease runs on while the goggles are suspended */
 long long sys_ms(void) {
     struct timespec t;
-    clock_gettime(CLOCK_MONOTONIC, &t);
+    clock_gettime(CLOCK_BOOTTIME, &t);
     return t.tv_sec * 1000LL + t.tv_nsec / 1000000;
 }
 
@@ -161,6 +166,23 @@ int sys_nap(int ms) {
     struct timespec t = { ms / 1000, (ms % 1000) * 1000000L };
     nanosleep(&t, NULL);
     return stopped();
+}
+
+/* Host test only: with $TG_RUN_DIR/pause.<name> present, <name>.paused appears and this waits until the pause
+ * file is gone: a test holds a process at that point to set up a race deterministically. */
+void sys_test_pause(const char *name) {
+#ifdef TG_WIFI_HOST_TEST
+    char p[NET_PATH_MAX], at[NET_PATH_MAX], file[64];
+    snprintf(file, sizeof file, "pause.%s", name);
+    sys_run_path(p, sizeof p, file);
+    if (access(p, F_OK)) return;
+    snprintf(file, sizeof file, "%s.paused", name);
+    sys_run_path(at, sizeof at, file);
+    sys_write(at, 0644, "", 0);
+    while (access(p, F_OK) == 0) usleep(20000);
+#else
+    (void)name;
+#endif
 }
 
 /* ---- commands ----------------------------------------------------------------------------- */
@@ -220,21 +242,27 @@ static int dry_command(const char *const argv[], char *out, size_t n) {
     return rc;
 }
 
-/* Each capture has its own file, unlinked once open: the holder and `network signal` or `status --json` run
- * commands at the same time. */
-static int open_output(int capture) {
-    if (capture) {
-        static unsigned seq;
-        char p[NET_PATH_MAX], name[48];
-        snprintf(name, sizeof name, "wifi.out.%d.%u", (int)getpid(), seq++);
-        sys_run_path(p, sizeof p, name);
-        int fd = open(p, O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
-        if (fd >= 0) {
-            unlink(p);
-            return fd;
-        }
+/* A capture reads the command's output from a pipe while it runs (nothing is written to the run dir, which is
+ * on flash); beyond n - 1 bytes it is read and dropped, so the command never blocks on a full pipe. One pass
+ * reads at most a pipe's worth: a command that writes without pause must not keep the runner from its deadline. */
+typedef struct {
+    int fd;
+    char *out;
+    size_t n, len;
+} capture_t;
+
+#define DRAIN_MAX 65536
+
+static void capture_drain(capture_t *c) {
+    if (c->fd < 0) return;
+    for (size_t got = 0; got < DRAIN_MAX;) {
+        char sink[4096];
+        size_t room = c->n - 1 - c->len;
+        ssize_t r = room ? read(c->fd, c->out + c->len, room) : read(c->fd, sink, sizeof sink);
+        if (r <= 0) return;
+        if (room) c->len += (size_t)r;
+        got += (size_t)r;
     }
-    return open("/dev/null", O_RDWR | O_CLOEXEC);
 }
 
 /* Set in udhcpc's script: its commands stay in udhcpc's process group, so the holder's kill of a cancelled
@@ -266,10 +294,11 @@ static void group_gone(pid_t pid) {
 
 /* Its exit status, or a RUN_ value once it was killed with its whole process group, also when a signal ended it
  * (its group may still run): what the caller undoes next must not be redone by a member still finishing. */
-static int wait_child(pid_t pid, int ms, int stoppable) {
+static int wait_child(pid_t pid, int ms, int stoppable, capture_t *c) {
     long long end = sys_ms() + ms;
     for (;;) {
         int st;
+        capture_drain(c);
         pid_t r = waitpid(pid, &st, WNOHANG);
         if (r == pid && WIFEXITED(st)) return WEXITSTATUS(st);
         if (r == pid) {
@@ -292,21 +321,36 @@ static int run(const char *const argv[], int ms, int stoppable, char *out, size_
     if (out && n) out[0] = 0;
     if (stoppable && stopped()) return RUN_STOPPED;     /* a fast command would be done before wait_child looks */
     if (wifi_dry_run()) return dry_command(argv, out, n);
-    int fd = open_output(out && n);
+    capture_t c = { .fd = -1, .out = out, .n = n };
+    int pfd[2], outfd;
+    /* nonblocking on the read end only (the command's stdout stays blocking); without it, no capture */
+    if (out && n && pipe2(pfd, O_CLOEXEC) == 0) {
+        if (fcntl(pfd[0], F_SETFL, O_NONBLOCK) == 0) {
+            c.fd = pfd[0];
+            outfd = pfd[1];
+        } else {
+            close(pfd[0]);
+            close(pfd[1]);
+            outfd = open("/dev/null", O_RDWR | O_CLOEXEC);
+        }
+    } else {
+        outfd = open("/dev/null", O_RDWR | O_CLOEXEC);
+    }
     pid_t pid = fork();
+    if (pid == 0) exec_child(argv, outfd);
+    if (outfd >= 0) close(outfd);
     if (pid < 0) {
-        if (fd >= 0) close(fd);
+        if (c.fd >= 0) close(c.fd);
         return RUN_FAILED;
     }
-    if (pid == 0) exec_child(argv, fd);
     if (!g_shared_group) setpgid(pid, pid);
-    int rc = wait_child(pid, ms, stoppable);
-    if (out && n && fd >= 0) {
-        ssize_t r = pread(fd, out, n - 1, 0);
-        out[r > 0 ? r : 0] = 0;
+    int rc = wait_child(pid, ms, stoppable, &c);
+    if (c.fd >= 0) {
+        capture_drain(&c);
+        close(c.fd);
+        out[c.len] = 0;
         trim(out);
     }
-    if (fd >= 0) close(fd);
     return rc;
 }
 

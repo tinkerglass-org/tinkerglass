@@ -27,6 +27,7 @@ static int bring_up(const net_cfg_t *c, net_addr_t *a, char *err, size_t n) {
     if (iface_bring(a->ifname, sizeof a->ifname, err, n)) return -1;
     snprintf(g_if, sizeof g_if, "%s", a->ifname);
     g_used = 1;
+    if (sys_sockets_prepare(err, n)) return -1;
     return c->mode == NET_AP ? ap_up(c, a, err, n) : join_up(c, a, err, n);
 }
 

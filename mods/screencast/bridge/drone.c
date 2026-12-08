@@ -71,6 +71,8 @@ static void on_buffer(void *attr, void *buf, int flag, void *ctx) {
         vlog("drone: first frame format %u, %ux%u, stride %u, uv stride %u, uv offset %u, %u planes", fmt, w, h, st, uvs, uvo, planes);
     if (!keep) return;
     const uint32_t s = (uint32_t)g_scale;
+    /* A consistent NV12 layout and a frame within our buffers. Whether the planes fit the mapping
+     * is not checked: duss_hal_mem_map gives no length, so the decoder's descriptor is trusted. */
     if (fmt != FMT_NV12 || w < 2 * s || h < 2 * s || w > DIM_MAX || h > DIM_MAX || (w | h) & 1 || st < w || uvs < w ||
         uvo < (uint64_t)st * h || (size_t)w * h * 3 / 2 > TG_LIVEVIEW_CLEAN_FRAME_MAX) {
         pthread_mutex_lock(&g_mu);

@@ -42,6 +42,7 @@ const be64 = (v: number) => { const b = new Uint8Array(8); new DataView(b.buffer
 /**
  * `units` loop at `fps`. `deviceOffsetUs` is the fake bridge's clock minus the caller's
  * (performance.now() * 1000). With `refuse`, the bridge answers the HELO with INFO and DONE(refuse); `pixfmt` is what INFO announces.
+ * A HELO for the drone's NV12 picture is refused: a recording of the liveview has none.
  */
 export function replayInterface(units: Uint8Array[], opts: { fps?: number; deviceOffsetUs?: number; refuse?: string; pixfmt?: number } = {}): UsbInterface {
   // an empty recording (or an error page that held no access unit) fails here, not in the timer
@@ -54,9 +55,10 @@ export function replayInterface(units: Uint8Array[], opts: { fps?: number; devic
   let closed = false;
   const push = (r: Uint8Array) => { queue.push(r); wake?.(); wake = null; };
 
-  function begin(nonce: number) {
+  function begin(nonce: number, pixfmt: number) {
     push(record("INFO", be32(VERSION, nonce, 1920, 1080, fps, opts.pixfmt ?? PIXFMT.H264)));
-    if (opts.refuse !== undefined) { push(record("DONE", new TextEncoder().encode(opts.refuse))); return; }
+    const refuse = opts.refuse ?? (pixfmt === PIXFMT.NV12 ? "this recording is the liveview: the drone source needs goggles" : undefined);
+    if (refuse !== undefined) { push(record("DONE", new TextEncoder().encode(refuse))); return; }
     let seq = 0, at = 0, bytes = 0, sent = 0, min = Infinity, max = 0, keys = 0, last = performance.now();
     const isKey = (au: Uint8Array) => au[4] === 0x67;   // SPS first
     timer = setInterval(() => {
@@ -87,7 +89,7 @@ export function replayInterface(units: Uint8Array[], opts: { fps?: number; devic
     async send(data: Uint8Array) {
       const tag = String.fromCharCode(...data.subarray(4, 8));
       const dv = new DataView(data.buffer, data.byteOffset, data.byteLength);
-      if (tag === "HELO") begin(dv.getUint32(12));
+      if (tag === "HELO") begin(dv.getUint32(12), dv.getUint32(16));
       else if (tag === "PING") push(record("PONG", data.subarray(8, 16), be64(dev())));
     },
     async recv() {

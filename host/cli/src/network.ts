@@ -1,19 +1,24 @@
 // `tg network`: the network mod's settings from the command line, checked as the goggles' program checks them
 // (mods/network/web/settings.ts); the password is shown only when asked for.
-import { AP_ADDRESS, apChannel, BANDS, CHANNELS_5G, FIELDS, invalid, LIMITS, MODES, problems, pskState, type Band, type Mode, type Network } from "../../../mods/network/web/settings.ts";
+import { AP_ADDRESS, apChannel, BANDS, CHANNELS_5G, FIELDS, fromConfig, invalid, LIMITS, MODES, problems, pskState, type Band, type Mode, type Network } from "../../../mods/network/web/settings.ts";
 
 /** Flags the command takes besides the settings. */
 const OTHER = ["show-psk", "json", "serial"];
 
-/** The settings the flags change, checked; an unknown flag is refused rather than ignored (a
- *  mistyped password flag must not look like it worked). */
-export function networkChanges(flags: Map<string, string | true>): Partial<Network> {
+/** The settings the flags change, checked; an unknown flag or a stray word is refused rather than ignored (a
+ *  mistyped password flag must not look like it worked; `--serial S` would leave S a word and the serial unset). */
+export function networkChanges(flags: Map<string, string | true>, pos: string[] = []): Partial<Network> {
+  // the word itself is not repeated: `--psk secret` puts the password there
+  if (pos.length) throw new Error(`unexpected word after the flags: they take their value with = (--ssid=NAME, --psk=PASSWORD, --serial=SERIAL)`);
+  // before unknown flags are named: `--psk --my-pass` parses as a bare --psk and a flag that is the password
+  for (const field of ["psk", "ap_psk"])
+    if (flags.get(field) === true) throw new Error(`--${field} needs a value: --${field}=PASSWORD, or --${field}= for an open network`);
   for (const k of flags.keys()) if (!(FIELDS as readonly string[]).includes(k) && !OTHER.includes(k)) throw new Error(`unknown flag --${k}`);
   const out: Partial<Network> = {};
   for (const field of FIELDS) {
     const v = flags.get(field);
     if (v === undefined) continue;
-    if (v === true) throw new Error(field === "psk" || field === "ap_psk" ? `--${field} needs a value: --${field}=PASSWORD, or --${field}= for an open network` : `--${field} needs a value`);
+    if (v === true) throw new Error(`--${field} needs a value`);
     const why = invalid(field, v);
     if (why) throw new Error(`--${field} ${why}`);
     if (field === "mode") out.mode = v as Mode;
@@ -22,6 +27,12 @@ export function networkChanges(flags: Map<string, string | true>): Partial<Netwo
     else out[field] = v;
   }
   return out;
+}
+
+/** The installed network mod's settings; the goggles answer an empty set for a mod they do not have. */
+export function installedNetwork(config: Record<string, string>): Network {
+  if (!Object.keys(config).length) throw new Error("the tinkerglass on the goggles has no network mod: install a build with it");
+  return fromConfig(config);
 }
 
 const MODE: Record<Mode, string> = {

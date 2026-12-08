@@ -127,6 +127,14 @@ static void signal_tests(void) {
 
     /* a live Screen Cast bridge of this binary: signalled; another program's name: not */
     pid_t a = holder_child("screencast");
+    int pfd = (int)syscall(SYS_pidfd_open, (int)getpid(), 0);
+    if (pfd < 0) {                         /* no pidfds here: nothing is ever sent */
+        assert(errno == ENOSYS && bulk_signal_holder("screencast", NULL, SIGTERM) == 0 && alive(a));
+        kill(a, SIGKILL);
+        assert(waitpid(a, &st, 0) == a);
+        return;
+    }
+    close(pfd);
     assert(bulk_signal_holder("pcdisplay", NULL, SIGTERM) == 0 && alive(a));
     assert(bulk_signal_holder("screencast", NULL, SIGTERM) == 1);
     assert(waitpid(a, &st, 0) == a && WIFSIGNALED(st) && WTERMSIG(st) == SIGTERM);

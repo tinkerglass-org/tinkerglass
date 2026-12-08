@@ -1204,7 +1204,7 @@ int main(int argc, char **argv) {
     }
     /* The bridge holds the interface before it takes the display: while another program (Screen
      * Cast) has it, or before the USB mode brings it up, the goggles' display stays as it is. A
-     * menu bridge waits for it (Back cancels), a session bridge (-1) that finds it taken exits.
+     * menu bridge waits for it (Back cancels), a session bridge (-1) that cannot have it exits.
      * The interface stays open: the loop below reuses it. */
     if (opt_video && !opt_null_dec && opt_port < 0) {
         int told = 0;
@@ -1213,8 +1213,8 @@ int main(int argc, char **argv) {
             if (bulk_ready()) {
                 if (bulk_open("pcdisplay", holder, sizeof holder) >= 0) break;
                 if (errno != EBUSY) {
-                    /* the endpoints went away after bulk_ready: a menu bridge keeps the GUI until it has them */
-                    if (opt_once) break;
+                    /* the endpoints went away after bulk_ready, or the lock cannot be written */
+                    if (opt_once) { vlog("cannot open the USB video interface: %s; exiting", strerror(errno)); goto shutdown; }
                     if (told != 3) { vlog("cannot open the USB video interface: %s; waiting for it", strerror(errno)); told = 3; }
                 } else if (opt_once) {
                     vlog("the USB video interface is in use by %s; exiting", holder[0] ? holder : "another program");

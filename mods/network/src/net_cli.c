@@ -6,10 +6,12 @@
 #include <ctype.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/file.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
@@ -19,6 +21,8 @@
 
 enum { EXIT_FAIL = 1, EXIT_USAGE = 2, EXIT_OFF = 3 };
 enum { ST_NONE, ST_STARTING, ST_UP, ST_STOPPING };
+/* the new holder's answer when it could not take the lock at all: never a start time */
+#define NOT_TAKEN ULLONG_MAX
 
 typedef struct {
     int kind;
@@ -52,11 +56,14 @@ static void say(const char *fmt, ...) {
     }
 }
 
-/* appends: an up that waits for or reuses another's startup leaves that startup's log alone (log_rotate) */
-static void log_open(void) {
+/* never through a symlink planted in the run dir */
+static FILE *log_file(int flags) {
     char p[NET_PATH_MAX];
     sys_run_path(p, sizeof p, TG_NETWORK_LOG_FILE);
-    g_log = fopen(p, "ae");
+    int fd = open(p, O_WRONLY | O_CREAT | O_NOFOLLOW | O_CLOEXEC | flags, 0644);
+    FILE *f = fd < 0 ? NULL : fdopen(fd, "a");
+    if (fd >= 0 && !f) close(fd);
+    return f;
 }
 
 /* a new startup, reserved under the lock, gets a log of its own; the previous one is kept as .1 */
@@ -66,7 +73,15 @@ static void log_rotate(void) {
     snprintf(old, sizeof old, "%s.1", p);
     rename(p, old);
     if (g_log) fclose(g_log);
-    g_log = fopen(p, "we");
+    g_log = log_file(O_TRUNC);
+}
+
+/* appends: an up that waits for or reuses another's startup leaves that startup's log alone (log_rotate); one
+ * that has grown past its limit (ups that found the mode off, downs) is rotated all the same */
+static void log_open(void) {
+    struct stat st;
+    g_log = log_file(O_APPEND);
+    if (g_log && fstat(fileno(g_log), &st) == 0 && st.st_size > TG_NETWORK_LOG_MAX_BYTES) log_rotate();
 }
 
 static void state_path(char *out, size_t n) { sys_run_path(out, n, TG_NETWORK_STATE_FILE); }
@@ -147,7 +162,9 @@ static int lock_take(int ms, int stoppable) {
     long long end = sys_ms() + ms;
     while (flock(fd, LOCK_EX | LOCK_NB) < 0) {
         if ((errno != EWOULDBLOCK && errno != EINTR) || (stoppable && g_stop) || (ms >= 0 && sys_ms() >= end)) {
+            int e = errno;
             close(fd);
+            errno = e;
             return -1;
         }
         usleep(20000);
@@ -221,9 +238,9 @@ static int holder_release(const state_t *me, int *held) {
 /* A link restarted with new settings: the holder hands the state to a new `up` under the lock (state starting,
  * the new process's pid and start time), so a down that comes meanwhile stops it like any up that is starting
  * instead of finding nothing and being undone by it. want: the mode the link was asked for, NULL for the
- * configured one; held: the lock when the holder kept it (holder_release), else -1. 0 when there is no
- * restart; the caller then removes the state. */
-static int restart(const state_t *me, const char *want, int held) {
+ * configured one; held: the lock when the holder kept it (holder_release), else -1; was: the configured mode the
+ * link came up under. 0 when there is no restart; the caller then removes the state. */
+static int restart(const state_t *me, const char *want, int held, net_mode_t was) {
     char self[NET_PATH_MAX];
     ssize_t len = readlink("/proc/self/exe", self, sizeof self - 1);
     if (len <= 0) {
@@ -238,7 +255,11 @@ static int restart(const state_t *me, const char *want, int held) {
     if (!g_stop && state_names(me, &cur)) {
         pid_t pid = fork();
         if (pid == 0) {
-            execl(self, TG_NETWORK_MOD, "up", want ? want : "--restart", want ? "--restart" : (char *)NULL, (char *)NULL);
+            /* with a mode named: the configured mode it came up under, so that a mode change saved meanwhile
+             * overrides the name (cmd_up) as it does in hold() */
+            char prev[24];
+            snprintf(prev, sizeof prev, "--restart=%s", mode_name(was));
+            execl(self, TG_NETWORK_MOD, "up", want ? want : "--restart", want ? prev : (char *)NULL, (char *)NULL);
             _exit(127);
         }
         if (pid > 0) {
@@ -301,7 +322,7 @@ static void hold(const state_t *held, const net_link_t *link, const net_cfg_t *c
     if (holder_release(&me, &lock)) {
         link->down();
         state_t cur;
-        if (!(again != NET_OFF && restart(&me, want, lock)) && state_names(&me, &cur)) state_remove();
+        if (!(again != NET_OFF && restart(&me, want, lock, asked->mode)) && state_names(&me, &cur)) state_remove();
     }
     if (lock >= 0) close(lock);
     _exit(0);
@@ -310,17 +331,25 @@ static void hold(const state_t *held, const net_link_t *link, const net_cfg_t *c
 /* The child publishes itself as the holder under the lock, and only while the state still names the starter.
  * A down that came meanwhile has marked it stopping or removed it and takes the link down itself, and a newer
  * up may own the link by now: then it touches nothing. A failed publication is undone before it answers, so the
- * starter stays the owner until the rollback is done. The lock is held at most by a down's bounded wait. */
+ * starter stays the owner until the rollback is done. A down holds the lock while it waits for the starter, and
+ * the starter waits for this answer: a reservation that is no longer the starter's is answered without the lock.
+ * -2 when the lock cannot be taken at all: nothing is published or undone without it, the starter undoes its own. */
 static int handoff(const state_t *mine, const state_t *starter, const net_link_t *link) {
-    int lock = lock_take(-1, 0);
+    int lock;
     state_t cur;
+    sys_test_pause("handoff");
+    while ((lock = lock_take(0, 0)) < 0) {
+        if (errno != EWOULDBLOCK && errno != EINTR) return -2;
+        if (state_read(&cur) != ST_STARTING || !same_holder(&cur, starter)) return -1;
+        usleep(20000);
+    }
     int ours = state_read(&cur) == ST_STARTING && same_holder(&cur, starter);
     int rc = ours && state_store(mine, 0) == 0 ? 0 : -1;
     if (rc && ours) {
         link->down();
         state_remove();
     }
-    if (lock >= 0) close(lock);
+    close(lock);
     return rc;
 }
 
@@ -340,8 +369,9 @@ static void handoff_lost(pid_t child, const state_t *starter, const net_link_t *
 }
 
 /* 0 and the state printed; 1 failed; 3 the mode is off. restart: the holder of a link whose settings changed
- * reserved the state for this process (hold); a down has cancelled it when the state names someone else. */
-static int cmd_up(const char *want, int restarting) {
+ * reserved the state for this process (hold); a down has cancelled it when the state names someone else. was:
+ * with a restart of a named mode, the configured mode the old link came up under, else -1. */
+static int cmd_up(const char *want, int restarting, int was) {
     net_cfg_t cfg;
     state_t s;
     install_handlers();
@@ -411,6 +441,9 @@ static int cmd_up(const char *want, int restarting) {
             return EXIT_FAIL;
         }
         net_config(&cfg);
+        /* the configured mode changed since the old link came up: as in hold(), that overrides the named mode */
+        if (was >= 0 && cfg.mode != (net_mode_t)was) want = NULL;
+        was = -1;
         const net_cfg_t asked = cfg;
         if (want) net_config_mode(&cfg, mode_parse(want));
         const net_link_t *link = link_of(cfg.mode);
@@ -487,20 +520,22 @@ static int cmd_up(const char *want, int restarting) {
         }
         if (pid == 0) {
             setsid();
-            int nul = open("/dev/null", O_RDWR);
+            int nul = open("/dev/null", O_RDWR | O_CLOEXEC);
             if (nul >= 0) {
                 dup2(nul, 0);
                 dup2(nul, 1);
                 dup2(nul, 2);
+                if (nul > 2) close(nul);
             }
             mine.pid = getpid();
             mine.start = proc_start("/proc", getpid());
-            /* the answer is the holder's start time, 0 when it undid the link */
-            unsigned long long ack = mine.start && handoff(&mine, &starter, link) == 0 ? mine.start : 0;
+            /* the answer is the holder's start time, 0 when it undid the link, NOT_TAKEN when the starter must */
+            int h = mine.start ? handoff(&mine, &starter, link) : -1;
+            unsigned long long ack = h == 0 ? mine.start : h == -2 ? NOT_TAKEN : 0;
             if (!mine.start) link->down();
             if (write(pfd[1], &ack, sizeof ack) < 0) {}
             close(pfd[1]);
-            if (!ack) _exit(1);
+            if (ack == 0 || ack == NOT_TAKEN) _exit(1);
             /* a stop that arrived since the fork is delivered here and ends hold() at once */
             sigprocmask(SIG_SETMASK, &before, NULL);
             hold(&mine, link, &cfg, &asked, want);
@@ -510,6 +545,15 @@ static int cmd_up(const char *want, int restarting) {
         ssize_t got;
         while ((got = read(pfd[0], &holder, sizeof holder)) < 0 && errno == EINTR) {}
         close(pfd[0]);
+        if (holder == NOT_TAKEN) {
+            /* no process can take the lock now, so nobody else can have reserved or released the link meanwhile */
+            waitpid(pid, NULL, 0);
+            link->down();
+            state_t cur;
+            if (state_read(&cur) != ST_NONE && same_holder(&cur, &starter)) state_remove();
+            say("cannot lock the network state to hand the link over: it was taken down again");
+            return EXIT_FAIL;
+        }
         if (got != (ssize_t)sizeof holder || !holder) {
             if (got != (ssize_t)sizeof holder) handoff_lost(pid, &starter, link);
             say("the process that holds the link up did not start");
@@ -560,14 +604,27 @@ static int cmd_down(const state_t *want) {
         return 0;
     }
     if (k != ST_NONE) {
+        /* Without the mark a holder taking over (handoff) could not tell its reservation is cancelled and would
+         * wait for this lock while its starter waits for it: change nothing instead */
+        sys_test_pause("down.mark");
         if (k != ST_STOPPING) {
             s.kind = ST_STOPPING;
-            state_store(&s, 0);
+            if (state_store(&s, 0) < 0) {
+                say("cannot mark the link stopping (%s): nothing changed", strerror(errno));
+                close(lock);
+                return EXIT_FAIL;
+            }
         }
-        kill((pid_t)s.pid, SIGTERM);
+        /* the identity is checked again right before each signal: the stopping mark was synced to flash between */
+        if (proc_is_holder(&s)) kill((pid_t)s.pid, SIGTERM);
         long long end = sys_ms() + TG_NETWORK_STOP_WAIT_MS;
         while (proc_is_holder(&s) && sys_ms() < end) usleep(50000);
-        if (proc_is_holder(&s)) kill((pid_t)s.pid, SIGKILL);
+        if (proc_is_holder(&s)) {
+            kill((pid_t)s.pid, SIGKILL);
+            /* killed before its own teardown: its interface is reset here, as after a holder that died */
+            const net_link_t *l = link_named(s.link);
+            if (l && s.ifname[0]) l->adopt(s.ifname);
+        }
     } else if (s.kind != ST_NONE && s.ifname[0]) {
         const net_link_t *l = link_named(s.link);
         if (l) l->adopt(s.ifname);
@@ -701,16 +758,18 @@ static int peer_ok(const char *p) {
 
 static int cmd_toggle(void) {
     state_t s;
-    return state_live(&s) != ST_NONE ? cmd_down(NULL) : cmd_up(NULL, 0);
+    return state_live(&s) != ST_NONE ? cmd_down(NULL) : cmd_up(NULL, 0, -1);
 }
 
 int net_cli(int argc, char **argv) {
     const char *cmd = argc > 1 ? argv[1] : "";
-    /* --restart: internal, the holder's own restart with new settings (restart()) */
-    int restarting = argc > 2 && !strcmp(argv[argc - 1], "--restart");
+    /* --restart[=<mode>]: internal, the holder's own restart with new settings (restart()) */
+    const char *last = argc > 2 ? argv[argc - 1] : "";
+    int restarting = !strcmp(last, "--restart") || !strncmp(last, "--restart=", 10);
+    int was = !strncmp(last, "--restart=", 10) ? (int)mode_parse(last + 10) : -1;
     int upc = argc - restarting;
-    if (!strcmp(cmd, "up") && upc == 2) return cmd_up(NULL, restarting);
-    if (!strcmp(cmd, "up") && upc == 3 && (!strcmp(argv[2], "ap") || !strcmp(argv[2], "join"))) return cmd_up(argv[2], restarting);
+    if (!strcmp(cmd, "up") && upc == 2) return cmd_up(NULL, restarting, was);
+    if (!strcmp(cmd, "up") && upc == 3 && (!strcmp(argv[2], "ap") || !strcmp(argv[2], "join"))) return cmd_up(argv[2], restarting, was);
     if (!strcmp(cmd, "down") && argc == 2) return cmd_down(NULL);
     state_t want;
     if (!strcmp(cmd, "down") && argc == 3 && parse_holder(argv[2], &want) == 0) return cmd_down(&want);

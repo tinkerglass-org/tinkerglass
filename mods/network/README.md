@@ -39,7 +39,8 @@ uses them when it next comes up. `tg network` and the panel check each value as 
 does ([web/settings.ts](web/settings.ts)) and refuse a bad one; a combination the program refuses (a
 5 GHz hotspot channel without `country`) is saved with a warning, and a link that is up then goes
 down and stays down until it is fixed. `tg config network` hides
-the password unless `--show-secrets`. The goggles' settings app has the mode, the channels and the
+the password unless `--show-secrets`; that masks it only: `config/network.conf` holds both passwords in plain
+text, readable by any process on the goggles. The goggles' settings app has the mode, the channels and the
 band, not the name, password or country. 5 GHz is a separate enum because the settings app shows at
 most 12 options in one.
 
@@ -210,6 +211,9 @@ daemons, because `wifi_down()` stops every daemon recorded in the run directory 
   their start failed or was stopped, finding the process by name and its config path on the
   command line. A daemon whose record cannot be written is stopped and `up` fails: `down` finds
   only what is recorded.
+- The holder's polls (association, frequency) ask wpa_supplicant's control socket directly, from an
+  abstract-namespace address: nothing is created in the run directory, which is on flash, each poll
+  (`wpa_cli` would bind and remove a client socket there every time).
 - Every bring-up command is killed by a stop (`tgd` kills the program 3 s after its SIGTERM); the
   rollback's commands are not.
 - wpa_supplicant does not scan by itself on this driver: the program asks for a scan every 6 s
