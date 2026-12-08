@@ -1,0 +1,90 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+/* The drone source (bridge/drone.c) with a fake media data service: the requested rate holds
+ * for any two frames, not only on average, and a stop during the first-frame wait does not go
+ * on to the fallback channel, while a plain timeout still does. */
+#include <assert.h>
+#include <stdarg.h>
+#include "tg_contract.h"
+#undef TG_LIVEVIEW_CLEAN_FIRST_FRAME_MS
+#define TG_LIVEVIEW_CLEAN_FIRST_FRAME_MS 300
+#include "../bridge/drone.c"
+
+static uint64_t g_clock;               /* the fake clock while set; else the real one */
+static uint64_t g_stop_at;             /* stopping() from then on (real clock) */
+static int g_receivers;
+
+static uint64_t real_us(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000000u + (uint64_t)ts.tv_nsec / 1000u;
+}
+uint64_t now_us(void) { return g_clock ? g_clock : real_us(); }
+int stopping(void) { return g_stop_at && real_us() >= g_stop_at; }
+void vlog(const char *fmt, ...) { (void)fmt; }
+
+static int f_connect(int a, void (*cb)(int, void *), void *u, void **svc) { (void)a; (void)cb; (void)u; *svc = &g_clock; return 0; }
+static int f_disconnect(void *svc) { (void)svc; return 0; }
+static int f_get_channel(void *svc, chan_attr_t *ca, void **chan) { (void)svc; (void)ca; *chan = &g_clock; return 0; }
+static int f_create_receiver(void *svc, recv_attr_t *ra, void **rx) { (void)svc; (void)ra; g_receivers++; *rx = &g_clock; return 0; }
+static int f_receiver_release(void *rx) { (void)rx; return 0; }
+static uint8_t g_fb[0x100], g_planes[4 * 4 * 3 / 2];
+static int f_get_fb(void *buf, void **fb) { (void)buf; *fb = g_fb; return 0; }
+static int f_mem_map(uint64_t h, void **va) { (void)h; *va = g_planes; return 0; }
+static int f_mem_unmap(uint64_t h) { (void)h; return 0; }
+struct mdc_api mdc = { f_connect, f_disconnect, f_get_channel, f_create_receiver, f_receiver_release, NULL, f_get_fb,
+                       f_mem_map, f_mem_unmap };
+int mdc_load(char *why, size_t n) { (void)why; (void)n; return 0; }
+
+static void put(int off, uint32_t v) { memcpy(g_fb + off, &v, 4); }
+
+/* a callback at fake time t; 1 when its frame was queued */
+static int frame_at(uint64_t t) {
+    g_clock = t;
+    on_buffer(NULL, NULL, 0, NULL);
+    dframe_t f;
+    int r = drone_next(&f, 0);
+    if (r == 1) free(f.data);
+    return r == 1;
+}
+
+int main(void) {
+    put(FB_FORMAT, FMT_NV12);
+    put(FB_W, 4);
+    put(FB_H, 4);
+    put(FB_STRIDE, 4);
+    put(FB_UV_STRIDE, 4);
+    put(FB_UV_OFF, 16);
+    put(FB_PLANES, 2);
+
+    /* 1 fps: nothing between two frames a second apart, the one at the full second passes */
+    g_open = 1;
+    g_scale = 1;
+    g_period_us = 1000000u;
+    g_next_us = 0;
+    assert(frame_at(10000000u) == 1);
+    assert(frame_at(10750000u) == 0);
+    assert(frame_at(10999999u) == 0);
+    assert(frame_at(11000000u) == 1);
+    /* a late frame keeps the cadence: the next is due a second after the slot, not after it */
+    assert(frame_at(12020000u) == 1);
+    assert(frame_at(13000000u) == 1);
+    g_open = 0;
+    g_clock = 0;
+
+    /* stopped while the first channel gives nothing: no second subscription */
+    char why[200] = "";
+    g_receivers = 0;
+    uint64_t t0 = real_us();
+    g_stop_at = t0 + 100000u;
+    assert(drone_open(2, 30, why, sizeof why) == -1);
+    assert(g_receivers == 1 && strstr(why, "stopped") && real_us() - t0 < TG_LIVEVIEW_CLEAN_FIRST_FRAME_MS * 1000u);
+    g_stop_at = 0;
+
+    /* no frame on either channel and no stop: both are tried */
+    g_receivers = 0;
+    assert(drone_open(2, 30, why, sizeof why) == -1);
+    assert(g_receivers == 2 && strstr(why, "no video"));
+
+    puts("drone source ok");
+    return 0;
+}

@@ -195,6 +195,7 @@ void liveview_counters(lv_counters_t *c) {
     c->callbacks = g_callbacks;
     c->dropped = g_dropped;
     c->queue = (unsigned)g_count;
+    c->t = now_us();
     pthread_mutex_unlock(&g_mu);
 }
 

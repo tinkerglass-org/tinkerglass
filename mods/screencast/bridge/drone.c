@@ -62,9 +62,12 @@ static void on_buffer(void *attr, void *buf, int flag, void *ctx) {
     int describe = !g_described;
     g_described = 1;
     uint64_t t = now_us();
-    if (keep && t + g_period_us / 4 < g_next_us) {            /* the PC asked for fewer frames */
+    if (keep && t < g_next_us) {                              /* the PC asked for fewer frames */
         keep = 0;
         g_dropped++;
+    } else if (keep) {
+        /* the slot is taken here, not when the copy is queued: two callbacks at once get one */
+        g_next_us = g_next_us + g_period_us > t ? g_next_us + g_period_us : t + g_period_us;
     }
     pthread_mutex_unlock(&g_mu);
     if (describe)
@@ -113,7 +116,6 @@ static void on_buffer(void *attr, void *buf, int flag, void *ctx) {
         g_dropped++;
     }
     t = now_us();
-    g_next_us = g_next_us + g_period_us > t ? g_next_us + g_period_us : t + g_period_us;
     g_q[(g_head + g_count++) % TG_LIVEVIEW_CLEAN_QUEUE_FRAMES] = (dframe_t){ out, (size_t)ow * oh * 3 / 2, (int)ow, (int)oh, t };
     pthread_cond_signal(&g_cv);
     pthread_mutex_unlock(&g_mu);
@@ -180,14 +182,20 @@ static int attach(const char *name, int id, char *why, size_t n) {
     return 0;
 }
 
+/* a signal does not wake a condition wait: the stop request is looked at every 100 ms */
 static int wait_first(int ms) {
-    struct timespec ts;
-    clock_gettime(CLOCK_REALTIME, &ts);
-    ts.tv_sec += ms / 1000;
-    ts.tv_nsec += (long)(ms % 1000) * 1000000L;
-    if (ts.tv_nsec >= 1000000000L) { ts.tv_nsec -= 1000000000L; ts.tv_sec++; }
+    uint64_t end = now_us() + (uint64_t)ms * 1000u;
     pthread_mutex_lock(&g_mu);
-    while (!g_count && !g_dead) if (pthread_cond_timedwait(&g_cv, &g_mu, &ts) == ETIMEDOUT) break;
+    while (!g_count && !g_dead && !stopping()) {
+        uint64_t t = now_us();
+        if (t >= end) break;
+        uint64_t step = end - t < 100000u ? end - t : 100000u;
+        struct timespec ts;
+        clock_gettime(CLOCK_REALTIME, &ts);
+        ts.tv_nsec += (long)(step * 1000u);
+        while (ts.tv_nsec >= 1000000000L) { ts.tv_nsec -= 1000000000L; ts.tv_sec++; }
+        pthread_cond_timedwait(&g_cv, &g_mu, &ts);
+    }
     int r = g_count;
     pthread_mutex_unlock(&g_mu);
     return r;
@@ -219,10 +227,11 @@ int drone_open(int scale, int fps, char *why, size_t n) {
     for (int i = 0; i < 2; i++) {
         if (attach(chans[i].name, chans[i].id, last, sizeof last) < 0) { vlog("%s", last); continue; }
         if (wait_first(TG_LIVEVIEW_CLEAN_FIRST_FRAME_MS)) { vlog("drone: frames from %s", chans[i].name); return 0; }
+        detach();
+        if (stopping()) { snprintf(last, sizeof last, "drone: stopped"); break; }
         snprintf(last, sizeof last, "drone: no video within %d s (is the air unit linked and sending?)",
                  TG_LIVEVIEW_CLEAN_FIRST_FRAME_MS / 1000);
         vlog("drone: %s gave no frame", chans[i].name);
-        detach();
     }
     snprintf(why, n, "%s", last);
     drone_close();
@@ -255,6 +264,7 @@ void drone_counters(lv_counters_t *c) {
     c->callbacks = g_callbacks;
     c->dropped = g_dropped + g_bad;
     c->queue = (unsigned)g_count;
+    c->t = now_us();
     pthread_mutex_unlock(&g_mu);
 }
 

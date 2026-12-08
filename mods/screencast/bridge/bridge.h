@@ -25,7 +25,7 @@
  *           interleaved U and V, no padding; INFO comes after the first frame is in, so w x h
  *           are the real size; the newest frame wins when the PC is behind)
  *     PONG  u64 pc_us, u64 device_us
- *     STAT  u64 device_us, u32 interval_ms, then over that interval: u32 in (frames the source
+ *     STAT  u64 device_us (when the source's counters were read), u32 interval_ms, then over that interval: u32 in (frames the source
  *           made: MDC callbacks), u32 sent (FRAM records), u32 dropped
  *           (frames the bridge threw away or skipped), u32 queue (frames waiting now), u32 bytes
  *           (frame bytes sent), u32 min_frame, u32 max_frame, u32 keys (IDR frames sent),
@@ -64,6 +64,8 @@ _Static_assert(SCREENCAST_FRAM_HEAD + TG_LIVEVIEW_CLEAN_FRAME_MAX <= TG_LIMIT_SC
                "a drone frame fits a record");
 
 uint64_t now_us(void);
+/* the bridge was asked to exit (SIGTERM or SIGINT) */
+int stopping(void);
 /* $TG_RUN_DIR/<name>, default tinkerglass's run/screencast */
 const char *tmp_path(const char *name);
 
@@ -83,6 +85,7 @@ typedef struct {
     unsigned long callbacks;    /* buffers MDC delivered since open */
     unsigned long dropped;      /* frames thrown away: the PC fell behind, waiting for an IDR frame, or over the requested rate */
     unsigned queue;             /* access units waiting now */
+    uint64_t t;                 /* now_us() when these were read */
 } lv_counters_t;
 void liveview_counters(lv_counters_t *c);
 /* drop the queue and resume at the next IDR frame (a new PC reader starts there) */
