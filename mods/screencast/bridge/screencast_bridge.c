@@ -720,6 +720,7 @@ static int serve_usb(void) {
 
 static pid_t g_kid[MAX_KIDS];
 static int g_kid_busy[MAX_KIDS];
+static net_probe_t g_probe;   /* the running link check, if g_probe.pid */
 
 static void on_child(int sig) { (void)sig; }
 
@@ -797,6 +798,7 @@ static void spawn_client(int fd, int ls, int ud, const sigset_t *unblocked) {
         if (getppid() != parent) _exit(0);
         close(ls);
         if (ud >= 0) close(ud);
+        if (g_probe.pid && g_probe.fd >= 0) close(g_probe.fd);
         close(g_lock);
         g_slot = slot;
         g_cfd = fd;
@@ -938,19 +940,27 @@ static int serve_net(void) {
     int rc = 0;
     while (!g_exit) {
         uint64_t now = now_us();
-        if (now >= check) {
+        /* the address can outlive the grant (the network mod leaves the interface to DJI's Wi-Fi as it is), and an
+         * unverified grant counts as ended: the stream has no password. The check is a child in the poll set below,
+         * so nothing waits for it: accepting and discovery go on. */
+        int held = g_probe.pid ? net_probe_step(&g_probe, &link) : -1;
+        if (held == 0) {
+            vlog("the network mod does not confirm the link this bridge got (holder %s): stopping", link.holder);
+            break;
+        }
+        if (held == 1) {
+            cast_config(&cfg);
+            listeners_apply(&l, link.ip, &cfg);
+        }
+        if (now >= check && !g_probe.pid) {
             if (!net_link_matches(l.tcp, link.ifname, ifindex, ip)) {
                 vlog("%s no longer has %s: restart Screen Cast on the new link", link.ifname, link.ip);
                 break;
             }
-            /* the address can outlive the grant (the network mod leaves the interface to DJI's Wi-Fi as it is), and an
-             * unverified grant counts as ended: the stream has no password */
-            if (!net_link_held(&link)) {
-                vlog("the network mod does not confirm the link this bridge got (holder %s): stopping", link.holder);
+            if (net_probe_start(&g_probe) < 0) {
+                vlog("cannot run the network program: stopping");
                 break;
             }
-            cast_config(&cfg);
-            listeners_apply(&l, link.ip, &cfg);
             check = now + TG_NETWORK_HOLD_POLL_MS * 1000ull;
         }
         /* before the reap: a session that cast and ended since the last pass still counts */
@@ -960,9 +970,10 @@ static int serve_net(void) {
             vlog("no PC for %d s: leaving", TG_CAST_NET_IDLE_S);
             break;
         }
-        struct pollfd pf[2] = { { l.tcp, POLLIN, 0 }, { l.udp, POLLIN, 0 } };
-        struct timespec ts = { 1, 0 };
-        int r = ppoll(pf, 2, &ts, &unblocked);
+        struct pollfd pf[3] = { { l.tcp, POLLIN, 0 }, { l.udp, POLLIN, 0 }, { g_probe.pid ? net_probe_fd(&g_probe) : -1, POLLIN, 0 } };
+        int wait_ms = g_probe.pid ? net_probe_wait_ms(&g_probe) : 1000;
+        struct timespec ts = { wait_ms / 1000, wait_ms % 1000 * 1000000L };
+        int r = ppoll(pf, 3, &ts, &unblocked);
         if (r < 0 && errno != EINTR) { vlog("poll: %s", strerror(errno)); rc = 1; break; }
         if (r <= 0) continue;
         if (pf[0].revents & (POLLERR | POLLHUP | POLLNVAL)) { vlog("the TCP listener failed"); rc = 1; break; }
@@ -985,6 +996,7 @@ static int serve_net(void) {
     }
     sigprocmask(SIG_SETMASK, &unblocked, NULL);
     signal(SIGCHLD, SIG_DFL);
+    net_probe_abort(&g_probe);
     vlog("stopping");
     ready_remove();
     if (l.udp >= 0) close(l.udp);

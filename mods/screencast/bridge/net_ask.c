@@ -67,15 +67,11 @@ static char **child_env(void) {
     return env;
 }
 
-/* `network <arg> [arg2]`: stdout and stderr (whose lines start with "network: ") in out; the exit status, or -1.
- * Past ms, or on a stop, the program gets SIGTERM and grace_ms to unwind before SIGKILL. */
-static int ask(const char *arg, const char *arg2, const volatile sig_atomic_t *stop, char *out, size_t n, int ms, int grace_ms) {
-    out[0] = 0;
-    if (stop && *stop) return -1;
+/* `network <arg> [arg2]` as a child whose stdout and stderr go to the pipe whose read end is pfd[0]: its pid, or -1 */
+static pid_t spawn_ask(const char *arg, const char *arg2, int pfd[2]) {
     const char *override = getenv("TG_NETWORK_BIN");
     const char *path = override && *override ? override : TG_PATH_CURRENT "/" TG_NETWORK_BIN;
     char **env = child_env();
-    int pfd[2];
     if (!env || pipe2(pfd, O_CLOEXEC) < 0) {
         free(env);
         return -1;
@@ -109,13 +105,25 @@ static int ask(const char *arg, const char *arg2, const volatile sig_atomic_t *s
         close(pfd[0]);
         return -1;
     }
+    return pid;
+}
+
+/* `network <arg> [arg2]`: stdout and stderr (whose lines start with "network: ") in out; the exit status, or -1.
+ * Past ms, or on a stop, the program gets SIGTERM and grace_ms to unwind before SIGKILL. */
+static int ask(const char *arg, const char *arg2, const volatile sig_atomic_t *stop, char *out, size_t n, int ms, int grace_ms) {
+    out[0] = 0;
+    if (stop && *stop) return -1;
+    int pfd[2];
+    pid_t pid = spawn_ask(arg, arg2, pfd);
+    if (pid < 0) return -1;
     size_t len = 0;
     int termed = 0, eof = 0, status = 0;
     pid_t w = 0;
     long long end = now_ms() + ms, killat = 0;
     for (;;) {
         struct pollfd pf = { eof ? -1 : pfd[0], POLLIN, 0 };
-        int r = poll(&pf, 1, 100);
+        /* after EOF the child is only exiting: do not sleep a whole interval for it */
+        int r = poll(&pf, 1, eof ? 2 : 100);
         if (r > 0 && (pf.revents & (POLLIN | POLLHUP))) {
             char discard[256];
             size_t left = n - 1 - len;
@@ -181,13 +189,68 @@ int net_ask_up(const volatile sig_atomic_t *stop, net_link_t *link, char *err, s
     return 0;
 }
 
-int net_link_held(const net_link_t *link) {
-    char out[OUT_MAX], v[16], pid[16], start[32], holder[sizeof link->holder];
-    if (ask("status", NULL, NULL, out, sizeof out, STATUS_MS, 0) != 0 || !conf_value(out, "state", v, sizeof v) ||
-        strcmp(v, "up") || !conf_value(out, "pid", pid, sizeof pid) || !conf_value(out, "start", start, sizeof start))
-        return 0;
+int net_probe_start(net_probe_t *p) {
+    memset(p, 0, sizeof *p);
+    int pfd[2];
+    p->pid = spawn_ask("status", NULL, pfd);
+    p->fd = -1;
+    if (p->pid < 0) return -1;
+    p->fd = pfd[0];
+    fcntl(p->fd, F_SETFL, O_NONBLOCK);
+    p->end = now_ms() + STATUS_MS;
+    return 0;
+}
+
+int net_probe_fd(const net_probe_t *p) { return p->fd; }
+
+int net_probe_wait_ms(const net_probe_t *p) {
+    long long left = p->end - now_ms();
+    if (p->fd < 0 && left > 20) left = 20;
+    return left < 0 ? 0 : (int)left;
+}
+
+static int probe_end(net_probe_t *p, int held) {
+    if (p->fd >= 0) close(p->fd);
+    p->fd = -1;
+    p->pid = 0;
+    return held;
+}
+
+int net_probe_step(net_probe_t *p, const net_link_t *link) {
+    while (p->fd >= 0) {
+        char discard[256];
+        size_t left = sizeof p->out - 1 - p->len;
+        ssize_t got = read(p->fd, left ? p->out + p->len : discard, left ? left : sizeof discard);
+        if (got > 0) {
+            if (left) p->len += (size_t)got;
+        } else if (got == 0 || (errno != EAGAIN && errno != EINTR)) {
+            close(p->fd);
+            p->fd = -1;
+        } else break;
+    }
+    int status = 0;
+    pid_t w = p->fd < 0 ? waitpid(p->pid, &status, WNOHANG) : 0;
+    if (w == 0 && now_ms() >= p->end) {
+        /* no lock and no change to wait for: a status that has not answered in an interval is not an answer */
+        kill(p->pid, SIGKILL);
+        waitpid(p->pid, &status, 0);
+        return probe_end(p, 0);
+    }
+    if (w == 0 || (w < 0 && errno == EINTR)) return -1;
+    p->out[p->len] = 0;
+    char v[16], pid[16], start[32], holder[sizeof link->holder];
+    if (w != p->pid || !WIFEXITED(status) || WEXITSTATUS(status) != 0 || !conf_value(p->out, "state", v, sizeof v) ||
+        strcmp(v, "up") || !conf_value(p->out, "pid", pid, sizeof pid) || !conf_value(p->out, "start", start, sizeof start))
+        return probe_end(p, 0);
     snprintf(holder, sizeof holder, "%s:%s", pid, start);
-    return !strcmp(holder, link->holder);
+    return probe_end(p, !strcmp(holder, link->holder));
+}
+
+void net_probe_abort(net_probe_t *p) {
+    if (!p->pid) return;
+    kill(p->pid, SIGKILL);
+    waitpid(p->pid, NULL, 0);
+    probe_end(p, 0);
 }
 
 int net_ask_release(const net_link_t *link) {

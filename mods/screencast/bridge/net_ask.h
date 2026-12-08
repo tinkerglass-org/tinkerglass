@@ -8,6 +8,7 @@
 #include <net/if.h>
 #include <signal.h>
 #include <stddef.h>
+#include <sys/types.h>
 
 typedef struct {
     char ifname[IFNAMSIZ];
@@ -23,9 +24,23 @@ int net_wanted(void);
 /* `network up`: 0 with *link, -1 with err. Cancellation does not start an up; if one already
  * acquired a holder when the stop arrived, its conditional release is attempted before returning. */
 int net_ask_up(const volatile sig_atomic_t *stop, net_link_t *link, char *err, size_t n);
-/* `network status`, bounded to a poll interval: 1 the link is up under link's holder; 0 otherwise (down, stopping,
- * another holder's after the network mod gave it up, e.g. to DJI's Wi-Fi, or no answer: unverified counts as gone) */
-int net_link_held(const net_link_t *link);
+/* Is the link still held? `network status` runs as a child that never blocks the caller, bounded to a poll interval:
+ * the caller polls net_probe_fd (when >= 0), waits at most net_probe_wait_ms, and calls net_probe_step until it is no
+ * longer -1. Result: 1 the link is up under link's holder; 0 otherwise (down, stopping, another holder's after the
+ * network mod gave it up, e.g. to DJI's Wi-Fi, or no answer: unverified counts as gone). */
+typedef struct {
+    pid_t pid;
+    int fd;
+    size_t len;
+    long long end;
+    char out[2048];
+} net_probe_t;
+int net_probe_start(net_probe_t *p);
+int net_probe_fd(const net_probe_t *p);
+int net_probe_wait_ms(const net_probe_t *p);
+int net_probe_step(net_probe_t *p, const net_link_t *link);
+/* kills a probe still running and collects it */
+void net_probe_abort(net_probe_t *p);
 /* `network down --holder=`: takes the link down only while link's holder still holds it, checked by the network
  * program under its own lock, so a link someone brought up since is left alone. 1 taken down, 0 left (another
  * link or none), -1 no holder known or the program failed. */

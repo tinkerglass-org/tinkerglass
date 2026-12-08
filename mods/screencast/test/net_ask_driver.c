@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
+#include <poll.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -26,7 +27,15 @@ int main(int argc, char **argv) {
     } else if (!strcmp(argv[1], "held") && argc == 3) {
         net_link_t l = { .changed = 1 };
         snprintf(l.holder, sizeof l.holder, "%s", argv[2]);
-        printf("held=%d\n", net_link_held(&l));
+        net_probe_t p;
+        int r = 0;
+        if (net_probe_start(&p) == 0) {
+            while ((r = net_probe_step(&p, &l)) < 0) {
+                struct pollfd pf = { net_probe_fd(&p), POLLIN, 0 };
+                poll(&pf, 1, net_probe_wait_ms(&p));
+            }
+        }
+        printf("held=%d\n", r);
     } else return 2;
     return 0;
 }

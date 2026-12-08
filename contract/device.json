@@ -217,12 +217,13 @@
     "frame_max": 8388608
   },
   "screencast_net": {
-    "$comment": "Screen Cast's network listeners: defaults (also shown in mod.json), deadlines and resource limits. One client casts; other slots return a busy response. Only a casting PC or a matching discovery request resets idle_s. log_lines_per_min: the bridge log lines (all its processes together) that reach /data in a minute, so a connection rate is not a flash write rate (I7).",
+    "$comment": "Screen Cast's network listeners: defaults (also shown in mod.json), deadlines and resource limits. One client casts; other slots return a busy response. listen_backlog: connections waiting to be accepted, so a burst is not dropped while the bridge is busy. Only a casting PC or a matching discovery request resets idle_s. log_lines_per_min: the bridge log lines (all its processes together) that reach /data in a minute, so a connection rate is not a flash write rate (I7).",
     "port": 47800,
     "discovery_port": 47801,
     "hello_s": 5,
     "idle_s": 1800,
     "client_slots": 4,
+    "listen_backlog": 16,
     "stop_ms": 2000,
     "sendbuf_bytes": 262144,
     "keepidle_s": 10,

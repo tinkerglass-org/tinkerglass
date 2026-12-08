@@ -36,7 +36,7 @@ static int bound_socket(int type, const char *ip, int port, int pktinfo, const c
     if ((type == SOCK_STREAM && setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one) < 0) ||
         (pktinfo && setsockopt(fd, IPPROTO_IP, IP_PKTINFO, &one, sizeof one) < 0) ||
         bind(fd, (struct sockaddr *)&a, sizeof a) < 0 ||
-        (type == SOCK_STREAM && listen(fd, TG_CAST_NET_CLIENT_SLOTS) < 0)) {
+        (type == SOCK_STREAM && listen(fd, TG_CAST_NET_LISTEN_BACKLOG) < 0)) {
         int e = errno;
         report(err, n, what, port);
         close(fd);

@@ -45,14 +45,16 @@ const freePorts = async (n: number) => {
 
 let runs = 0;
 /** A run dir with a fake network program: up gives 127.0.0.1 on lo under holder 22:33; status says that holder
- *  holds the link until a `status` script is written into the network run dir (then status runs it). */
+ *  holds the link until a `status` script is written into the network run dir (then status runs it); with a `slow`
+ *  file there, status first takes 0.7 s and touches `checking`. */
 function goggles() {
   const dir = join(TMP, `run${runs++}`);
   const conf = join(dir, "screencast.conf"), network = join(dir, "network.sh");
   mkdirSync(join(dir, "network"), { recursive: true });
   writeFileSync(network, `#!/bin/sh
 case "$1" in
- status) if [ -f "$TG_RUN_DIR/status" ]; then . "$TG_RUN_DIR/status"; else printf 'state=up\\npid=22\\nstart=33\\n'; fi; echo configured=ap;;
+ status) if [ -f "$TG_RUN_DIR/slow" ]; then touch "$TG_RUN_DIR/checking"; sleep 0.7; fi
+  if [ -f "$TG_RUN_DIR/status" ]; then . "$TG_RUN_DIR/status"; else printf 'state=up\\npid=22\\nstart=33\\n'; fi; echo configured=ap;;
  up) printf 'interface=lo\\naddress=127.0.0.1\\nlink=wifi\\nmode=ap\\nchanged=1\\npid=22\\nstart=33\\n';;
  down) echo "$2" > "$TG_RUN_DIR/released"; echo changed=1;;
 esac\n`, { mode: 0o700 });
@@ -201,9 +203,8 @@ test("connections at any rate write at most the per-minute quota of log lines (I
   const exited = once(bridge, "exit");
   try {
     await g.until("startup", () => existsSync(g.ready));
-    // While the bridge asks the network mod for the link (once a second) it does not accept, and the listen backlog
-    // is client_slots: a connection past it loses its SYN and the kernel retries it only after 1 s. A client that
-    // gives up after 100 ms and connects again is accepted when the bridge is back, at any speed of the machine.
+    // A connection the listen backlog cannot hold loses its SYN, and the kernel retries it only after 1 s: a client
+    // that gives up after 100 ms and connects again does not make the test wait for a loaded machine.
     for (let made = 0; made < 2 * device.screencast_net.log_lines_per_min;) {
       const c = connect(port, loop);
       const up = await Promise.race([once(c, "connect").then(() => true), pause(100).then(() => false)]);
@@ -218,6 +219,34 @@ test("connections at any rate write at most the per-minute quota of log lines (I
     await pause(500);
     // each connection makes two or three lines: the quota, not the connections, sets how many reach the file
     assert.equal(lines(), device.screencast_net.log_lines_per_min, g.logText());
+  } finally {
+    bridge.kill();
+    await exited;
+  }
+});
+
+test("a slow link check does not hold up accepting a viewer or answering discovery", { timeout: 20000 }, async () => {
+  const [port, discovery] = await freePorts(2);
+  const g = goggles();
+  g.save(port, discovery);
+  const bridge = g.tap();
+  const exited = once(bridge, "exit");
+  try {
+    await g.until("startup", () => existsSync(g.ready) && g.logText().includes(`discovery on UDP ${discovery}`));
+    writeFileSync(join(g.dir, "network/slow"), "");
+    await g.until("a slow check running", () => existsSync(join(g.dir, "network/checking")), 3000);
+    const t0 = Date.now();
+    const viewer = connect(port, loop);
+    const probe = createSocket("udp4");
+    try {
+      await once(viewer, "connect");
+      viewer.write(hello(42, { format: "h264" }));
+      const reply = once(probe, "message", { signal: AbortSignal.timeout(3000) });
+      probe.send("TGD?", discovery, loop);
+      await Promise.all([once(viewer, "data", { signal: AbortSignal.timeout(3000) }), reply]);
+      const took = Date.now() - t0;
+      assert.ok(took < 300, `served after ${took} ms while a check ran for 700 ms`);
+    } finally { viewer.destroy(); probe.close(); }
   } finally {
     bridge.kill();
     await exited;
