@@ -45,7 +45,11 @@
     </label>
   {/each}
   <label class="small check"><input type="checkbox" checked={discovery} disabled={locked}
-    onchange={(e) => save("discovery", e.currentTarget.checked ? "1" : "0")} /> {c.discovery.label}</label>
+    onchange={(e) => {
+      const box = e.currentTarget;
+      // a refused write leaves `stored` as it was, and Svelte does not reassign an unchanged `checked`
+      void save("discovery", box.checked ? "1" : "0").then(() => { box.checked = discovery; });
+    }} /> {c.discovery.label}</label>
   <span class="small muted">{c.discovery.help}</span>
 </div>
 
