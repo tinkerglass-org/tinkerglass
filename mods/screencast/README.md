@@ -38,7 +38,9 @@ bridge too: a PC then has 30 s to connect.
 that connects to the port gets the video; on a shared computer use ffplay, `--out` or `--stdout`.
 
 `--source=drone` takes `--scale` (1: 1440x1080, 2: 720x540, the default, 4: 360x270) and `--fps`
-(default 30, 1 to `limits.screencast_fps_max`, at most the source's rate); the bridge answers
+(default 30, 1 to `limits.screencast_fps_max`, at most the source's rate). `--fps` is an average:
+any N/fps seconds carry at most N+1 frames, and from the source's 20 ms grid the gaps between
+frames vary (at 30 fps about 20 or 40 ms). The bridge answers
 INFO only after the first frame is in, so it carries the real size, and ends the session with
 "no video within 3 s" when neither channel delivers (drone off, no link).
 
@@ -100,7 +102,7 @@ them rather than a fake one.
   symbol missing, channel unavailable, service died).
 - **The drone source** (`bridge/drone.c`, registration under `liveview_clean`; the shared client loading is
   `bridge/mdc.c`) subscribes like the liveview source but to a channel of `duss_frame_buffer`s. It
-  maps each frame, copies the planes out (every `--scale`th pixel, only as often as `--fps`) and
+  maps each frame, copies the planes out (every `--scale`th pixel, at `--fps` on average) and
   unmaps inside the callback, because the library releases the buffer when the callback returns.
   It tries `liveview_wlvdec_chn` and then `zv900_liveview_pigeon_chn`, 3 s each, and logs the first
   frame's format, size, strides and plane count to the bridge log. The session ends with the

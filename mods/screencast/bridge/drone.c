@@ -6,8 +6,8 @@
  * contract/device.json).
  *
  * Frames arrive on a binder thread through a callback and are released by the library when it
- * returns, so the callback copies the planes out (decimated by the requested scale, and only
- * as often as the requested rate) into a small queue; the sender thread takes them from it.
+ * returns, so the callback copies the planes out (decimated by the requested scale, and at the
+ * requested rate on average) into a small queue; the sender thread takes them from it.
  * The callback never waits for the sender: the queue holds the newest frames only (the contract sets its depth, 1 by default), so the delay stays one frame.
  */
 #include <errno.h>
@@ -62,7 +62,10 @@ static void on_buffer(void *attr, void *buf, int flag, void *ctx) {
     int describe = !g_described;
     g_described = 1;
     uint64_t t = now_us();
-    if (keep && t < g_next_us) {                              /* the PC asked for fewer frames */
+    /* The rate is an average: slots are one period apart, a frame takes the first open one, and a
+     * late frame does not move the next slot (the ~50 fps source would otherwise give 25 of 30
+     * fps). So two frames may come less than a period apart, but any N periods hold at most N+1. */
+    if (keep && t < g_next_us) {
         keep = 0;
         g_dropped++;
     } else if (keep) {

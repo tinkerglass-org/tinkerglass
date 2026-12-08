@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-/* The drone source (bridge/drone.c) with a fake media data service: the requested rate holds
- * for any two frames, not only on average, and a stop during the first-frame wait does not go
- * on to the fallback channel, while a plain timeout still does. */
+/* The drone source (bridge/drone.c) with a fake media data service: the requested rate holds on
+ * average with at most one frame of burst (N+1 frames in any N periods), and a stop during the
+ * first-frame wait does not go on to the fallback channel, while a plain timeout still does. */
 #include <assert.h>
 #include <stdarg.h>
 #include "tg_contract.h"
@@ -47,6 +47,14 @@ static int frame_at(uint64_t t) {
     return r == 1;
 }
 
+/* N+2 frames never fit in N periods (N up to 30): at most one frame of burst */
+static int burst_ok(const uint64_t *got, int n) {
+    for (int i = 0; i < n; i++)
+        for (int k = 1; k <= 30 && i + k + 1 < n; k++)
+            if (got[i + k + 1] - got[i] < (uint64_t)k * g_period_us) return 0;
+    return 1;
+}
+
 int main(void) {
     put(FB_FORMAT, FMT_NV12);
     put(FB_W, 4);
@@ -56,18 +64,29 @@ int main(void) {
     put(FB_UV_OFF, 16);
     put(FB_PLANES, 2);
 
-    /* 1 fps: nothing between two frames a second apart, the one at the full second passes */
     g_open = 1;
     g_scale = 1;
+    uint64_t got[600];
+    int n = 0;
+
+    /* 1 fps, a frame late in its slot: the next slot does not move, and still no burst past one frame */
     g_period_us = 1000000u;
+    g_next_us = 20000000u;
+    const uint64_t late[] = { 20999000u, 21000000u, 21750000u, 22000000u, 22999999u, 23000000u };
+    for (size_t i = 0; i < sizeof late / sizeof late[0]; i++) if (frame_at(late[i])) got[n++] = late[i];
+    assert(burst_ok(got, n) && n == 4);
+
+    /* the source's 50 fps with jitter at --fps=30: 30 fps on average */
+    n = 0;
+    uint32_t seed = 12345;
+    g_period_us = 1000000u / 30;
     g_next_us = 0;
-    assert(frame_at(10000000u) == 1);
-    assert(frame_at(10750000u) == 0);
-    assert(frame_at(10999999u) == 0);
-    assert(frame_at(11000000u) == 1);
-    /* a late frame keeps the cadence: the next is due a second after the slot, not after it */
-    assert(frame_at(12020000u) == 1);
-    assert(frame_at(13000000u) == 1);
+    for (int i = 0; i < 500; i++) {
+        seed = seed * 1103515245u + 12345u;
+        uint64_t t = 100000000u + (uint64_t)i * 20000u + (seed >> 16) % 4001u;   /* 20 ms apart, 0 to 4 ms late */
+        if (frame_at(t)) got[n++] = t;
+    }
+    assert(burst_ok(got, n) && n >= 298 && n <= 301);
     g_open = 0;
     g_clock = 0;
 

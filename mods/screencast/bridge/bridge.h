@@ -100,7 +100,7 @@ typedef struct {
     uint64_t pts_us;            /* now_us() when it arrived */
 } dframe_t;
 
-/* scale 1, 2 or 4; at most fps frames a second. 0 once a first frame is queued, or -1 with the reason in why */
+/* scale 1, 2 or 4; fps frames a second on average, at most N+1 in any N/fps seconds. 0 once a first frame is queued, or -1 with the reason in why */
 int  drone_open(int scale, int fps, char *why, size_t n);
 /* 1 a frame in *out; 0 none within ms; -1 the media data service died */
 int  drone_next(dframe_t *out, int ms);
