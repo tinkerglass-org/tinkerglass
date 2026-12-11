@@ -609,6 +609,31 @@ test("the network page shows the hotspot password and the join name, never the j
   assert.deepEqual(strings(), [["Network name", "Home Net"], ["Network password", "set"]]);
 });
 
+test("the strings set in the web app sit at the pane's foot, however few rows are above them", () => {
+  const page = (fields: number) => validateManifest({
+    schema: 2, id: "pin", name: "Pin", version: "1", summary: "s", build: { preload: { src: ["p.c"] } },
+    config: {
+      ...Object.fromEntries(Array.from({ length: fields }, (_, i) => [`on${i}`, { type: "bool", label: `Switch ${i}`, default: true, live: true }])),
+      name: { type: "string", label: "Name", default: "x" },
+    },
+  });
+  // the top of the header's accent text: a pixel line partly accent (a focused row's edge is wholly accent)
+  const header = (fields: number) => {
+    const dir = mkdtempSync(join(TMP, "pin-"));
+    run(root(undefined, bundle(page(fields))), `${RAIL},OK`, join(dir, "f-%02d.ppm"));
+    const px = pixels(join(dir, "f-04.ppm"));
+    for (let y = 300; y < 1080; y++) {
+      let n = 0;
+      for (let x = 710; x < 1000; x++) { const [r, g, b] = px(x, y); n += +(g > 150 && b > 140 && g - r > 70); }
+      if (n && n < 200) return y;
+    }
+    return -1;
+  };
+  const one = header(1);
+  assert.ok(one > 760, `at the foot, not under the one row (${one})`);
+  assert.equal(header(3), one, "the same place with more rows above");
+});
+
 test("a mod without settings has a page of its entries; a core mod's entries stay in the More menu", () => {
   assert.match(settingsText(bundle(pcMod)), /^open\tpcdisplay\tpcdisplay\.0\tPC Display$/m);
   const core = validateManifest({ ...pcMod, id: "core.extra", name: "Extra" });

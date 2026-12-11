@@ -179,7 +179,7 @@ token-enabled proxy on a trusted network; do not expose it publicly if private r
 - `int` settings are sliders on the goggles and in the app (`min`, `max`, `step`, optional
   `unit` such as `"%"`).
 - `string` settings are text fields in the app; the goggles have no keyboard, so the mod's page lists them
-  read-only under "Set in the web app" (a `secret` one only as set, not set or the default); with
+  read-only under "Set in the web app", at the foot of the page (a `secret` one only as set, not set or the default); with
   `"secret": true` (a password) the app's field is a password field and `tg config` hides the
   value unless `--show-secrets`. That only masks it: the config file holds it in plain text,
   mode 0644, readable by any process on the goggles (and over ADB).

@@ -488,7 +488,7 @@ static int request_launch(const char *id, int publish, char *path, size_t n) {
 
 enum { TAB_HOME, TAB_MODS, TAB_LOGS, TAB_SYSTEM, NTABS };
 
-typedef struct { tg_ui_item it[MAX_ROWS]; int n, first_line; } frame_t;
+typedef struct { tg_ui_item it[MAX_ROWS]; int n, first_line, pinned; } frame_t;   /* pinned: tg_ui_screen's */
 
 static void add(frame_t *f, tg_ui_item it) {
     if (f->n < MAX_ROWS) f->it[f->n++] = it;
@@ -636,7 +636,7 @@ static void page_add(frame_t *f, tg_ui_item it, int what, int i) {
 }
 
 /* A mod's page: its menu entries first (its switch, or what starts its app), then its status (as Home shows
- * it), the settings it has, those only the web app sets, read-only, and the Apply bar. */
+ * it), the settings it has, those only the web app sets, read-only at the foot, and the Apply bar. */
 static void build_page(frame_t *f, modset_t *m) {
     for (int k = 0; k < m->napp; k++) {
         const app_t *a = &g_apps[m->app[k]];
@@ -668,7 +668,10 @@ static void build_page(frame_t *f, modset_t *m) {
                                   .pos = fd->kind == TG_ITEM_SLIDER ? integer(fd->value) : 0, .min = fd->min, .max = fd->max },
                  ROW_FIELD, i);
     }
-    if (strings) page_add(f, (tg_ui_item){ .label = "SET IN THE WEB APP", .kind = TG_ITEM_HEADER }, ROW_INFO, 0);
+    if (strings) {   /* held at the pane's foot, above the bar */
+        page_add(f, (tg_ui_item){ .label = "SET IN THE WEB APP", .kind = TG_ITEM_HEADER }, ROW_INFO, 0);
+        f->pinned = strings + 1;
+    }
     for (int i = 0; i < m->nf; i++) {
         const field_t *fd = &m->f[i];
         if (fd->kind == TG_ITEM_ROW && shown(m, fd))
@@ -987,13 +990,13 @@ static uint64_t screen_hash(const tg_ui_screen *s) {
         long long v[] = { it->kind, it->pos, it->min, it->max, it->icon, it->level, it->dot, it->danger };
         hash_bytes(&h, v, sizeof v);
     }
-    hash_int(&h, s->n); hash_int(&h, s->sel); hash_str(&h, s->hint);
+    hash_int(&h, s->n); hash_int(&h, s->sel); hash_int(&h, s->pinned); hash_str(&h, s->hint);
     return h ? h : 1;
 }
 
 static void render(tg_ui *ui, console_t *c, frame_t *f) {
     g_strn = 0;
-    f->n = f->first_line = 0;
+    f->n = f->first_line = f->pinned = 0;
     tg_ui_tab tabs[NTABS];
     build_tabs(tabs);
     tg_ui_line footer[TG_HOME_FOOTER];
@@ -1029,7 +1032,7 @@ static void render(tg_ui *ui, console_t *c, frame_t *f) {
     }
     restore_selection(c, f);
     tg_ui_screen sc = { .tabs = tabs, .ntabs = NTABS, .tab = c->tab, .focus = c->content, .dim_rail = c->page >= 0,
-                        .head = head, .live = footer, .nlive = nfooter, .items = f->it, .n = f->n, .sel = *selection(c), .hint = hint };
+                        .head = head, .live = footer, .nlive = nfooter, .items = f->it, .n = f->n, .sel = *selection(c), .pinned = f->pinned, .hint = hint };
     /* a log or status change often shows nowhere (an info line on Home): a full redraw costs ~0.1 s of CPU */
     uint64_t h = screen_hash(&sc);
     if (h == g_drawn) return;

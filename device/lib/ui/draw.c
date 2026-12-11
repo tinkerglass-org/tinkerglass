@@ -871,7 +871,13 @@ void tg_ui_pane(tg_ui *ui, const tg_ui_screen *s) {
     int hints_y = c.y + c.h - PAD - 37;
     int bar_index = s->n && s->items[s->n - 1].kind == TG_ITEM_BAR ? s->n - 1 : -1;
     int bar_y = hints_y - 12 - P_BAR;
-    int bottom = bar_index >= 0 ? bar_y - 12 : hints_y - 12;
+    int foot = bar_index >= 0 ? bar_y - 12 : hints_y - 12;
+    int rows = bar_index >= 0 ? bar_index : s->n;
+    int pin = s->pinned > 0 && s->pinned <= rows ? s->pinned : 0, pin_h = 0;
+    for (int i = rows - pin; i < rows; i++) pin_h += item_h(&s->items[i]) + (i + 1 < rows ? item_gap(&s->items[i]) : 0);
+    if (pin_h > (foot - top) / 2) pin = pin_h = 0;
+    int pin_y = foot - pin_h;
+    int bottom = pin ? pin_y - 12 : foot;
 
     tg_ui_rect(ui, rail.x, rail.y, rail.w, rail.h, 28, C_RAIL);
     tg_ui_outline(ui, rail.x, rail.y, rail.w, rail.h, 28, 1, C_LINE);
@@ -887,9 +893,9 @@ void tg_ui_pane(tg_ui *ui, const tg_ui_screen *s) {
 
     draw_head(ui, s, c, px, pw);
     ui->row_box_ok = 0;
-    int n = bar_index >= 0 ? bar_index : s->n;
+    int n = rows - pin;
     int sel = s->focus ? s->sel : -1;
-    int target = sel == bar_index && bar_index >= 0 ? n - 1 : sel;
+    int target = sel >= n ? n - 1 : sel;
     int first = first_visible(s->items, n, target, bottom - top);
     int y = top, more = 0;
     for (int i = first; i < n;) {
@@ -927,6 +933,12 @@ void tg_ui_pane(tg_ui *ui, const tg_ui_screen *s) {
         i++;
     }
     if (first > 0) tg_ui_text(ui, TG_FONT_SMALL, px + pw / 2, top - 28, "···", C_MUTED);
+    for (int i = n, py = pin_y; i < rows; i++) {
+        const tg_ui_item *it = &s->items[i];
+        pb r = { px, py, pw, item_h(it) };
+        pane_row(ui, it, r, i == sel && s->focus == 1);
+        py += r.h + item_gap(it);
+    }
     if (bar_index >= 0) {
         pb r = { px, bar_y, pw, P_BAR };
         draw_bar(ui, &s->items[bar_index], r, sel == bar_index && s->focus == 1);
