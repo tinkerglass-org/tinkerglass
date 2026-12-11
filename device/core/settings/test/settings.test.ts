@@ -596,6 +596,19 @@ test("the Mods list is in name order, whatever the case", () => {
   assert.equal(last(r, `${MODS_LIST},DOWN,OK`).title, "beta", "a row opens its own page");
 });
 
+test("the network page shows the hotspot password and the join name, never the join password", () => {
+  const network = validateManifest(JSON.parse(readFileSync(join(REPO, "mods/network/mod.json"), "utf8")));
+  const r = root(undefined, bundle(network));
+  const strings = () => of(last(r, `${RAIL},OK`), K.ROW).map((i) => [i.label, i.value]);
+  assert.deepEqual(strings(), [["Hotspot name", "tinkerglass"], ["Hotspot password", "tinkerglass"], ["Hotspot country", "US"]]);
+  writeFileSync(join(r, "data/tinkerglass/config/network.conf"), "ap_psk=a long passphrase\n");
+  assert.deepEqual(strings()[1], ["Hotspot password", "a long passphrase"]);
+  writeFileSync(join(r, "data/tinkerglass/config/network.conf"), "mode=join\n");
+  assert.deepEqual(strings(), [["Network name", "not set"], ["Network password", "not set"]]);
+  writeFileSync(join(r, "data/tinkerglass/config/network.conf"), "mode=join\nssid=Home Net\npsk=hunter2hunter2\n");
+  assert.deepEqual(strings(), [["Network name", "Home Net"], ["Network password", "set"]]);
+});
+
 test("a mod without settings has a page of its entries; a core mod's entries stay in the More menu", () => {
   assert.match(settingsText(bundle(pcMod)), /^open\tpcdisplay\tpcdisplay\.0\tPC Display$/m);
   const core = validateManifest({ ...pcMod, id: "core.extra", name: "Extra" });
