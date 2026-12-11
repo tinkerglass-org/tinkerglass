@@ -133,10 +133,10 @@ back to USB, when the link is not up; `--stop` only stops a running bridge. `tg 
 and `--stop` send those requests over ADB, so a cast can be started and ended from a script:
 
 ```sh
-tg network --mode=ap --ap_psk='a long passphrase'  # or --mode=join --ssid=home --psk='…'
+tg network --mode=hotspot --ap_psk='a long passphrase'  # or --mode=join --ssid=home --psk='…'
 # on the goggles: More → tinkerglass → Mods → Network on, then Mods → Screen Cast on; on the PC:
-tg screencast --host=192.168.4.1                    # ap, once the PC has joined the hotspot
-tg screencast --discover                            # ap or join: finds the goggles
+tg screencast --host=192.168.4.1                    # hotspot, once the PC has joined the hotspot
+tg screencast --discover                            # hotspot or join: finds the goggles
 tg screencast --serve                               # start the network cast from the PC (ADB), instead of the switch on its page
 tg screencast --stop                                # end it (a watching PC gets DONE; the link stays up)
 ```
