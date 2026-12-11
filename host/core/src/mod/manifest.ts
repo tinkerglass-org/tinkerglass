@@ -21,8 +21,7 @@ export interface ConfigField {
   type: "bool" | "string" | "enum" | "int";
   label: string;
   default: boolean | string | number;
-  options?: string[];     // enum: the values, stored and shown as they are written
-  labels?: Record<string, string>;   // enum: how the goggles and the app name some of the options
+  options?: string[];     // enum: the values, shown as they are written
   min?: number;           // int
   max?: number;
   step?: number;
@@ -189,10 +188,7 @@ export function validateManifest(m: unknown, where = "mod.json"): Manifest {
       for (const option of f.options!)
         if (!text.test(option) || option !== option.trim()) fail(`config ${k}: bad option ${JSON.stringify(option)}`);
       if (!f.options!.includes(String(f.default))) fail(`config ${k}: default not in options`);
-      for (const [option, name] of Object.entries(f.labels ?? {}))
-        if (!f.options!.includes(option) || !text.test(name) || name !== name.trim()) fail(`config ${k}: bad label for ${JSON.stringify(option)}`);
     }
-    if (f.labels !== undefined && f.type !== "enum") fail(`config ${k}: labels name the options of an enum`);
     if (f.type === "int") {
       const min = f.min ?? 0, max = f.max ?? 100;
       if (min >= max) fail(`config ${k}: bad int range`);

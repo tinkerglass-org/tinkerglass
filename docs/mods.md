@@ -152,8 +152,7 @@ token-enabled proxy on a trusted network; do not expose it publicly if private r
   "config": { "enabled": { "type": "bool", "label": "On", "default": true },
               "tone": { "type": "enum", "label": "Tone", "default": "Soft", "options": ["Soft", "Bright"], "live": true },
               "speed": { "type": "int", "label": "Speed", "default": 3, "min": 1, "max": 10, "step": 1 },
-              "style": { "type": "enum", "label": "Style", "default": "calm", "options": ["calm", "lively"],
-                         "labels": { "calm": "Calm", "lively": "Lively" } } },
+              "style": { "type": "enum", "label": "Style", "default": "Calm", "options": ["Calm", "Lively"] } },
   "data": { "image": { "label": "Picture", "accept": "image/*", "file": "pic.jpg", "max_kb": 2048 } },
   "home": { "glyph": "settings", "idle": "Off", "card": true, "footer": "Mine" },  // see Home below
   "web": { "panel": "web/Panel.svelte" } // first-party mods only
@@ -179,8 +178,6 @@ token-enabled proxy on a trusted network; do not expose it publicly if private r
   `maturity: "stable"`. Schema 2 retains `experimental`.
 - `int` settings are sliders on the goggles and in the app (`min`, `max`, `step`, optional
   `unit` such as `"%"`).
-- An `enum`'s `labels` name its options for the goggles and the app; the stored value (and `when`, `tg
-  config`, `cfg_get`) stays the option, so a mod can rename what users see without migrating stored settings.
 - `string` settings are text fields in the app; the goggles have no keyboard, so the mod's page lists them
   read-only under "Set in the web app" (a `secret` one only as set, not set or the default); with
   `"secret": true` (a password) the app's field is a password field and `tg config` hides the

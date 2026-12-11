@@ -251,16 +251,6 @@
             ]
           }
         },
-        "labels": {
-          "description": "Enum only: how the goggles and the app name an option; the stored value stays the option. Keys must be options (checked at runtime).",
-          "type": "object",
-          "additionalProperties": {
-            "allOf": [
-              { "$ref": "#/$defs/configText" },
-              { "pattern": "^\\S([\\s\\S]*\\S)?$" }
-            ]
-          }
-        },
         "min": { "type": "integer", "default": 0 },
         "max": { "type": "integer", "default": 100 },
         "step": { "type": "integer", "minimum": 1, "default": 1 },

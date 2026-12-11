@@ -129,17 +129,6 @@ test("open: every entry that is not hidden is a first row of the mod's page, by 
   assert.throws(() => validateManifest({ ...base, menu: [{ label: "x", run: "b", kind: "hidden", in_settings: "Go" }] }), /hidden entry/);
 });
 
-test("labels: an enum's options named for the goggles and the app, the stored value unchanged", () => {
-  const base = { schema: 2, id: "tool", name: "Tool", version: "1", summary: "s", build: { bins: { b: { src: ["b.c"] } } } };
-  const field = (f: object) => ({ ...base, config: { mode: { type: "enum", label: "Mode", default: "ap", options: ["ap", "join"], ...f } } });
-  const m = validateManifest(field({ labels: { ap: "Hotspot" } }));
-  assert.match(settingsText([{ manifest: m, files: [] }]), /^enum\ttool\tmode\tap\tMode\tap\|join\tHotspot\|join$/m);
-  assert.match(settingsText([{ manifest: validateManifest(field({})), files: [] }]), /^enum\ttool\tmode\tap\tMode\tap\|join$/m);
-  assert.throws(() => validateManifest(field({ labels: { off: "Off" } })), /bad label for "off"/);
-  assert.throws(() => validateManifest(field({ labels: { ap: "a|b" } })), /labels/);
-  assert.throws(() => validateManifest({ ...base, config: { on: { type: "bool", label: "On", default: true, labels: { x: "y" } } } }), /labels name the options of an enum/);
-});
-
 test("home and config text the settings file carries: no tab, line break, | or NUL", () => {
   const base = { schema: 2, id: "tool", name: "Tool", version: "1", summary: "s", build: { bins: { b: { src: ["b.c"] } } } };
   for (const bad of ["a\tb", "a\nb", "a|b", "a\0b"]) {

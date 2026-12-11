@@ -136,7 +136,7 @@
           {:else if f.type === "enum"}
             <label class="small">{f.label}
               <select id="{id}-{key}" value={String(values[key] ?? f.default)} onchange={(e) => edit(key, e.currentTarget.value)}>
-                {#each f.options ?? [] as o (o)}<option value={o}>{f.labels?.[o] ?? o}</option>{/each}
+                {#each f.options ?? [] as o (o)}<option>{o}</option>{/each}
               </select></label>
           {:else if f.type === "int"}
             <label class="small">{f.label} <span class="muted">{values[key] ?? f.default}{f.unit ?? ""}</span>

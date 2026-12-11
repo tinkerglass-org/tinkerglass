@@ -28,7 +28,7 @@
 static int split(char *s, char sep, char **out, int max);
 
 typedef struct {
-    const char *key, *label, *def, *unit, *opt[MAX_OPTS], *shown[MAX_OPTS];   /* shown: the options as the page names them */
+    const char *key, *label, *def, *unit, *opt[MAX_OPTS];
     const char *when_key[MAX_WHEN], *when_values[MAX_WHEN];   /* values: a|b|… */
     char value[TGC_CFG_VALUE], orig[TGC_CFG_VALUE];
     int kind, nopt, min, max, step, live, secret, nwhen;      /* kind TG_ITEM_ROW: a string, set in the web app only */
@@ -284,13 +284,9 @@ static void add_field(modset_t *m, char **t, int n) {
     if (!strcmp(t[0], "bool")) f.kind = TG_ITEM_TOGGLE;
     else if (!strcmp(t[0], "string")) f.kind = TG_ITEM_ROW;
     else if (!strcmp(t[0], "enum") && n >= 6) {
-        char *opts[MAX_OPTS], *names[MAX_OPTS];
+        char *opts[MAX_OPTS];
         f.nopt = split(t[5], '|', opts, MAX_OPTS);
-        int nnames = n >= 7 ? split(t[6], '|', names, MAX_OPTS) : 0;
-        for (int i = 0; i < f.nopt; i++) {
-            f.opt[i] = opts[i];
-            f.shown[i] = nnames == f.nopt && *names[i] ? names[i] : opts[i];
-        }
+        for (int i = 0; i < f.nopt; i++) f.opt[i] = opts[i];
         f.kind = f.nopt > 6 ? TG_ITEM_PICKER : TG_ITEM_CHOICE;
     } else if (!strcmp(t[0], "int") && n >= 6) {
         char *opts[4];
@@ -486,12 +482,6 @@ static void add(frame_t *f, tg_ui_item it) {
     if (f->n < MAX_ROWS) f->it[f->n++] = it;
 }
 
-/* an enum's value as the page names it */
-static const char *option_name(const field_t *f, const char *value) {
-    for (int i = 0; i < f->nopt; i++) if (!strcmp(f->opt[i], value)) return f->shown[i];
-    return value;
-}
-
 /* A string is set in the web app (the goggles have no keyboard): the page shows it, a password only as
  * whether it is set. */
 static const char *string_value(const field_t *f) {
@@ -503,7 +493,6 @@ static const char *string_value(const field_t *f) {
 static const char *field_value(const field_t *f) {
     if (f->kind == TG_ITEM_TOGGLE) return f->value[0] == '1' ? "on" : "off";
     if (f->kind == TG_ITEM_ROW) return string_value(f);
-    if (f->nopt) return option_name(f, f->value);
     return *f->unit ? strf("%s%s%s", f->value, strcmp(f->unit, "%") ? " " : "", f->unit) : f->value;
 }
 
@@ -519,7 +508,7 @@ static const char *change_preview(const modset_t *m) {
         if (!strcmp(f->value, f->orig)) continue;
         if (f->kind == TG_ITEM_TOGGLE)
             return strf("%s  %s › %s", f->label, f->orig[0] == '1' ? "ON" : "OFF", f->value[0] == '1' ? "ON" : "OFF");
-        return strf("%s  %s › %s", f->label, option_name(f, f->orig), option_name(f, f->value));
+        return strf("%s  %s › %s", f->label, f->orig, f->value);
     }
     return NULL;
 }
@@ -663,7 +652,7 @@ static void build_page(frame_t *f, modset_t *m) {
         if (!shown(m, fd)) continue;
         page_add(f, (tg_ui_item){ .label = fd->label, .kind = fd->kind,
                                   .tag = strcmp(fd->value, fd->orig) ? "edited" : fd->live ? "live" : NULL,
-                                  .value = fd->kind == TG_ITEM_SLIDER || fd->nopt ? field_value(fd) : fd->value,
+                                  .value = fd->kind == TG_ITEM_SLIDER ? field_value(fd) : fd->value,
                                   .pos = fd->kind == TG_ITEM_SLIDER ? integer(fd->value) : 0, .min = fd->min, .max = fd->max },
                  ROW_FIELD, i);
     }
@@ -1052,7 +1041,7 @@ static int page_field_key(tg_ui *ui, console_t *c, modset_t *m, int i, int key) 
     if (key == TG_UI_OK && fd->kind == TG_ITEM_PICKER) {
         int cur = 0;
         for (int k = 0; k < fd->nopt; k++) if (!strcmp(fd->opt[k], fd->value)) cur = k;
-        int to = tg_ui_dropdown(ui, fd->label, fd->shown, fd->nopt, cur);
+        int to = tg_ui_dropdown(ui, fd->label, fd->opt, fd->nopt, cur);
         if (to < 0) return to == -2;
         snprintf(fd->value, sizeof fd->value, "%s", fd->opt[to]);
     } else if (key == TG_UI_LEFT || key == TG_UI_RIGHT || key == TG_UI_OK) change(fd, key == TG_UI_LEFT ? -1 : 1);

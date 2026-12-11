@@ -128,7 +128,7 @@ export function menuText(mods: BundleMod[]): string {
  *   bool  <id> <key> <default 1|0> <label>
  *   open  <id> <menu entry id> <label>   before the fields, one per entry that is not hidden, by priority:
  *                           the first rows of the mod's page (its switch, or what starts its app)
- *   enum  <id> <key> <default> <label> <option|option|…> [<name|name|…>]   names: the options as shown
+ *   enum  <id> <key> <default> <label> <option|option|…>
  *   int   <id> <key> <default> <label> <min|max|step[|unit]>   (a slider on the goggles)
  *   live  <id> <key>        after its field: the mod applies it by itself, no reload
  *   when  <id> <key> <other key> <value|value…>   after its field, one per key it names: shown only
@@ -162,8 +162,7 @@ export function settingsText(mods: BundleMod[]): string {
     for (const { e, i } of entries) lines.push(["open", id, `${id}.${i}`, clean(e.in_settings ?? e.label)].join("\t"));
     for (const [k, f] of fields) {
       if (f.type === "bool") lines.push(["bool", id, k, f.default ? "1" : "0", f.label].join("\t"));
-      else if (f.type === "enum") lines.push(["enum", id, k, String(f.default), f.label, (f.options ?? []).join("|"),
-        ...(f.labels ? [(f.options ?? []).map((o) => f.labels![o] ?? o).join("|")] : [])].join("\t"));
+      else if (f.type === "enum") lines.push(["enum", id, k, String(f.default), f.label, (f.options ?? []).join("|")].join("\t"));
       else if (f.type === "string") lines.push(["string", id, k, clean(f.default), clean(f.label)].join("\t"));
       else lines.push(["int", id, k, String(f.default), f.label,
         [f.min ?? 0, f.max ?? 100, f.step ?? 1, ...(f.unit ? [f.unit] : [])].join("|")].join("\t"));

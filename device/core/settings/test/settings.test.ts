@@ -298,7 +298,7 @@ test("a setting shows only while its when holds, as edited on the page; the focu
   // the rows that take keys: the status card and the strings set in the web app are around them
   const rows = (keys: string) => last(root(undefined, bundle(network)), keys).items
     .filter((i) => i.kind !== K.HERO && i.kind !== K.HEADER && i.kind !== K.ROW).map((i) => (i.sel ? "*" : "") + i.label);
-  assert.match(of(last(root(undefined, bundle(network)), RAIL), K.SUBMENU)[0].detail, /^Mode Hotspot  ·  5 GHz hotspot on$/);
+  assert.match(of(last(root(undefined, bundle(network)), RAIL), K.SUBMENU)[0].detail, /^Mode ap  ·  5 GHz hotspot on$/);
   assert.deepEqual(rows(`${RAIL},OK`), ["*Mode", "5 GHz hotspot", "5 GHz channel"]);
   assert.deepEqual(rows(`${RAIL},OK,DOWN,RIGHT`), ["Mode", "*5 GHz hotspot", "2.4 GHz channel"]);
   assert.deepEqual(rows(`${RAIL},OK,DOWN,RIGHT,UP,RIGHT`), ["*Mode", "Join band"]);
@@ -566,23 +566,22 @@ test("strings are read-only rows set in the web app; a password shows only wheth
   const link = validateManifest({
     schema: 2, id: "link", name: "Link", version: "1", summary: "s", build: { preload: { src: ["l.c"] } },
     config: {
-      mode: { type: "enum", label: "Mode", default: "ap", options: ["ap", "join"], labels: { ap: "Hotspot", join: "Join" }, live: true },
+      mode: { type: "enum", label: "Mode", default: "ap", options: ["ap", "join"], live: true },
       name: { type: "string", label: "Network name", default: "", when: { mode: "join" } },
       pass: { type: "string", label: "Password", default: "public", secret: true },
     },
   });
   const text = settingsText(bundle(link));
-  assert.match(text, /^enum\tlink\tmode\tap\tMode\tap\|join\tHotspot\|Join$/m, "the names after the options");
   assert.match(text, /^string\tlink\tpass\tpublic\tPassword\nsecret\tlink\tpass$/m);
   const r = root(undefined, bundle(link));
   const page = (keys = "") => last(r, `${RAIL},OK${keys}`).items.map((i) => [i.kind, i.label, i.value, i.sel]);
-  assert.deepEqual(page(), [[2, "Mode", "Hotspot", true], [K.HEADER, "SET IN THE WEB APP", "", false], [K.ROW, "Password", "the default", false]]);
-  assert.deepEqual(page(",RIGHT,DOWN"), [[2, "Mode", "Join", true], [K.HEADER, "SET IN THE WEB APP", "", false],
+  assert.deepEqual(page(), [[2, "Mode", "ap", true], [K.HEADER, "SET IN THE WEB APP", "", false], [K.ROW, "Password", "the default", false]]);
+  assert.deepEqual(page(",RIGHT,DOWN"), [[2, "Mode", "join", true], [K.HEADER, "SET IN THE WEB APP", "", false],
     [K.ROW, "Network name", "not set", false], [K.ROW, "Password", "the default", false]], "Down stays: nothing below is selectable");
-  assert.equal(conf(r, "link"), "mode=join\n", "the option is stored, not its name");
+  assert.equal(conf(r, "link"), "mode=join\n");
   writeFileSync(join(r, "data/tinkerglass/config/link.conf"), "mode=join\nname=home\npass=hunter22\n");
   assert.deepEqual(page().slice(2).map((i) => i[2]), ["home", "set"], "the password's text never shows");
-  assert.equal(of(last(r, RAIL), K.SUBMENU)[0].detail, "Mode Join", "the list names it too; strings are not previewed");
+  assert.equal(of(last(r, RAIL), K.SUBMENU)[0].detail, "Mode join", "strings are not previewed");
 });
 
 test("a mod without settings has a page of its entries; a core mod's entries stay in the More menu", () => {
