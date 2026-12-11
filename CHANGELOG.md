@@ -10,7 +10,8 @@ manifest's `sdk` and `requires` ([docs/mods.md](docs/mods.md)). Newest first.
 - [tg_request.h](device/sdk/tg_request.h): launch requests, one file each.
 - [tg_status.h](device/sdk/tg_status.h): a mod's status file.
 - Manifest: the `home` block, and `kind` and `state` on a `menu` entry.
-- Manifest: `in_settings` on any `menu` entry that is not hidden (its row's label on the mod's page).
+- Manifest: `page_label` on any `menu` entry that is not hidden (its row's label on the mod's page). It
+  replaces `in_settings`, which was only for an app's row on the Settings page and is now ignored.
 - UI toolkit: console panes, icons and the mono font; a pane's `pinned` rows stay at its foot.
 - Removed from the UI toolkit: `tg_ui_list`, `tg_ui_note` and `TG_ITEM_LINK` (now `TG_ITEM_SUBMENU`). A
   mod that used them builds again only after porting; mods already built keep working.

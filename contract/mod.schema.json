@@ -218,7 +218,7 @@
         "args": { "type": "array", "items": { "type": "string", "pattern": "^[A-Za-z0-9._,:=/+-]{1,64}$" } },
         "priority": { "type": "number" },
         "kind": { "enum": ["app", "toggle", "action", "hidden"] },
-        "in_settings": {
+        "page_label": {
           "description": "The label of this entry's row on the mod's page in the console (default: label); not on a hidden entry (checked at runtime).",
           "type": "string",
           "pattern": "^[^\\t\\r\\n|\\u0000]{1,24}$"

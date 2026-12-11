@@ -159,7 +159,7 @@ export function settingsText(mods: BundleMod[]): string {
       if (h.pills) lines.push(["pills", id, h.pills.join("|")].join("\t"));
       for (const l of h.logs ?? []) lines.push(["log", id, l.label, l.file].join("\t"));
     }
-    for (const { e, i } of entries) lines.push(["open", id, `${id}.${i}`, clean(e.in_settings ?? e.label)].join("\t"));
+    for (const { e, i } of entries) lines.push(["open", id, `${id}.${i}`, clean(e.page_label ?? e.label)].join("\t"));
     for (const [k, f] of fields) {
       if (f.type === "bool") lines.push(["bool", id, k, f.default ? "1" : "0", f.label].join("\t"));
       else if (f.type === "enum") lines.push(["enum", id, k, String(f.default), f.label, (f.options ?? []).join("|")].join("\t"));

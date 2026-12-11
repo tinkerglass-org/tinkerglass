@@ -114,19 +114,19 @@ test("menu file: a kind and its state follow the args; validation refuses bad on
   assert.throws(() => validateManifest({ ...base, menu: [{ label: "x", run: "b", kind: "menu" }] }), /\/menu\/0\/kind/);
 });
 
-test("open: every entry that is not hidden is a first row of the mod's page, by priority, named by in_settings", () => {
+test("open: every entry that is not hidden is a first row of the mod's page, by priority, named by page_label", () => {
   const base = { schema: 2, id: "tool", name: "Tool", version: "1", summary: "s", build: { bins: { b: { src: ["b.c"] } } },
     config: { k: { type: "bool", label: "K", default: true } } };
-  const m = validateManifest({ ...base, menu: [{ label: "Stop", run: "b", kind: "hidden" }, { label: "Tool", run: "b", in_settings: "Open it", priority: 20 },
+  const m = validateManifest({ ...base, menu: [{ label: "Stop", run: "b", kind: "hidden" }, { label: "Tool", run: "b", page_label: "Open it", priority: 20 },
     { label: "Switch", run: "b", kind: "toggle", state: "tool/b.pid", priority: 10 }] });
   assert.match(settingsText([{ manifest: m, files: [] }]), /^mod\ttool\tTool\nopen\ttool\ttool\.2\tSwitch\nopen\ttool\ttool\.1\tOpen it\nbool\ttool\tk\t1\tK\n$/m);
   const noFields = validateManifest({ ...base, config: undefined, menu: [{ label: "Tool", run: "b" }] });
   assert.equal(settingsText([{ manifest: noFields, files: [] }]), "tinkerglass-settings\t1\nmod\ttool\tTool\nopen\ttool\ttool.0\tTool\n",
     "a mod with entries alone has a page too");
   for (const bad of ["", "a\tb", "a|b", "x".repeat(25)]) {
-    assert.throws(() => validateManifest({ ...base, menu: [{ label: "x", run: "b", in_settings: bad }] }), /in_settings must match pattern/);
+    assert.throws(() => validateManifest({ ...base, menu: [{ label: "x", run: "b", page_label: bad }] }), /page_label must match pattern/);
   }
-  assert.throws(() => validateManifest({ ...base, menu: [{ label: "x", run: "b", kind: "hidden", in_settings: "Go" }] }), /hidden entry/);
+  assert.throws(() => validateManifest({ ...base, menu: [{ label: "x", run: "b", kind: "hidden", page_label: "Go" }] }), /hidden entry/);
 });
 
 test("home and config text the settings file carries: no tab, line break, | or NUL", () => {

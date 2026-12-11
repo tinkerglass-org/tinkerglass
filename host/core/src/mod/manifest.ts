@@ -14,7 +14,7 @@ export interface MenuEntry {
   priority?: number;
   kind?: "app" | "toggle" | "action" | "hidden";
   state?: string;
-  in_settings?: string;   // the label of its row on the mod's page in the console (default: label)
+  page_label?: string;   // the label of its row on the mod's page in the console (default: label)
 }
 
 export interface ConfigField {
@@ -177,7 +177,7 @@ export function validateManifest(m: unknown, where = "mod.json"): Manifest {
   for (const e of x.menu ?? []) {
     if (!bins.includes(e.run)) fail(`menu entry runs unknown binary ${e.run}`);
     if ((e.kind === "toggle") !== (e.state !== undefined)) fail(`menu entry ${e.label}: a toggle needs state, and only a toggle has one`);
-    if (e.in_settings !== undefined && e.kind === "hidden") fail(`menu entry ${e.label}: a hidden entry has no row for in_settings`);
+    if (e.page_label !== undefined && e.kind === "hidden") fail(`menu entry ${e.label}: a hidden entry has no row for page_label`);
   }
   for (const [k, f] of Object.entries(x.config ?? {})) {
     // labels and values travel in the device's tab-separated settings file, which C reads as a string

@@ -758,10 +758,10 @@ test("a live setting is saved as it changes, before the page is left", () => {
   assert.ok(!existsSync(join(r2, "data/tinkerglass/config/background.conf")), "a normal setting waits for Apply");
 });
 
-// a mod whose page starts its own app: the first row, labelled by in_settings
+// a mod whose page starts its own app: the first row, labelled by page_label
 const tuner = validateManifest({
   schema: 2, id: "tuner", name: "Tuner", version: "1", summary: "s", build: { bins: { tuner: { src: ["t.c"] } } },
-  menu: [{ label: "Tuner", run: "tuner", kind: "hidden" }, { label: "Tuner", run: "tuner", in_settings: "Channels" }],
+  menu: [{ label: "Tuner", run: "tuner", kind: "hidden" }, { label: "Tuner", run: "tuner", page_label: "Channels" }],
   config: {
     band: { type: "enum", label: "Band", default: "A", options: ["A", "B"] },
     auto: { type: "bool", label: "Auto", default: true, live: true },

@@ -147,8 +147,8 @@ token-enabled proxy on a trusted network; do not expose it publicly if private r
   "assets": ["assets/*"],               // installed to mods/<id>/assets/
   "menu": [{ "label": "My Tool", "subtitle": "…", "icon": "assets/icon.rgba",
              "run": "my_tool", "args": ["-x"], "priority": 300,
-             "kind": "app", "in_settings": "Open" }],   // app | toggle (+ "state") | action | hidden;
-                                           // in_settings: the row's label on the mod's page (default: label)
+             "kind": "app", "page_label": "Open" }],   // app | toggle (+ "state") | action | hidden;
+                                           // page_label: the row's label on the mod's page (default: label)
   "config": { "enabled": { "type": "bool", "label": "On", "default": true },
               "tone": { "type": "enum", "label": "Tone", "default": "Soft", "options": ["Soft", "Bright"], "live": true },
               "speed": { "type": "int", "label": "Speed", "default": 3, "min": 1, "max": 10, "step": 1 },
