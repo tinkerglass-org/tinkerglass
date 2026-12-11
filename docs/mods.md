@@ -13,7 +13,7 @@ several of these.
 |---|---|---|
 | Code inside the stock UI | `build.preload` | a library preloaded into `dji_glasses` (hooks, looks, services) |
 | Programs | `build.bins` | `mods/<id>/bin/<name>`, own processes |
-| Menu entries | `menu` | entries in the tinkerglass console's Apps that start a program |
+| Menu entries | `menu` | the first rows of the mod's page in the tinkerglass console: a switch, or what starts a program |
 | Settings | `config` | shown on the goggles by the tinkerglass console; stored in `config/<id>.conf` |
 | Home | `home` | a row, card, pills, footer line and logs on the console's Home ([Home](#home)) |
 | User data | `data` | upload slots in the app; stored in `data/<id>/` |
@@ -148,11 +148,12 @@ token-enabled proxy on a trusted network; do not expose it publicly if private r
   "menu": [{ "label": "My Tool", "subtitle": "…", "icon": "assets/icon.rgba",
              "run": "my_tool", "args": ["-x"], "priority": 300,
              "kind": "app", "in_settings": "Open" }],   // app | toggle (+ "state") | action | hidden;
-                                           // in_settings: a first row on the mod's Settings page that starts the app
+                                           // in_settings: the row's label on the mod's page (default: label)
   "config": { "enabled": { "type": "bool", "label": "On", "default": true },
               "tone": { "type": "enum", "label": "Tone", "default": "Soft", "options": ["Soft", "Bright"], "live": true },
               "speed": { "type": "int", "label": "Speed", "default": 3, "min": 1, "max": 10, "step": 1 },
-              "style": { "type": "enum", "label": "Style", "default": "Calm", "options": ["Calm", "Lively"] } },
+              "style": { "type": "enum", "label": "Style", "default": "calm", "options": ["calm", "lively"],
+                         "labels": { "calm": "Calm", "lively": "Lively" } } },
   "data": { "image": { "label": "Picture", "accept": "image/*", "file": "pic.jpg", "max_kb": 2048 } },
   "home": { "glyph": "settings", "idle": "Off", "card": true, "footer": "Mine" },  // see Home below
   "web": { "panel": "web/Panel.svelte" } // first-party mods only
@@ -178,7 +179,10 @@ token-enabled proxy on a trusted network; do not expose it publicly if private r
   `maturity: "stable"`. Schema 2 retains `experimental`.
 - `int` settings are sliders on the goggles and in the app (`min`, `max`, `step`, optional
   `unit` such as `"%"`).
-- `string` settings are text fields in the app (the goggles' settings app leaves them out); with
+- An `enum`'s `labels` name its options for the goggles and the app; the stored value (and `when`, `tg
+  config`, `cfg_get`) stays the option, so a mod can rename what users see without migrating stored settings.
+- `string` settings are text fields in the app; the goggles have no keyboard, so the mod's page lists them
+  read-only under "Set in the web app" (a `secret` one only as set, not set or the default); with
   `"secret": true` (a password) the app's field is a password field and `tg config` hides the
   value unless `--show-secrets`. That only masks it: the config file holds it in plain text,
   mode 0644, readable by any process on the goggles (and over ADB).
@@ -191,7 +195,7 @@ token-enabled proxy on a trusted network; do not expose it publicly if private r
   checked against your `config` (an unknown choice or a bad number gives the default, numbers stay
   in range) or the default, so a mod needs no defaults or fallbacks of its own. It reads the file
   each time: call it when you use the value. Settings belong on the goggles (see architecture.md):
-  the settings app renders this schema there; the web app shows it as a form too. On the goggles,
+  the console renders this schema there; the web app shows it as a form too. On the goggles,
   `"live": true` saves the field immediately; other fields wait for Back or Apply. Only a changed
   non-live setting needs a UI reload. Export `void tg_mod_changed(int what)` to hear of changes: the
   loader calls it (on its watcher thread, a few hundred ms after the change) with
@@ -206,8 +210,10 @@ token-enabled proxy on a trusted network; do not expose it publicly if private r
   `use` is for programs (`build.bins`); a preload cannot have it.
 - `data` slots appear as uploads in the app and land in `/data/tinkerglass/data/<id>/<file>`.
 - The More menu shows only the core entries (tinkerglass, and entries a preload adds with the
-  menu service); the mods' `menu` entries are in the tinkerglass console's Apps category, by
-  `priority` (lower = higher up). `kind` says how:
+  menu service). The console's Mods list has one row per mod with a page; a row only opens the page (a mod's
+  switch shows its state there, but is changed only on the page). The page starts with the mod's `menu` entries
+  by `priority` (lower = higher up), then its Home status (with `home`: the card's reading, so a failure that
+  says why shows next to the switch), its settings and its strings. `kind` says what an entry's row does:
   `app` (default) is a row with `›` that starts the program and closes the console (the program
   shows its own screen); `toggle` is a switch that starts the program and stays, on while the pid
   in the run-root file `state` (e.g. `my_mod/tool.pid`, the pid alone or `pid=` and `start=` lines from `tg_status_self`) lives.
@@ -219,7 +225,7 @@ token-enabled proxy on a trusted network; do not expose it publicly if private r
 - Menu entries start `mods/<id>/bin/<run>` with fork/exec (no shell), in their own session,
   without `LD_PRELOAD`, with `TG_MOD_ID`, `TG_RUN_DIR`, `TG_DATA_DIR`, `TG_CONFIG_FILE` and
   `TG_RUN_ROOT` set, and `TG_LAUNCHED_BY`: `menu` for a press on the goggles (a tap in the More
-  menu, or a row in the console's Apps), `request` for any other launch request (`tg dev open`, the
+  menu, or a row on a mod's page in the console), `request` for any other launch request (`tg dev open`, the
   control link's launch, `tgd`), so an app can tell a press on the goggles from a host's start.
 
 ## A mod's own contract
@@ -254,7 +260,7 @@ The tinkerglass console (core.settings) opens from More → tinkerglass or with 
 left on the home screen (with nothing of DJI's open; core.display's `console_key` setting turns
 that off), on the category rail: Home on first use, the last category thereafter. Home is read-only: status cards, rows from mods that declare `home`, devices
 and viewers when present, and recent errors. OK on an error opens its line in Logs. Switches
-belong in Apps and Settings. The rail has a LIVE footer and Logs has a source pill per log.
+belong on the mods' pages. The rail has a LIVE footer and Logs has a source pill per log.
 core.display draws pills by DJI's own readouts. None of it knows a mod by name: a mod
 gets each part by declaring it in `home` and writing a status file. The limits (`cards`, `mods`,
 `devices`, `errors`, `footer`, `logs`, `sources`, `pills`, `peers`) and the glyph names are in
