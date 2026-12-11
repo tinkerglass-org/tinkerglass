@@ -9,7 +9,7 @@
  *                      subscriber starts the MCU stream, the last one (or its death) stops it.
  *
  * Transport: a Unix SOCK_SEQPACKET socket at $TG_RUN_ROOT/<TG_FILE_HUB_SOCKET> (on the goggles
- * /data/vendor/tinkerglass/run/hub/hub.sock). One packet is one message: a tg_hub_hdr, then the
+ * /data/tinkerglass/run/hub/hub.sock). One packet is one message: a tg_hub_hdr, then the
  * payload of its type. Payload sizes are fixed per type and version, both sides refuse anything
  * else. Native byte order (both ends run on the goggles).
  *

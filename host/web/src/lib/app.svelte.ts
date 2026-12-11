@@ -12,21 +12,21 @@ import { bootStartState, type BootStartState } from "#core/bootstart.ts";
 import { readBundle, sha256Hex, type Bundle } from "#core/bundle.ts";
 import { firmwareFromBuild, firmwareInfo, type FirmwareInfo } from "#core/contract.ts";
 import { sleep, type Device } from "#core/device.ts";
-import { tgd, isHealthy, reboot as rebootGoggles, suspect, type TgdStatus } from "#core/tgd.ts";
-import { enterUsbMode, install, maybeEnterUsbMode, readStatus, reloadSession, setBootStart, setSafeMode, startSession, uninstall, type SessionOpts, type SessionResult } from "#core/install.ts";
+import { tgd, isHealthy, suspect, type TgdStatus } from "#core/tgd.ts";
+import { enterUsbMode, install, maybeEnterUsbMode, reloadSession, setBootStart, setSafeMode, startSession, uninstall, type SessionOpts, type SessionResult } from "#core/install.ts";
 import { AdbGoggles, LinkGoggles, dataPath, type Goggles } from "#core/goggles.ts";
 import { Capability, Role, Topic, USB_CLASS, USB_PROTOCOL, USB_SUBCLASS, connectControl, type ControlLink, type LinkEvent } from "#core/link.ts";
-import { isCore } from "#core/manifest.ts";
+import { isCore } from "#core/mod/manifest.ts";
 import { detectLegacy, type LegacyInstall } from "#core/legacy.ts";
 import { defaultSelection, updateFor, type Update } from "#core/plan.ts";
-import { selinuxMode, type SelinuxMode } from "#core/selinux.ts";
+import { stayedEnforcing } from "#core/selinux.ts";
 import { isRunning } from "#core/session.ts";
 import { enableAdb, UsbClaimError } from "#core/usb.ts";
 import { connection } from "./connection.svelte.ts";
 import { timeline, type Timeline } from "./progress.ts";
 import { BUNDLE_PATH, BUNDLE_SHA256, PREVIEW_PR, SOURCE } from "./site.ts";
 import { BUSY_LOCK } from "./update.svelte.ts";
-import { WebAdbDevice, grantedAdbDevice } from "./webadb.ts";
+import { WebAdbDevice, grantedAdbDevice, sameUsbDevice } from "./webadb.ts";
 
 export type Screen = "start" | "connecting" | "install" | "working" | "overview";
 /** where a connect is: enabling ADB over DUML, waiting for the goggles to come back, reading */
@@ -83,9 +83,6 @@ class App {
   /** the mods run (the loader's early report), tgd's full check is still to come */
   finalCheck = $state(false);
   devMode = $state(stored("tg.dev", false));
-  /** developer option: leave SELinux permissive after installs and starts (denials only logged) */
-  permissive = $state(stored("tg.permissive", false));
-  selinux = $state<SelinuxMode | null>(null);
   needClick = $state(false);
   /** the page lost the goggles (unplugged, adb gone, two status reads in a row failed): what
    *  `status` says is the last sighting, not what the goggles do now */
@@ -139,15 +136,14 @@ class App {
     this.devMode = on;
     store("tg.dev", on);
     if (!this.usb || !this.link && !this.dev) return;
-    if (on && !this.dev) void WebAdbDevice.connect(false).then((d) => { this.dev = d; }, (e) => { this.error = String(e?.message ?? e); });
+    if (on && !this.dev) void WebAdbDevice.connect(false, this.usb).then((d) => { this.dev = d; }, (e) => { this.error = String(e?.message ?? e); });
     else if (!on && this.dev && this.link) void this.releaseAdb();
   }
-  setPermissive(on: boolean) { this.permissive = on; store("tg.permissive", on); }
 
   /** Sessions run as at boot, exactly as from ./tg (same core code). */
   private session(): SessionOpts {
     return {
-      firmware: this.fw ?? firmwareInfo(null), log: this.log, permissive: this.devMode && this.permissive,
+      log: this.log,
       session: (p) => { if (this.progress) { this.progress.session = p; this.progress.sessionAt = Date.now(); } },
       running: (s) => { this.status = s; },
     };
@@ -225,9 +221,11 @@ class App {
    *  (the mods are not running). */
   private async openLink(d: USBDevice) {
     const link = await connectControl(d, 0, Role.WEB_APP, `tinkerglass web app ${SOURCE}`);
+    this.discardOtherAdb(d);
     this.usb = d;
     this.link = link;
     this.g = new LinkGoggles(link);
+    connection.enforcing = null;   // the mods run: permissive
     link.onEvent((e) => this.onLinkEvent(link, e));
     if (link.can(Capability.EVENTS)) await link.subscribe([Topic.STATUS, Topic.CONFIG]);
     this.log(`control link: tinkerglass ${link.welcome?.version ?? "?"} on control 0`);
@@ -245,9 +243,18 @@ class App {
   private linkGone() {
     void this.link?.close().catch(() => {});
     this.link = null;
+    this.discardOtherAdb(this.usb);
     this.g = this.dev ? new AdbGoggles(this.dev) : null;
     if (this.status && !this.dev) this.status = { ...this.status, session: { running: false, info: null, health: null } };
     void this.findLink();
+  }
+
+  private discardOtherAdb(usb: USBDevice | null) {
+    const dev = this.dev;
+    if (dev && (!usb || !sameUsbDevice(dev.usb, usb))) {
+      this.dev = null;
+      void dev.close();
+    }
   }
 
   private finding = false;
@@ -282,8 +289,9 @@ class App {
     const own = !this.dev;
     if (own) {
       this.log("connecting ADB for this step…");
-      this.dev = await WebAdbDevice.connect(false);
-      if (!this.link) this.g = new AdbGoggles(this.dev);
+      const d = await WebAdbDevice.connect(false, this.usb ?? undefined);
+      if (!this.link) this.adopt(d);
+      else this.dev = d;
     }
     try {
       return await fn(this.dev!);
@@ -399,30 +407,38 @@ class App {
     this.usb = dev.usb;
     this.stage = "reading";
     this.log(`connected (${dev.label})`);
+    this.noteSelinux(dev);
     connection.connected = true;
     this.startHealth();
-    if (!this.fw?.version) {
-      const build = (await dev.sh("getprop ro.dji.build.version")).out.trim();
-      this.setFw(firmwareInfo(firmwareFromBuild(build)));
-    }
-    // SELinux stays as it is (enforcing after a boot): our state is readable from the ADB
-    // shell either way; installs switch to permissive for the commit and back afterwards
-    this.status = await readStatus(dev, this.fw!, this.log);
+    if (!this.fw?.version) this.setFw(dev.firmware ?? null);
+    this.status = await this.g.status();
     // independent reads, at once (one ADB connection carries several shells)
-    const [legacy, mode] = await Promise.all([detectLegacy(dev), selinuxMode(dev).catch(() => null), this.loadBundle()]);
+    const [legacy] = await Promise.all([detectLegacy(dev), this.loadBundle()]);
     this.legacy = legacy;
-    this.selinux = mode;
     this.screen = this.status?.installed ? "overview" : "install";
   }
 
   refresh = async () => {
     if (this.link && this.g) { this.status = await this.g.status(); return; }
-    if (!this.dev) return;
-    try { this.status = await new AdbGoggles(this.dev).status(); } catch (e) {
-      try { await this.dev.reconnect(); this.status = await new AdbGoggles(this.dev).status(); } catch { throw e; }
+    const dev = this.dev;
+    if (!dev) return;
+    try { this.status = await new AdbGoggles(dev).status(); } catch (e) {
+      try { if (await this.reopenAdb(dev)) this.status = await new AdbGoggles(dev).status(); } catch { throw e; }
     }
-    this.selinux = await selinuxMode(this.dev).catch(() => null);
   };
+
+  private async reopenAdb(dev: WebAdbDevice) {
+    if (this.dev !== dev) return false;
+    await dev.reconnect();
+    if (this.dev !== dev) {
+      await dev.close();
+      return false;
+    }
+    if (this.link) return false;
+    this.usb = dev.usb;
+    this.noteSelinux(dev);
+    return true;
+  }
 
   // ---- noticing a lost connection -----------------------------------------------------------
 
@@ -468,7 +484,11 @@ class App {
     // an ADB transport often just needs a new connection (adbd restarted, the goggles
     // re-enumerated): try that before calling it lost
     if (this.dev) {
-      try { await this.dev.reconnect(); await ask(); this.healthFails = 0; return; } catch { /* lost */ }
+      const dev = this.dev;
+      try {
+        if (await this.reopenAdb(dev)) { await ask(); this.healthFails = 0; }
+        return;
+      } catch { if (this.dev !== dev || this.link) return; }
     }
     this.markLost();
   }
@@ -499,7 +519,6 @@ class App {
     try {
       const d = await this.tinkerglassDevice();
       if (d) {
-        this.usb = d;
         try {
           await this.openLink(d);
           connection.connected = true;
@@ -579,7 +598,6 @@ class App {
           usbSwitch: !opts.ram ? { reconnect: this.usbReconnect(), release: this.usbRelease(), reconnected: (d) => this.adopt(d as WebAdbDevice) } : undefined,
           bootStartWanted: () => !this.bootOffRequested,
           client: `web ${bundle.meta.version}${SOURCE === "preview" ? ` preview${PREVIEW_PR ? ` #${PREVIEW_PR}` : ""}` : ""}`,
-          permissive: s.permissive,
           session: s.session,
           // the mods run: show the overview while tgd's check finishes in the background
           running: (st) => { this.status = this.bootOffRequested ? { ...st, armed: false } : st; this.finalCheck = true; this.screen = "overview"; },
@@ -591,15 +609,14 @@ class App {
           if (rate > 0) store("tg.rate", String(Math.round(rate)));
         }
         if (!res.ok)
-          this.error = this.finalCheck
-            ? `The mods started, but stopped before their final check${res.suspect ? ` (most likely ${res.suspect})` : ""}.${res.rolledBack ? " The previous version is back." : ""}`
+          this.error = this.finalCheck && res.suspect !== undefined
+            ? `The mods started, but stopped before their final check${res.suspect ? ` (most likely ${res.suspect})` : ""}.${res.rolledBack ? " The previous version is back." : ""}${res.rollbackError ? ` ${res.rollbackError}.` : ""}`
             : `${res.error}${res.rolledBack ? ". The previous version is back." : ""}`;
       } finally {
         this.progress = null;
         this.op = null;
         this.finalCheck = false;
         if (this.legacy?.present) this.legacy = await detectLegacy(this.dev!).catch(() => this.legacy);
-        this.selinux = await selinuxMode(this.dev!).catch(() => null);
         if (!this.status) await this.refresh().catch(() => {});
         this.screen = this.status?.installed ? "overview" : "install";
       }
@@ -622,9 +639,9 @@ class App {
     while (Date.now() < end && this.g) {
       await sleep(1000);
       s = await this.g.status().catch(() => null);
-      if (s?.session.info && s.session.info !== before && isHealthy(s)) return { ok: true, status: s, denials: null };
+      if (s?.session.info && s.session.info !== before && isHealthy(s)) return { ok: true, status: s };
     }
-    return { ok: !!s && isHealthy(s), status: s, denials: null };
+    return { ok: !!s && isHealthy(s), status: s };
   }
 
   restart = () => this.guard("Restarting", () => this.watched("restart", "Restarting the mods",
@@ -670,11 +687,12 @@ class App {
    *  browser's access carries over), the old one closed first. */
   private usbReconnect() {
     let cur: WebAdbDevice | null = this.dev;
+    const expected = cur?.usb ?? this.usb ?? undefined;
     return async () => {
       await cur?.close().catch(() => {});
       cur = null;
       const c = await Promise.race([
-        WebAdbDevice.connect(false),
+        WebAdbDevice.connect(false, expected),
         sleep(10_000).then((): never => { throw new Error("no answer within 10 s"); }),
       ]);
       cur = c;
@@ -693,6 +711,13 @@ class App {
     this.dev = d;
     this.usb = d.usb;
     this.g = new AdbGoggles(d);
+    this.noteSelinux(d);
+  }
+
+  /** Goggles that stayed enforcing: said once per connection, and in the firmware warning. */
+  private noteSelinux(d: WebAdbDevice) {
+    connection.enforcing = d.permissive ? null : stayedEnforcing(d.firmware);
+    if (connection.enforcing) this.log(connection.enforcing);
   }
 
   switchUsb = () => this.guard("Switching USB", async () => {
@@ -721,18 +746,23 @@ class App {
     // an install from before boot.rc was always installed: reinstall once, then arm
     if (on && !this.status?.boot_start_installed) await this.install(this.selection(), { ram: false });
     await this.withAdb(async (dev) => {
-      await setBootStart(dev, on, this.session());
+      await setBootStart(dev, on);
       this.status = await new AdbGoggles(dev).status();
     });
   });
 
-  /** Reboot the goggles: the running session stops (stock UI back), syncs and hands over to
-   * init, which refuses that to a shell's domain. The page loses USB with the reboot and picks
-   * the goggles up again by itself once they are back. */
-  reboot = () => this.guard("Rebooting", () => this.withAdb(async (dev) => {
-    await rebootGoggles(dev);
+  /** The running session does it, asked over the link. The page loses USB and picks the
+   *  goggles up again once they are back. */
+  reboot = () => this.guard("Rebooting", async () => {
+    await this.link!.power(false);
     this.log("the goggles are rebooting");
-  }));
+  });
+
+  /** They stay off until the power button. */
+  powerOff = () => this.guard("Switching off", async () => {
+    await this.link!.power(true);
+    this.log("the goggles are switching off");
+  });
 
   /** Start the mods (they are stopped: no link). */
   start = () => this.guard("Starting", () => this.watched("restart", "Starting the mods",
@@ -746,13 +776,13 @@ class App {
     })));
 
   safeMode = (on: boolean) => this.guard(on ? "Pausing mods" : "Resuming mods", () => this.withAdb(async (dev) => {
-    await setSafeMode(dev, on, this.session());
+    await setSafeMode(dev, on);
     if (!on) await this.watched("restart", "Starting the mods", () => startSession(dev, this.session()));
     else this.status = await new AdbGoggles(dev).status();
   }));
 
   remove = (purge: boolean) => this.guard("Uninstalling", () => this.withAdb(async (dev) => {
-    await uninstall(dev, purge, this.fw ?? firmwareInfo(null), this.log, this.session().permissive);
+    await uninstall(dev, purge, this.log);
     this.status = await new AdbGoggles(dev).status();
     this.screen = "install";
   }));
@@ -790,6 +820,7 @@ class App {
     this.status = null;
     this.fwAccepted = false;
     connection.connected = false;
+    connection.enforcing = null;
     this.setFw(null);
     this.screen = "start";
   };

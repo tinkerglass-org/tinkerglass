@@ -36,35 +36,48 @@ manifests, plans an install and transfers an extracted staging tree with a line-
   core/bin/tinkerglass_hub                 the hub; core/bin/tinkerglass_settings the settings app
                                        (dji_services_exec)
   mods/<id>/...                         mod libraries, binaries, assets
-/data/vendor/tinkerglass/
+/data/tinkerglass/
   config/<id>.conf                      user settings (key=value), never touched by an install
   data/<id>/                            user data (images, ...), kept on uninstall unless purged
-  state/                                armed, attempts, disabled, build, last_boot, last_crash
-/cache/upgrade_test/                    derived state, re-planted by every boot start:
-  upgrade_info                          upgrade_tag:client_saved_cmd_size + its value
-  UP_INFO_BLK_UP_TEST_SAVED_CMD         the fixed command line init gets
+  state/                                armed, attempts, disabled, build, install_id, last_boot, last_crash
   log/tinkerglass.log(.1)                  ring log, 2 x 256 KiB, shared by all components
   run/                                  cleared on every start: health, breadcrumb, session, leases
   run/hub/                              the hub's socket and lock; imu_on (kept until a stop
                                        of the MCU attitude stream is confirmed)
-  stage/                                upload area of an install in progress
+  uploads/<uuid>/                       one install's upload, separate from older hosts' stage/
+/cache/upgrade_test/                    derived state, re-planted by every boot start:
+  upgrade_info                          upgrade_tag:client_saved_cmd_size + its value
+  UP_INFO_BLK_UP_TEST_SAVED_CMD         the fixed command line init gets
 ```
 
 Every directory above has the mode and SELinux label that `contract/device.json` (`tree`) gives
 its class; `tgd` creates and repairs them at every commit and session start (umask 022), so two
 units end up identical whatever created a folder first (the ADB shell has umask 000, init 077).
-Host code creates only `stage/`. A RAM try is a tmpfs that `tgd commit --ram` mounts over
+Host code creates the upload area before it has a `tgd` to run. Commit removes its own stage;
+on error the host tries to remove it. Losing the connection can leave an abandoned upload in
+`/data`. An installed `tgd` removes the upload area during uninstall. If a first install never
+published `tgd`, uninstall leaves all stages alone: another host may still be uploading. Once
+the failed uploader has stopped, remove **only** the exact `/data/tinkerglass/uploads/<uuid>`
+directory in that install's progress log or, with `--json`, in the error if cleanup could not be
+confirmed. If allocation itself was not confirmed, verify ownership before removing anything.
+Never sweep the parent or guess from age.
+A RAM try is a tmpfs that `tgd commit --ram` mounts over
 `/vendor/tinkerglass` itself (creating the empty mount point once); a real install or an uninstall
 unmounts it first.
 
-Why `/data/vendor`, and why labeled `system_data_file`: under enforcing SELinux the stock UI
-domain `dji_services` may not write `/data/local/tmp`, and on the default label of `/data/vendor`
-(`vendor_data_file`) it may use files but not directories. `dji_domain`, which contains
-`dji_services`, has full rights on `core_data_file_type`, the label of DJI's own `/data/dji`
-(`system_data_file`), so the data tree carries that label. Libraries keep the default `/vendor`
-label (`vendor_file`), which `dji_services` may map and execute. Labels are set on our own files
-at install time; no policy or `file_contexts` file is edited. Nothing in the runtime uses
-`/data/local/tmp`.
+Why `/data/tinkerglass`, and why labeled `system_data_file`: under enforcing SELinux the stock UI
+domain `dji_services` may not write `/data/local/tmp`, and on `vendor_data_file` it may use files
+but not directories. `dji_domain`, which contains `dji_services`, has full rights on
+`core_data_file_type`, the label of DJI's own `/data/dji` (`system_data_file`), so the data tree
+carries that label. That is also the `file_contexts` default for `/data/tinkerglass`, so a
+relabel leaves it alone. Versions up to 0.3.0 used `/data/vendor/tinkerglass`. On some units
+init relabels everything under `/data/vendor` to `vendor_data_file` early in the boot (seen on
+one 01.00.1600 unit at every boot: the directories' change time is about a second after
+power-on; on another 01.00.1600 unit the labels survived, cause unknown). There `tgd boot` could
+not open its own tree and every boot start ended in the stock UI. A commit moves such a tree over (config,
+data, state, log) and removes it. Libraries keep the default `/vendor` label (`vendor_file`),
+which `dji_services` may map and execute. Labels are set on our own files at install time; no
+policy or `file_contexts` file is edited. Nothing in the runtime uses `/data/local/tmp`; only the host runs a copy of a leftover `tgd` there (`tinkerglass-tgd.<hex>`) to uninstall it, and every uninstall removes `/data/local/tmp/tinkerglass*` (such copies, and the `tinkerglass-dev` dir of earlier dev tools).
 
 ## Processes and SELinux domains
 
@@ -74,7 +87,7 @@ started it. Which domain a part runs in depends on who started `tgd`:
 | Part | Process | Started by | Domain at boot start | Domain in a host session |
 |---|---|---|---|---|
 | boot trigger (the fixed command line) | `sh -c` under DJI's `upgrade_test` | `start_dji_system.sh` → `product_config.sh` → `start_upgrade_test.sh -r` → `upgrade_test load_cmd` → `system()` | `start_dji_system` | — |
-| `tgd boot` / `tgd start` (launcher, supervisor) | `tgd` | init (`tinkerglass_boot` in `boot.rc`, after the trigger's `ctl.loadrc`) / the ADB shell through `runcon` (`tg start`, install, RAM try, the app) | `dji_services` (exec label `dji_services_exec`) | `dji_services` too (`su` only if `runcon` is refused) |
+| `tgd boot` / `tgd start` (launcher, supervisor) | `tgd` | init (`tinkerglass_boot` in `boot.rc`, after the trigger's `ctl.loadrc`) / the ADB shell through `runcon` (`tg start`, install, RAM try, the app) | `dji_services` (exec label `dji_services_exec`) | `dji_services` too |
 | `tgd status`, `commit`, `arm`, … | short-lived `tgd` | the ADB shell | — | `su` |
 | modded UI | `dji_glasses` (DJI's binary), child of `tgd` | `tgd` (fork, exec with `LD_PRELOAD`) | `dji_services` | `dji_services` |
 | loader, `core.display`, `core.menu`, mod libraries (`background`, `sounds`) | inside that `dji_glasses` | `LD_PRELOAD` (loader first) | same as the UI | same as the UI |
@@ -86,19 +99,20 @@ started it. Which domain a part runs in depends on who started `tgd`:
 
 Consequences: everything of ours runs in `dji_services`, the stock UI's own domain, so the policy
 DJI wrote for its UI is what our code gets (see the label choices above and the known limits in
-[safety.md](safety.md)). It runs enforcing at boot and, by default, in host sessions too
-(the ADB shell is permissive only for the switch into the domain, which `su` may not do under
-enforcing, and for commits and `/cache` writes); every start reports the domain's denials ([dev.md](dev.md)). `core.display`
-and the other libraries never run as processes of their own: the menu patches EW objects and
-`core.display` changes the GUI plane's blending, both of which only the UI process can do.
+[safety.md](safety.md)). SELinux is permissive for all of it (safety.md, I8): `tgd boot` clears
+the kernel's enforce flag after its boot gates through `/dev/mem` (labelled `device`, which
+`dji_domain` may map), and a host switches goggles that booted stock when its ADB connection
+opens. No stock domain logs a denial on the goggles, so this changes nothing for DJI's services;
+mods need it (e.g. `ptrace` of the camera service). `core.display` and the other libraries
+never run as processes of their own: the menu patches EW objects and `core.display` changes the
+GUI plane's blending, both of which only the UI process can do.
 `dji_glasses`' own children (DJI's helpers) may inherit `LD_PRELOAD`; the loader and
 `core.display` stay inactive in any process where they were not initialised.
 
 The hub's socket: the policy lets `dji_domain` connect to its own Unix sockets and lets
 `dji_services` create socket files in `system_data_file` directories and execute its own
-binaries, so the hub can re-execute itself for its helper. The ADB shell's `su` may not connect
-to `dji_services`: a hub client started from the shell only gets through while the kernel is
-permissive.
+binaries, so the hub can re-execute itself for its helper. The ADB shell's `su` may connect to
+`dji_services` only while permissive, which a session always is.
 
 ## Decisions
 
@@ -116,7 +130,8 @@ Options considered for each piece of shared infrastructure:
 Result:
 
 - **`core.menu`** (`device/core/menu`). Entries come from mod manifests (`menu` blocks): the
-  host writes them to the version's `menu` file, `core.menu` reads it at start. App mods
+  host writes them to the version's `menu` file, `core.menu` reads it at start; only core
+  entries go into DJI's More menu, the mods' are in the Tinkerglass console. App mods
   therefore need no `.so` at all. A tap starts the mod's binary with `posix_spawn` and `setsid`,
   no shell string. Mods that need dynamic entries call the `menu` service. `Postreload` is
   resolved by name (`MxBindableAbstractMenu_Postreload`), not by vtable slot, and there is no
@@ -128,13 +143,22 @@ Result:
   app dies, the stock GUI comes back), the `EVIOCGRAB` block (so apps can grab the buttons where
   the policy allows it), the key filter (the UI's own `read`/`__read_chk` of the input devices
   lose the button presses an app takes: all of them while the UI is hidden, only the lease's keys
-  while it shows and is not busy; under enforcing `dji_services` may not `EVIOCGRAB`, and a release
+  while it shows and is not busy, for apps that don't `EVIOCGRAB` them (under enforcing `dji_services` may not); a release
   passes only after a press the UI got), the UI's busy state (`run/display/ui_busy`: its menu, a
   panel, the quick bar or a dialog shows; found by class through the exported `__vmt_` symbols),
   the suppression of the home picture while a shown GUI lies over an app's picture (the
   background layer's opacity, set to 0 and back: never its visibility, which the UI reads back as
   state; hiding the layer moved the UI's key focus to it and could leave the UI blank), and
   screenshots on request (`run/display/screencap.req`).
+  It also draws the status pills (`badge.h`): a card left of DJI's bottom readouts, as tall as
+  their icons (`contract/device.json` `status_badge`), with the pills the mods declare
+  (`home.pills` in mod.json, [mods.md](mods.md#home)) in Home order. Each pill is a `pill=` line
+  of the mod's status file while its writer lives, else the declared glyph in grey. A grey pill is
+  a muted outline, a coloured one a solid fill with dark ink. core.display's own `status_icons`
+  setting picks all of them (default), only the coloured ones, or none. The worker reads the
+  status files once per `poll_ms`; only a change posts a new card to the UI thread, which replaces
+  a disabled group (never focused, takes no keys) in the UI's root and restacks an open popup
+  above it. It is hidden while an app holds the GUI lease or the UI is busy.
 
 ### Failure handling: fall back to stock, name the suspect
 
@@ -162,7 +186,9 @@ such boots remove the trigger and pause boot start until it is re-armed.
 
 Hosts (`tg` and the app, `host/core/src/session.ts`) *show* the mods as running earlier: as soon
 as a loader report belongs to the UI `tgd` started, says every module loaded and the UI drew
-frames. The loader reports every second until that is so, then at the contract's 10/20/30 s. That is display only: finalize, arming and the rollback decision wait for
+frames. The loader looks every second and writes a report as soon as that is so (also past the
+schedule, for a UI that draws late), besides the contract's 10/20/30 s; nothing in between (`run/`
+is on flash). That is display only: finalize, arming and the rollback decision wait for
 `healthy=1`, and a start that dies after the early report is rolled back like any other.
 
 ### Updates while the mods run
@@ -173,20 +199,27 @@ stock UI: about 13–15 s per update. Now a running session switches in place: t
 and commits while the session runs (the commit writes the new version next to the running one
 and swaps `current`; the running UI keeps its mapped files), then writes `run/switch.req`.
 `tgd` loads the new version (index, preload, hub), stops the menu's apps, the hub and the
-modded UI (which is past its settle time), and starts the new version's UI at once, with no
-stock UI in between. Health, finalize and rollback work as for a start. Not switched in place:
+modded UI (which is past its settle time), drops what the old version left for its next UI
+(`run/launch.after-*`, whose ids name the old version's entries, and `run/reload.req`), and
+starts the new version's UI at once, with no stock UI in between; the new UI's core.menu drops
+every launch request from before it. Health, finalize and rollback work as for a start. Not switched in place:
 a move between RAM and `/vendor` (the commit stops the session then), and a new `tgd` (the
 running one stays until the next start), so those stop and start as before. A boot session
-that is healthy but not yet stable counts as a good boot when it switches. Restarting a running
+that is not yet healthy counts as a good boot when it switches. Restarting a running
 session (`tg start`, the app's Restart) uses the reload request the same way.
 
-### Starting apps from a host
+### Starting apps: launch requests
 
-`core.menu` starts an entry's app when `run/menu/launch.req` holds `<entry or mod id> [args]`:
-the same environment and SELinux domain as a tap (`dji_services`), the args after the entry's
-own. `tg dev open`, the PC Display panel and eyepiece-pc use it. An app started from the ADB shell
-runs as `su`, which under enforcing may not connect to the hub (no head tracking for PC
-Display). The request needs the mods running; nothing else picks it up.
+`core.menu` starts an entry's app for a launch request, a file `run/menu/launch-<writer>-<pid>-<n>`
+holding `<entry or mod id> [args]`: the same environment and SELinux domain as a tap
+(`dji_services`), the args after the entry's own. The console, tgd (after a reload), core.link (the
+PC Display panel, eyepiece-pc) and `tg dev open` write them; an app started from the ADB shell runs
+as `su` instead, with the shell's environment. One protocol for every writer
+(`device/sdk/tg_request.h`): a request has a name of its own, so none replaces another; it is
+written as `.<name>` and renamed into place, so `core.menu` never reads half of one; `core.menu`
+claims it by renaming exactly that file away before reading it (every 100 ms); a writer that waits
+for its request to be taken and gives up removes its own file, never another's. The requests need
+the mods running; a new UI drops the ones from before it unread.
 
 ### No panic combo
 
@@ -197,14 +230,85 @@ extra safety.
 
 ### Previous version on `/vendor`
 
-An install writes the new version next to the running one and swaps `current`. The previous
-version is kept only until the new one has reported healthy once; the installer then deletes it
-(`tgd finalize`). If the new version never gets healthy, the installer swaps back
-(`tgd rollback`). There is no long-term rollback copy.
+An install writes the new version next to the running one (as `.build-<dir>` until it is
+complete) and swaps `current`. Each commit returns a fresh install ID, even if it reuses the
+same directory, and first writes it atomically to the one receipt, `state/install_id` (target,
+ID, directory, rollback target); a second slot, `state/install_id.next`, that test builds of
+this design left goes with it. The rollback target is the last version known good: a commit
+on top of a version still awaiting health, the same version included, keeps that version's
+target; otherwise it is the version replaced. A RAM try cannot hide a real update while that
+target is pending. Once the healthy finish has run, an identical reinstall has no previous
+version. A current version without a matching receipt (the swap failed after the receipt was
+written, a revert, a RAM try in between) is unknown: it needs a fresh install to settle or
+revert, and commits delete no other version for it (its rollback target may be among them).
+If the receipt rename succeeded but its directory sync failed, the failure reports the new ID
+and rollback target; it is usable now but not confirmed durable. A changed fixed boot rc is
+staged first and published (or removed for a no-rc version) only after `current` is selected. If a
+power loss in between leaves an old rc on a no-rc version, `tgd boot` stays stock. The
+supervisor records the directory it actually launched, including after an in-place switch.
+The host waits for that directory's health before sending `tgd settle <new> <id> arm|disarm`.
+With `/vendor` locked, `tgd` checks the directory, install ID, target (RAM or real) and a live
+session's matching healthy report before it
+deletes old versions and applies the requested boot setting. A cleanup warning does not fail
+an install; failure to restore read-only or apply the boot setting does. The host reports that
+the version started healthy and does not roll it back for a failed finish. If health fails,
+`tgd revert <new> <id> <previous>` checks the same receipt and the previous version's directory
+and matching index before stopping the session and
+restoring the previous directory returned by commit. An older directory kept for a running
+process is not the rollback target.
 
-A version that a running program still comes from is kept until a later install: `tg-usbd`
-(below) runs through installs, and ext4 refuses the read-only remount while a deleted binary is
-in use.
+**Mixed versions:** bundles using this protocol have `bundle.json` schema 2. The old host
+accepts only schema 1; the new host accepts only schema 2. Both reject the incompatible zip
+when reading it locally, before staging, stopping a session or changing `/vendor`. Use the
+CLI or web installer from the same release as the bundle. Updating an already installed old
+version is supported: commit runs the **new staged binary**, not the one being replaced.
+There is no fallback from a refused `settle` or `revert` to unguarded commands.
+
+An in-place switch restarts the UI and mods, not the session's `tgd`. Its old executable, like
+`tg-usbd` or a mod library still mapped by a child, must stay linked: ext4 refuses to remount
+`/vendor` read-only with an open, unlinked inode. The supervisor opens the selected version's
+index under the shared install lock and keeps it open while that version is in use, including
+the wait before launching the new UI. A switch retries a busy lock on its next supervisor tick;
+it never waits behind an uninstall that needs the supervisor to stop. Before deleting a version, `tgd` probes each
+file for an exclusive Linux file lease. A busy file or failed check keeps the whole version at
+its published name (a session not yet switched launches from it by absolute path); a later
+prune deletes it once idle. An idle one is deleted at once, and so are idle leftovers of
+earlier builds (`.build-*` from an aborted commit; `.tmp-*` and `.retired-*`, earlier names of
+withdrawn versions).
+
+The lease cannot see an open or exec that resolved a path just before the probe: the kernel
+counts it as a reader only later (`do_dentry_open`), with no time bound. Every session launch
+resolves its version under the shared install lock and holds the pin before releasing it, so
+none is in that window while a pruning command holds the exclusive lock. What remains is a stray
+exec from outside, such as `current/bin/tgd` run over ADB at that moment. If it ever hits, the
+effect is the failure the probe prevents: the deleted inode stays open, the read-only remount
+fails, `vendor_ro()` reports `/vendor` as NOT read-only, and a restart clears it.
+
+A busy version takes `/vendor` space until its program ends (a restart at the latest) and the
+next install, finalize, rollback or uninstall. A commit short of space deletes idle leftovers;
+with a valid receipt it keeps `current` and its pending rollback target and deletes other idle
+versions. If a current install has no trustworthy receipt it keeps all published versions; with
+none current it can delete them. During a RAM try a real commit short of space is refused
+instead; it can retry once the try has ended (a restart or `tg dev push --undo`).
+
+An uninstall holds the exclusive `/vendor` lock from before stopping the session until `current` and the run tree are removed. A starting supervisor holds a shared
+lock until it holds `session.lock`, has cleared stale stop requests and resolved the version.
+Uninstall thus either sees a stoppable session or finishes before that start reads `current`. A version still in
+use (the previous `tg-usbd`, an init service that keeps its version open and is not stopped,
+since that would cut USB and ADB) stays on `/vendor`; it no longer runs and is never started
+again, and the next install deletes it. With `current` gone, the host's next uninstall runs a
+copy of a leftover version's own `tgd` from `/data/local/tmp/tinkerglass-tgd.<hex>` (an older `tgd` run from `/vendor`
+deletes its own running binary, and the open inode keeps `/vendor` read-write until a reboot;
+seen on hardware). Its prune deletes every idle version; dirs still there count as in use.
+Boot never waits for this lock: on contention it leaves the stock UI running rather than
+sampling BACK late. It does not replant the consumed trigger while an installer may be disarming
+or uninstalling. The installer owns that decision; if it does not re-arm, a host can restore
+boot start explicitly. Manual session admission can wait.
+It deletes idle versions and reports how many busy ones remain, inert (no `current`, no boot
+rc); with none left it removes `/vendor/tinkerglass` itself. Without `current` the host finds no
+`tgd` to run, so only the next install removes such a version.
+In a RAM try the same rules apply inside its tmpfs; a busy version there goes when the try
+ends. Start and boot never remount `/vendor` for cleanup.
 
 ### USB mode
 
@@ -232,7 +336,7 @@ control link by itself. The mode then lasts until the goggles restart. A RAM try
 | 2 | DJI's mass storage | SD card |
 | 3–7 | DJI's five bulk channels, unchanged | 4 is DUML (`/bulk/pc`) |
 | 8 | ADB | maintenance; up without a DUML enable |
-| 9 | `ffs.tgv`, video | whoever streams |
+| 9 | `ffs.tgv`, video | one streaming program at a time (PC Display or Screen Cast; `run/video.lock`, `device/lib/usbvideo`) |
 
 Control 0 and control 1 are identical: same protocol, same data. The two exist so a browser and
 a PC app can be connected at the same time; each USB interface is held by one program. Video is
@@ -273,6 +377,7 @@ for everything a user sees or changes; ADB stays for what needs a root shell.
 | `disk_usage` | `df -k` of the mounted block devices |
 | `reload` | a fresh UI with the mods (`run/reload.req`) |
 | `launch` | an app, as a tap in the menu starts it (below) |
+| `power` | reboot, or switch off as the power button does: the session does it, as for `tgd power` (`run/power.req`; it stops the apps, the hub and the link first, so the answer comes before the link closes; `CODE_NO_UI` when no session runs). No capability: older goggles answer `CODE_UNKNOWN_REQUEST` |
 
 A client may `Subscribe` to events: `status` (the session's run files or tgd's state changed) and
 `config` (a mod's settings changed, from any client or the goggles' menu). An event names what
@@ -295,9 +400,12 @@ parses the tail of that log — there is no `/sys/class/power_supply` and no bat
 build. Both the session's domain and the ADB shell may read the log (measured).
 
 What stays ADB: install, update, uninstall, start and stop, start at power-on, the kill switch,
-the support report (it includes the kernel's SELinux denials), the root terminal and the remote
+the support report, the root terminal and the remote
 screen. The web app connects ADB for such a step and releases it right after; `tg` always uses
 ADB (on Windows, libusb would open every interface of the goggles, the control interfaces too).
+The web app reboots or switches off over the link only (older goggles answer
+`CODE_UNKNOWN_REQUEST`); `tg reboot` and `tg shutdown` ask the same session through ADB's
+`tgd power` until `tg` speaks the control protocol too (#42).
 Head tracking is not part of the control link: PC Display's poses travel with its video, on the
 video interface, where they are produced and used.
 
@@ -330,14 +438,43 @@ tinkerglass settings app, the web app's form for a mod's `config` stays as the f
 | Changes to DJI's own screens | only entries in DJI's menus (`core.menu`) and narrow hooks (`background`) | patching DJI's widget objects per mod breaks with every firmware and takes the stock UI down with it |
 
 Implemented: `device/lib/ui` (`tg_ui.h`; a program opts in with `"use": ["ui"]`) and the
-settings app `core.settings` (More → tinkerglass settings; `background` is the sample with two choices, one
-of them live). The host writes the settings schema into the installed version (`settings`), the app
-saves to `config/<id>.conf` and, after a change, asks `tgd` to reload the UI (`run/reload.req`).
-A setting marked `"live"` in `mod.json` skips the reload: its mod notices the change itself, so a
-choice can be heard or seen at once. The list ends with what acts on tinkerglass itself, not on a
-mod's settings: reboot the goggles, stop the mods until the next power-on (`run/stop.req`), and
-turn tinkerglass off for good (the kill switch, `state/disabled`, then the same stop). All three
-end the app; the session does the rest.
+settings app `core.settings` (More → Tinkerglass, the only entry tinkerglass adds there). It is a
+console with a rail of five categories: Home (read-only status: cards, a row per mod that
+declares one, devices and viewers, recent errors: [mods.md](mods.md#home)), Apps (the mods' menu
+entries by their `kind`), Settings (a page per mod), Logs (tinkerglass.log and the logs mods
+declare, in Atkinson Hyperlegible Mono with INF/WRN/ERR badges, warnings and errors by default;
+three dropdowns pick the log, the level and the mod, Left/Right move between them and OK on a line
+shows it in full) and System (reboot, stop until reboot, off permanently: buttons that ask first).
+It opens on the rail at the last category. Up/Down stop at the ends. Right or OK enters a category
+that has a row to select (Home without errors has none); Left or Back returns to the rail; Back
+on the rail closes. In a mod's editor Left/Right adjust a field and Back returns to Settings.
+The rail's LIVE footer shows the mods that declare a `footer`. The host writes the
+settings schema into the installed version (`settings`). A setting marked `"live"` in `mod.json`
+is saved to `config/<id>.conf` as it changes and its mod notices the change itself, so a choice
+(a sound, a background, an OSD font) is heard or seen at once. The others are staged until Back or
+Apply; only pages with such settings have an Apply bar. On closing, the console requests a UI
+reload (`run/reload.req`, a flag any writer may set) if a staged write required one. What Apps
+starts after such a change would die with that reload, so it goes to the next UI instead: the
+console leaves tgd a request of its own (`run/launch.after-*`, one id per line) before the flag,
+tgd takes those requests with the reload and, once the new UI's loader reports every module
+initialised and frames drawn, turns each id into a launch request. Switching a toggle off is
+requested at once even then: handed on, its program would switch it on again, and the reload
+stops only the processes whose executable is in the install, not everything a toggle may own.
+When the flag cannot be set at closing, the console withdraws its request. Without a pending reload, a
+toggle or an action is requested at once and an app once the console's popup is released (the app
+opens its own); the console writes the request before it closes, to say "Not started" when it
+cannot, and only names it into place after. System acts on tinkerglass itself: reboot the goggles, stop
+the mods until the next power-on (`run/stop.req`), and turn tinkerglass off for good (the kill
+switch, `state/disabled`, then the same stop). Each ends the app once its request is written; the session
+does the rest. A request that cannot be written keeps the console open with a red note: a Turn off
+whose stop failed says so and can be retried, one whose marker failed stops the mods and says
+they still start at power-on.
+
+The console caches bounded log tails by inode, size and modification time. An unchanged poll
+doesn't parse the logs or repaint the pane. Stock-UI pills use a separate worker: it samples
+status files on the contract poll interval and checks that their writers still live. Only a
+change to the visible pills needs a bitmap update on the UI thread; the frame-push hook does
+no badge work.
 
 ### Settings: one schema, one writer
 
@@ -367,7 +504,7 @@ Some hardware has room for one user at a time:
 |---|---|---|
 | Head IMU attitude | one on/off switch on the MCU; the stream goes to one bus address (`test:3`); a second user's "stop" breaks the first, a forgotten stop floods the system log | shared stream: the first subscriber starts it, the last one (or its death, when its socket closes) stops it; 100 Hz fan-out (**implemented**) |
 | Screen (video plane + GUI hidden or shown over it) | one plane, one GUI lease | exclusive "foreground" grant; ends when the app exits or dies (not yet: `core.display`'s lease) |
-| Buttons | `EVIOCGRAB` is exclusive, and refused to `dji_services` under enforcing | the foreground app reads them; core.display's key filter keeps them from the hidden UI; BACK ends the grant if the app doesn't (not yet) |
+| Buttons | `EVIOCGRAB` is exclusive (and refused to `dji_services` under enforcing; sessions are permissive) | the foreground app reads them; core.display's key filter keeps them from the hidden UI; BACK ends the grant if the app doesn't (not yet) |
 
 Decision: this is **core, not extensible**. One process, `hub`, started and restarted by `tgd`
 with each session, outside `dji_glasses` (a crash never takes the UI down). Its providers are
@@ -383,8 +520,8 @@ validated on hardware):
 
 - **Lifecycle.** `tgd` starts `core/bin/tinkerglass_hub` from the resolved version dir right after
   `dji_glasses`, notices a death in its session loop (`WNOHANG`) and restarts it after 1 s,
-  doubling to 60 s while it keeps dying. A hub death is never a UI crash; the health check, the
-  attempt ladder and the stable period don't look at it, and a version without the hub runs
+  doubling to 60 s while it keeps dying. A hub death is never a UI crash; the health check and
+  the attempt ladder don't look at it, and a version without the hub runs
   without one. At the end of a session `tgd` sends SIGTERM before it stops the UI, waits up to
   5 s after the stock UI is back, then kills. The hub sets a parent-death signal, so it doesn't
   outlive `tgd`, and holds `run/hub/hub.lock` (one hub at a time).
@@ -470,7 +607,8 @@ scaled; at 100 % it is the untouched stock path. Warnings keep the stock volume.
 `tg dev snap` (screenshot of the GUI plane, scale 1/2/4) and `tg dev key` (evdev taps from the
 contract's key map) use the same host-core calls as the app's Remote panel (Developer mode):
 the screenshot with the joystick and BACK laid over it. An agent loop is
-`tg dev push` → `tg dev key … --snap=ui.png` → read the picture → repeat. The screenshot follows the
+`tg dev push` → `tg ui go …`/`set`/`expect` (the state `tg_ui` writes, docs/dev.md "Driving the UI")
+→ `--snap=ui.png` only to judge the look; `tg dev key … --snap` for DJI's own UI. The screenshot follows the
 buffer the UI pushed last (its frame descriptor's memory object holds the mapped address);
 the video plane is not captured.
 

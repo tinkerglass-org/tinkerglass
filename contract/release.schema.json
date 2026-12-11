@@ -1,0 +1,85 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://tinkerglass.org/contract/release.schema.json",
+  "title": "Tinkerglass mod release.json",
+  "description": "Metadata in a standalone mod archive. Runtime validation also checks SDK compatibility, archive contents, paths, hashes, sizes and relationships between the manifest and files. Unknown properties remain allowed.",
+  "type": "object",
+  "required": ["schema", "sdk", "manifest", "files"],
+  "properties": {
+    "$schema": { "type": "string" },
+    "schema": { "const": 1, "description": "Release metadata schema version, independent of the embedded manifest schema." },
+    "sdk": {
+      "description": "SDK version used to build the release. The reader accepts the same major version, no newer than its own SDK.",
+      "type": "string",
+      "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(-(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(\\.(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*)?(\\+[0-9A-Za-z-]+(\\.[0-9A-Za-z-]+)*)?$"
+    },
+    "manifest": {
+      "description": "The release's schema 3 mod manifest.",
+      "allOf": [
+        { "$ref": "mod.schema.json" },
+        { "properties": { "schema": { "const": 3 } } }
+      ]
+    },
+    "files": {
+      "description": "Device files stored in the archive under files/<path>. Runtime checks paths, modes and labels against the manifest.",
+      "type": "array",
+      "items": { "$ref": "#/$defs/deviceFile" }
+    },
+    "panel": {
+      "description": "Prebuilt panel stored under panel/<path>; present exactly when the manifest declares web.panel.",
+      "type": "object",
+      "required": ["entry", "files"],
+      "properties": {
+        "entry": { "$ref": "#/$defs/relativePath" },
+        "files": { "type": "array", "items": { "$ref": "#/$defs/file" } }
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "manifest": {
+            "required": ["web"],
+            "properties": { "web": { "required": ["panel"] } }
+          }
+        }
+      },
+      "then": { "required": ["panel"] },
+      "else": { "properties": { "panel": false } }
+    }
+  ],
+  "$defs": {
+    "relativePath": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$",
+      "not": { "pattern": "(^|/)\\.{1,2}(/|$)" }
+    },
+    "file": {
+      "type": "object",
+      "required": ["path", "size", "sha256"],
+      "properties": {
+        "path": { "$ref": "#/$defs/relativePath" },
+        "size": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+        "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
+      }
+    },
+    "deviceFile": {
+      "allOf": [
+        { "$ref": "#/$defs/file" },
+        {
+          "type": "object",
+          "required": ["mode", "label"],
+          "properties": {
+            "mode": { "enum": ["0644", "0755"] },
+            "label": { "enum": ["exec", "lib", "file"] }
+          },
+          "oneOf": [
+            { "properties": { "mode": { "const": "0755" }, "label": { "const": "exec" } } },
+            { "properties": { "mode": { "const": "0644" }, "label": { "enum": ["lib", "file"] } } }
+          ]
+        }
+      ]
+    }
+  }
+}

@@ -119,26 +119,32 @@ export interface WatchOpts {
   running?: (s: TgdStatus) => void;
   /** a UI pid to ignore (the one before a reload) */
   notUi?: number | null;
+  dir?: string;
 }
 
 /** How long a session that was never seen running may take to appear before it counts as
  *  failed to start (the old fixed 3 s wait before the first look, plus margin). */
 const START_GRACE_MS = 5000;
 
+/** The poll interval of `waitHealthy`. Host tests, whose fake tgd checks health within about a
+ *  second, poll faster; on goggles each poll is an ADB round trip. */
+export const watchTiming = { pollMs: 1000 };
+
 /** Poll until tgd's health check passed or the session ended (or the timeout). Polls once a
- *  second; the first look comes right away (a start returns after tgd detached). */
+ *  second (`watchTiming`); the first look comes right away (a start returns after tgd detached). */
 export async function waitHealthy(dev: Device, o: WatchOpts): Promise<TgdStatus | null> {
   const t0 = Date.now(), end = t0 + (o.timeoutMs ?? 90_000);
   let last: TgdStatus | null = null, toldRunning = false, seen = false;
   for (let first = true; Date.now() < end; first = false) {
-    if (!first) await sleep(1000);
+    if (!first) await sleep(watchTiming.pollMs);
     try {
       const view: SessionView | null = last ? sessionView(last) : null;
       const r: Polled = await retrying(dev, () => poll(dev, !view?.ui || view.ui === o.notUi), 4, o.log);
       let s: TgdStatus | null = r.status;
       const v = sessionView(s);
       // a reload: the old UI's report still stands until tgd swapped it
-      if (o.notUi && v.ui === o.notUi && s) s = { ...s, session: { ...s.session, info: null, health: null } };
+      if (s && ((o.notUi && v.ui === o.notUi) || (o.dir && !s.session.info?.split(/\s+/).includes(`dir=${o.dir}`))))
+        s = { ...s, session: { ...s.session, info: null, health: null } };
       last = s;
       const phase = sessionPhase(s);
       o.progress?.({

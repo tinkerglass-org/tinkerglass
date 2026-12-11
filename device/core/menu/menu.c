@@ -4,17 +4,20 @@
  * Entries come from two places:
  *  - the `menu` file of the installed version, generated from the mods'
  *    manifests: one entry per line,
- *      <id>\t<priority>\t<label>\t<subtitle>\t<icon>\t<run>\t<args>
+ *      <id>\t<priority>\t<label>\t<subtitle>\t<icon>\t<run>\t<args>[\t<kind>\t<state>]
  *    where icon and run are install-relative paths. A tap starts `run` with
  *    fork/exec (no shell), in its own session, without our LD_PRELOAD, with
- *    TG_MOD_ID / TG_RUN_DIR / TG_DATA_DIR / TG_CONFIG_FILE / TG_RUN_ROOT set;
+ *    TG_MOD_ID / TG_RUN_DIR / TG_DATA_DIR / TG_CONFIG_FILE / TG_RUN_ROOT set,
+ *    and TG_LAUNCHED_BY=menu.
+ *    Only core entries go into the More menu (the console's Apps lists the others), and
+ *    no hidden one;
  *  - the "menu" service (tg_menu_api) for entries with a C callback.
  *
- * Launch requests: a line "<entry id or mod id> [extra args...]" in
- * run/menu/launch.req starts that entry's app exactly as a tap does (same
- * environment, same SELinux domain as the UI), with the extra args after the
- * entry's own. Hosts use it (`tg dev open`, eyepiece-pc) instead of starting apps
- * from the ADB shell, whose domain may not use the hub under enforcing.
+ * Launch requests (tg_request.h, contract files.launch): a line "<entry id or mod id> [extra
+ * args...]" starts that entry's app as a tap does (same environment, same SELinux domain as the
+ * UI; TG_LAUNCHED_BY=request unless the console wrote it), with the extra args after the entry's
+ * own. The console, tgd, core.link and `tg dev open` use them instead of starting apps from the
+ * ADB shell, whose domain and environment differ.
  *
  * Order: our entries first (by priority), then DJI's own: the stock Reload runs on data that
  * reports no items, then we add ours and the stock items in that order.
@@ -39,10 +42,11 @@
 #include <unistd.h>
 
 #include "tg.h"
+#include "tg_request.h"
 
 TG_MOD("core.menu");
 
-#define MAX_SLOTS 32
+#define MAX_SLOTS TG_LIMIT_MENU_ENTRIES   /* core.settings' Apps lists as many: every entry stays launchable */
 #define MAX_ARGS 16
 
 typedef void (*reload_fn)(void *self);
@@ -74,7 +78,7 @@ static void *g_vmt_res_bmp;
 typedef struct {
     char id[64], label[64], subtitle[96], icon[256], run[256];
     char args[MAX_ARGS][64];
-    int nargs;
+    int nargs, hidden;
     char mod[64];
     void (*on_select)(void *);
     void *ctx;
@@ -117,6 +121,7 @@ static int api_add(const tg_menu_item *it) {
     snprintf(s->subtitle, sizeof s->subtitle, "%s", it->subtitle ? it->subtitle : "");
     snprintf(s->icon, sizeof s->icon, "%s", it->icon_path ? it->icon_path : "");
     s->run[0] = 0;
+    s->hidden = 0;
     s->on_select = it->on_select;
     s->ctx = it->ctx;
     s->priority = it->priority;
@@ -136,6 +141,36 @@ static int api_remove(const char *id) {
 
 static const tg_menu_api g_api = { api_add, api_remove };
 
+/* One line of the menu file: 1 added, 0 malformed (logged), -1 the menu is full. */
+static int add_menu_line(char *line) {
+    char *field[7], *p = line;
+    int nf = 0;
+    /* strsep keeps empty fields (subtitle/icon may be empty) */
+    while (nf < 7 && (field[nf] = strsep(&p, "\t"))) nf++;
+    if (nf < 7 || !field[0][0] || !field[2][0] || !field[5][0] || strstr(field[5], "..")) {
+        if (line[0]) TG_LOG(H, TG_WARN, "menu: bad line skipped");
+        return 0;
+    }
+    slot_t *s = slot_for(field[0]);
+    if (!s) return -1;
+    s->priority = atoi(field[1]);
+    snprintf(s->label, sizeof s->label, "%s", field[2]);
+    snprintf(s->subtitle, sizeof s->subtitle, "%s", field[3]);
+    if (field[4][0]) snprintf(s->icon, sizeof s->icon, "%s/%s", TG_PATH_CURRENT, field[4]);
+    snprintf(s->run, sizeof s->run, "%s/%s", TG_PATH_CURRENT, field[5]);
+    /* mod id: the part of the entry id before the last '.' */
+    snprintf(s->mod, sizeof s->mod, "%s", field[0]);
+    char *dot = strrchr(s->mod, '.');
+    if (dot) *dot = 0;
+    s->nargs = 0;
+    char *as = NULL;
+    for (char *a = strtok_r(field[6], " ", &as); a && s->nargs < MAX_ARGS; a = strtok_r(NULL, " ", &as))
+        snprintf(s->args[s->nargs++], sizeof s->args[0], "%s", a);
+    const char *kind = p ? strsep(&p, "\t") : NULL;
+    s->hidden = kind && !strcmp(kind, "hidden");   /* only for launch requests */
+    return 1;
+}
+
 /* Parse the generated menu file. Malformed lines are skipped and logged. */
 static void load_menu_file(void) {
     char path[300];
@@ -143,38 +178,20 @@ static void load_menu_file(void) {
     FILE *f = fopen(path, "re");
     if (!f) return;
     char line[1024];
-    int n = 0;
-    while (fgets(line, sizeof line, f)) {
+    int n = 0, r = 0;
+    while (r >= 0 && fgets(line, sizeof line, f)) {
         line[strcspn(line, "\n")] = 0;
-        char *field[7], *save = NULL, *p = line;
-        int nf = 0;
-        /* strsep keeps empty fields (subtitle/icon may be empty) */
-        while (nf < 7 && (field[nf] = strsep(&p, "\t"))) nf++;
-        (void)save;
-        if (nf < 7 || !field[0][0] || !field[2][0] || !field[5][0] || strstr(field[5], "..")) {
-            if (line[0]) TG_LOG(H, TG_WARN, "menu: bad line skipped");
-            continue;
-        }
-        slot_t *s = slot_for(field[0]);
-        if (!s) break;
-        s->priority = atoi(field[1]);
-        snprintf(s->label, sizeof s->label, "%s", field[2]);
-        snprintf(s->subtitle, sizeof s->subtitle, "%s", field[3]);
-        if (field[4][0]) snprintf(s->icon, sizeof s->icon, "%s/%s", TG_PATH_CURRENT, field[4]);
-        snprintf(s->run, sizeof s->run, "%s/%s", TG_PATH_CURRENT, field[5]);
-        /* mod id: the part of the entry id before the last '.' */
-        snprintf(s->mod, sizeof s->mod, "%s", field[0]);
-        char *dot = strrchr(s->mod, '.');
-        if (dot) *dot = 0;
-        s->nargs = 0;
-        char *as = NULL;
-        for (char *a = strtok_r(field[6], " ", &as); a && s->nargs < MAX_ARGS; a = strtok_r(NULL, " ", &as))
-            snprintf(s->args[s->nargs++], sizeof s->args[0], "%s", a);
-        n++;
+        r = add_menu_line(line);
+        n += r > 0;
     }
     fclose(f);
     sort_slots();
     TG_LOG(H, TG_INFO, "%d menu entr%s from manifests", n, n == 1 ? "y" : "ies");
+}
+
+/* the More menu shows core entries (mods' are in the console's Apps), none hidden */
+static int in_more_menu(const slot_t *s) {
+    return !s->hidden && (!s->run[0] || !strncmp(s->mod, "core.", 5));
 }
 
 /* ---- launching apps ------------------------------------------------------- */
@@ -191,26 +208,28 @@ static void build_app_env(void) {
         if (strncmp(environ[i], "LD_PRELOAD=", 11) && strncmp(environ[i], "TG_", 3)) g_app_env[k++] = environ[i];
 }
 
-static void launch(const slot_t *s) {
+/* by: "menu" for a tap, "request" for a launch request; the app reads it as TG_LAUNCHED_BY */
+static void launch(const slot_t *s, const char *by) {
     char run_dir[256], data_dir[256], cfg[256];
     H->path(TG_PATH_KIND_RUN, s->mod, run_dir, sizeof run_dir);
     H->path(TG_PATH_KIND_DATA, s->mod, data_dir, sizeof data_dir);
     H->path(TG_PATH_KIND_CONFIG, s->mod, cfg, sizeof cfg);
-    char e_mod[96], e_run[300], e_data[300], e_cfg[300], e_root[300];
+    char e_mod[96], e_run[300], e_data[300], e_cfg[300], e_root[300], e_by[32];
     snprintf(e_mod, sizeof e_mod, "TG_MOD_ID=%s", s->mod);
     snprintf(e_run, sizeof e_run, "TG_RUN_DIR=%s", run_dir);
     snprintf(e_data, sizeof e_data, "TG_DATA_DIR=%s", data_dir);
     snprintf(e_cfg, sizeof e_cfg, "TG_CONFIG_FILE=%s", cfg);
     snprintf(e_root, sizeof e_root, "TG_RUN_ROOT=%s", TG_PATH_RUN);
+    snprintf(e_by, sizeof e_by, "TG_LAUNCHED_BY=%s", by);
 
     int nbase = 0;
     while (g_app_env && g_app_env[nbase]) nbase++;
-    char **envp = calloc((size_t)nbase + 6, sizeof(char *));
+    char **envp = calloc((size_t)nbase + 7, sizeof(char *));
     char *argv[MAX_ARGS + 2];
     if (!envp) return;
     for (int i = 0; i < nbase; i++) envp[i] = g_app_env[i];
     envp[nbase] = e_mod; envp[nbase + 1] = e_run; envp[nbase + 2] = e_data;
-    envp[nbase + 3] = e_cfg; envp[nbase + 4] = e_root;
+    envp[nbase + 3] = e_cfg; envp[nbase + 4] = e_root; envp[nbase + 5] = e_by;
     argv[0] = (char *)s->run;
     for (int i = 0; i < s->nargs; i++) argv[i + 1] = (char *)s->args[i];
     argv[s->nargs + 1] = NULL;
@@ -236,14 +255,15 @@ static void on_tap(void *obj) {
     if (!s) return;
     TG_LOG(H, TG_INFO, "tap: %s", s->id);
     if (s->on_select) s->on_select(s->ctx);
-    else if (s->run[0]) launch(s);
+    else if (s->run[0]) launch(s, "menu");
 }
 
 /* ---- launch requests ------------------------------------------------------ */
 
-static char g_launch_req[300];
+static char g_launch[300];   /* the requests' prefix: <run>/menu/launch- */
 
-static void launch_request(char *line) {
+/* by: as for a tap */
+static void launch_request(char *line, const char *by) {
     line[strcspn(line, "\r\n")] = 0;
     char *save = NULL, *name = strtok_r(line, " ", &save);
     if (!name) return;
@@ -256,22 +276,27 @@ static void launch_request(char *line) {
     for (char *a = strtok_r(NULL, " ", &save); a && c.nargs < MAX_ARGS; a = strtok_r(NULL, " ", &save))
         snprintf(c.args[c.nargs++], sizeof c.args[0], "%s", a);
     TG_LOG(H, TG_INFO, "launch request: %s (%d arg%s)", c.id, c.nargs, c.nargs == 1 ? "" : "s");
-    launch(&c);
+    launch(&c, by);
+}
+
+/* The console's Apps rows are the goggles' own menu for the mods (the More menu has only the core entries), so its
+ * requests start an app as a tap does; every other writer (the PC through core.link or ADB, tgd) is a request. */
+static void take_requests(void) {
+    char paths[TG_REQUEST_MAX][TG_REQUEST_PATH], console[sizeof g_launch + 16];
+    snprintf(console, sizeof console, "%ssettings-", g_launch);
+    int n = tg_request_list(g_launch, paths, TG_REQUEST_MAX);
+    for (int i = 0; i < n; i++) {
+        char line[512];
+        const char *by = strncmp(paths[i], console, strlen(console)) ? "request" : "menu";
+        if (tg_request_take(paths[i], line, sizeof line) > 0) launch_request(line, by);
+    }
 }
 
 static void *launch_worker(void *arg) {
     (void)arg;
     for (;;) {
         usleep(100 * 1000);
-        int fd = open(g_launch_req, O_RDONLY | O_CLOEXEC);
-        if (fd < 0) continue;
-        char line[512];
-        ssize_t n = read(fd, line, sizeof line - 1);
-        close(fd);
-        unlink(g_launch_req);
-        if (n <= 0) continue;
-        line[n] = 0;
-        launch_request(line);
+        take_requests();
     }
     return NULL;
 }
@@ -364,6 +389,7 @@ static void inject(void *self, void *menudata, int add_stock) {
 
     for (int i = 0; i < g_nslots; i++) {
         slot_t *s = &g_slots[i];
+        if (!in_more_menu(s)) continue;
         /* clone the template action; slot_obj → our slot, slot_fn → on_tap */
         if (tmpl[4]) memcpy(s->act_data, (void *)tmpl[4], 64);
         ((unsigned long *)s->act_data)[4] = (unsigned long)s;
@@ -440,8 +466,8 @@ int tg_mod_init(const tg_host *host) {
     if (H->path(TG_PATH_KIND_RUN, NULL, run, sizeof run) >= 0) {
         /* `run` is this module's run dir (run/menu/); the contract's name is relative to run/
          * and starts with "menu/" */
-        snprintf(g_launch_req, sizeof g_launch_req, "%s/%s", run, strchr(TG_FILE_LAUNCH_REQ, '/') + 1);
-        unlink(g_launch_req);        /* a request from before this UI is stale */
+        snprintf(g_launch, sizeof g_launch, "%s/%s", run, strchr(TG_FILE_LAUNCH, '/') + 1);
+        tg_request_drop(g_launch);   /* requests from before this UI */
         pthread_t t;
         pthread_attr_t a;
         pthread_attr_init(&a);

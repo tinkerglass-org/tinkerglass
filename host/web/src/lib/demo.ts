@@ -7,6 +7,8 @@ import { AdbGoggles } from "#core/goggles.ts";
 import { connection } from "./connection.svelte.ts";
 import { timeline } from "./progress.ts";
 import type { WebAdbDevice } from "./webadb.ts";
+import { seam } from "#mods/screencast/web/cast.ts";
+import { accessUnits, replayInterface } from "#mods/screencast/web/replay.ts";
 
 // memory and storage for the overview (an SD card with some recordings on it)
 const SYSINFO = `MemTotal: 459856 kB\nMemAvailable: 201344 kB\n@@df
@@ -32,7 +34,7 @@ function status(p: Partial<TgdStatus> = {}, running = true, healthy = true): Tgd
     .map((m) => ({ id: m.manifest.id, version: m.manifest.version, kind: m.manifest.id.startsWith("core.") ? "core" as const : "mod" as const }));
   return {
     ok: true, tgd: "0.1.0", installed: true, version: app.bundle?.meta.version ?? "0.1.0", dir: "v0.1.0", mods, other_versions: [],
-    boot_start_installed: true, boot_trigger: null, armed: false, disabled: false, attempts: 0, attempts_max: 2,
+    boot_start_installed: true, boot_trigger: false, armed: false, disabled: false, attempts: 0, attempts_max: 2,
     build: { current: "10.00.67.17", installed: "10.00.67.17" }, last_boot: null, last_crash: null,
     session: running ? { running: true, info: `mode=start tgd=100 ui=200 started=${Date.now() - 40000} healthy=${healthy ? 1 : 0}`, health: "pid=200 loaded=4 expected=4 frames=310 t=30" }
       : { running: false, info: null, health: null },
@@ -53,7 +55,8 @@ export async function demo(name: string) {
   };
   app.lines = ["connected (USB demo)", "tinkerglass 0.1.0 found"];
   const now = Date.now();
-  switch (name.replace(/-untested$/, "")) {
+  const base = name.replace(/-untested$/, "");
+  switch (base) {
     case "connecting": app.screen = "connecting"; app.stage = "waiting"; app.busy = "Connecting"; break;
     case "needclick": app.needClick = true; break;
     case "install": connect(); app.status = null; app.screen = "install"; break;
@@ -108,6 +111,37 @@ export async function demo(name: string) {
       const s = status();
       s.mods = s.mods?.map((m, i) => (m.kind === "mod" && i === s.mods!.findIndex((x) => x.kind === "mod") ? { ...m, version: "0.0.1" } : m));
       app.status = s; app.screen = "overview"; break;
+    }
+    case "cast":
+    case "network":
+    case "network-join": {
+      // Screen Cast playing a recording of the liveview (a `tg screencast --out` file served as
+      // /demo-liveview.h264), and the Network panel: the hotspot with the public password, or a joined network
+      connect();
+      const s = status();
+      for (const id of ["screencast", "network"]) {
+        const m = app.bundle?.meta.mods.find((x) => x.manifest.id === id);
+        if (m) s.mods = [...(s.mods ?? []), { id, version: m.manifest.version, kind: "mod" as const }];
+      }
+      app.status = s; app.screen = "overview";
+      const config: Record<string, Record<string, string>> = {
+        network: base === "network-join" ? { mode: "join", ssid: "home", psk: "correct horse" } : { mode: "ap" },
+        screencast: {},
+      };
+      const g = app.g!;
+      g.getConfig = async (mod) => ({ ...config[mod] });
+      g.setConfig = async (mod, values) => {
+        config[mod] = { ...config[mod], ...values };
+        return { config: { ...config[mod] }, reload: false };
+      };
+      // the replay is in place before Start can be pressed, and bound to this fake device as the
+      // panel sees it ($state wraps the object): real goggles connected later in the page cast for real
+      const units = accessUnits(new Uint8Array(await (await fetch("/demo-liveview.h264")).arrayBuffer()));
+      app.usb = {} as USBDevice;
+      seam.usb = app.usb;
+      seam.video = async () => replayInterface(units, { fps: 30 });
+      app.link = { launch: async () => ({ pid: 0 }), close: async () => {} } as unknown as typeof app.link;
+      break;
     }
     case "more": connect(); app.status = status(); app.screen = "overview"; app.setDevMode(true); break;
   }

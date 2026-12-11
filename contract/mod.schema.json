@@ -1,0 +1,300 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://tinkerglass.org/contract/mod.schema.json",
+  "title": "Tinkerglass mod.json",
+  "description": "Authoring schema for external schema 3 mods and legacy schema 2 modules. Unknown properties remain allowed. Runtime validation additionally checks SemVer ranges, menu binary references, config relationships and protobuf filenames and collisions.",
+  "type": "object",
+  "required": ["schema", "id", "name", "version", "summary", "build"],
+  "properties": {
+    "$schema": { "type": "string" },
+    "schema": { "enum": [2, 3] },
+    "id": { "$ref": "#/$defs/modId" },
+    "name": { "type": "string", "minLength": 1 },
+    "version": { "type": "string", "pattern": "^[A-Za-z0-9._+-]{1,63}$" },
+    "summary": { "type": "string", "minLength": 1 },
+    "description": { "type": "string" },
+    "license": { "type": "string" },
+    "links": {
+      "type": "object",
+      "properties": {
+        "source": { "type": "string" },
+        "homepage": { "type": "string" },
+        "issues": { "type": "string" },
+        "companions": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["label", "url"],
+            "properties": { "label": { "type": "string" }, "url": { "type": "string" } }
+          }
+        }
+      }
+    },
+    "default": { "type": "boolean" },
+    "capabilities": {
+      "description": "Human-readable descriptions, not permissions or sandbox restrictions.",
+      "type": "array",
+      "items": { "type": "string", "pattern": "\\S", "not": { "pattern": "[\\u0000-\\u001f\\u007f]" } }
+    },
+    "build": {
+      "type": "object",
+      "properties": {
+        "preload": { "$ref": "#/$defs/buildUnit" },
+        "bins": {
+          "type": "object",
+          "propertyNames": { "$ref": "#/$defs/key" },
+          "additionalProperties": { "$ref": "#/$defs/buildUnit" }
+        },
+        "protos": { "type": "array", "items": { "$ref": "#/$defs/buildProto" } }
+      },
+      "anyOf": [
+        { "required": ["preload"] },
+        { "required": ["bins"], "properties": { "bins": { "minProperties": 1 } } }
+      ]
+    },
+    "assets": { "$ref": "#/$defs/strings" },
+    "menu": { "type": "array", "items": { "$ref": "#/$defs/menuEntry" } },
+    "config": {
+      "type": "object",
+      "propertyNames": { "$ref": "#/$defs/key" },
+      "additionalProperties": { "$ref": "#/$defs/configField" }
+    },
+    "data": {
+      "type": "object",
+      "propertyNames": { "$ref": "#/$defs/key" },
+      "additionalProperties": { "$ref": "#/$defs/dataSlot" }
+    },
+    "home": { "$ref": "#/$defs/home" },
+    "web": {
+      "type": "object",
+      "properties": { "panel": { "$ref": "#/$defs/relativePath" } }
+    }
+  },
+  "allOf": [
+    {
+      "if": { "properties": { "schema": { "const": 2 } } },
+      "then": {
+        "properties": {
+          "authors": { "$ref": "#/$defs/strings" },
+          "experimental": { "type": "boolean" },
+          "firmware": { "$ref": "#/$defs/strings" },
+          "requires": { "type": "array", "items": { "$ref": "#/$defs/modId" } },
+          "conflicts": { "type": "array", "items": { "$ref": "#/$defs/modId" } }
+        }
+      }
+    },
+    {
+      "if": { "properties": { "schema": { "const": 3 } } },
+      "then": {
+        "required": ["sdk", "platforms"],
+        "properties": {
+          "experimental": false,
+          "firmware": false,
+          "tinkerglass": false,
+          "id": { "type": "string", "pattern": "^[a-z][a-z0-9_]{1,31}$" },
+          "version": {
+            "type": "string",
+            "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(-(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(\\.(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*)?(\\+[0-9A-Za-z-]+(\\.[0-9A-Za-z-]+)*)?$"
+          },
+          "sdk": { "$ref": "#/$defs/semverRange" },
+          "platforms": {
+            "description": "Required, nonempty map of DJI internal platform IDs to SemVer ranges of the official firmware versions supported on them. Firmware versions are matched without leading zeros (01.00.1600 is 1.0.1600).",
+            "type": "object",
+            "minProperties": 1,
+            "propertyNames": { "pattern": "^[a-z][a-z0-9_]*$" },
+            "additionalProperties": { "$ref": "#/$defs/semverRange" }
+          },
+          "maturity": { "enum": ["stable", "alpha", "beta", "eol"], "default": "stable" },
+          "authors": {
+            "type": "array",
+            "items": {
+              "oneOf": [
+                { "type": "string", "pattern": "\\S" },
+                { "$ref": "#/$defs/author" }
+              ]
+            }
+          },
+          "requires": { "$ref": "#/$defs/constraints" },
+          "conflicts": { "$ref": "#/$defs/constraints" },
+          "web": { "required": ["panel"] }
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "strings": { "type": "array", "items": { "type": "string" } },
+    "modId": { "type": "string", "pattern": "^(core\\.)?[a-z][a-z0-9_]{1,31}$" },
+    "key": { "type": "string", "pattern": "^[a-z][a-z0-9_]{0,31}$" },
+    "semverRange": {
+      "description": "Nonempty node-semver range; runtime validation checks range syntax and prerelease semantics.",
+      "type": "string",
+      "pattern": "\\S"
+    },
+    "constraints": {
+      "type": "object",
+      "propertyNames": { "$ref": "#/$defs/modId" },
+      "additionalProperties": { "$ref": "#/$defs/semverRange" }
+    },
+    "relativePath": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$",
+      "not": { "pattern": "(^|/)\\.{1,2}(/|$)" }
+    },
+    "httpUrl": {
+      "type": "string",
+      "format": "uri",
+      "pattern": "^https?://[^/?#@]+([/?#]|$)",
+      "description": "HTTP(S) URL without credentials."
+    },
+    "author": {
+      "type": "object",
+      "required": ["name"],
+      "properties": {
+        "name": { "type": "string", "pattern": "\\S" },
+        "email": { "type": "string", "pattern": "^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$" },
+        "github": { "$ref": "#/$defs/httpUrl" },
+        "x": { "$ref": "#/$defs/httpUrl" },
+        "mastodon": { "$ref": "#/$defs/httpUrl" },
+        "website": { "$ref": "#/$defs/httpUrl" },
+        "discord": { "$ref": "#/$defs/httpUrl" }
+      }
+    },
+    "buildUnit": {
+      "type": "object",
+      "required": ["src"],
+      "properties": {
+        "src": { "$ref": "#/$defs/strings" },
+        "libs": { "$ref": "#/$defs/strings" },
+        "cflags": { "$ref": "#/$defs/strings" },
+        "include": { "$ref": "#/$defs/strings" },
+        "use": { "type": "array", "items": { "enum": ["ui", "nanopb", "usbvideo"] } }
+      }
+    },
+    "buildProto": {
+      "description": "Runtime requires generated filenames to match the proto basename and rejects overlapping outputs or overwritten inputs.",
+      "type": "object",
+      "required": ["proto", "options", "out", "generated"],
+      "properties": {
+        "proto": {
+          "allOf": [
+            { "$ref": "#/$defs/relativePath" },
+            { "pattern": "(^|/)[A-Za-z0-9._-]+\\.proto$" }
+          ]
+        },
+        "options": { "$ref": "#/$defs/relativePath" },
+        "out": { "$ref": "#/$defs/relativePath" },
+        "generated": {
+          "type": "array",
+          "minItems": 2,
+          "maxItems": 2,
+          "uniqueItems": true,
+          "items": { "type": "string", "pattern": "^[A-Za-z0-9._-]+\\.pb\\.[ch]$" }
+        }
+      }
+    },
+    "menuEntry": {
+      "type": "object",
+      "required": ["label", "run"],
+      "properties": {
+        "label": { "type": "string", "minLength": 1 },
+        "subtitle": { "type": "string" },
+        "icon": { "type": "string" },
+        "run": { "$ref": "#/$defs/key", "description": "Must name an existing build.bins entry; checked at runtime." },
+        "args": { "type": "array", "items": { "type": "string", "pattern": "^[A-Za-z0-9._,:=/+-]{1,64}$" } },
+        "priority": { "type": "number" },
+        "kind": { "enum": ["app", "toggle", "action", "hidden"] },
+        "state": {
+          "description": "A toggle's state file, <mod dir>/<file> in the run tree; runtime requires it exactly on toggles.",
+          "type": "string",
+          "pattern": "^[a-z0-9_]+/[A-Za-z0-9._-]{1,63}$",
+          "not": { "pattern": "\\.\\." }
+        }
+      }
+    },
+    "configText": { "type": "string", "pattern": "^[^\\t\\r\\n|\\u0000]{1,60}$" },
+    "configField": {
+      "description": "Runtime checks integer min < max, default within bounds, and enum String(default) membership.",
+      "type": "object",
+      "required": ["type", "label", "default"],
+      "properties": {
+        "type": { "enum": ["bool", "string", "enum", "int"] },
+        "label": { "$ref": "#/$defs/configText" },
+        "default": { "type": ["boolean", "string", "number"] },
+        "options": {
+          "type": "array",
+          "minItems": 2,
+          "maxItems": 12,
+          "items": {
+            "allOf": [
+              { "$ref": "#/$defs/configText" },
+              { "pattern": "^\\S([\\s\\S]*\\S)?$" }
+            ]
+          }
+        },
+        "min": { "type": "integer", "default": 0 },
+        "max": { "type": "integer", "default": 100 },
+        "step": { "type": "integer", "minimum": 1, "default": 1 },
+        "unit": { "type": "string", "pattern": "^[^\\t\\r\\n|\\u0000]{1,8}$" },
+        "live": { "type": "boolean" },
+        "secret": { "type": "boolean", "description": "A password: tg config and the app's form hide it. Strings only; checked at runtime." },
+        "help": { "type": "string" },
+        "when": {
+          "description": "Shown (on the goggles and in the app) only while every named setting holds the value or one of the values. Runtime checks that each names another bool, enum or int setting of this mod and that the values fit it.",
+          "type": "object",
+          "minProperties": 1,
+          "maxProperties": 4,
+          "additionalProperties": {
+            "anyOf": [
+              { "type": ["boolean", "string", "integer"] },
+              { "type": "array", "minItems": 1, "items": { "type": ["boolean", "string", "integer"] } }
+            ]
+          }
+        }
+      },
+      "allOf": [
+        { "if": { "properties": { "type": { "const": "bool" } } }, "then": { "properties": { "default": { "type": "boolean" } } } },
+        { "if": { "properties": { "type": { "const": "string" } } }, "then": { "properties": { "default": { "type": "string" } } } },
+        { "if": { "properties": { "type": { "const": "int" } } }, "then": { "properties": { "default": { "type": "integer" } } } },
+        { "if": { "properties": { "type": { "const": "enum" } } }, "then": { "required": ["options"] } }
+      ]
+    },
+    "homeText": { "type": "string", "pattern": "^[^\\t\\r\\n|\\u0000]+$" },
+    "homeFile": { "type": "string", "pattern": "^[A-Za-z0-9_-][A-Za-z0-9._-]{0,62}$" },
+    "home": {
+      "description": "What the mod shows on the goggles' Home, rail and status pills (docs/mods.md, Home). Runtime checks glyph names and the pill and log counts against contract/device.json home.",
+      "type": "object",
+      "properties": {
+        "order": { "type": "integer", "minimum": 0, "maximum": 9999 },
+        "glyph": { "type": "string" },
+        "status": { "$ref": "#/$defs/homeFile" },
+        "idle": { "allOf": [{ "$ref": "#/$defs/homeText" }, { "maxLength": 48 }] },
+        "hint": { "allOf": [{ "$ref": "#/$defs/homeText" }, { "maxLength": 64 }] },
+        "card": { "type": "boolean" },
+        "footer": { "allOf": [{ "$ref": "#/$defs/homeText" }, { "maxLength": 16 }] },
+        "pills": { "type": "array", "minItems": 1, "items": { "type": "string" } },
+        "logs": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["label", "file"],
+            "properties": {
+              "label": { "allOf": [{ "$ref": "#/$defs/homeText" }, { "maxLength": 16 }] },
+              "file": { "$ref": "#/$defs/homeFile" }
+            }
+          }
+        }
+      }
+    },
+    "dataSlot": {
+      "type": "object",
+      "required": ["label", "accept", "file", "max_kb"],
+      "properties": {
+        "label": { "type": "string" },
+        "accept": { "type": "string" },
+        "file": { "type": "string", "pattern": "^[A-Za-z0-9._-]{1,64}$" },
+        "max_kb": { "type": "number" },
+        "help": { "type": "string" }
+      }
+    }
+  }
+}

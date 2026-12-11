@@ -4,8 +4,7 @@
  *
  * Nothing here may delay or endanger the UI: they start after dji_glasses was spawned, a start
  * is one fork/exec, deaths are noticed with WNOHANG in the session loop and never count as a UI
- * crash, and the health check, the boot attempt ladder and the stable period don't look at
- * them. A version without one of them in its index simply runs without it.
+ * crash, and the health check and the boot attempt ladder don't look at them. A version without one of them in its index simply runs without it.
  *
  * At the end of the session tgd sends SIGTERM first (the hub stops the hardware it shares,
  * TG_LIMIT_HUB_STOP_MS at most), stops the UI meanwhile, then waits, kills what is left and,

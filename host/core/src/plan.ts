@@ -2,7 +2,8 @@
 // the generated menu file. Pure (no device access), shared by web and CLI.
 import { sha256Hex, type Bundle, type BundleMod, type FileEntry } from "./bundle.ts";
 import { device } from "./contract.ts";
-import { dirName, isCore, modRoot, preloadPath } from "./manifest.ts";
+import { dirName, isCore, isExperimental, modMaturity, modRoot, preloadPath, supportsFirmware } from "./mod/manifest.ts";
+import { satisfies, valid } from "semver";
 
 /** Core modules in preload order. */
 export const CORE_ORDER = ["core.display", "core.menu"];
@@ -17,9 +18,11 @@ export interface Resolved {
   warnings: string[];
 }
 
-/** Add required modules, reject conflicts and unknown ids, warn about firmware. */
+/** Schema 2 adds required modules; schema 3 validates the selected set. */
 export function resolveSelection(bundle: Bundle, wanted: string[], firmware: string | null): Resolved {
+  if (valid(bundle.meta.sdk) !== bundle.meta.sdk) throw new Error(`invalid mod SDK version ${bundle.meta.sdk}`);
   const byId = new Map(bundle.meta.mods.map((m) => [m.manifest.id, m]));
+  if (byId.size !== bundle.meta.mods.length) throw new Error("duplicate mod id in bundle");
   const chosen = new Set<string>(bundle.meta.mods.filter((m) => isCore(m.manifest.id)).map((m) => m.manifest.id));
   const warnings: string[] = [];
   const add = (id: string, why: string) => {
@@ -27,17 +30,46 @@ export function resolveSelection(bundle: Bundle, wanted: string[], firmware: str
     const m = byId.get(id);
     if (!m) throw new Error(`${why}: no mod "${id}" in this bundle`);
     chosen.add(id);
-    for (const r of m.manifest.requires ?? []) add(r, `${id} requires ${r}`);
+    if (m.manifest.schema === 2)
+      for (const r of m.manifest.requires ?? []) add(r, `${id} requires ${r}`);
   };
   for (const id of wanted) add(id, "selection");
-  for (const id of chosen)
-    for (const c of byId.get(id)!.manifest.conflicts ?? [])
-      if (chosen.has(c)) throw new Error(`${id} conflicts with ${c}; choose one`);
+  for (const id of chosen) {
+    const m = byId.get(id)!.manifest;
+    if (m.schema === 2) {
+      for (const c of m.conflicts ?? [])
+        if (chosen.has(c)) throw new Error(`${id} conflicts with ${c}; choose one`);
+      continue;
+    }
+    if (!satisfies(bundle.meta.sdk, m.sdk))
+      throw new Error(`${id} requires mod SDK ${m.sdk}; selected ${bundle.meta.sdk}`);
+    for (const [required, range] of Object.entries(m.requires ?? {})) {
+      if (!chosen.has(required)) throw new Error(`${id} requires ${required} ${range}; select it first`);
+      const version = byId.get(required)!.manifest.version;
+      if (!valid(version) || !satisfies(version, range))
+        throw new Error(`${id} requires ${required} ${range}; selected ${version}`);
+    }
+    for (const [conflict, range] of Object.entries(m.conflicts ?? {})) {
+      if (!chosen.has(conflict)) continue;
+      const version = byId.get(conflict)!.manifest.version;
+      if (!valid(version)) throw new Error(`${conflict}: invalid SemVer version ${version}`);
+      if (satisfies(version, range)) throw new Error(`${id} conflicts with ${conflict} ${version} (${range})`);
+    }
+  }
   const mods = [...chosen].map((id) => byId.get(id)!);
   for (const m of mods) {
-    const fw = m.manifest.firmware;
-    if (fw && firmware && !fw.includes(firmware))
-      warnings.push(`${m.manifest.name} was tested on firmware ${fw.join(", ")}, not ${firmware}`);
+    if (modMaturity(m.manifest) === "eol") warnings.push(`${m.manifest.name} is end-of-life and no longer maintained`);
+    if (m.manifest.schema === 3) {
+      if (firmware === null)
+        warnings.push(`${m.manifest.name}: platform/firmware compatibility cannot be checked without a firmware version`);
+      else if (!supportsFirmware(m.manifest, device.platform, firmware))
+        throw new Error(`${m.manifest.name} is not compatible with ${device.platform} firmware ${firmware}; supported: ${
+          Object.entries(m.manifest.platforms).map(([platform, range]) => `${platform} ${range}`).join(", ")}`);
+    } else {
+      const fw = m.manifest.firmware;
+      if (fw && firmware && !fw.includes(firmware))
+        warnings.push(`${m.manifest.name} was tested on firmware ${fw.join(", ")}, not ${firmware}`);
+    }
   }
   return { mods, warnings };
 }
@@ -59,7 +91,6 @@ export interface Plan {
   bootStart: boolean;       // arm boot start after the install
 }
 
-/** One line per menu entry: id, priority, label, subtitle, icon, run, args. */
 export function menuText(mods: BundleMod[]): string {
   const clean = (s: string) => s.replace(/[\t\r\n]/g, " ").trim();
   const rows: { prio: number; line: string }[] = [];
@@ -71,35 +102,57 @@ export function menuText(mods: BundleMod[]): string {
         line: [
           `${m.manifest.id}.${i}`, String(e.priority ?? 500), clean(e.label), clean(e.subtitle ?? ""),
           e.icon ? `${root}/${e.icon}` : "", `${root}/bin/${e.run}`, (e.args ?? []).join(" "),
+          ...(e.kind ? [e.kind, e.state ?? ""] : []),
         ].join("\t"),
       });
     });
   }
+  // core.menu holds this many entries, core ones included, and drops the rest (the console's own
+  // among them, or one of Apps' rows); the menu service's C entries take what is left
+  if (rows.length > device.limits.menu_entries)
+    throw new Error(`${rows.length} menu entries in this selection; the goggles' menu holds ${device.limits.menu_entries}`);
   rows.sort((a, b) => a.prio - b.prio);
   return rows.map((r) => r.line + "\n").join("");
 }
 
 /**
- * The settings the goggles' settings app shows, from each mod's config schema
- * (the device parses no JSON). Tab-separated:
+ * What the goggles' settings app and core.display's pills show, from each mod's config schema
+ * and its `home` (the device parses no JSON). Tab-separated:
  *   tinkerglass-settings 1
  *   mod   <id> <name>
+ *   home  <id> <order> <glyph> <status file> <label> <idle> <hint>   (docs/mods.md, Home)
+ *   card  <id>
+ *   footer <id> <label>
+ *   pills <id> <glyph|glyph…>
+ *   log   <id> <label> <file in run/<id>/>
  *   bool  <id> <key> <default 1|0> <label>
  *   enum  <id> <key> <default> <label> <option|option|…>
  *   int   <id> <key> <default> <label> <min|max|step[|unit]>   (a slider on the goggles)
  *   live  <id> <key>        after its field: the mod applies it by itself, no reload
+ *   when  <id> <key> <other key> <value|value…>   after its field, one per key it names: shown only
+ *                           while that setting holds one of the values (bool as 1|0)
  *   string <id> <key> <default> <label>   (not shown on the goggles: no keyboard there)
  * Readers skip
  * lines they don't know, so a new line kind needs no new version.
  */
 export function settingsText(mods: BundleMod[]): string {
   const lines = ["tinkerglass-settings\t1"];
+  const clean = (v: unknown) => String(v).replace(/[\t\r\n]/g, " ");
   for (const m of mods) {
     const fields = Object.entries(m.manifest.config ?? {});
-    const clean = (v: unknown) => String(v).replace(/[\t\r\n]/g, " ");
-    if (!fields.length) continue;
+    const h = m.manifest.home;
+    if (!fields.length && !h) continue;
     const id = m.manifest.id;
-    lines.push(["mod", id, m.manifest.name.replace(/[\t\r\n]/g, " ")].join("\t"));
+    lines.push(["mod", id, clean(m.manifest.name)].join("\t"));
+    if (h) {
+      const entry = (m.manifest.menu ?? []).find((e) => e.kind !== "hidden");
+      lines.push(["home", id, String(h.order ?? device.home.order), h.glyph ?? "", h.status ?? device.home.status,
+        clean(entry?.label ?? m.manifest.name), h.idle ?? "", h.hint ?? ""].join("\t"));
+      if (h.card) lines.push(["card", id].join("\t"));
+      if (h.footer) lines.push(["footer", id, h.footer].join("\t"));
+      if (h.pills) lines.push(["pills", id, h.pills.join("|")].join("\t"));
+      for (const l of h.logs ?? []) lines.push(["log", id, l.label, l.file].join("\t"));
+    }
     for (const [k, f] of fields) {
       if (f.type === "bool") lines.push(["bool", id, k, f.default ? "1" : "0", f.label].join("\t"));
       else if (f.type === "enum") lines.push(["enum", id, k, String(f.default), f.label, (f.options ?? []).join("|")].join("\t"));
@@ -107,6 +160,8 @@ export function settingsText(mods: BundleMod[]): string {
       else lines.push(["int", id, k, String(f.default), f.label,
         [f.min ?? 0, f.max ?? 100, f.step ?? 1, ...(f.unit ? [f.unit] : [])].join("|")].join("\t"));
       if (f.live) lines.push(["live", id, k].join("\t"));
+      for (const [ref, want] of Object.entries(f.when ?? {}))
+        lines.push(["when", id, k, ref, [want].flat().map((v) => typeof v === "boolean" ? (v ? "1" : "0") : String(v)).join("|")].join("\t"));
     }
   }
   return lines.join("\n") + "\n";
@@ -165,7 +220,7 @@ export async function makePlan(bundle: Bundle, sel: Selection, firmware: string 
 /** Default selection: every non-experimental mod marked default. */
 export function defaultSelection(bundle: Bundle): string[] {
   return bundle.meta.mods
-    .filter((m) => !isCore(m.manifest.id) && m.manifest.default && !m.manifest.experimental)
+    .filter((m) => !isCore(m.manifest.id) && m.manifest.default && !isExperimental(m.manifest) && modMaturity(m.manifest) !== "eol")
     .map((m) => m.manifest.id);
 }
 
@@ -184,29 +239,58 @@ export interface Update {
   selection: string[];
 }
 
-/** What an update to `bundle` would change on the goggles, or null when they already run it.
- * An update is a full install of the installed mods (a new version directory, verified and
- * switched as a whole), so it never leaves a half-updated mix behind. Besides tinkerglass'
- * version, every installed mod's version counts: a mod may change in a build that keeps
- * tinkerglass' version. */
+/** Order of two versions (`1.2.3`, `1.2.3-pre`): numeric parts compared as numbers, a pre-release
+ * below its release. Two different pre-release suffixes of the same release (PR builds carry a
+ * commit hash) have no order and compare as 0. Returns <0, 0 or >0. */
+export function compareVersions(a: string, b: string): number {
+  const split = (v: string) => { const i = v.indexOf("-"); return i < 0 ? [v, ""] : [v.slice(0, i), v.slice(i + 1)]; };
+  const [an, ap] = split(a), [bn, bp] = split(b);
+  const ax = an.split("."), bx = bn.split(".");
+  for (let i = 0; i < Math.max(ax.length, bx.length); i++) {
+    const x = Number(ax[i] ?? 0), y = Number(bx[i] ?? 0);
+    if (Number.isNaN(x) || Number.isNaN(y)) { const c = (ax[i] ?? "").localeCompare(bx[i] ?? ""); if (c) return c; continue; }
+    if (x !== y) return x - y;
+  }
+  if (ap === bp) return 0;
+  if (!ap) return 1;
+  if (!bp) return -1;
+  return 0;
+}
+
+/** What an update to `bundle` would change on the goggles, or null when they already run it or
+ * run something newer. An update is a full install of the installed mods (a new version
+ * directory, verified and switched as a whole), so it never leaves a half-updated mix behind.
+ * Besides tinkerglass' version, every installed mod's version counts: a mod may change in a build
+ * that keeps tinkerglass' version. A bundle with an older tinkerglass version, or with the same
+ * version and an older mod or core module, is not offered: that would be a downgrade. */
 export function updateFor(
   installed: { version?: string; mods?: { id: string; version: string; kind: "core" | "mod" }[] } | null,
   bundle: Bundle,
 ): Update | null {
   if (!installed?.version) return null;
+  const from = installed.version, to = bundle.meta.version;
+  const order = compareVersions(to, from);
+  if (order < 0) return null;
   const byId = new Map(bundle.meta.mods.map((m) => [m.manifest.id, m.manifest]));
   const changed: ModChange[] = [];
   const gone: string[] = [];
   const selection: string[] = [];
   let core = false;
+  let older = false;
   for (const m of installed.mods ?? []) {
     const b = byId.get(m.id);
-    if (m.kind === "core" || isCore(m.id)) { if (b?.version !== m.version) core = true; continue; }
+    if (m.kind === "core" || isCore(m.id)) {
+      if (b?.version !== m.version) { core = true; if (b && compareVersions(b.version, m.version) < 0) older = true; }
+      continue;
+    }
     if (!b) { gone.push(m.id); continue; }
     selection.push(m.id);
-    if (b.version !== m.version) changed.push({ id: m.id, name: b.name, from: m.version, to: b.version });
+    if (b.version !== m.version) {
+      if (compareVersions(b.version, m.version) < 0) older = true;
+      changed.push({ id: m.id, name: b.name, from: m.version, to: b.version });
+    }
   }
-  const from = installed.version, to = bundle.meta.version;
+  if (order === 0 && older) return null;
   if (from === to && !changed.length && !core && !gone.length) return null;
   return { from, to, changed, core, gone, selection };
 }

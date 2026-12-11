@@ -24,12 +24,12 @@
 extern "C" {
 #endif
 
-#define TG_SDK_VERSION TG_SDK
-
 /* Declare the mod: id and SDK version, read by the loader with dlsym. */
 #define TG_MOD(id_) \
     __attribute__((visibility("default"))) const char tg_mod_id[] = id_; \
-    __attribute__((visibility("default"))) const int tg_mod_sdk = TG_SDK_VERSION
+    __attribute__((visibility("default"))) const int tg_mod_sdk_major = TG_SDK_MAJOR; \
+    __attribute__((visibility("default"))) const int tg_mod_sdk_minor = TG_SDK_MINOR; \
+    __attribute__((visibility("default"))) const int tg_mod_sdk_patch = TG_SDK_PATCH
 
 /* Log levels */
 #define TG_DEBUG 'D'
@@ -46,7 +46,7 @@ enum tg_path_kind {
 };
 
 typedef struct tg_host {
-    int sdk;                 /* TG_SDK_VERSION of the loader */
+    const char *sdk;         /* TG_SDK_VERSION of the loader */
     const char *mod_id;      /* this mod's id */
 
     /* Append one line to the shared ring log. Rate-limited; never blocks long. */

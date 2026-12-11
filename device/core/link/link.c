@@ -14,15 +14,15 @@
  *
  * Requests: launch, status (with tgd's), settings (through the writer every client shares,
  * tgc_cfg_*), files (read anything readable here; write anywhere but /system and /vendor, whole
- * files only: next to it, then renamed), disk usage, UI reload. Events: a subscriber hears when
- * the session's state or a mod's settings changed (an event thread per interface looks twice a
- * second).
+ * files only: next to it, then renamed), disk usage, UI reload, reboot or power-off. Events: a
+ * subscriber hears when the session's state or a mod's settings changed (an event thread per
+ * interface looks twice a second).
  *
  * One thread per interface: open the two endpoint files (ep1 host to goggles, ep2 goggles to
  * host; tg-usbd holds ep0), read one framed message per transfer, answer, repeat; reopen after
  * an error. A request is answered before the next one is read, so a client sees its answers in
- * order. Launch writes core.menu's launch request (run/menu/launch.req, the path of a menu tap)
- * and waits for the app to report ready (`ready` with its pid in its run dir).
+ * order. Launch leaves core.menu a launch request (tg_request.h; the path of a menu tap) and
+ * waits for the app to report ready (`ready` with its pid in its run dir).
  *
  * Host test builds (-DTG_HOST) put every device path under $TG_ROOT (tgc_path).
  */
@@ -47,6 +47,7 @@
 
 #include "pb_decode.h"
 #include "pb_encode.h"
+#include "tg_request.h"
 #include "tgc.h"
 #include "tinkerglass-control.pb.h"
 
@@ -158,7 +159,21 @@ static int runs(pid_t pid, const char *run) {
     return !strcmp(exe, run);
 }
 
-/* A process running `run`, other than `skip`; 0 if none. */
+/* The parent of pid (field 4 of /proc/<pid>/stat, after the command that may hold spaces and parentheses); 0 if unknown. */
+static pid_t parent_of(pid_t pid) {
+    char p[64], b[512];
+    snprintf(p, sizeof p, "/proc/%d/stat", (int)pid);
+    FILE *f = fopen(p, "re");
+    size_t n = f ? fread(b, 1, sizeof b - 1, f) : 0;
+    if (f) fclose(f);
+    b[n] = 0;
+    const char *rp = strrchr(b, ')');
+    int ppid = 0;
+    return rp && sscanf(rp + 1, " %*c %d", &ppid) == 1 ? (pid_t)ppid : 0;
+}
+
+/* A process running `run`, other than `skip`; 0 if none. A process whose parent runs the same program is one of its
+ * workers (Screen Cast's network sessions), not the app a launch started or replaced. */
 static pid_t find_pid(const char *run, pid_t skip) {
     DIR *d = opendir("/proc");
     if (!d) return 0;
@@ -167,7 +182,7 @@ static pid_t find_pid(const char *run, pid_t skip) {
     while (!found && (de = readdir(d))) {
         if (de->d_name[0] < '1' || de->d_name[0] > '9') continue;
         pid_t pid = (pid_t)atoi(de->d_name);
-        if (pid != skip && runs(pid, run)) found = pid;
+        if (pid != skip && runs(pid, run) && !runs(parent_of(pid), run)) found = pid;
     }
     closedir(d);
     return found;
@@ -235,9 +250,9 @@ static void do_launch(const tinkerglass_control_v1_Launch *l, response *r) {
         goto out;
     }
 
-    char req[TGC_PATH_MAX];
-    tgc_join(req, sizeof req, TG_PATH_RUN, TG_FILE_LAUNCH_REQ);
-    if (tgc_write_atomic(req, line, (size_t)len, 0644) < 0) {       /* tmp + rename: whole or not at all */
+    char prefix[TGC_PATH_MAX], req[TG_REQUEST_PATH];
+    tgc_join(prefix, sizeof prefix, TG_PATH_RUN, TG_FILE_LAUNCH);
+    if (tg_request_put(prefix, "link", line, (size_t)len, req, sizeof req) < 0) {
         set_msg(r, tinkerglass_control_v1_Code_CODE_NO_UI, "cannot write the launch request (%s): is the modded UI running?",
                 strerror(errno));
         goto out;
@@ -246,8 +261,7 @@ static void do_launch(const tinkerglass_control_v1_Launch *l, response *r) {
        l->args_count == 1 ? "" : "s", l->ready_timeout_ms ? ", waiting for ready" : "");
     int64_t t0 = tgc_mono_ms();
     while (tgc_exists(req) && tgc_mono_ms() - t0 < TG_LIMIT_LINK_LAUNCH_TAKE_MS && !g_term) tgc_sleep_ms(25);
-    if (tgc_exists(req)) {
-        unlink(req);
+    if (unlink(req) == 0) {             /* still ours, untaken: withdrawn */
         set_msg(r, tinkerglass_control_v1_Code_CODE_NO_UI,
                 "the goggles' menu did not take the request: is the modded UI running (start the mods)?");
         goto out;
@@ -519,6 +533,26 @@ static void do_reload(response *r) {
     lg('I', "UI reload requested");
 }
 
+/* The session does it (tgc_power_request), as for `tgd power`: it stops this link on the way, after
+ * this answer is out. */
+static void do_power(const tinkerglass_control_v1_Power *q, response *r) {
+    int off = q->action == tinkerglass_control_v1_PowerAction_POWER_ACTION_OFF;
+    if (!off && q->action != tinkerglass_control_v1_PowerAction_POWER_ACTION_REBOOT) {
+        set_msg(r, tinkerglass_control_v1_Code_CODE_INVALID, "Power needs an action: reboot or off");
+        return;
+    }
+    if (tgc_power_request(off) < 0) {
+        if (errno == ESRCH)
+            set_msg(r, tinkerglass_control_v1_Code_CODE_NO_UI,
+                    "no session runs: the session %s the goggles, so the mods have to be running",
+                    off ? "switches off" : "reboots");
+        else
+            set_msg(r, tinkerglass_control_v1_Code_CODE_IO, "cannot ask the session: %s", strerror(errno));
+        return;
+    }
+    lg('I', "%s requested", off ? "power-off" : "reboot");
+}
+
 /* ---- files --------------------------------------------------------------------------------- */
 
 #define FILE_CHUNK 12288
@@ -670,6 +704,7 @@ static void handle_request(const tinkerglass_control_v1_Request *q, response *r)
     case tinkerglass_control_v1_Request_disk_usage_tag: do_disk_usage(r); break;
     case tinkerglass_control_v1_Request_reload_tag: do_reload(r); break;
     case tinkerglass_control_v1_Request_get_schema_tag: do_get_schema(&q->body.get_schema, r); break;
+    case tinkerglass_control_v1_Request_power_tag: do_power(&q->body.power, r); break;
     default:
         set_msg(r, tinkerglass_control_v1_Code_CODE_UNKNOWN_REQUEST,
                 "this tinkerglass version does not know that request (update the mods)");

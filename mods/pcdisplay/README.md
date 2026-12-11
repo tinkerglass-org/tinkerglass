@@ -8,7 +8,8 @@ PC ──USB video interface──► pcdisplay_bridge ──► VC8000D decode 
 PC ◄──────── head pose / frame stats ──── pcdisplay_bridge ◄── hub (core.hub) ◄── MCU head attitude (100 Hz)
 ```
 
-The mod adds **PC Display** to the More menu. A tap starts `pcdisplay_bridge -b`.
+The mod adds **PC Display** to the Tinkerglass console's Apps (More → Tinkerglass → Apps); OK
+there starts `pcdisplay_bridge -b`. Home only shows its status; it starts nothing.
 The bridge receives H.264/HEVC from the PC, decodes it in hardware, scans it
 out on the VIDEO0 plane below the UI, and streams the head orientation back on
 the same connection; it gets that from tinkerglass's hub (`core.hub`), which owns the
@@ -30,7 +31,7 @@ head tracking).
 
 ## Usage
 
-1. On the goggles: **More → PC Display**. A waiting screen is shown until a PC
+1. On the goggles: **More → Tinkerglass → Apps → PC Display**. A waiting screen is shown until a PC
    connects.
 2. On the PC: the web app's PC Display panel, or `eyepiece-pc` with "Use running bridge"
    (`--no-launch`). Without it, both start a session bridge of their own (below).
@@ -64,9 +65,17 @@ browser sends a captured frame only when the screen changed, at most at its refr
 - **USB bulk**: the video interface of the tinkerglass USB mode (`ff/54/03`, FunctionFS function
   `tgv`, docs/architecture.md "USB mode"). init and `tg-usbd` own the function; the bridge opens
   its endpoint files (`ep1` host to goggles, `ep2` goggles to host) while the interface exists
-  and pumps them to a socketpair ([bridge/usb_bulk.c](bridge/usb_bulk.c)). There is no enable
-  event, so a session starts with the host's first bytes (the PC's Ping) and ends at the client's
-  `Quit`, when the stream breaks, or when it is silent for 5 s.
+  and pumps them to a socketpair ([device/lib/usbvideo](../../device/lib/usbvideo), shared with
+  [Screen Cast](../screencast)). There is no enable event, so a session starts with the host's
+  first bytes (the PC's Ping) and ends at the client's `Quit`, when the stream breaks, or when it
+  is silent for 5 s.
+- **One program on the interface**: the bridge holds `run/video.lock` while its endpoints are
+  open, and takes the interface before it hides the GUI. While Screen Cast has the interface, or
+  before the USB mode is up, a bridge from the menu waits for it with the goggles' UI still shown
+  (Back cancels) and logs why; a session bridge (`-1`, the web app's) that finds Screen Cast
+  holding it exits at once without hiding the GUI, so the launch fails instead of timing out (one
+  that finds no endpoints yet goes on: the PC launched it in the USB mode, they follow). A menu
+  bridge that finds the interface taken between two PC sessions exits and gives the display back.
 - **TCP** only with `-p <port>` (the host tests); there is no `adb forward` path any more.
 
 ## Bridge protocol
@@ -96,13 +105,11 @@ any more: it can't start the stream, so it can't leave it running either.
 
 Without a hub there is no head tracking (the bridge logs why and tries again
 once a second while the PC wants it, so a hub that starts later is picked up).
-That is the case without a session, and for a bridge started from the ADB shell
-(`eyepiece-pc` deploy) while SELinux is enforcing: the shell's domain (`su`) may
-not connect to the hub's socket. A permissive session (`tg adb`, the web
-app) or a bridge started from the menu has it. We chose this over keeping the
-bridge's own bus path as a fallback: two owners of the MCU switch are what the
-hub is there to prevent (one's stop ends the other's stream), and `eyepiece-pc`
-needs a running tinkerglass session anyway (for the GUI-hide lease).
+That is the case without a session. A bridge started from the ADB shell
+(`eyepiece-pc` deploy) reaches the hub like one started from the menu (sessions
+run permissive). We chose this over keeping the bridge's own bus path as a
+fallback: two owners of the MCU switch are what the hub is there to prevent
+(one's stop ends the other's stream), and `eyepiece-pc` needs a running tinkerglass session anyway (for the GUI-hide lease).
 
 `pcdisplay_bridge -Z` runs the hub's stopper (`tinkerglass_hub -Z`): it sends the
 MCU attitude stop, unless a hub is running, which owns the stream and stops it
@@ -113,11 +120,9 @@ itself (`tinkerglass_hub -Z -f` sends it anyway). Its output line contains
 
 - The bridge never talks to the MCU; the hub sends the two fixed payloads
   (start, stop) and stops the stream on every exit path (see `core.hub`).
-- It writes only its run dir (`$TG_RUN_DIR`, default `/data/vendor/tinkerglass/run/pcdisplay`)
+- It writes only its run dir (`$TG_RUN_DIR`, default `/data/tinkerglass/run/pcdisplay`)
   and the lease file of `core.display`; without `core.display`'s answer there is no video.
   It never writes `/system`, `/vendor` or a partition.
-- Streaming and head tracking under SELinux enforcing are not yet tested
-  (see docs/safety.md).
 
 ## Bridge options
 

@@ -3,6 +3,7 @@
 
 #include <dirent.h>
 #include <errno.h>
+#include <limits.h>
 #include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -104,9 +105,15 @@ int plat_mount_tmpfs(const char *path, long bytes) {
 }
 
 int plat_umount(const char *path) {
-    if (umount2(path, MNT_DETACH) == 0) return 0;
+    if (umount2(path, MNT_DETACH | UMOUNT_NOFOLLOW) == 0) return 0;
     tgc_log('E', "tgd", "umount %s failed: %s", path, strerror(errno));
     return -1;
+}
+
+long long plat_free_bytes(const char *mountpoint) {
+    struct statvfs st;
+    if (statvfs(mountpoint, &st) < 0) return LLONG_MAX;
+    return (long long)st.f_bavail * (long long)st.f_frsize;
 }
 
 #define BITS_LONG (sizeof(long) * 8)
@@ -206,7 +213,9 @@ static void mount_flag(char *out, size_t n, const char *mountpoint) {
 
 int plat_remount(const char *mountpoint, int rw) {
     char p[TGC_PATH_MAX], dir[TGC_PATH_MAX];
-    if (getenv("TG_TEST_REMOUNT_FAIL")) return -1;
+    char rofail[TGC_PATH_MAX];
+    tgc_path(rofail, sizeof rofail, "/mounts/ro-fail");
+    if (getenv("TG_TEST_REMOUNT_FAIL") || (!rw && tgc_exists(rofail))) return -1;
     mount_flag(p, sizeof p, mountpoint);
     snprintf(dir, sizeof dir, "%s", p);
     *strrchr(dir, '/') = 0;
@@ -241,51 +250,82 @@ int plat_get_label(const char *path, char *out, size_t n) {
     return -1;
 }
 
-static void tmpfs_marker(char *out, size_t n, const char *path) {
+/* path is a real (host) path; the marker and the underlay are named after the device path */
+static void mount_file(char *out, size_t n, const char *path, const char *suffix) {
     char abs[TGC_PATH_MAX];
-    /* path is already a real (host) path; use the device path for the marker name */
     const char *root = getenv("TG_ROOT");
     const char *dev = path;
     if (root && *root && !strncmp(path, root, strlen(root))) dev = path + strlen(root);
-    snprintf(abs, sizeof abs, "/mounts%s.tmpfs", dev);
+    snprintf(abs, sizeof abs, "/mounts%s%s", dev, suffix);
     tgc_path(out, n, abs);
 }
 
 int plat_is_tmpfs(const char *path) {
     char p[TGC_PATH_MAX];
-    tmpfs_marker(p, sizeof p, path);
+    mount_file(p, sizeof p, path, ".tmpfs");
     return tgc_exists(p);
 }
 
 int plat_mount_tmpfs(const char *path, long bytes) {
-    char p[TGC_PATH_MAX], dir[TGC_PATH_MAX];
+    char p[TGC_PATH_MAX], under[TGC_PATH_MAX], dir[TGC_PATH_MAX];
     if (getenv("TG_TEST_MOUNT_FAIL")) return -1;
-    tmpfs_marker(p, sizeof p, path);
+    mount_file(p, sizeof p, path, ".tmpfs");
+    mount_file(under, sizeof under, path, ".under");
     snprintf(dir, sizeof dir, "%s", p);
     *strrchr(dir, '/') = 0;
     tgc_mkdirs(dir, 0755);
+    if (rename(path, under) < 0 || mkdir(path, 0755) < 0) return -1;
     char v[32];
-    snprintf(v, sizeof v, "%ld\n", bytes);
+    const char *test = getenv("TG_TEST_RAM_BYTES");
+    snprintf(v, sizeof v, "%ld\n", test ? atol(test) : bytes);
     return tgc_write_str(p, v);
 }
 
-/* A tmpfs takes its content with it: wipe the directory, keep the mount point. */
+/* A tmpfs takes its content with it; what it covered shows again. */
 int plat_umount(const char *path) {
-    char p[TGC_PATH_MAX];
-    tmpfs_marker(p, sizeof p, path);
-    if (!tgc_exists(p)) return -1;
-    DIR *d = opendir(path);
-    if (d) {
-        struct dirent *e;
-        while ((e = readdir(d))) {
-            if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
-            char c[TGC_PATH_MAX];
-            snprintf(c, sizeof c, "%s/%s", path, e->d_name);
-            tgc_rm_rf(c);
-        }
-        closedir(d);
-    }
+    char p[TGC_PATH_MAX], under[TGC_PATH_MAX];
+    mount_file(p, sizeof p, path, ".tmpfs");
+    mount_file(under, sizeof under, path, ".under");
+    if (!tgc_exists(p) || tgc_rm_rf(path) < 0) return -1;
+    if (tgc_exists(under) && rename(under, path) < 0) return -1;
     return unlink(p);
+}
+
+/* `hidden`: a simulated tmpfs counts as what it hides (for the filesystem below it) */
+static long long tree_bytes(const char *p, int hidden) {
+    struct stat st;
+    if (lstat(p, &st) < 0) return 0;
+    if (!S_ISDIR(st.st_mode)) return S_ISREG(st.st_mode) ? st.st_size : 0;
+    char c[TGC_PATH_MAX];
+    if (hidden && plat_is_tmpfs(p)) {
+        mount_file(c, sizeof c, p, ".under");
+        return tree_bytes(c, 1);
+    }
+    DIR *d = opendir(p);
+    if (!d) return 0;
+    long long sum = 0;
+    struct dirent *e;
+    while ((e = readdir(d))) {
+        if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
+        snprintf(c, sizeof c, "%s/%s", p, e->d_name);
+        sum += tree_bytes(c, 1);
+    }
+    closedir(d);
+    return sum;
+}
+
+long long plat_free_bytes(const char *mountpoint) {
+    char p[TGC_PATH_MAX], m[TGC_PATH_MAX];
+    tgc_path(p, sizeof p, mountpoint);
+    if (plat_is_tmpfs(p)) {
+        mount_file(m, sizeof m, p, ".tmpfs");
+        return tgc_read_long(m, 0) - tree_bytes(p, 0);
+    }
+    const char *cap = getenv("TG_TEST_VENDOR_BYTES");
+    if (cap) return atoll(cap) - tree_bytes(p, 1);
+    struct statvfs st;
+    if (statvfs(p, &st) < 0) return LLONG_MAX;
+    return (long long)st.f_bavail * (long long)st.f_frsize;
 }
 
 int plat_key_bypass(int code, long window_ms) {

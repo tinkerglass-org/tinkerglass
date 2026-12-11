@@ -4,7 +4,7 @@
  *   tinkerglass-index 1
  *   version <token>
  *   id <8 hex>
- *   sdk <n>
+ *   sdk <semver>
  *   file <relpath> <mode octal> <label exec|lib|file|config> <sha256> <size>
  *   preload <relpath>          LD_PRELOAD order; the first one is the loader
  *   mod <id> <version> <kind>
@@ -40,7 +40,7 @@ typedef struct {
 typedef struct {
     char version[IDX_TOKEN];
     char id[16];
-    int sdk;
+    char sdk[IDX_TOKEN];
     int nfiles;
     idx_file *files;          /* heap, IDX_MAX_FILES */
     int npreload;

@@ -5,7 +5,8 @@
  * Boot sessions (tgd boot) additionally require: armed, no kill switch,
  * firmware build unchanged since install, bypass key not held, and fewer than
  * TG_LIMIT_BOOT_ATTEMPTS_MAX starts that never became healthy. Every check
- * runs before any mod code; every "no" leaves the stock UI alone.
+ * runs before any mod code; every "no" leaves the stock UI alone and SELinux
+ * enforcing. Then the switch to permissive (selinux.c), or no session at all.
  *
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
@@ -22,6 +23,7 @@
 #include <unistd.h>
 
 #include "tgd.h"
+#include "tg_request.h"
 #include "boot.h"
 
 /* Host test builds may shorten the timers; device builds use the contract. */
@@ -31,13 +33,11 @@ static long tmo(const char *env, long dflt) {
     return v ? atol(v) : dflt;
 }
 #define HEALTH_CHECK_MS tmo("TG_TEST_HEALTH_MS", TG_LIMIT_HEALTH_CHECK_S * 1000L)
-#define BOOT_STABLE_MS tmo("TG_TEST_BOOT_STABLE_MS", TG_LIMIT_BOOT_STABLE_S * 1000L)
 #define UI_SETTLE_MS tmo("TG_TEST_SETTLE_MS", TG_LIMIT_UI_SETTLE_S * 1000L)
 #define BYPASS_POLL_MS tmo("TG_TEST_BYPASS_MS", TG_LIMIT_BYPASS_POLL_MS)
 #define RESPAWN_MS tmo("TG_TEST_RESPAWN_MS", 2000)
 #else
 #define HEALTH_CHECK_MS (TG_LIMIT_HEALTH_CHECK_S * 1000L)
-#define BOOT_STABLE_MS (TG_LIMIT_BOOT_STABLE_S * 1000L)
 #define UI_SETTLE_MS (TG_LIMIT_UI_SETTLE_S * 1000L)
 #define BYPASS_POLL_MS TG_LIMIT_BYPASS_POLL_MS
 #define RESPAWN_MS 2000
@@ -73,6 +73,14 @@ static void boot_failed(const char *what) {
     }
 }
 
+/* A good boot start: the attempt it counted is given back. */
+static void boot_ok(const char *what) {
+    char p[TGC_PATH_MAX];
+    statef(p, sizeof p, TG_FILE_ATTEMPTS);
+    tgc_write_long(p, 0);
+    set_last_boot(what);
+}
+
 static int acquire_lock(void) {
     char p[TGC_PATH_MAX];
     runf(p, sizeof p, "session.lock");
@@ -82,15 +90,49 @@ static int acquire_lock(void) {
     return fd;   /* held for the life of the session */
 }
 
+#define MAX_AFTER 8
+typedef struct { char id[MAX_AFTER][64]; int n; } after_t;
+
+/* The console's apps for after a reload (contract files.launch_after: one id per line). */
+static void take_after(after_t *a, const char *mode) {
+    char prefix[TGC_PATH_MAX], paths[TG_REQUEST_MAX][TG_REQUEST_PATH], text[MAX_AFTER * 66];
+    runf(prefix, sizeof prefix, TG_FILE_LAUNCH_AFTER);
+    int n = tg_request_list(prefix, paths, TG_REQUEST_MAX);
+    for (int i = 0; i < n; i++) {
+        if (tg_request_take(paths[i], text, sizeof text) < 0) continue;
+        char *save = NULL;
+        for (char *id = strtok_r(text, "\n", &save); id; id = strtok_r(NULL, "\n", &save)) {
+            if (!tgc_valid_token(id, sizeof a->id[0] - 1)) tgc_log('W', "tgd", "%s: ignoring an invalid app to start", mode);
+            else if (a->n == MAX_AFTER) tgc_log('W', "tgd", "%s: too many apps to start after the reload", mode);
+            else snprintf(a->id[a->n++], sizeof a->id[0], "%s", id);
+        }
+    }
+}
+
+/* to core.menu's requests, as a tap would start them */
+static void hand_after(after_t *a, const char *mode) {
+    char prefix[TGC_PATH_MAX], path[TG_REQUEST_PATH], line[sizeof a->id[0] + 1];
+    runf(prefix, sizeof prefix, TG_FILE_LAUNCH);
+    for (int i = 0; i < a->n; i++) {
+        int len = snprintf(line, sizeof line, "%s\n", a->id[i]);
+        if (tg_request_put(prefix, "tgd", line, (size_t)len, path, sizeof path) == 0)
+            tgc_log('I', "tgd", "%s: starting %s after the reload", mode, a->id[i]);
+        else tgc_log('E', "tgd", "%s: cannot hand %s to the menu: %s", mode, a->id[i], strerror(errno));
+    }
+    a->n = 0;
+}
+
 static void clear_run(void) {
     static const char *files[] = { TG_FILE_HEALTH, TG_FILE_BREADCRUMB, TG_FILE_CRASH, TG_FILE_SESSION,
                                    TG_FILE_RESTART_REQ, TG_FILE_RELOAD_REQ, TG_FILE_POWER_REQ, TG_FILE_GUI_HIDE,
                                    TG_FILE_GUI_HIDDEN, TG_FILE_UI_BUSY, TG_FILE_SCREENCAP_REQ, TG_FILE_SCREENCAP };
+    char p[TGC_PATH_MAX];
     for (size_t i = 0; i < sizeof files / sizeof files[0]; i++) {
-        char p[TGC_PATH_MAX];
         runf(p, sizeof p, files[i]);
         unlink(p);
     }
+    runf(p, sizeof p, TG_FILE_LAUNCH_AFTER);
+    tg_request_drop(p);    /* handed on to a session that ended before its reload */
 }
 
 static void clear_child_files(void) {
@@ -370,12 +412,22 @@ static pid_t spawn_ui(const char *preload, int expected) {
     _exit(127);
 }
 
-static void write_session(const char *mode, pid_t tgd, pid_t ui, int64_t started, int healthy) {
-    char p[TGC_PATH_MAX], line[200];
+static void write_session(const char *mode, pid_t tgd, pid_t ui, int64_t started, int healthy, const char *real) {
+    char p[TGC_PATH_MAX], line[256];
     runf(p, sizeof p, TG_FILE_SESSION);
-    snprintf(line, sizeof line, "mode=%s tgd=%d ui=%d started=%lld healthy=%d\n", mode, (int)tgd, (int)ui,
-             (long long)started, healthy);
+    snprintf(line, sizeof line, "mode=%s tgd=%d ui=%d started=%lld healthy=%d dir=%s\n", mode, (int)tgd, (int)ui,
+             (long long)started, healthy, strrchr(real, '/') + 1);
     tgc_write_str(p, line);
+}
+
+int tgd_session_healthy(const char *dir) {
+    char p[TGC_PATH_MAX], line[256], suffix[128];
+    int supervisor, ui;
+    runf(p, sizeof p, TG_FILE_SESSION);
+    snprintf(suffix, sizeof suffix, " healthy=1 dir=%s\n", dir);
+    return tgc_session_running() && tgc_read(p, line, sizeof line) > 0 && strstr(line, suffix) &&
+           sscanf(line, "mode=%*s tgd=%d ui=%d", &supervisor, &ui) == 2 && supervisor > 1 && ui > 1 &&
+           !is_zombie(supervisor) && !is_zombie(ui);
 }
 
 static long field(const char *s, const char *key) {
@@ -393,6 +445,12 @@ static int is_healthy(pid_t child, int expected, char *report, size_t n) {
     report[strcspn(report, "\n")] = 0;
     return field(report, "pid") == child && field(report, "loaded") == expected &&
            field(report, "expected") == expected;
+}
+
+/* The UI runs: every module is initialised (core.menu takes launch requests) and it draws. */
+static int ui_running(pid_t child, int expected) {
+    char report[300];
+    return is_healthy(child, expected, report, sizeof report) && field(report, "frames") > 0;
 }
 
 static int daemonize(void) {
@@ -421,13 +479,19 @@ static int daemonize(void) {
 
 /* LD_PRELOAD and the module count from the resolved current version dir (so an install
  * during the session doesn't change what a respawn loads), and the core processes of that version. */
-static char *load_version(const idx_t *x, int *expected, tgd_cores *cores, char *real) {
+static char *load_version(const idx_t *x, int *expected, tgd_cores *cores, char *real, int *pin) {
     char cur[TGC_PATH_MAX];
     tgc_path(cur, sizeof cur, TG_PATH_CURRENT);
     if (!realpath(cur, real)) return NULL;
+    char dir[96];
+    idx_dirname(x, dir, sizeof dir);
+    if (strcmp(dir, strrchr(real, '/') + 1)) return NULL;
     size_t cap = (size_t)x->npreload * (TGC_PATH_MAX + 1) + 1;
     char *preload = calloc(1, cap);
     if (!preload) return NULL;
+    char index[PATH_MAX];
+    if (snprintf(index, sizeof index, "%s/%s", real, TG_FILE_INDEX) >= (int)sizeof index ||
+        (*pin = open(index, O_RDONLY | O_CLOEXEC | O_NOFOLLOW)) < 0) { free(preload); return NULL; }
     for (int i = 0; i < x->npreload; i++) {
         size_t l = strlen(preload);
         snprintf(preload + l, cap - l, "%s%s/%s", i ? ":" : "", real, x->preload[i]);
@@ -442,6 +506,9 @@ int cmd_session(int boot, int detach) {
     char p[TGC_PATH_MAX], err[300];
 
     if (detach && daemonize() < 0) return tgd_fail("cannot detach: %s", strerror(errno));
+    int admission = tgd_lock_vendor(LOCK_SH | (boot ? LOCK_NB : 0));
+    if (boot && admission < 0) { tgc_log('W', "tgd", "boot: install lock unavailable, leaving stock UI"); return 0; }
+    if (admission < 0) return tgd_fail("cannot lock /vendor for session admission: %s", strerror(errno));
     signal(SIGTERM, on_term);
     signal(SIGINT, on_term);
     signal(SIGPIPE, SIG_IGN);
@@ -502,6 +569,12 @@ int cmd_session(int boot, int detach) {
         tgc_log('E', "tgd", "%s: index: %s", mode, err);
         return boot ? 0 : tgd_fail("index: %s", err);
     }
+    if (boot && !x.rc[0]) {
+        idx_free(&x);
+        tgc_log('I', "tgd", "boot: current version has no boot rc, leaving stock UI");
+        if (!tgd_is_ram() && tgd_arm(0, err, sizeof err) < 0) tgc_log('W', "tgd", "boot: %s", err);
+        return 0;
+    }
     /* the same tree every time: create what is missing, fix modes and labels */
     int tr = tgd_tree_ensure(&x, err, sizeof err);
     if (tr < 0) {
@@ -516,6 +589,8 @@ int cmd_session(int boot, int detach) {
         if (boot) boot_trigger_ensure();    /* a manual session holds it, retry next boot */
         return boot ? 0 : tgd_fail("a session is already running");
     }
+    runf(p, sizeof p, TG_FILE_SESSION);
+    if (unlink(p) < 0 && errno != ENOENT) return tgd_fail("cannot clear the previous session report");
     /* A stop request from before the lock was ours is stale; from here on one is for this
      * session, also while it still decides or waits for the stock UI (clear_run keeps it). */
     runf(p, sizeof p, TG_FILE_STOP_REQ);
@@ -577,11 +652,23 @@ int cmd_session(int boot, int detach) {
     char real[PATH_MAX];
     int expected = 0;
     tgd_cores cores;
-    char *preload = load_version(&x, &expected, &cores, real);
+    int pin;
+    char *preload = load_version(&x, &expected, &cores, real, &pin);
+    close(admission);
     idx_free(&x);
     if (!preload) {
         tgc_log('E', "tgd", "%s: cannot resolve %s", mode, TG_PATH_CURRENT);
         return boot ? 0 : tgd_fail("cannot resolve current version");
+    }
+    /* every boot gate has passed: permissive from here, or no session */
+    if (boot && selinux_boot_permissive() < 0) {
+        /* counts as a failed start: a switch that cannot succeed fails on every boot, and the
+         * ladder pauses boot start after that like after any other failed start */
+        tgc_log('W', "tgd", "boot: SELinux switch failed, stock UI");
+        set_last_boot("skipped: SELinux switch failed");
+        free(preload);
+        close(lock);
+        return 0;
     }
 
     if (!detach && !boot) {
@@ -599,7 +686,8 @@ int cmd_session(int boot, int detach) {
         tgc_log('I', "tgd", "%s: stop requested before the stock UI was stopped; it stays", mode);
         if (boot && boot_attempts >= 0) {
             statef(p, sizeof p, TG_FILE_ATTEMPTS);
-            tgc_write_long(p, boot_attempts);    /* nothing ran: not an attempt */
+            if (tgc_write_long(p, boot_attempts) < 0)    /* nothing ran: not an attempt */
+                tgc_log('E', "tgd", "boot: cannot give the attempt back; this boot counts as one");
             set_last_boot("stopped before the start");
         }
         if (boot && !g_term) usb_mode_start();   /* the USB mode does not depend on the mods */
@@ -611,72 +699,72 @@ int cmd_session(int boot, int detach) {
     pid_t self = getpid();
     int64_t window_start = tgc_mono_ms(), started;
     int crashes = 0, healthy = 0, rc = 0;
-    /* boot: a healthy start still counts as an attempt until it has run this
-     * long. A failure that only shows minutes later (a kernel panic from a
-     * wedged TEE call, ~2 min after the UI was killed) then still
-     * moves the ladder, so it cannot turn into a reboot loop. 0 = not pending. */
-    int64_t boot_ok_at = 0;
+    after_t after = {0};          /* apps for the UI a reload brings up, once it runs */
+    /* boot: the attempt stays open until the first healthy UI or a host's stop or update. A
+     * failure after that falls back to stock but does not count: a panic, a hang or a power cut
+     * then no longer pauses boot start, but each boot runs long enough to turn tinkerglass off. */
+    int attempt = boot;
     pid_t child = spawn_ui(preload, expected);
     started = tgc_mono_ms();
-    write_session(mode, self, child, tgc_now_ms(), 0);
+    write_session(mode, self, child, tgc_now_ms(), 0, real);
     cores_poll(&cores);    /* hub and link after the UI: they never delay the UI's start */
     if (boot) usb_mode_start();   /* after every boot gate (BACK bypass included); detached */
 
     for (;;) {
         tgc_sleep_ms(200);
         cores_poll(&cores);
-        if (boot_ok_at && tgc_mono_ms() >= boot_ok_at) {
-            boot_ok_at = 0;
-            statef(p, sizeof p, TG_FILE_ATTEMPTS);
-            tgc_write_long(p, 0);
-            set_last_boot("ok");
-            tgc_log('I', "tgd", "boot: stable for %ld s, attempts reset", BOOT_STABLE_MS / 1000);
-        }
         runf(p, sizeof p, TG_FILE_POWER_REQ);
-        int power = tgc_exists(p);
-        if (power) {
+        char action[16] = "";
+        long action_len = tgc_read(p, action, sizeof action);
+        int power = action_len > 0 &&
+                    (!strcmp(action, "reboot\n") || !strcmp(action, "off\n"));
+        int power_off = power && !strcmp(action, "off\n");
+        if (action_len >= 0) {
+            if (action_len > 0 && !power)
+                tgc_log('W', "tgd", "ignoring invalid power request");
             unlink(p);
-            tgc_log('I', "tgd", "%s: reboot requested", mode);
         }
         runf(p, sizeof p, TG_FILE_STOP_REQ);
         if (g_term || power || tgc_exists(p)) {
             unlink(p);
-            if (!power) tgc_log('I', "tgd", "%s: stop requested", mode);
+            if (!g_term && !power) tgc_log('I', "tgd", "%s: stop requested", mode);
             cores_term_link(&cores);  /* no app starts from a host from here on */
             stop_apps();       /* before the hub (they are its clients) and the UI */
             cores_term(&cores);    /* the hub stops its hardware while the UI is handed back */
-            /* SIGTERM from init (an orderly power-off) after a healthy start:
-             * the boot was fine, the user just switched off early. A panic or
-             * a hard reset sends nothing, so those stay counted. */
-            if (!g_term) let_ui_settle(proc_age_ms(child), "the modded UI");
-            if (g_term && boot_ok_at) {
-                boot_ok_at = 0;
-                statef(p, sizeof p, TG_FILE_ATTEMPTS);
-                tgc_write_long(p, 0);
-                set_last_boot("ok (shut down before the stable period)");
-            }
+            if (!g_term && !power) let_ui_settle(proc_age_ms(child), "the modded UI");
+            /* A host's request before the health check is not a failed start (someone is in
+             * control); init's SIGTERM then still counts as one. */
+            if (attempt && !g_term) boot_ok("ok (stopped from a host)");
+            /* Init kills a host-started session without SIGTERM (measured), so our part stops
+             * above; the UI stays and takes the shutdown like the stock one. */
+            if (power && (power_off ? tgd_power_off() : tgd_power_reboot()) == 0) break;
             kill_child(child);
-            restore_stock(power ? "rebooting" : "session stopped");
-            if (power) tgd_power_reboot();
+            restore_stock("session stopped");
             break;
         }
         /* switch (a host installed a new version while this session ran): the new version's
          * UI, hub and apps, without the stock UI in between, so no stock UI has to settle
          * first. tgd itself stays this one until the next start. */
         runf(p, sizeof p, TG_FILE_SWITCH_REQ);
+        int selecting = -1;
         if (tgc_exists(p)) {
+            selecting = tgd_lock_vendor(LOCK_SH | LOCK_NB);
+            if (selecting < 0 && errno != EWOULDBLOCK) { unlink(p); tgc_log('E', "tgd", "cannot lock /vendor for switch"); }
+        }
+        if (selecting >= 0) {
             unlink(p);
             idx_t nx;
             char nreal[PATH_MAX];
-            int nexp = 0;
+            int nexp = 0, npin;
             tgd_cores ncores;
             char *npre = NULL;
             if (tgd_load_current(&nx, err, sizeof err) == 0) {
                 char terr[300] = "";
                 if (tgd_tree_ensure(&nx, terr, sizeof terr) != 0) tgc_log('W', "tgd", "%s: %s", mode, terr);
-                npre = load_version(&nx, &nexp, &ncores, nreal);
+                npre = load_version(&nx, &nexp, &ncores, nreal, &npin);
                 idx_free(&nx);
             }
+            close(selecting);
             if (!npre) {
                 tgc_log('E', "tgd", "%s: switch: cannot load the installed version (%s); this one keeps running", mode, err);
                 continue;
@@ -688,19 +776,23 @@ int cmd_session(int boot, int detach) {
             cores_term(&cores);
             kill_child(child);
             cores_finish(&cores);
-            if (boot) {
-                /* the boot itself went fine; what follows is a host's update */
-                if (boot_ok_at) {
-                    boot_ok_at = 0;
-                    statef(p, sizeof p, TG_FILE_ATTEMPTS);
-                    tgc_write_long(p, 0);
-                    set_last_boot("ok (updated before the stable period)");
-                }
-                boot = 0;
-                mode = "start";
-            }
+            /* What the old version's writers left for its next UI names its entries: dropped
+             * once they all stopped, a console's last publish included. */
+            if (after.n) tgc_log('W', "tgd", "%s: switch: %d app(s) for after the reload not started", mode, after.n);
+            after.n = 0;
+            runf(p, sizeof p, TG_FILE_LAUNCH_AFTER);
+            tg_request_drop(p);
+            runf(p, sizeof p, TG_FILE_RELOAD_REQ);
+            unlink(p);
+            /* the boot itself went fine; what follows is a host's update */
+            if (attempt) boot_ok("ok (updated from a host)");
+            attempt = 0;
+            mode = "start";
             free(preload);
+            close(pin);
+            pin = npin;
             preload = npre;
+            strcpy(real, nreal);
             expected = nexp;
             cores = ncores;
             clear_child_files();
@@ -709,7 +801,7 @@ int cmd_session(int boot, int detach) {
             child = spawn_ui(preload, expected);
             started = tgc_mono_ms();
             healthy = 0;
-            write_session(mode, self, child, tgc_now_ms(), 0);
+            write_session(mode, self, child, tgc_now_ms(), 0, real);
             cores_poll(&cores);
             continue;
         }
@@ -721,13 +813,15 @@ int cmd_session(int boot, int detach) {
             let_ui_settle(proc_age_ms(child), "the modded UI");
             stop_apps();
             kill_child(child);
+            take_after(&after, mode);   /* the console hands its apps on before it asks for the reload */
             clear_child_files();
             child = spawn_ui(preload, expected);
             started = tgc_mono_ms();
             healthy = 0;
-            write_session(mode, self, child, tgc_now_ms(), 0);
+            write_session(mode, self, child, tgc_now_ms(), 0, real);
             continue;
         }
+        if (after.n && ui_running(child, expected)) hand_after(&after, mode);
         int status;
         pid_t r = waitpid(child, &status, WNOHANG);
         if (r == child) {
@@ -747,7 +841,7 @@ int cmd_session(int boot, int detach) {
                 if (++crashes >= TG_LIMIT_CRASH_MAX) {
                     cores_term(&cores);
                     restore_stock("crash loop");
-                    if (boot && (!healthy || boot_ok_at)) boot_failed("failed: crash loop");
+                    if (attempt) boot_failed("failed: crash loop");
                     rc = 1;
                     break;
                 }
@@ -757,7 +851,7 @@ int cmd_session(int boot, int detach) {
             child = spawn_ui(preload, expected);
             started = tgc_mono_ms();
             healthy = 0;
-            write_session(mode, self, child, tgc_now_ms(), 0);
+            write_session(mode, self, child, tgc_now_ms(), 0, real);
             continue;
         }
         if (!healthy && tgc_mono_ms() - started >= HEALTH_CHECK_MS) {
@@ -768,12 +862,10 @@ int cmd_session(int boot, int detach) {
                  * last_crash for as long as it exists */
                 statef(p, sizeof p, TG_FILE_LAST_CRASH);
                 unlink(p);
-                write_session(mode, self, child, tgc_now_ms(), 1);
+                write_session(mode, self, child, tgc_now_ms(), 1, real);
                 tgc_log('I', "tgd", "%s: healthy (%s)", mode, report);
-                if (boot && !boot_ok_at) {
-                    boot_ok_at = tgc_mono_ms() + BOOT_STABLE_MS;
-                    set_last_boot("healthy, not yet stable (still counted as an attempt)");
-                }
+                if (attempt) boot_ok("ok");
+                attempt = 0;
             } else {
                 char why[400];
                 snprintf(why, sizeof why, "not healthy after %ld s (%s)", HEALTH_CHECK_MS / 1000, report);
@@ -783,13 +875,14 @@ int cmd_session(int boot, int detach) {
                 cores_term(&cores);
                 kill_child(child);
                 restore_stock("not healthy");
-                if (boot) boot_failed("failed: not healthy");
+                if (attempt) boot_failed("failed: not healthy");
                 rc = 1;
                 break;
             }
         }
     }
     cores_finish(&cores);  /* after the stock UI is back; bounded */
+    close(pin);
     free(preload);
     runf(p, sizeof p, TG_FILE_SESSION);
     unlink(p);

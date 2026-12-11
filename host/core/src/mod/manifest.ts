@@ -1,0 +1,300 @@
+// Mod manifest (mod.json): types and validation. Used by the build,
+// the install planner and the web app. See docs/mods.md.
+
+import { satisfies, valid, validRange } from "semver";
+import { device } from "../contract.ts";
+import { validateModSchema } from "../schema.ts";
+
+export interface MenuEntry {
+  label: string;
+  subtitle?: string;
+  icon?: string;          // file in the mod's assets (NC01 RGBA)
+  run: string;            // name of one of build.bins
+  args?: string[];
+  priority?: number;
+  kind?: "app" | "toggle" | "action" | "hidden";
+  state?: string;
+}
+
+export interface ConfigField {
+  type: "bool" | "string" | "enum" | "int";
+  label: string;
+  default: boolean | string | number;
+  options?: string[];     // enum: the values, shown as they are written
+  min?: number;           // int
+  max?: number;
+  step?: number;
+  unit?: string;          // int: shown after the value, e.g. "%"
+  live?: boolean;         // the mod picks up a change by itself: saving needs no UI reload
+  secret?: boolean;       // string: a password; tg config and the app's form hide it
+  help?: string;
+  when?: Record<string, ConfigValue | ConfigValue[]>;   // shown only while these settings hold one of these values
+}
+
+export type ConfigValue = boolean | string | number;
+
+export interface DataSlot {
+  label: string;
+  accept: string;         // MIME pattern for the web file picker
+  file: string;           // name under data/<id>/
+  max_kb: number;
+  help?: string;
+}
+
+export interface BuildUnit {
+  src: string[];          // globs relative to the mod directory
+  libs?: string[];        // -l<lib>
+  cflags?: string[];
+  include?: string[];     // -I directories relative to the mod directory
+  use?: ("ui" | "nanopb" | "usbvideo")[];   // SDK libraries compiled in (device/lib/<name>)
+}
+
+export interface BuildProto {
+  proto: string;
+  options: string;
+  out: string;
+  generated: string[];
+}
+
+/** What the mod shows on the goggles' Home, rail and status pills (docs/mods.md, Home). Readings
+ *  come from the status file the mod writes in its run dir; without a live one, `idle` shows. */
+export interface HomeDecl {
+  order?: number;         // place on Home, lower first (cards, rows, pills, footer)
+  glyph?: string;         // one of contract home.glyphs
+  status?: string;        // file name in run/<id>/, default contract home.status
+  idle?: string;          // the reading without a live status
+  hint?: string;          // the line under it
+  card?: boolean;         // a card at the top of Home
+  footer?: string;        // a line in the rail's LIVE footer, with this label
+  pills?: string[];       // pills by DJI's readouts, each a glyph while it is idle
+  logs?: { label: string; file: string }[];  // log files in run/<id>/ for the Logs screen
+}
+
+/** SDK libraries a program can use (device/lib/<name>). */
+export const SDK_LIBS = ["ui", "nanopb", "usbvideo"] as const;
+
+export interface ModAuthor {
+  name: string;
+  email?: string;
+  github?: string;
+  x?: string;
+  mastodon?: string;
+  website?: string;
+  discord?: string;
+}
+
+export type ModMaturity = "stable" | "alpha" | "beta" | "eol";
+
+/** DJI internal platform ID → SemVer range of the supported official firmware versions. */
+export type ModPlatforms = Record<string, string>;
+
+interface ManifestFields {
+  id: string;
+  name: string;
+  version: string;
+  summary: string;
+  description?: string;
+  license?: string;
+  links?: { source?: string; homepage?: string; issues?: string; companions?: { label: string; url: string }[] };
+  default?: boolean;
+  capabilities?: string[];
+  build?: { preload?: BuildUnit; bins?: Record<string, BuildUnit>; protos?: BuildProto[] };
+  assets?: string[];      // globs relative to the mod directory
+  menu?: MenuEntry[];
+  config?: Record<string, ConfigField>;
+  data?: Record<string, DataSlot>;
+  home?: HomeDecl;
+  web?: { panel?: string };
+}
+
+export type Manifest = ManifestFields & (
+  | { schema: 2; authors?: string[]; experimental?: boolean; firmware?: string[]; requires?: string[]; conflicts?: string[] }
+  | { schema: 3; authors?: (ModAuthor | string)[]; maturity?: ModMaturity;
+      sdk: string; platforms: ModPlatforms;
+      requires?: Record<string, string>; conflicts?: Record<string, string> }
+);
+
+/** Throws with a readable message when the manifest is invalid. */
+export function validateManifest(m: unknown, where = "mod.json"): Manifest {
+  const fail = (msg: string): never => { throw new Error(`${where}: ${msg}`); };
+  validateModSchema(m, where);
+  const x = m;
+  if (x.schema === 3) {
+    if ("firmware" in x) fail("firmware is not supported in schema 3; use platforms");
+    if ("experimental" in x) fail("experimental is not supported in schema 3; use maturity");
+    if ("tinkerglass" in x) fail("tinkerglass is not supported in schema 3; use sdk");
+    if (Object.values(x.platforms).some((range) => !validRange(range)))
+      fail("platforms must be a nonempty object mapping platform IDs to SemVer ranges");
+    for (const author of x.authors ?? []) {
+      if (typeof author !== "string") {
+        for (const field of ["github", "x", "mastodon", "website", "discord"] as const) {
+          const value = author[field];
+          if (value === undefined) continue;
+          let url: URL;
+          try { url = new URL(value); } catch { fail(`author ${field} must be an HTTP(S) URL`); }
+          if (!["http:", "https:"].includes(url!.protocol) || url!.username || url!.password)
+            fail(`author ${field} must be an HTTP(S) URL`);
+        }
+      }
+    }
+    if (!/^\d/.test(x.version) || !valid(x.version)) fail("version must be a SemVer version");
+    if (!validRange(x.sdk)) fail("sdk must be a SemVer range");
+    for (const [field, constraints] of [["requires", x.requires], ["conflicts", x.conflicts]] as const) {
+      for (const [id, range] of Object.entries(constraints ?? {}))
+        if (!validRange(range)) fail(`${field}: ${id} must have a SemVer range`);
+    }
+  }
+  const bins = Object.keys(x.build?.bins ?? {});
+  // the preload is built without them: the libraries start threads, own the screen or the USB interface, all wrong inside the stock UI
+  if (x.build?.preload?.use?.length) fail("build.preload cannot use SDK libraries (they are for build.bins)");
+  if (x.build?.protos !== undefined) {
+    if (x.build.protos.some((proto) => {
+      const name = proto.proto.split("/").pop()!;
+      const stem = name.slice(0, -6);
+      return !proto.generated.includes(`${stem}.pb.c`) || !proto.generated.includes(`${stem}.pb.h`);
+    }))
+      fail("build.protos must declare relative schema, options, output and generated filenames");
+    // keep only the validated fields: anything else (e.g. a `ts` output) must stay inert
+    x.build.protos = x.build.protos.map(({ proto, options, out, generated }) => ({ proto, options, out, generated: [...generated] }));
+    const outputs = new Set<string>();
+    const inputs = new Set(x.build.protos.flatMap((proto) => [proto.proto, proto.options]));
+    for (const proto of x.build.protos)
+      for (const name of proto.generated) {
+        const output = `${proto.out}/${name}`;
+        if (outputs.has(output) || inputs.has(output)) fail("build.protos has overlapping input or output files");
+        outputs.add(output);
+      }
+  }
+  for (const e of x.menu ?? []) {
+    if (!bins.includes(e.run)) fail(`menu entry runs unknown binary ${e.run}`);
+    if ((e.kind === "toggle") !== (e.state !== undefined)) fail(`menu entry ${e.label}: a toggle needs state, and only a toggle has one`);
+  }
+  for (const [k, f] of Object.entries(x.config ?? {})) {
+    // labels and values travel in the device's tab-separated settings file, which C reads as a string
+    const text = /^[^\t\r\n|\0]{1,60}$/;
+    if (!text.test(f.label)) fail(`config ${k}: bad label`);
+    if (f.secret !== undefined && f.type !== "string") fail(`config ${k}: secret must be true or false, on a string`);
+    if (f.type === "enum") {
+      for (const option of f.options!)
+        if (!text.test(option) || option !== option.trim()) fail(`config ${k}: bad option ${JSON.stringify(option)}`);
+      if (!f.options!.includes(String(f.default))) fail(`config ${k}: default not in options`);
+    }
+    if (f.type === "int") {
+      const min = f.min ?? 0, max = f.max ?? 100;
+      if (min >= max) fail(`config ${k}: bad int range`);
+      if (Number(f.default) < min || Number(f.default) > max) fail(`config ${k}: default out of range`);
+      if (f.unit !== undefined && !/^[^\t\r\n|\0]{1,8}$/.test(f.unit)) fail(`config ${k}: bad unit`);
+    }
+    for (const [ref, want] of Object.entries(f.when ?? {})) {
+      const r = ref !== k && Object.hasOwn(x.config!, ref) ? x.config![ref] : undefined;
+      // the goggles leave string settings out, so they could not evaluate a condition on one
+      if (!r || r.type === "string") fail(`config ${k}: when needs another bool, enum or int setting of this mod, not ${ref}`);
+      const fits = (v: ConfigValue) => r!.type === "bool" ? typeof v === "boolean"
+        : r!.type === "enum" ? typeof v === "string" && r!.options!.includes(v)
+        : typeof v === "number" && v >= (r!.min ?? 0) && v <= (r!.max ?? 100);
+      for (const v of [want].flat()) if (!fits(v)) fail(`config ${k}: when ${ref} ${JSON.stringify(v)} is not a value of ${ref}`);
+    }
+  }
+  if (x.home !== undefined) validateHome(x.home, fail);
+  return x;
+}
+
+/** Glyph names a mod's home may use; device/lib/ui and core.display draw them. */
+export const HOME_GLYPHS: readonly string[] = device.home.glyphs;
+
+function validateHome(h: HomeDecl, fail: (msg: string) => never) {
+  const glyph = (g: string, what: string) => {
+    if (!HOME_GLYPHS.includes(g)) fail(`home: ${what} ${JSON.stringify(g)} is not one of ${HOME_GLYPHS.join(", ")}`);
+  };
+  if (h.glyph !== undefined) glyph(h.glyph, "glyph");
+  if (h.pills !== undefined) {
+    if (h.pills.length > device.home.pills) fail(`home: 1 to ${device.home.pills} pills`);
+    for (const g of h.pills) glyph(g, "pill");
+  }
+  if (h.logs !== undefined && h.logs.length > device.home.logs) fail(`home: at most ${device.home.logs} logs`);
+}
+
+/** Core modules (first-party, always installed) are the ones with the core. prefix.
+ *  Mods are not typed otherwise: what a mod does follows from what it contains. */
+export const isCore = (id: string) => id.startsWith("core.");
+
+export const modMaturity = (manifest: Manifest): ModMaturity =>
+  manifest.schema === 3 ? manifest.maturity ?? "stable" : manifest.experimental ? "alpha" : "stable";
+/** "01.00.1600" → "1.0.1600": firmware versions carry leading zeros SemVer forbids. */
+const firmwareSemver = (version: string) => version.split(".").map((part) => String(Number(part))).join(".");
+export const supportsFirmware = (manifest: Manifest, platform: string, version: string): boolean =>
+  manifest.schema === 3
+    ? Object.hasOwn(manifest.platforms, platform) && satisfies(firmwareSemver(version), manifest.platforms[platform])
+    : !manifest.firmware || manifest.firmware.includes(version);
+export const isExperimental = (manifest: Manifest) => ["alpha", "beta"].includes(modMaturity(manifest));
+/** The ids a mod requires, either schema. */
+export const requiredIds = (manifest: Manifest): string[] =>
+  Array.isArray(manifest.requires) ? manifest.requires : Object.keys(manifest.requires ?? {});
+export const authorNames = (manifest: Manifest) =>
+  (manifest.authors ?? []).map((author) => typeof author === "string" ? author : author.name);
+
+/** run/ and data/ directory name of a module: core.display → display */
+export function dirName(id: string): string {
+  return id.startsWith("core.") ? id.slice(5) : id;
+}
+
+/** Install-relative directory of a module's files. */
+export function modRoot(id: string): string {
+  return id.startsWith("core.") ? "core" : `mods/${id}`;
+}
+
+/** Install-relative path of a module's preload library. */
+export function preloadPath(id: string): string {
+  return id.startsWith("core.") ? `core/${dirName(id)}.so` : `mods/${id}/${id}.so`;
+}
+
+/** Whether saving these keys needs a UI reload (a restart of the mods): yes unless all are live. */
+export function needsReload(m: Manifest, keys: string[]): boolean {
+  return keys.some((k) => !m.config?.[k]?.live);
+}
+
+/** The keys of values to hide unless the user asks for secrets. The values come from the installed
+ *  version, which this manifest (the local checkout's) may not match and the goggles do not describe:
+ *  only a key this manifest declares, and not as secret, is shown. */
+export function hiddenSettings(m: Manifest | undefined, values: Record<string, unknown>): string[] {
+  return Object.keys(values).filter((k) => {
+    const f = m?.config && Object.hasOwn(m.config, k) ? m.config[k] : undefined;
+    return !f || f.secret === true;
+  });
+}
+
+/** Whether a setting applies: every setting its `when` names holds one of the listed values
+ *  (values not given count as their defaults). */
+export function settingShown(config: Record<string, ConfigField>, f: ConfigField, values: Record<string, unknown>): boolean {
+  return Object.entries(f.when ?? {}).every(([ref, want]) => [want].flat().includes((values[ref] ?? config[ref]?.default) as ConfigValue));
+}
+
+/** Serialize config values as the device-side key=value file. */
+export function configText(m: Manifest, values: Record<string, unknown>): string {
+  const lines: string[] = [];
+  for (const [k, f] of Object.entries(m.config ?? {})) {
+    let v = k in values ? values[k] : f.default;
+    if (f.type === "bool") v = v ? "1" : "0";
+    const s = String(v).replace(/[\r\n]/g, " ");
+    lines.push(`${k}=${s}`);
+  }
+  return lines.join("\n") + (lines.length ? "\n" : "");
+}
+
+/** Parse a key=value config file (as read back from the goggles). */
+export function parseConfig(m: Manifest, text: string): Record<string, boolean | string | number> {
+  const raw = new Map<string, string>();
+  for (const line of text.split("\n")) {
+    const i = line.indexOf("=");
+    if (i > 0) raw.set(line.slice(0, i), line.slice(i + 1));
+  }
+  const out: Record<string, boolean | string | number> = {};
+  for (const [k, f] of Object.entries(m.config ?? {})) {
+    const v = raw.get(k);
+    if (v === undefined) out[k] = f.default;
+    else if (f.type === "bool") out[k] = v === "1";
+    else if (f.type === "int") out[k] = Number.parseInt(v, 10) || 0;
+    else out[k] = v;
+  }
+  return out;
+}

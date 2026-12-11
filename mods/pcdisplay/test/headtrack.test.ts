@@ -2,19 +2,19 @@
 // device/core/hub/mcu_fake.c) and a TCP client standing in for the PC.
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync, type ChildProcess } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer, Socket } from "node:net";
-import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { linuxC } from "../../../host/testing.ts";
 import { fileURLToPath } from "node:url";
 import { buildHostHub } from "../../../device/runtime/tgd/test/hostbuild.ts";
 import { CONTROL, RecordReader, decode, encode } from "../web/wire.ts";
+import { killAll, tmpDir } from "../../../host/leftovers.ts";
 
 const { after, before, test } = linuxC;
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
-const BIN = mkdtempSync(join(tmpdir(), "pcd-ht-"));
+const BIN = tmpDir("pcd-ht-");
 const HUB = join(BIN, "tinkerglass_hub");
 const BRIDGE = join(BIN, "pcdisplay_bridge_host");
 const procs: ChildProcess[] = [];
@@ -23,8 +23,8 @@ before(() => {
   buildHostHub(REPO, HUB);
   execFileSync(join(REPO, "mods/pcdisplay/bridge/build.sh"), [BIN], { stdio: "ignore" });
 });
-after(() => {
-  for (const p of procs) p.kill("SIGKILL");
+after(async () => {
+  await killAll(procs);
   rmSync(BIN, { recursive: true, force: true });
 });
 
@@ -36,13 +36,16 @@ async function until(f: () => boolean, ms = 6000, what = "condition") {
 }
 
 function makeRoot() {
-  const dir = mkdtempSync(join(tmpdir(), "pcd-"));
-  for (const d of ["run/hub", "run/pcdisplay", "log"]) mkdirSync(join(dir, "data/vendor/tinkerglass", d), { recursive: true });
+  const dir = tmpDir("pcd-");
+  for (const d of ["run/hub", "run/pcdisplay", "log"]) mkdirSync(join(dir, "data/tinkerglass", d), { recursive: true });
+  const sock = join(dir, "data/tinkerglass/run/hub/hub.sock");
+  const bytes = Buffer.byteLength(sock);
+  assert.ok(bytes < 108, `socket path too long for sun_path (${bytes} bytes): ${sock}`);
   // the installed hub, where `pcdisplay_bridge -Z` looks for it
   mkdirSync(join(dir, "vendor/tinkerglass/current/core/bin"), { recursive: true });
   symlinkSync(HUB, join(dir, "vendor/tinkerglass/current/core/bin/tinkerglass_hub"));
-  const env = { ...process.env, TG_ROOT: dir, TG_RUN_ROOT: join(dir, "data/vendor/tinkerglass/run"),
-    TG_RUN_DIR: join(dir, "data/vendor/tinkerglass/run/pcdisplay") };
+  const env = { ...process.env, TG_ROOT: dir, TG_RUN_ROOT: join(dir, "data/tinkerglass/run"),
+    TG_RUN_DIR: join(dir, "data/tinkerglass/run/pcdisplay") };
   return { dir, env };
 }
 type Root = ReturnType<typeof makeRoot>;
@@ -94,7 +97,7 @@ test("the bridge subscribes while the PC asks for head tracking and unsubscribes
   const r = makeRoot();
   const hub = spawn(HUB, [], { env: r.env, stdio: "ignore" });
   procs.push(hub);
-  await until(() => existsSync(join(r.dir, "data/vendor/tinkerglass/run/hub/hub.sock")), 4000, "hub");
+  await until(() => existsSync(join(r.dir, "data/tinkerglass/run/hub/hub.sock")), 4000, "hub");
   const { b, port } = await startBridge(r);
   const c = await pc(port);
   await sleep(300);
@@ -120,6 +123,15 @@ test("the bridge subscribes while the PC asks for head tracking and unsubscribes
   await until(() => mcu(r) === "off", 3000, "MCU off after the PC left");
   b.kill("SIGTERM");
   hub.kill("SIGTERM");
+});
+
+test("-Z runs the hub without the LD_PRELOAD it was started with", () => {
+  const r = makeRoot();
+  const hub = join(r.dir, "vendor/tinkerglass/current/core/bin/tinkerglass_hub");
+  rmSync(hub);
+  writeFileSync(hub, '#!/bin/sh\ntest "$1" = -Z && test -z "${LD_PRELOAD+x}"\n', { mode: 0o755 });
+  const z = spawnSync(BRIDGE, ["-Z"], { env: { ...r.env, LD_PRELOAD: "" }, encoding: "utf8" });
+  assert.equal(z.status, 0, z.stderr);
 });
 
 test("without a hub: no head tracking, nothing sent, and -Z says why", { timeout: 60_000 }, async () => {

@@ -57,6 +57,7 @@ int idx_load(idx_t *x, const char *path, char *err, int errlen) {
         int nt = 0;
         for (s = strtok_r(line, " ", &save); s && nt < 8; s = strtok_r(NULL, " ", &save)) tok[nt++] = s;
         if (s) FAIL("line %d: too many fields", lineno);
+        if (!nt) continue;                      /* spaces only */
 
         if (!have_header) {
             if (nt != 2 || strcmp(tok[0], "tinkerglass-index") || atoi(tok[1]) != TG_INDEX_FORMAT)
@@ -72,7 +73,8 @@ int idx_load(idx_t *x, const char *path, char *err, int errlen) {
             if (!is_hex(tok[1], 8) || x->id[0]) FAIL("line %d: bad id", lineno);
             snprintf(x->id, sizeof x->id, "%s", tok[1]);
         } else if (!strcmp(t, "sdk") && nt == 2) {
-            x->sdk = atoi(tok[1]);
+            if (x->sdk[0] || !tgc_valid_token(tok[1], IDX_TOKEN - 1)) FAIL("line %d: bad SDK version", lineno);
+            snprintf(x->sdk, sizeof x->sdk, "%s", tok[1]);
         } else if (!strcmp(t, "file") && nt == 6) {
             if (x->nfiles >= IDX_MAX_FILES) FAIL("too many files");
             if (!tgc_valid_relpath(tok[1])) FAIL("line %d: bad path", lineno);
@@ -117,7 +119,8 @@ int idx_load(idx_t *x, const char *path, char *err, int errlen) {
     f = NULL;
     if (!have_header) FAIL("empty index");
     if (!x->version[0] || !x->id[0]) FAIL("missing version or id");
-    if (x->sdk != TG_SDK) FAIL("index sdk %d, runtime sdk %d", x->sdk, TG_SDK);
+    if (!x->sdk[0]) FAIL("missing SDK version");
+    if (strcmp(x->sdk, TG_SDK_VERSION) != 0) FAIL("index SDK %s, runtime SDK %s", x->sdk, TG_SDK_VERSION);
     if (x->npreload < 1 || strcmp(x->preload[0], TG_FILE_LOADER)) FAIL("first preload must be the loader");
     for (int i = 0; i < x->npreload; i++)
         if (!idx_find(x, x->preload[i])) FAIL("preload %s not in files", x->preload[i]);

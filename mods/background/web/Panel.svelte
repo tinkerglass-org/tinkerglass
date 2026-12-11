@@ -11,7 +11,7 @@
   // picture read from the goggles.
   import { app } from "#web/app.svelte.ts";
   import { dataPath } from "#core/goggles.ts";
-  import type { Manifest } from "#core/manifest.ts";
+  import type { Manifest } from "#core/mod/manifest.ts";
   import { toScreenJpeg } from "./image.ts";
 
   const MINE = "My picture", STOCK = "DJI picture";
@@ -165,7 +165,7 @@
       {/if}
     </div>
   {/if}
-  <p class="small muted">Shows on the goggles at once. Also chosen there: More → tinkerglass settings → Background.</p>
+  <p class="small muted">Shows on the goggles at once. Also chosen there: More → Tinkerglass → Settings → Background.</p>
 </div>
 
 <style>

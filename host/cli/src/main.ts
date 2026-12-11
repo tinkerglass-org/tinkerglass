@@ -5,8 +5,12 @@
 import { build } from "./build.ts";
 import "./commands.ts";
 import "./devtest.ts";
-import { generateProto, generateProtoTs } from "./genproto.ts";
-import { alias, commands, DEV, register, ROOT, type Args, type Out } from "./registry.ts";
+import "./mod-proxy.ts";
+import "./mod-proxy-admin.ts";
+import "./ui.ts";
+import { generateModProto, generateProto, generateProtoTs } from "./genproto.ts";
+import { VALIDATORS_PATH, writeValidators } from "./genschema.ts";
+import { alias, commands, DEV, MOD, register, ROOT, type Args, type Out } from "./registry.ts";
 import "./web.ts";
 
 export function parseArgs(argv: string[]): Args {
@@ -24,15 +28,23 @@ export function parseArgs(argv: string[]): Args {
   }
   let cmd = pos.shift() ?? "help";
   if (cmd === "dev") cmd = pos.length ? `${DEV}${pos.shift()}` : "help";
+  if (cmd === "mod") {
+    cmd = pos.length ? `${MOD}${pos.shift()}` : "help";
+    if (cmd === `${MOD}proxy` && ["token", "yank", "attestation", "drop"].includes(pos[0] ?? "")) {
+      const group = pos.shift()!;
+      cmd += ` ${group}`;
+      if (group !== "token" && pos.length) cmd += ` ${pos.shift()}`;
+    }
+  }
   return { cmd, pos, flags, json: flags.has("json") };
 }
 
 register(`${DEV}build`, {
-  summary: "regenerate generated code, compile runtime, core and mods with the NDK; write out/tinkerglass-<version>.zip",
-  usage: "tg dev build [--only=<id,...>] [--experimental]",
+  summary: "regenerate generated code, compile runtime, core and mods with the NDK; write out/tinkerglass-<version>.zip; --no-cache: compile everything without the object cache (release builds)",
+  usage: "tg dev build [--only=<id,...>] [--experimental] [--no-cache]",
   run: async (a, out) => {
     const only = typeof a.flags.get("only") === "string" ? String(a.flags.get("only")).split(",") : undefined;
-    const r = await build(ROOT, { only, experimental: a.flags.has("experimental"), log: a.json ? undefined : (s) => out(s) });
+    const r = await build(ROOT, { only, experimental: a.flags.has("experimental"), noCache: a.flags.has("no-cache"), log: a.json ? undefined : (s) => out(s) });
     for (const w of r.warnings) out(`warning: ${w}`);
     out(`${r.zip}: ${r.mods.length} module(s), ${r.files.length} files, ${(r.bytes / 1024).toFixed(0)} KB code`, { ok: true, ...r });
     return 0;
@@ -40,14 +52,39 @@ register(`${DEV}build`, {
 });
 
 register(`${DEV}proto`, {
-  summary: "regenerate the protobuf code; --ts-only generates only the host TypeScript, --from=<eyepiece-pc checkout> takes that repository's bridge schema first",
-  usage: "tg dev proto [--ts-only | --from=dir]",
+  summary: "regenerate the control link protobuf code; --ts-only generates only the host TypeScript",
+  usage: "tg dev proto [--ts-only]",
   run: async (a, out) => {
-    const from = a.flags.get("from");
-    if (from === true) { out("--from needs a directory: --from=../eyepiece-pc", { ok: false }); return 2; }
-    if (a.flags.has("ts-only") && from !== undefined) { out("--ts-only cannot be combined with --from", { ok: false }); return 2; }
-    const changed = a.flags.has("ts-only") ? generateProtoTs(ROOT) : generateProto(ROOT, from);
+    for (const flag of a.flags.keys())
+      if (!["ts-only", "json"].includes(flag)) throw new Error(`unknown proto option --${flag}`);
+    const changed = a.flags.has("ts-only") ? generateProtoTs(ROOT) : generateProto(ROOT);
     out(changed.length ? changed.map((c) => `updated ${c}`).join("\n") : "up to date", { ok: true, changed });
+    return 0;
+  },
+});
+
+register(`${DEV}proto-mod`, {
+  summary: "regenerate the protobuf code declared by a standalone mod",
+  usage: "tg dev proto-mod --dir=<mod checkout>",
+  run: (a, out) => {
+    for (const flag of a.flags.keys())
+      if (!["dir", "json"].includes(flag)) throw new Error(`unknown proto-mod option --${flag}`);
+    const dir = a.flags.get("dir");
+    if (typeof dir !== "string" || !dir) throw new Error("--dir needs a mod checkout");
+    const changed = generateModProto(dir);
+    out(changed.map((file) => `updated ${file}`).join("\n"), { ok: true, changed });
+    return 0;
+  },
+});
+
+register(`${DEV}schema`, {
+  summary: "regenerate JSON Schema validators",
+  usage: "tg dev schema",
+  run: (a, out) => {
+    for (const flag of a.flags.keys())
+      if (flag !== "json") throw new Error(`unknown schema option --${flag}`);
+    const changed = writeValidators(ROOT);
+    out(changed ? `updated ${VALIDATORS_PATH}` : "up to date", { ok: true, changed });
     return 0;
   },
 });

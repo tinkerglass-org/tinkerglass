@@ -1,13 +1,13 @@
 // Session progress and boot start, as the CLI and the web app show them (pure parts).
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { bootStartNote, bootStartPause, bootStartState, bootStartText, lastBoot } from "../src/bootstart.ts";
+import { bootStartNote, bootStartPause, bootStartState, bootStartText, lastBoot, stateUnreadable } from "../src/bootstart.ts";
 import { device } from "../src/contract.ts";
 import type { TgdStatus } from "../src/tgd.ts";
 import { isRunning, kv, sessionPhase, sessionView, settleLeft } from "../src/session.ts";
 
 const st = (p: Partial<TgdStatus> & { info?: string | null; health?: string | null; running?: boolean }): TgdStatus => ({
-  ok: true, tgd: "x", installed: true, other_versions: [], boot_start_installed: true, boot_trigger: null,
+  ok: true, tgd: "x", installed: true, other_versions: [], boot_start_installed: true, boot_trigger: true,
   armed: false, disabled: false, attempts: 0, attempts_max: 2, build: { current: "b1", installed: "b1" },
   last_boot: null, last_crash: null, stock_ui: "stopped", vendor_ro: true, ram: false, tree: null,
   ...p,
@@ -53,7 +53,7 @@ test("the settle wait tgd logs, as time left", () => {
 
 test("boot start note: one text for tg and the app, numbers from the contract", () => {
   const n = bootStartNote();
-  assert.match(n.untilOn.items[0], new RegExp(`${device.limits.boot_stable_s / 60} minutes`));
+  assert.match(n.untilOn.items[0], new RegExp(`run ${device.limits.health_check_s} s without`));
   assert.match(n.untilOn.items[0], /^two starts/);
   assert.match(n.untilOn.title, /here$/);
   const text = bootStartText("with ./tg boot on");
@@ -61,7 +61,7 @@ test("boot start note: one text for tg and the app, numbers from the contract", 
   assert.match(text, /with \.\/tg boot on/);
 });
 
-test("boot start state: off, on, paused (ladder, firmware update, wiped hook), unavailable", () => {
+test("boot start state: off, on, paused (ladder, firmware update, wiped hook), unavailable, unknown", () => {
   assert.equal(bootStartState(st({}), true), "off");
   assert.equal(bootStartState(st({ armed: true }), true), "on");
   assert.equal(bootStartState(st({ armed: true }), false), "unavailable");
@@ -69,7 +69,12 @@ test("boot start state: off, on, paused (ladder, firmware update, wiped hook), u
   assert.match(bootStartPause(st({ armed: true, attempts: 2 }))!, /two starts/);
   assert.equal(bootStartState(st({ armed: true, build: { current: "b2", installed: "b1" } }), true), "paused");
   assert.equal(bootStartState(st({ armed: true, boot_trigger: false }), true), "paused");
-  assert.equal(bootStartState(st({ armed: true, boot_trigger: null }), true), "on", "unreadable under enforcing is not missing");
+  // a state directory that may not be looked at: nothing status says about it is known
+  const denied = "cannot stat /data/tinkerglass/config: Permission denied";
+  assert.equal(bootStartState(st({ tree: denied }), true), "unknown");
+  assert.equal(stateUnreadable(st({ tree: denied })), denied);
+  assert.equal(stateUnreadable(st({ tree: "/data/tinkerglass/run missing" })), null);
+  assert.equal(bootStartState(st({ armed: true, tree: "/data/tinkerglass/run has mode 755, not 775" }), true), "on");
 });
 
 test("last boot, readable", () => {

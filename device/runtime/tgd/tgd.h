@@ -22,19 +22,21 @@ int tgd_fail(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 
 /* Load the index of the current version. 0 ok. */
 int tgd_load_current(idx_t *x, char *err, int errlen);
-/* Name of the directory `current` points to (no path), or "" */
-void tgd_current_dir(char *out, int n);
+/* Name of the directory `current` points to (no path), "" if there is none. -1 if unreadable. */
+int tgd_current_dir(char *out, int n);
 /* Build properties joined, for the "build changed since install" check. */
 void tgd_build_id(char *out, int n);
 /* 1 while the vendor root is the RAM install tmpfs (install.c). */
 int tgd_is_ram(void);
-/* 1 if a session (tgd start/boot) currently holds the session lock. */
-int tgd_session_running(void);
+int tgd_lock_vendor(int flags);
+int tgd_session_healthy(const char *dir);
 /* Ask a running session to stop and wait. 0 when stopped (or none ran). */
 int tgd_session_stop(int timeout_ms);
-/* Reboot the goggles from the session (init refuses sys.powerctl to a shell's domain).
- * Does not return. */
-void tgd_power_reboot(void);
+/* tgd_session_stop, then the stock UI back if it isn't running. 0 when stopped. */
+int tgd_stop_to_stock(void);
+/* Ask for a reboot or the power button's power-off; 0 when taken. */
+int tgd_power_reboot(void);
+int tgd_power_off(void);
 /* How long the session may need to wait before stopping a dji_glasses (session.c). */
 long tgd_ui_settle_ms(void);
 /* How long a stop may take: a UI that just started settles first (up to tgd_ui_settle_ms),
@@ -72,9 +74,13 @@ void cores_finish(tgd_cores *s);  /* wait, kill what is left, run the IMU stoppe
 int cores_is_core(const char *base);  /* a core process' binary name (not an app of the menu) */
 
 int cmd_session(int boot, int detach);
+/* selinux.c: 0 when the kernel is permissive now, -1 (logged) otherwise */
+int selinux_boot_permissive(void);
 int cmd_commit(const char *stage, int ram);
-int cmd_finalize(void);
-int cmd_rollback(void);
+int cmd_finalize(const char *expect, const char *id, int arm);
+/* arm/disarm boot start; -1 with err */
+int tgd_arm(int on, char *err, size_t n);
+int cmd_rollback(const char *from, const char *id, const char *to);
 int cmd_uninstall(int purge);
 int cmd_leave_ram(void);
 /* usb.c: the tinkerglass USB mode */

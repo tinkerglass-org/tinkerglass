@@ -8,8 +8,8 @@
  *   tgd log [-n N]            the ring log
  *   tgd commit <stage> [--ram]  install the staged version (atomic swap); --ram:
  *                             into a tmpfs over /vendor/tinkerglass (until reboot)
- *   tgd finalize              delete the previous version (after a healthy start)
- *   tgd rollback              swap back to the previous version
+ *   tgd finalize              delete the idle versions other than current
+ *   tgd rollback              swap back to the one other version
  *   tgd uninstall [--purge]   remove everything we installed
  *   tgd leave-ram             end a RAM try now (as a restart would)
  *   tgd arm | disarm          boot start on/off (plants/removes the /cache trigger)
@@ -27,11 +27,11 @@
 #include <stdarg.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/file.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
 #ifndef TG_HOST
+#include <dlfcn.h>
 #include <sys/system_properties.h>
 #endif
 
@@ -51,15 +51,18 @@ int tgd_fail(const char *fmt, ...) {
     return 1;
 }
 
-void tgd_current_dir(char *out, int n) {
+int tgd_current_dir(char *out, int n) {
     char cur[TGC_PATH_MAX], target[TGC_PATH_MAX];
     out[0] = 0;
     P(cur, TG_PATH_CURRENT);
-    ssize_t r = readlink(cur, target, sizeof target - 1);
-    if (r <= 0) return;
+    ssize_t r = readlink(cur, target, sizeof target);
+    if (r < 0) return errno == ENOENT ? 0 : -1;
+    /* swap_current writes a bare version dir name; anything else is not ours to interpret */
+    if ((size_t)r == sizeof target || r >= n) { errno = ENAMETOOLONG; return -1; }
     target[r] = 0;
-    const char *base = strrchr(target, '/');
-    snprintf(out, (size_t)n, "%s", base ? base + 1 : target);
+    if (target[0] != 'v' || !tgc_valid_token(target, (size_t)n - 1)) { errno = EINVAL; return -1; }
+    memcpy(out, target, (size_t)r + 1);
+    return 0;
 }
 
 int tgd_load_current(idx_t *x, char *err, int errlen) {
@@ -79,23 +82,13 @@ void tgd_build_id(char *out, int n) {
     }
 }
 
-int tgd_session_running(void) {
-    char p[TGC_PATH_MAX];
-    PJ(p, TG_PATH_RUN, "session.lock");
-    int fd = open(p, O_RDONLY | O_CLOEXEC);
-    if (fd < 0) return 0;
-    int running = flock(fd, LOCK_EX | LOCK_NB) < 0 && errno == EWOULDBLOCK;
-    close(fd);
-    return running;
-}
-
 int tgd_session_stop(int timeout_ms) {
-    if (!tgd_session_running()) return 0;
+    if (!tgc_session_running()) return 0;
     char p[TGC_PATH_MAX];
     PJ(p, TG_PATH_RUN, TG_FILE_STOP_REQ);
     tgc_write_str(p, "stop\n");
     for (int t = 0; t < timeout_ms; t += 100) {
-        if (!tgd_session_running()) return 0;
+        if (!tgc_session_running()) return 0;
         tgc_sleep_ms(100);
     }
     return -1;
@@ -167,12 +160,6 @@ static void read_trim(const char *dir, const char *name, char *out, size_t n) {
 static int cmd_status(void) {
     char p[TGC_PATH_MAX], buf[512], cur[128];
     int first = 1;
-    /* Under SELinux enforcing the ADB root shell may not even look into
-     * /data/vendor: say so instead of reporting an empty state. */
-    P(p, TG_PATH_DATA_ROOT);
-    if (access(p, X_OK) < 0 && errno == EACCES)
-        return tgd_fail("cannot read %s (permission denied): SELinux is enforcing for this shell; "
-                        "the app and tg switch it to permissive for their session", TG_PATH_DATA_ROOT);
     printf("{\"ok\":true");
     first = 0;
     kv_str("tgd", TG_BUILD_VERSION, &first);
@@ -248,7 +235,7 @@ static int cmd_status(void) {
     kv_str("last_crash", buf[0] ? buf : NULL, &first);
     print_battery();
 
-    int running = tgd_session_running();
+    int running = tgc_session_running();
     printf(",\"session\":{\"running\":%s", running ? "true" : "false");
     read_trim(TG_PATH_RUN, TG_FILE_SESSION, buf, sizeof buf);
     printf(",\"info\":");
@@ -355,36 +342,53 @@ static int cmd_config(int argc, char **argv) {
     return 0;
 }
 
-static int cmd_arm(int on) {
+int tgd_arm(int on, char *err, size_t n) {
     char p[TGC_PATH_MAX];
     PJ(p, TG_PATH_STATE, TG_FILE_ARMED);
     if (!on) {
-        unlink(p);
-        if (boot_trigger_remove() < 0) return tgd_fail("boot start disarmed, but /cache could not be cleaned");
+        int marker_error = unlink(p) < 0 && errno != ENOENT ? errno : 0;
+        int cache_error = boot_trigger_remove() < 0;
+        if (marker_error) {
+            snprintf(err, n, "cannot remove armed marker: %s%s", strerror(marker_error), cache_error ? "; /cache could not be cleaned" : "");
+            return -1;
+        }
+        if (cache_error) { snprintf(err, n, "boot start disarmed, but /cache could not be cleaned"); return -1; }
         tgc_log('I', "tgd", "boot start disarmed");
-        return ok();
+        return 0;
     }
-    if (tgd_is_ram()) return tgd_fail("boot start needs a real install, not a RAM one");
+    if (tgd_is_ram()) { snprintf(err, n, "boot start needs a real install, not a RAM one"); return -1; }
     char rc[TGC_PATH_MAX];
     P(rc, TG_PATH_BOOT_RC);
-    if (!tgc_exists(rc)) return tgd_fail("boot start is not installed (%s is missing): reinstall", TG_PATH_BOOT_RC);
+    if (!tgc_exists(rc)) { snprintf(err, n, "boot start is not installed (%s is missing): reinstall", TG_PATH_BOOT_RC); return -1; }
     char d[TGC_PATH_MAX];
     PJ(d, TG_PATH_STATE, TG_FILE_DISABLED);
-    if (tgc_exists(d)) return tgd_fail("the kill switch is on (tgd safe off first)");
+    if (tgc_exists(d)) { snprintf(err, n, "the kill switch is on (tgd safe off first)"); return -1; }
     char a[TGC_PATH_MAX];
     PJ(a, TG_PATH_STATE, TG_FILE_ATTEMPTS);
-    if (tgc_write_long(a, 0) < 0 || tgc_write_str(p, "armed\n") < 0)
-        return tgd_fail("cannot write state: %s", strerror(errno));
+    if (tgc_write_long(a, 0) < 0 || tgc_write_str(p, "armed\n") < 0) {
+        snprintf(err, n, "cannot write state: %s", strerror(errno));
+        return -1;
+    }
     int planted = boot_trigger_plant();
     if (planted < 0) {
-        unlink(p);
+        if (unlink(p) < 0 && errno != ENOENT) {
+            snprintf(err, n, "boot trigger not planted and cannot remove armed marker: %s", strerror(errno));
+            return -1;
+        }
         if (planted == BOOT_TRIGGER_FOREIGN)
-            return tgd_fail("DJI has a saved command pending in %s for the next boot; not armed "
-                            "(power-cycle once, then arm again)", TG_PATH_CACHE_DIR);
-        return tgd_fail("armed, but the boot trigger could not be planted (see the log); not armed");
+            snprintf(err, n, "DJI has a saved command pending in %s for the next boot; not armed "
+                             "(power-cycle once, then arm again)", TG_PATH_CACHE_DIR);
+        else
+            snprintf(err, n, "armed, but the boot trigger could not be planted (see the log); not armed");
+        return -1;
     }
     tgc_log('I', "tgd", "boot start armed");
-    return ok();
+    return 0;
+}
+
+static int cmd_arm(int on) {
+    char err[300];
+    return tgd_arm(on, err, sizeof err) < 0 ? tgd_fail("%s", err) : ok();
 }
 
 static int cmd_safe(int on) {
@@ -405,64 +409,97 @@ static int cmd_safe(int on) {
     return ok();
 }
 
-static int cmd_stop(void) {
-    if (tgd_session_stop(TGD_STOP_WAIT_MS) < 0) return tgd_fail("session did not stop");
+int tgd_stop_to_stock(void) {
+    if (tgd_session_stop(TGD_STOP_WAIT_MS) < 0) return -1;
     char st[32];
     plat_service_state(TG_INIT_UI_SERVICE, st, sizeof st);
     if (strcmp(st, "running")) plat_service(TG_INIT_UI_SERVICE, 1);
-    return ok();
+    return 0;
 }
 
-/* ---- power: the session reboots, a shell may not ------------------------------------------ */
+static int cmd_stop(void) {
+    return tgd_stop_to_stock() < 0 ? tgd_fail("session did not stop") : ok();
+}
 
-/* Reboot the goggles. init owns sys.powerctl and refuses it to the ADB shell's domain (`su`:
- * "failed to set property"), so the running session asks: it stops like a normal stop (apps,
- * cores, the stock UI back), syncs, and then sets the property itself — measured on the goggles:
- * accepted from `dji_services`, init shuts down in order. Where that is refused or ignored, the
- * kernel's own trigger takes over (the one dji_sys' reboot uses too). Does not return. */
-void tgd_power_reboot(void) {
+/* ---- power: the session reboots or powers off, a shell may not ----------------------------- */
+
+/* Both only ask, 0 when taken; init's shutdown does the rest. init refuses sys.powerctl to the ADB
+ * shell's domain, not to the session's. */
+int tgd_power_reboot(void) {
     tgc_log('I', "tgd", "rebooting the goggles");
 #ifdef TG_HOST
-    return;                                   /* the host test: there is nothing to reboot */
-#endif
-    sync();
-    FILE *f = fopen("/proc/sysrq-trigger", "we");
-    if (f) { fputc('s', f); fclose(f); }      /* everything out before init's shutdown */
-#ifdef TG_HOST
-    int rc = -1;
+    return 0;
 #else
-    errno = 0;
-    int rc = __system_property_set("sys.powerctl", "reboot");   /* no exec: the property service's own check */
+    int rc = __system_property_set("sys.powerctl", "reboot");
+    if (rc) tgc_log('E', "tgd", "reboot: sys.powerctl refused: %d", rc);
+    return rc;
 #endif
-    tgc_log('I', "tgd", "sys.powerctl reboot: %d (%s)", rc, rc ? strerror(errno) : "accepted");
-    /* init shuts down in order (journal, mounts) when it takes it; a refused property (the
-     * session's domain may not hold it on every build) or an init that ignores it leaves the
-     * reboot to the kernel's own trigger, the one dji_sys uses. */
-    for (int i = 0; i < (rc == 0 ? 100 : 0); i++) tgc_sleep_ms(100);
-    tgc_log('W', "tgd", "init did not take sys.powerctl; /proc/sysrq-trigger b");
-    sync();                                   /* the log line above must survive the hard reset */
-    f = fopen("/proc/sysrq-trigger", "we");
-    if (f) { fputc('b', f); fclose(f); }
-    for (;;) tgc_sleep_ms(1000);
 }
 
-/* tgd power reboot: ask the running session (the request file it watches, like stop.req). */
+/* The power button's path: SysMode level 6 tells the power MCU to keep the unit off, then reboots.
+ * Never a kernel power-off: the MCU is not told and ignores the button until a 30 s press
+ * (measured 2026-12-01). */
+int tgd_power_off(void) {
+    tgc_log('I', "tgd", "powering the goggles off");
+#ifdef TG_HOST
+    return 0;
+#else
+    void *lib = dlopen("libsysmode_util.so", RTLD_NOW);
+    if (!lib) { tgc_log('E', "tgd", "power off: %s", dlerror()); return -1; }
+    int (*create)(void **, unsigned) = (int (*)(void **, unsigned))dlsym(lib, "sysmode_create_lpc_client_handle");
+    int (*set_level)(void *, unsigned, int) = (int (*)(void *, unsigned, int))dlsym(lib, "sysmode_set_system_power_level");
+    void *h = NULL;
+    int rc = create && set_level ? create(&h, 0xff) : -1;   /* 0xff: the id DJI's sysmode_client uses */
+    if (!rc) rc = set_level(h, 6, 30000);
+    if (rc) tgc_log('E', "tgd", "power off: SysMode refused: %d", rc);
+    return rc;
+#endif
+}
+
+/* tgd power reboot|off: ask the running session (the request file it watches, like stop.req). */
 static int cmd_power(const char *what) {
-    if (!what || strcmp(what, "reboot")) return tgd_fail("usage: tgd power reboot");
-    if (!tgd_session_running())
-        return tgd_fail("no session runs: the session reboots the goggles (init refuses sys.powerctl "
-                        "to this shell), so the mods have to be running");
-    char p[TGC_PATH_MAX];
-    PJ(p, TG_PATH_RUN, TG_FILE_POWER_REQ);
-    if (tgc_write_str(p, "reboot\n") < 0) return tgd_fail("cannot write %s: %s", p, strerror(errno));
-    return ok();
+    if (!what || (strcmp(what, "reboot") && strcmp(what, "off"))) return tgd_fail("usage: tgd power reboot|off");
+    int off = !strcmp(what, "off");
+    if (tgc_power_request(off) == 0) return ok();
+    if (errno == ESRCH)
+        return tgd_fail("no session runs: the session %s the goggles (init refuses sys.powerctl to this "
+                        "shell), so the mods have to be running",
+                        off ? "switches off" : "reboots");
+    return tgd_fail("cannot ask the session: %s", strerror(errno));
 }
 
 static void usage(void) {
     fputs("usage: tgd boot|start [--detach]|stop|status|log [-n N]|commit <stage> [--ram]|\n"
-          "           finalize|rollback|uninstall [--purge]|leave-ram|arm|disarm|safe on|off|usb [on|off]|\n"
-          "           power reboot|config get|set <mod> [key=value ...]|journal <text>|version\n",
+          "           finalize|settle <dir> <install-id> arm|disarm|rollback|revert <from> <install-id> <to>|uninstall [--purge]|leave-ram|arm|disarm|safe on|off|usb [on|off]|\n"
+          "           power reboot|off|config get|set <mod> [key=value ...]|journal <text>|version\n",
           stderr);
+}
+
+/* Rollback and uninstall may need to remove the very binary running the command.
+ * Leave it before changing the install, not by exempting our own PID from pruning. */
+static int leave_vendor_image(char **argv) {
+    char exe[TGC_PATH_MAX], root[TGC_PATH_MAX], data[TGC_PATH_MAX], run[TGC_PATH_MAX], copy[TGC_PATH_MAX];
+    ssize_t len = readlink("/proc/self/exe", exe, sizeof exe);
+    if (len < 0 || (size_t)len == sizeof exe) return -1;
+    exe[len] = 0;
+    P(run, TG_PATH_RUN);
+    snprintf(copy, sizeof copy, "%s/tgd.%d", run, (int)getpid());
+    if (!strcmp(copy, exe)) return unlink(copy);
+    P(root, TG_PATH_VENDOR_ROOT);
+    size_t n = strlen(root);
+    if (strncmp(exe, root, n) || exe[n] != '/') return 0;
+    /* only the dirs the copy needs: uninstall --purge must work past a broken data dir */
+    char why[300];
+    P(data, TG_PATH_DATA_ROOT);
+    if (tree_dir(data, TG_TREE_DATA_MODE, TG_TREE_DATA_LABEL, 1, 0, why, sizeof why) < 0 ||
+        tree_dir(run, TG_TREE_DATA_MODE, TG_TREE_DATA_LABEL, 1, 0, why, sizeof why) < 0) {
+        tgc_log('E', "tgd", "%s", why);
+        return -1;
+    }
+    if (tgc_copy_file("/proc/self/exe", copy, 0755) < 0) return -1;
+    execv(copy, argv);
+    unlink(copy);
+    return -1;
 }
 
 int main(int argc, char **argv) {
@@ -486,9 +523,15 @@ int main(int argc, char **argv) {
         if (argc < 3) { usage(); return 2; }
         return cmd_commit(argv[2], has & 8);
     }
-    if (!strcmp(c, "finalize")) return cmd_finalize();
-    if (!strcmp(c, "rollback")) return cmd_rollback();
-    if (!strcmp(c, "uninstall")) return cmd_uninstall(has & 4);
+    if (!strcmp(c, "finalize") && argc == 2) return cmd_finalize(NULL, NULL, -1);
+    if (!strcmp(c, "settle") && argc == 5 && (!strcmp(argv[4], "arm") || !strcmp(argv[4], "disarm")))
+        return cmd_finalize(argv[2], argv[3], !strcmp(argv[4], "arm"));
+    /* exact operands: a caller of an older syntax must not get an unguarded rollback */
+    if ((!strcmp(c, "rollback") && argc == 2) || (!strcmp(c, "revert") && argc == 5) || !strcmp(c, "uninstall")) {
+        if (leave_vendor_image(argv) < 0) return tgd_fail("cannot copy tgd out of /vendor to run %s", c);
+        if (!strcmp(c, "uninstall")) return cmd_uninstall(has & 4);
+        return !strcmp(c, "revert") ? cmd_rollback(argv[2], argv[3], argv[4]) : cmd_rollback(NULL, NULL, NULL);
+    }
     if (!strcmp(c, "leave-ram")) return cmd_leave_ram();
     if (!strcmp(c, "arm")) return cmd_arm(1);
     if (!strcmp(c, "disarm")) return cmd_arm(0);
@@ -505,7 +548,7 @@ int main(int argc, char **argv) {
         tgc_log('I', "journal", "%s", msg);
         return ok();
     }
-    if (!strcmp(c, "version")) { printf("{\"ok\":true,\"tgd\":\"%s\",\"sdk\":%d}\n", TG_BUILD_VERSION, TG_SDK); return 0; }
+    if (!strcmp(c, "version")) { printf("{\"ok\":true,\"tgd\":\"%s\",\"sdk\":\"%s\"}\n", TG_BUILD_VERSION, TG_SDK_VERSION); return 0; }
     usage();
     return 2;
 }

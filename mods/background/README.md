@@ -1,6 +1,6 @@
 # Background (`background`)
 
-Chooses the home screen (idle) background of the goggles: More → tinkerglass settings → Background.  Fresh installs show the tinkerglass background.
+Chooses the home screen (idle) background of the goggles: More → Tinkerglass → Settings → Background.  Fresh installs show the tinkerglass background.
 DJI's screensaver is left as it is: it changes pictures while the goggles are worn but idle.
 
 | Background | What it is |
@@ -39,7 +39,7 @@ The stock UI loads `/system/etc/extern_bitmap/background_disconnect.jpg` once wh
 its image loader decodes JPEG in hardware. The mod interposes `open`/`openat` in `dji_glasses`
 and serves another file for this name; `/system` is never touched. A preset is served from the
 mod's own files; your picture comes from the app, which converts it to a 1920×1080 JPEG, uploads
-it to `/data/vendor/tinkerglass/data/background/` (written next to it and renamed, so the mod
+it to `/data/tinkerglass/data/background/` (written next to it and renamed, so the mod
 never reads half a picture) and then chooses "My picture"; the mod notices the new file by itself.
 
 Tests (`pnpm test`, [test/](test)): every picture decodes, with a decoder written

@@ -4,7 +4,6 @@
 import { device } from "./contract.ts";
 import type { TgdStatus } from "./tgd.ts";
 
-const minutes = (s: number) => (s % 60 === 0 ? `${s / 60}` : `${(s / 60).toFixed(1)}`);
 const count = (n: number) => ["no", "one", "two", "three", "four"][n] ?? String(n);
 
 /** The rules, in plain words. `again` names how to switch it on again ("here", "./tg boot on"). */
@@ -22,7 +21,7 @@ export function bootStartNote(again = "here") {
     untilOn: {
       title: `Turned off until you switch it on again ${again}`,
       items: [
-        `${count(device.limits.boot_attempts_max)} starts in a row failed to run ${minutes(device.limits.boot_stable_s)} minutes without trouble (a crash, a hang or a power cut; a normal switch-off is fine)`,
+        `${count(device.limits.boot_attempts_max)} starts in a row failed to run ${device.limits.health_check_s} s without trouble (a crash, a hang, or a power cut or switch-off in that time)`,
         "DJI updated the goggles' firmware",
         "DJI cleared the goggles' cache",
       ],
@@ -40,13 +39,21 @@ export type BootStartState =
   | "unavailable"   // this firmware has no known boot trigger
   | "off"
   | "on"
-  | "paused";       // armed, but tgd turned it off until it is armed again
+  | "paused"        // armed, but tgd turned it off until it is armed again
+  | "unknown";      // tgd could not read its state (the ADB shell where SELinux stays enforcing)
+
+/** Why tgd could not read its boot state, or null. tgd's directory check says "cannot stat …"
+ *  only when a directory exists but may not be looked at (missing is "… missing"): then armed,
+ *  the kill switch and the attempts are not known, whatever status says. */
+export function stateUnreadable(s: TgdStatus | null): string | null {
+  return s?.tree?.startsWith("cannot stat") ? s.tree : null;
+}
 
 /** Why an armed boot start does nothing until it is switched on again; null when it will run. */
 export function bootStartPause(s: TgdStatus | null): string | null {
   if (!s?.armed) return null;
   if (s.attempts >= s.attempts_max)
-    return `${count(s.attempts)} starts in a row didn't run ${minutes(device.limits.boot_stable_s)} minutes without trouble`;
+    return `${count(s.attempts)} starts in a row didn't run ${device.limits.health_check_s} s without trouble`;
   if (s.build.installed && s.build.current !== s.build.installed) return "the goggles' firmware changed since the install";
   if (s.boot_trigger === false) return "the boot hook is missing (DJI cleared the cache)";
   return null;
@@ -54,6 +61,7 @@ export function bootStartPause(s: TgdStatus | null): string | null {
 
 export function bootStartState(s: TgdStatus | null, firmwareHasTrigger: boolean): BootStartState {
   if (!firmwareHasTrigger) return "unavailable";
+  if (stateUnreadable(s)) return "unknown";
   if (!s?.armed) return "off";
   return bootStartPause(s) ? "paused" : "on";
 }
@@ -65,9 +73,7 @@ export function lastBoot(s: TgdStatus | null): { at: Date | null; text: string; 
   const m = /^(\d{4}-\d\d-\d\dT\S+)\s+(.*)$/.exec(raw);
   const at = m ? new Date(m[1]) : null, what = m ? m[2] : raw;
   const map: [RegExp, string, "ok" | "warn" | "bad" | "idle"][] = [
-    [/^ok \(shut down/, "started fine (switched off early, that's fine)", "ok"],
     [/^ok\b/, "started fine", "ok"],
-    [/^healthy, not yet stable/, "started, still within the first minutes", "ok"],
     [/^bypassed/, "skipped: BACK at power-on", "idle"],
     [/^skipped: firmware build changed/, "skipped: the firmware changed", "warn"],
     [/^skipped: /, what, "idle"],

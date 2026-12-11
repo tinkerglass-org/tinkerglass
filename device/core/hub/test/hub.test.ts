@@ -5,17 +5,18 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { linuxC } from "../../../../host/testing.ts";
+import { device } from "../../../../host/core/src/contract.ts";
 import { fileURLToPath } from "node:url";
 import { buildHostTgd, buildHostHub, fakeEnv, makeFakeRoot } from "../../../runtime/tgd/test/hostbuild.ts";
+import { killAll, tmpDir } from "../../../../host/leftovers.ts";
 
 const { after, before, describe, test } = linuxC;
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), "../../../..");
-const BIN = mkdtempSync(join(tmpdir(), "hub-bin-"));
+const BIN = tmpDir("hub-bin-");
 const HUB = join(BIN, "tinkerglass_hub");
 const CLIENT = join(BIN, "client");
 const TGD = join(BIN, "tgd");
@@ -27,18 +28,20 @@ before(() => {
   execFileSync("cc", ["-O1", "-g", "-Wall", "-Wextra", "-Werror", "-std=gnu11", "-I", join(REPO, "device/sdk"),
     "-o", CLIENT, join(REPO, "device/core/hub/test/client.c"), "-lm"], { stdio: "inherit" });
 });
-after(() => {
-  for (const p of procs) p.kill("SIGKILL");
+after(async () => {
+  await killAll(procs);
   rmSync(BIN, { recursive: true, force: true });
 });
 
 interface Root { dir: string; env: NodeJS.ProcessEnv }
 
 function makeRoot(env: NodeJS.ProcessEnv = {}): Root {
-  const dir = mkdtempSync(join(tmpdir(), "hub-"));
-  for (const d of ["run/hub", "log"]) mkdirSync(join(dir, "data/vendor/tinkerglass", d), { recursive: true });
-  const run = join(dir, "data/vendor/tinkerglass/run");
-  assert.ok(join(run, "hub/hub.sock").length < 108, "socket path fits sun_path");
+  const dir = tmpDir("hub-");
+  for (const d of ["run/hub", "log"]) mkdirSync(join(dir, "data/tinkerglass", d), { recursive: true });
+  const run = join(dir, "data/tinkerglass/run");
+  const sock = join(run, "hub/hub.sock");
+  const bytes = Buffer.byteLength(sock);
+  assert.ok(bytes < 108, `socket path too long for sun_path (${bytes} bytes): ${sock}`);
   return { dir, env: { ...process.env, TG_ROOT: dir, TG_RUN_ROOT: run, ...env } };
 }
 
@@ -53,8 +56,8 @@ const mcu = (r: Root) => read(r, "mcu").trim();                       // "on" | 
 const mcuLog = (r: Root) => read(r, "mcu.log").split("\n").filter(Boolean);
 const starts = (r: Root) => mcuLog(r).filter((l) => l.startsWith("start")).length;
 const stops = (r: Root) => mcuLog(r).filter((l) => l.startsWith("stop")).length;
-const marker = (r: Root) => existsSync(join(r.dir, "data/vendor/tinkerglass/run/hub/imu_on"));
-const log = (r: Root) => read(r, "data/vendor/tinkerglass/log/tinkerglass.log");
+const marker = (r: Root) => existsSync(join(r.dir, "data/tinkerglass/run/hub/imu_on"));
+const log = (r: Root) => read(r, "data/tinkerglass/log/tinkerglass.log");
 const exited = (c: ChildProcess) => new Promise<number | null>((res) => {
   if (c.exitCode !== null || c.signalCode !== null) res(c.exitCode); else c.on("exit", (code) => res(code));
 });
@@ -62,7 +65,7 @@ const exited = (c: ChildProcess) => new Promise<number | null>((res) => {
 async function startHub(r: Root): Promise<ChildProcess> {
   const h = spawn(HUB, [], { env: r.env, stdio: "ignore" });
   procs.push(h);
-  await until(() => existsSync(join(r.dir, "data/vendor/tinkerglass/run/hub/hub.sock")), 4000, "hub socket");
+  await until(() => existsSync(join(r.dir, "data/tinkerglass/run/hub/hub.sock")), 4000, "hub socket");
   return h;
 }
 
@@ -318,9 +321,9 @@ describe("hub: -Z (recovery stopper)", () => {
 describe("hub under tgd", () => {
   /** an install with the real (host) hub, committed by the real (host) tgd */
   function install(): Root {
-    const dir = mkdtempSync(join(tmpdir(), "hub-tgd-"));
+    const dir = tmpDir("hub-tgd-");
     makeFakeRoot(dir);
-    const st = join(dir, "data/vendor/tinkerglass/stage");
+    const st = join(dir, "data/tinkerglass/stage");
     const files: [string, Buffer, string, string][] = [
       ["bin/tgd", Buffer.from("tgd"), "0755", "exec"],
       ["lib/loader.so", Buffer.from("loader"), "0644", "lib"],
@@ -328,7 +331,7 @@ describe("hub under tgd", () => {
       ["core/bin/tinkerglass_hub", readFileSync(HUB), "0755", "exec"],
     ];
     const sha = (b: Buffer) => createHash("sha256").update(b).digest("hex");
-    const lines = ["tinkerglass-index 1", "version 0.1.0", "id 0123abcd", "sdk 1"];
+    const lines = ["tinkerglass-index 1", "version 0.1.0", "id 0123abcd", `sdk ${device.sdk}`];
     for (const [path, data, mode, label] of files) {
       mkdirSync(dirname(join(st, "files", path)), { recursive: true });
       writeFileSync(join(st, "files", path), data);
@@ -337,8 +340,8 @@ describe("hub under tgd", () => {
     lines.push("preload lib/loader.so", "preload core/display.so", "mod core.display 1.0.0 core", "mod core.hub 1.0.0 core",
       "dir display", "dir hub");
     writeFileSync(join(st, "index"), lines.join("\n") + "\n");
-    const env = { ...fakeEnv(dir), TG_RUN_ROOT: join(dir, "data/vendor/tinkerglass/run") };
-    const c = spawnSync(TGD, ["commit", "/data/vendor/tinkerglass/stage"], { env, encoding: "utf8" });
+    const env = { ...fakeEnv(dir), TG_RUN_ROOT: join(dir, "data/tinkerglass/run") };
+    const c = spawnSync(TGD, ["commit", "/data/tinkerglass/stage"], { env, encoding: "utf8" });
     assert.match(c.stdout, /"ok":true/, c.stdout + c.stderr);
     return { dir, env };
   }
@@ -347,16 +350,16 @@ describe("hub under tgd", () => {
     const r = install();
     const s = spawn(TGD, ["start"], { env: r.env, stdio: "ignore" });
     procs.push(s);
-    await until(() => existsSync(join(r.dir, "data/vendor/tinkerglass/run/hub/hub.sock")), 6000, "hub socket");
+    await until(() => existsSync(join(r.dir, "data/tinkerglass/run/hub/hub.sock")), 6000, "hub socket");
     const a = client(r, "a", "hold");
     await until(() => held(a) >= 50, 6000, "streaming");
-    const hubPid = Number(read(r, "data/vendor/tinkerglass/run/hub/hub.lock").trim());
+    const hubPid = Number(read(r, "data/tinkerglass/run/hub/hub.lock").trim());
     process.kill(hubPid, "SIGKILL");                            // a hub crash
     await until(() => mcu(r) === "off", 3000, "the helper stopped the MCU");
     assert.equal(await exited(a.p), 1);
     await until(() => /hub killed by signal 9/.test(log(r)) && /hub started/.test(log(r).split("hub killed")[1] ?? ""),
       6000, "restart");
-    await until(() => existsSync(join(r.dir, "data/vendor/tinkerglass/run/hub/hub.sock")), 6000, "socket again");
+    await until(() => existsSync(join(r.dir, "data/tinkerglass/run/hub/hub.sock")), 6000, "socket again");
     const b = client(r, "b", "hold");
     await until(() => held(b) >= 50, 6000, "streaming from the new hub");
     assert.equal(mcu(r), "on");

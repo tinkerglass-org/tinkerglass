@@ -5,8 +5,9 @@ import { Adb, AdbDaemonTransport } from "@yume-chan/adb";
 import AdbWebCredentialStore from "@yume-chan/adb-credential-web";
 import { AdbDaemonWebUsbDevice, AdbDaemonWebUsbDeviceManager } from "@yume-chan/adb-daemon-webusb";
 import { ReadableStream } from "@yume-chan/stream-extra";
-import { device as contract } from "#core/contract.ts";
+import { device as contract, type FirmwareInfo } from "#core/contract.ts";
 import { parseRc, sleep, wrapRc, type Device, type ShellResult } from "#core/device.ts";
+import { connected } from "#core/selinux.ts";
 
 const filters = [{ vendorId: contract.usb.vid }];
 
@@ -16,9 +17,17 @@ function manager() {
   return m;
 }
 
-/** An already granted goggle in ADB mode (no click needed), or undefined. */
-export async function grantedAdbDevice(): Promise<AdbDaemonWebUsbDevice | undefined> {
-  return (await manager().getDevices({ filters }))[0];
+export function sameUsbDevice(a: USBDevice, b: USBDevice): boolean {
+  return a === b || (!!a.serialNumber && a.vendorId === b.vendorId && a.serialNumber === b.serialNumber);
+}
+
+export async function grantedAdbDevice(expected?: USBDevice): Promise<AdbDaemonWebUsbDevice | undefined> {
+  const devices = await manager().getDevices({ filters });
+  if (!expected) return devices[0];
+  const same = devices.find((d) => d.raw === expected);
+  if (same) return same;
+  const matches = devices.filter((d) => sameUsbDevice(d.raw, expected));
+  return matches.length === 1 ? matches[0] : undefined;
 }
 
 async function open(d: AdbDaemonWebUsbDevice): Promise<Adb> {
@@ -45,6 +54,9 @@ export class WebAdbDevice implements Device {
   adb: Adb;
   /** the goggles' USBDevice (ya-webadb has claimed only the ADB interface of it) */
   usb: USBDevice;
+  /** set by selinux.ts `connected`; unset again while a reconnect has not finished it */
+  firmware?: FirmwareInfo;
+  permissive = true;
 
   private constructor(adb: Adb, serial: string, usb: USBDevice) {
     this.adb = adb;
@@ -53,11 +65,13 @@ export class WebAdbDevice implements Device {
   }
 
   /** Connect to a granted device, or ask the user to pick one (needs a click). */
-  static async connect(pick: boolean): Promise<WebAdbDevice> {
-    let d = await grantedAdbDevice();
-    if (!d && pick) d = await manager().requestDevice({ filters });
-    if (!d) throw new Error("no goggles in ADB mode");
-    return new WebAdbDevice(await open(d), d.serial, d.raw);
+  static async connect(pick: boolean, expected?: USBDevice): Promise<WebAdbDevice> {
+    let d = await grantedAdbDevice(expected);
+    if (!d && pick && !expected) d = await manager().requestDevice({ filters });
+    if (!d) throw new Error(expected ? "the connected goggles are not in ADB mode" : "no goggles in ADB mode");
+    const dev = new WebAdbDevice(await open(d), d.serial, d.raw);
+    try { await connected(dev); } catch (e) { await dev.close(); throw e; }
+    return dev;
   }
 
   async sh(cmd: string): Promise<ShellResult> {
@@ -96,17 +110,35 @@ export class WebAdbDevice implements Device {
     }
   }
 
-  /** After the goggles re-enumerated: the device stays granted, so no click. */
-  async reconnect(): Promise<void> {
+  private reconnecting?: Promise<void>;
+
+  /** After the goggles re-enumerated or rebooted: the device stays granted, so no click.
+   *  One at a time: a second caller (the health poll, a refresh) waits for the running one
+   *  instead of closing the transport it is setting up. */
+  reconnect(): Promise<void> {
+    return this.reconnecting ??= this.reopen().finally(() => { this.reconnecting = undefined; });
+  }
+
+  private async reopen(): Promise<void> {
+    // a new connection's SELinux mode is not known until connected() finished
+    this.permissive = false;
+    this.firmware = undefined;
     try { await this.adb.close(); } catch { /* already gone */ }
+    let last: unknown = new Error("the goggles did not come back over USB");
     for (let i = 0; i < 10; i++) {
-      const d = await grantedAdbDevice();
+      const d = await grantedAdbDevice(this.usb);
       if (d) {
-        try { this.adb = await open(d); this.usb = d.raw; return; } catch { /* still settling */ }
+        try {
+          this.adb = await open(d);
+          this.usb = d.raw;
+        } catch (e) { last = e; await sleep(1000); continue; /* still settling */ }
+        // a half-set-up connection would pass later status reads and never be set up again:
+        // close it and set up a new one (adbd may still be settling)
+        try { await connected(this); return; } catch (e) { last = e; await this.close(); }
       }
       await sleep(1000);
     }
-    throw new Error("the goggles did not come back over USB");
+    throw last;
   }
 
   async close(): Promise<void> {
