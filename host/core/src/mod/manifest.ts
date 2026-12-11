@@ -14,14 +14,15 @@ export interface MenuEntry {
   priority?: number;
   kind?: "app" | "toggle" | "action" | "hidden";
   state?: string;
-  in_settings?: string;   // a row with this label on the mod's Settings page that starts the app (kind app)
+  in_settings?: string;   // the label of its row on the mod's page in the console (default: label)
 }
 
 export interface ConfigField {
   type: "bool" | "string" | "enum" | "int";
   label: string;
   default: boolean | string | number;
-  options?: string[];     // enum: the values, shown as they are written
+  options?: string[];     // enum: the values, stored and shown as they are written
+  labels?: Record<string, string>;   // enum: how the goggles and the app name some of the options
   min?: number;           // int
   max?: number;
   step?: number;
@@ -177,9 +178,8 @@ export function validateManifest(m: unknown, where = "mod.json"): Manifest {
   for (const e of x.menu ?? []) {
     if (!bins.includes(e.run)) fail(`menu entry runs unknown binary ${e.run}`);
     if ((e.kind === "toggle") !== (e.state !== undefined)) fail(`menu entry ${e.label}: a toggle needs state, and only a toggle has one`);
-    if (e.in_settings !== undefined && e.kind !== undefined && e.kind !== "app") fail(`menu entry ${e.label}: in_settings starts an app`);
+    if (e.in_settings !== undefined && e.kind === "hidden") fail(`menu entry ${e.label}: a hidden entry has no row for in_settings`);
   }
-  if ((x.menu ?? []).filter((e) => e.in_settings !== undefined).length > 1) fail("only one menu entry can have in_settings");
   for (const [k, f] of Object.entries(x.config ?? {})) {
     // labels and values travel in the device's tab-separated settings file, which C reads as a string
     const text = /^[^\t\r\n|\0]{1,60}$/;
@@ -189,7 +189,10 @@ export function validateManifest(m: unknown, where = "mod.json"): Manifest {
       for (const option of f.options!)
         if (!text.test(option) || option !== option.trim()) fail(`config ${k}: bad option ${JSON.stringify(option)}`);
       if (!f.options!.includes(String(f.default))) fail(`config ${k}: default not in options`);
+      for (const [option, name] of Object.entries(f.labels ?? {}))
+        if (!f.options!.includes(option) || !text.test(name) || name !== name.trim()) fail(`config ${k}: bad label for ${JSON.stringify(option)}`);
     }
+    if (f.labels !== undefined && f.type !== "enum") fail(`config ${k}: labels name the options of an enum`);
     if (f.type === "int") {
       const min = f.min ?? 0, max = f.max ?? 100;
       if (min >= max) fail(`config ${k}: bad int range`);

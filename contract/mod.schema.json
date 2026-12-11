@@ -219,7 +219,7 @@
         "priority": { "type": "number" },
         "kind": { "enum": ["app", "toggle", "action", "hidden"] },
         "in_settings": {
-          "description": "Label of a row on the mod's Settings page that starts this app; one entry per mod, kind app only (checked at runtime).",
+          "description": "The label of this entry's row on the mod's page in the console (default: label); not on a hidden entry (checked at runtime).",
           "type": "string",
           "pattern": "^[^\\t\\r\\n|\\u0000]{1,24}$"
         },
@@ -245,6 +245,16 @@
           "minItems": 2,
           "maxItems": 12,
           "items": {
+            "allOf": [
+              { "$ref": "#/$defs/configText" },
+              { "pattern": "^\\S([\\s\\S]*\\S)?$" }
+            ]
+          }
+        },
+        "labels": {
+          "description": "Enum only: how the goggles and the app name an option; the stored value stays the option. Keys must be options (checked at runtime).",
+          "type": "object",
+          "additionalProperties": {
             "allOf": [
               { "$ref": "#/$defs/configText" },
               { "pattern": "^\\S([\\s\\S]*\\S)?$" }
