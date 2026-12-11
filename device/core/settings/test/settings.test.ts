@@ -298,7 +298,7 @@ test("a setting shows only while its when holds, as edited on the page; the focu
   // the rows that take keys: the status card and the strings set in the web app are around them
   const rows = (keys: string) => last(root(undefined, bundle(network)), keys).items
     .filter((i) => i.kind !== K.HERO && i.kind !== K.HEADER && i.kind !== K.ROW).map((i) => (i.sel ? "*" : "") + i.label);
-  assert.match(of(last(root(undefined, bundle(network)), RAIL), K.SUBMENU)[0].detail, /^Mode ap  ·  5 GHz hotspot on$/);
+  assert.match(of(last(root(undefined, bundle(network)), RAIL), K.SUBMENU)[0].detail, /^Mode Hotspot  ·  5 GHz hotspot on$/);
   assert.deepEqual(rows(`${RAIL},OK`), ["*Mode", "5 GHz hotspot", "5 GHz channel"]);
   assert.deepEqual(rows(`${RAIL},OK,DOWN,RIGHT`), ["Mode", "*5 GHz hotspot", "2.4 GHz channel"]);
   assert.deepEqual(rows(`${RAIL},OK,DOWN,RIGHT,UP,RIGHT`), ["*Mode", "Join band"]);
