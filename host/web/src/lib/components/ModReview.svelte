@@ -3,8 +3,8 @@
   import { reviewWarnings } from "#web/mod-review.ts";
   import Icon from "./Icon.svelte";
 
-  let { prepared }: { prepared: LocalPlan | MarketplacePlan } = $props();
-  const warnings = $derived(reviewWarnings(prepared));
+  let { prepared, localIds = [], trustedIds = [] }: { prepared: LocalPlan | MarketplacePlan; localIds?: string[]; trustedIds?: string[] } = $props();
+  const warnings = $derived(reviewWarnings(prepared, trustedIds));
   const names = $derived(new Map(prepared.plan.mods.map(({ manifest }) => [manifest.id, manifest.name])));
   const labels: Record<LocalPlan["changes"][number]["action"] | MarketplaceChange["action"], string> = {
     keep: "Keep", add: "Add", update: "Update", "replace-source": "Change source", migrate: "Migrate",
@@ -28,7 +28,7 @@
     <div class="note warn" role="alert">
       <Icon name="shield" />
       <strong>Review third-party mods</strong>
-      <span>{warnings.untrusted.join(", ")} {warnings.untrusted.length === 1 ? "comes" : "come"} from remote releases or ZIP files. Verify their sources; mods run with device privileges.</span>
+      <span>{warnings.untrusted.join(", ")} {warnings.untrusted.length === 1 ? "does" : "do"} not have verified official build provenance. Review their sources; mods run with device privileges.</span>
     </div>
   {/if}
   {#if prepared.changes.length}
@@ -57,7 +57,7 @@
                     <span>{item.value.identity.source} · {item.value.identity.tag}</span>
                     <code>sha256:{item.value.identity.sha256}</code>
                   {:else if item.value.localSha256}
-                    <span>ZIP file</span><code>sha256:{item.value.localSha256}</code>
+                    <span>{item.label === "Planned" && localIds.includes(change.id) ? "Local directory" : "Local archive"}</span><code>sha256:{item.value.localSha256}</code>
                   {:else}
                     <span>{item.label === "Current" ? "Legacy or local source unknown" : "Local directory"}</span>
                   {/if}

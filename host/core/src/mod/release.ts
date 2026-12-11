@@ -217,6 +217,8 @@ export function sdkCompatible(release: string, app: string = device.sdk): boolea
   return valid(release) === release && valid(app) === app && major(release) === major(app) && lte(release, app);
 }
 
+export class IncompatibleModSdkError extends Error {}
+
 /** Unpack untrusted release data with bounded sizes before validating every listed file. */
 export async function readModRelease(zip: Uint8Array, tag?: string): Promise<ModRelease> {
   const maxBytes = device.limits.ram_bytes;
@@ -226,7 +228,7 @@ export async function readModRelease(zip: Uint8Array, tag?: string): Promise<Mod
   const value: unknown = JSON.parse(strFromU8(raw["release.json"]));
   validateReleaseSchema(value);
   if (!sdkCompatible(value.sdk))
-    throw new Error(`release.json: SDK ${value.sdk} is not compatible with ${device.sdk} (same major, not newer)`);
+    throw new IncompatibleModSdkError(`release.json: SDK ${value.sdk} is not compatible with ${device.sdk} (same major, not newer)`);
   const manifest = validateManifest(value.manifest, "release manifest");
   if (manifest.schema !== 3) throw new Error("standalone mod requires a schema 3 manifest");
   if (tag !== undefined && tag !== manifest.version && tag !== `v${manifest.version}`)

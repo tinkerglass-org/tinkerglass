@@ -78,6 +78,10 @@
     <input type="checkbox" id="dev-scan" checked={scan} onchange={(e) => setScan(e.currentTarget.checked)} />
     When enabling ADB, also try unknown DJI command ids (only for untested firmware; their effect is unknown)
   </label>
+  <label class="check small">
+    <input type="checkbox" bind:checked={app.allowUnattested} />
+    Show and install untrusted mods, including ZIPs and local checkouts (not recommended; this page session only)
+  </label>
 
   {#if app.link}
     <div class="power">

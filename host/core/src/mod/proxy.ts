@@ -1,10 +1,12 @@
 import { device } from "../contract.ts";
 import { boundedBody, type GitHubRelease } from "../github-mod.ts";
-import { validateManifest, type Manifest } from "./manifest.ts";
+import { supportsFirmware, validateManifest, type Manifest } from "./manifest.ts";
 import { verifyModReleaseIdentity } from "./identity.ts";
 import { parseAttestationBundle, type SigstoreBundle } from "./attestation.ts";
 import { GITHUB_ACTIONS_ISSUER, verifyAttestation } from "../sigstore.ts";
 import { modSource, sameModSource, type ModSource } from "./source.ts";
+import { IncompatibleModSdkError } from "./release.ts";
+import { satisfies } from "semver";
 
 export interface KnownMod {
   source: ModSource;
@@ -23,6 +25,41 @@ export interface KnownMod {
   yanked?: string;
 }
 
+export interface ModVariantSelection {
+  source: ModSource;
+  id: string;
+  tag: string;
+  sha256: string;
+}
+
+const record = (value: unknown): value is Record<string, unknown> =>
+  !!value && typeof value === "object" && !Array.isArray(value);
+
+function repoPath(source: ModSource): string {
+  const url = new URL(source.url);
+  if (url.hostname !== "github.com" || source.owner.includes("/"))
+    throw new Error("invalid mod proxy source");
+  return `/repos/github.com/${encodeURIComponent(source.owner)}/${encodeURIComponent(source.repo)}`;
+}
+
+function validTag(value: unknown): value is string {
+  return typeof value === "string" && /^v?\d[0-9A-Za-z.+-]{0,63}$/.test(value);
+}
+
+function validCount(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
+
+export function modProxyArchiveUrl(proxy: string, source: ModSource, tag: string, id: string, digest: string): string {
+  if (!validTag(tag) || !/^[a-z][a-z0-9_]{1,31}$/.test(id) || !/^[0-9a-f]{64}$/.test(digest))
+    throw new Error("invalid mod variant");
+  return `${modProxyUrl(proxy)}${repoPath(source)}/-/releases/${encodeURIComponent(tag)}/mods/${encodeURIComponent(id)}/variants/${digest}/archive`;
+}
+
+async function responseJson(response: Response, max = 1024 * 1024): Promise<unknown> {
+  return JSON.parse(new TextDecoder().decode(await boundedBody(response, max)));
+}
+
 export function compareModCounts(a: number | null, b: number | null): number {
   if (a === null) return b === null ? 0 : 1;
   if (b === null) return -1;
@@ -36,12 +73,20 @@ export function modProxyUrl(input: string): string {
   return url.href.replace(/\/$/, "");
 }
 
+class ModProxyHttpError extends Error {
+  readonly status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+  }
+}
+
 async function request(url: string, method: "GET" | "POST" = "GET"): Promise<Response> {
   let response: Response;
   try {
     response = await fetch(url, { method, mode: "cors", credentials: "omit", cache: "no-store", redirect: "error" });
   } catch (error) {
-    throw new Error("cannot reach the mod proxy", { cause: error });
+    throw new Error(`cannot reach the mod proxy at ${url}: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
   }
   if (!response.ok) {
     const text = new TextDecoder().decode(await boundedBody(response, 4096));
@@ -51,95 +96,154 @@ async function request(url: string, method: "GET" | "POST" = "GET"): Promise<Res
       if (value && typeof value === "object" && "error" in value && typeof value.error === "string")
         message = value.error;
     } catch { message += `: ${text.slice(0, 200)}`; }
-    throw new Error(`mod proxy: ${message}`);
+    throw new ModProxyHttpError(response.status, `mod proxy: ${message}`);
   }
   return response;
 }
 
 export async function listKnownMods(proxy: string, allReleases = false): Promise<KnownMod[]> {
   const base = modProxyUrl(proxy);
-  const response = await request(`${base}/mods`);
+  const response = await request(`${base}/repos`);
   const value: unknown = JSON.parse(new TextDecoder().decode(await boundedBody(response, 16 * 1024 * 1024)));
-  if (!value || typeof value !== "object" || !("mods" in value) || !Array.isArray(value.mods))
+  if (!record(value) || !Array.isArray(value.repos))
     throw new Error("invalid mod proxy listing");
-  const mods = value.mods.flatMap((item: unknown) => {
-    if (!item || typeof item !== "object" || !("url" in item) || typeof item.url !== "string" ||
-        !("releases" in item) || !Array.isArray(item.releases) || !item.releases.length ||
-        !("downloads" in item) || typeof item.downloads !== "number" || !Number.isSafeInteger(item.downloads) || item.downloads < 0 ||
-        !("stars" in item) || !(item.stars === null || typeof item.stars === "number" && Number.isSafeInteger(item.stars) && item.stars >= 0) ||
-        ("yanked" in item && typeof item.yanked !== "string"))
+  const repos = value.repos.map((item: unknown) => {
+    if (!record(item) || typeof item.url !== "string" || !Array.isArray(item.releases))
       throw new Error("invalid mod proxy listing entry");
-    const source = modSource(item.url);
+    let source: ModSource;
+    try { source = modSource(item.url); }
+    catch (error) { throw new Error("invalid mod proxy source", { cause: error }); }
     if (source.url !== item.url || source.owner.includes("/")) throw new Error("invalid mod proxy source");
-    const downloads = item.downloads, stars = item.stars;
-    const modYank = "yanked" in item && typeof item.yanked === "string" ? item.yanked : undefined;
-    const latest = "latest" in item && typeof item.latest === "string"
-      ? item.releases.find((release: unknown) => !!release && typeof release === "object" && "tag" in release && release.tag === item.latest)
-      : undefined;
-    const releases: unknown[] = allReleases ? item.releases : [latest ?? item.releases[0]];
     const tags = new Set<string>();
-    return releases.map((release) => {
-      if (!release || typeof release !== "object" || !("tag" in release) ||
-          typeof release.tag !== "string" || !/^v?\d[0-9A-Za-z.+-]{0,63}$/.test(release.tag) ||
-          !("sha256" in release) || typeof release.sha256 !== "string" || !/^[0-9a-f]{64}$/.test(release.sha256) ||
-          !("manifest" in release) ||
-          !release.manifest || typeof release.manifest !== "object" ||
-          !("id" in release.manifest) || typeof release.manifest.id !== "string" || !/^[a-z][a-z0-9_]{1,31}$/.test(release.manifest.id) ||
-          !("name" in release.manifest) || typeof release.manifest.name !== "string" ||
-          !("summary" in release.manifest) || typeof release.manifest.summary !== "string" ||
-          !("version" in release.manifest) || typeof release.manifest.version !== "string" ||
-          ("yanked" in release && typeof release.yanked !== "string"))
-        throw new Error("invalid mod proxy release listing");
-      if (tags.has(release.tag)) throw new Error("duplicate mod proxy release tag");
-      tags.add(release.tag);
-      const manifest = validateManifest(release.manifest, "mod proxy release listing");
-      if (manifest.schema !== 3 ||
-          (manifest.description !== undefined && typeof manifest.description !== "string") ||
-          (manifest.license !== undefined && typeof manifest.license !== "string"))
-        throw new Error("invalid mod proxy release listing");
-      const yanked = modYank ?? ("yanked" in release && typeof release.yanked === "string" ? release.yanked : undefined);
-      const attestations = "attestations" in release && typeof release.attestations === "number" &&
-        Number.isSafeInteger(release.attestations) && release.attestations > 0 ? release.attestations : 0;
-      return {
-        source, tag: release.tag, attestations, id: manifest.id, name: manifest.name, summary: manifest.summary,
-        sha256: release.sha256,
-        version: manifest.version, manifest, downloads, stars,
-        ...(yanked !== undefined ? { yanked } : {}),
-      };
+    const releases = item.releases.map((release: unknown) => {
+      if (!record(release) || !validTag(release.tag) || !validCount(release.releaseId) || release.releaseId === 0 ||
+          !record(release.mods)) throw new Error("invalid mod proxy release listing");
+      const tag = release.tag;
+      if (tags.has(tag)) throw new Error("duplicate mod proxy release tag");
+      tags.add(tag);
+      const mods = Object.entries(release.mods).map(([id, variants]) => {
+        if (!/^[a-z][a-z0-9_]{1,31}$/.test(id) || !Array.isArray(variants))
+          throw new Error("invalid mod proxy release listing");
+        return [id, variants.map((variant: unknown) => {
+          if (!record(variant) || !validCount(variant.assetId) || variant.assetId === 0 ||
+              typeof variant.sha256 !== "string" || !/^[0-9a-f]{64}$/.test(variant.sha256) ||
+              !validCount(variant.size) || !("manifest" in variant) ||
+              (variant.yanked !== undefined && typeof variant.yanked !== "string"))
+            throw new Error("invalid mod proxy variant listing");
+          const manifest = validateManifest(variant.manifest, "mod proxy release listing");
+          if (manifest.schema !== 3 || manifest.id !== id ||
+              (manifest.description !== undefined && typeof manifest.description !== "string") ||
+              (manifest.license !== undefined && typeof manifest.license !== "string"))
+            throw new Error("invalid mod proxy release listing");
+          return {
+            id, source, tag, sha256: variant.sha256, manifest, version: manifest.version,
+            name: manifest.name, summary: manifest.summary,
+            ...(variant.yanked !== undefined ? { yanked: variant.yanked } : {}),
+          };
+        })] as const;
+      });
+      return { tag, mods };
     });
+    return { source, releases };
   });
-  return mods;
+  const chosen: (Omit<KnownMod, "downloads" | "stars" | "attestations">)[] = [];
+  for (const { releases } of repos) {
+    const seen = new Set<string>();
+    for (const release of releases) for (const [id, variants] of release.mods) {
+      if (!allReleases && seen.has(id)) continue;
+      if (!allReleases) seen.add(id);
+      for (const variant of variants) chosen.push(variant);
+    }
+  }
+  const starsByRepo = new Map<string, number | null>();
+  const downloads = new Map<string, number>();
+  const attestationCounts = new Map<string, number>();
+  const missingRepos = new Set<string>();
+  const missingPackages = new Set<string>();
+  const missingVariants = new Set<string>();
+  const packages = new Map<string, (typeof chosen)[number]>();
+  const variantKeys = new Map<string, (typeof chosen)[number]>();
+  for (const mod of chosen) {
+    packages.set(`${mod.source.url}\0${mod.id}`, mod);
+    variantKeys.set(`${mod.source.url}\0${mod.tag}\0${mod.id}\0${mod.sha256}`, mod);
+  }
+  await Promise.all(repos.map(async ({ source }) => {
+    try {
+      const starsResponse = await request(`${base}${repoPath(source)}/-/stars`);
+      const starsValue = await responseJson(starsResponse);
+      if (!record(starsValue) || !(starsValue.stars === null || validCount(starsValue.stars)))
+        throw new Error("invalid mod proxy stars response");
+      starsByRepo.set(source.url, starsValue.stars);
+    } catch (error) {
+      if (!(error instanceof ModProxyHttpError) || error.status !== 404) throw error;
+      missingRepos.add(source.url);
+      console.warn(`mod proxy: ${source.url} disappeared during catalog loading`);
+    }
+  }));
+  await Promise.all([...packages].map(async ([key, { source, id }]) => {
+    if (missingRepos.has(source.url)) return;
+    try {
+      const response = await request(`${base}${repoPath(source)}/-/mods/${encodeURIComponent(id)}/downloads`);
+      const value = await responseJson(response);
+      if (!record(value) || !validCount(value.downloads)) throw new Error("invalid mod proxy downloads response");
+      downloads.set(key, value.downloads);
+    } catch (error) {
+      if (!(error instanceof ModProxyHttpError) || error.status !== 404) throw error;
+      missingPackages.add(key);
+      console.warn(`mod proxy: ${source.url} ${id} disappeared during catalog loading`);
+    }
+  }));
+  await Promise.all([...variantKeys].map(async ([key, mod]) => {
+    if (missingRepos.has(mod.source.url) || missingPackages.has(`${mod.source.url}\0${mod.id}`)) return;
+    try {
+      const bundles = await fetchProxiedAttestations(base, mod.source, mod.tag, mod.id, mod.sha256);
+      attestationCounts.set(key, bundles.length);
+    } catch (error) {
+      if (!(error instanceof ModProxyHttpError) || error.status !== 404) throw error;
+      missingVariants.add(key);
+      console.warn(`mod proxy: ${mod.source.url}@${mod.tag} ${mod.id} ${mod.sha256} disappeared during catalog loading`);
+    }
+  }));
+  return chosen.filter((mod) => !missingRepos.has(mod.source.url) &&
+    !missingPackages.has(`${mod.source.url}\0${mod.id}`) &&
+    !missingVariants.has(`${mod.source.url}\0${mod.tag}\0${mod.id}\0${mod.sha256}`)).map((mod) => ({
+    ...mod, downloads: downloads.get(`${mod.source.url}\0${mod.id}`) ?? 0,
+    stars: starsByRepo.get(mod.source.url) ?? null,
+    attestations: attestationCounts.get(`${mod.source.url}\0${mod.tag}\0${mod.id}\0${mod.sha256}`) ?? 0,
+  }));
 }
 
 /** Resolve a repository without counting an archive download. */
-export async function announceProxiedMod(proxy: string, input: ModSource): Promise<string> {
+export async function announceProxiedMod(
+  proxy: string, input: ModSource, requestedTag?: string,
+): Promise<string> {
   const source = modSource(input.url);
   if (!sameModSource(source, input)) throw new Error("invalid mod source");
-  const repo = new URL(source.url);
-  const response = await request(`${modProxyUrl(proxy)}/mods/${repo.hostname}${repo.pathname}`, "POST");
+  const path = repoPath(source);
+  if (requestedTag !== undefined && !validTag(requestedTag)) throw new Error("invalid mod release tag");
+  const endpoint = requestedTag === undefined ? "latest" : `releases/${encodeURIComponent(requestedTag)}`;
+  const response = await request(`${modProxyUrl(proxy)}${path}/-/${endpoint}`, "POST");
   const value: unknown = JSON.parse(new TextDecoder().decode(await boundedBody(response, 16 * 1024 * 1024)));
-  if (!value || typeof value !== "object" || !("url" in value) || value.url !== source.url ||
-      !("latest" in value) || typeof value.latest !== "string" ||
-      !/^v?\d[0-9A-Za-z.+-]{0,63}$/.test(value.latest) ||
-      !("releases" in value) || !Array.isArray(value.releases))
+  const tag = requestedTag ?? (record(value) ? value.tag : undefined);
+  const repo = requestedTag === undefined && record(value) ? value.repo : value;
+  if (!validTag(tag) || !record(repo) || repo.url !== source.url || !Array.isArray(repo.releases))
     throw new Error("invalid mod proxy announcement");
-  const release: unknown = value.releases.find((item: unknown) =>
-    !!item && typeof item === "object" && "tag" in item && item.tag === value.latest);
-  if (!release || typeof release !== "object" || !("sha256" in release) ||
-      typeof release.sha256 !== "string" || !/^[0-9a-f]{64}$/.test(release.sha256))
+  const release = repo.releases.find((item: unknown) => record(item) && item.tag === tag);
+  if (!release)
     throw new Error("invalid mod proxy announcement");
-  const yanked = "yanked" in value ? value.yanked : "yanked" in release ? release.yanked : undefined;
-  if (yanked !== undefined) {
-    if (typeof yanked !== "string") throw new Error("invalid mod proxy announcement");
-    throw new Error(`mod proxy: yanked: ${yanked}`);
-  }
-  return value.latest;
+  return tag;
 }
 
 export interface ProxiedDownloadOptions {
   /** install without a valid attestation (the marketplace is then trusted for who built the archive) */
   unattested?: boolean;
+  modId?: string;
+  sha256?: string;
+  installed?: { tag: string; sha256: string };
+  compatibility?: { platform: string; firmware: string | null; sdk: string };
 }
+
+class UnattestedVariantError extends Error {}
 
 /**
  * The proxy supplies release identity; archive contents are verified against it locally. Unless
@@ -150,45 +254,129 @@ export async function downloadProxiedMod(proxy: string, input: ModSource, tag?: 
   const source = modSource(input.url);
   if (!sameModSource(source, input))
     throw new Error("invalid mod source");
-  const repo = new URL(source.url);
-  const base = `${modProxyUrl(proxy)}/mods/${repo.hostname}${repo.pathname}`;
-  const response = await request(`${base}/-/releases/${encodeURIComponent(tag ?? "latest")}/archive`);
-  const resolved = response.headers.get("x-mod-tag");
-  const sha256 = response.headers.get("x-mod-sha256");
-  const releaseId = response.headers.get("x-mod-release-id");
-  const assetId = response.headers.get("x-mod-asset-id");
-  if (tag && resolved !== tag) throw new Error("mod proxy returned a different release tag");
-  const positiveId = (value: string | null) =>
-    value && /^[1-9]\d*$/.test(value) && Number.isSafeInteger(Number(value)) ? Number(value) : null;
-  const release = positiveId(releaseId);
-  const asset = positiveId(assetId);
-  if (release === null || asset === null) throw new Error("mod proxy returned invalid release identity");
-  const archive = await boundedBody(response, device.limits.ram_bytes);
-  const verified = await verifyModReleaseIdentity(source, {
-    schema: 1, source: source.url, tag: resolved, releaseId: release, assetId: asset, sha256,
-  }, archive);
-  if (options.unattested) return verified;
-  const expect = { issuer: GITHUB_ACTIONS_ISSUER, repository: source.url, ref: `refs/tags/${verified.tag}` };
-  const reasons: string[] = [];
-  for (const { bundle } of await fetchProxiedAttestations(proxy, verified.digest)) {
-    const verdict = await verifyAttestation(bundle, verified.digest, expect);
-    if (verdict.verified) return verified;
-    reasons.push(verdict.error ?? "not verified");
+  const base = modProxyUrl(proxy);
+  const path = repoPath(source);
+  const selectedTag = tag ?? await announceProxiedMod(base, source);
+  const modsResponse = await request(`${base}${path}/-/releases/${encodeURIComponent(selectedTag)}/mods`);
+  const modsValue = await responseJson(modsResponse);
+  if (!record(modsValue) || !record(modsValue.mods)) throw new Error("invalid mod proxy release mods");
+  const candidates = Object.entries(modsValue.mods).flatMap(([id, variants]) => {
+    if (!Array.isArray(variants)) throw new Error("invalid mod proxy release mods");
+    return variants.map((variant: unknown) => {
+      if (!record(variant) || typeof variant.sha256 !== "string" || !/^[0-9a-f]{64}$/.test(variant.sha256))
+        throw new Error("invalid mod proxy variant listing");
+      if (variant.yanked !== undefined && typeof variant.yanked !== "string")
+        throw new Error("invalid mod proxy variant listing");
+      return { id, sha256: variant.sha256, yanked: variant.yanked, manifest: variant.manifest };
+    });
+  });
+  let eligible = candidates;
+  if (!options.sha256 && options.modId) {
+    eligible = candidates.filter((candidate) => {
+      if (candidate.id !== options.modId || candidate.yanked !== undefined) return false;
+      if (!options.compatibility) return true;
+      const manifest = validateManifest(candidate.manifest, "mod proxy variant");
+      if (manifest.schema !== 3 || manifest.id !== candidate.id)
+        throw new Error("invalid mod proxy variant manifest");
+      const { platform, firmware, sdk } = options.compatibility;
+      return satisfies(sdk, manifest.sdk) && (firmware === null || supportsFirmware(manifest, platform, firmware));
+    });
+    if (!eligible.length) throw new Error(`no compatible non-yanked variant for ${options.modId}`);
+    if (eligible.length > 1 && (!options.compatibility || options.compatibility.firmware === null))
+      throw new Error(`multiple variants for ${options.modId}; select a variant explicitly`);
   }
-  throw new Error(`${source.url}@${verified.tag} has no valid attestation (${reasons.join("; ") || "none stored"})`);
+  const selected = options.sha256
+    ? candidates.filter((candidate) => candidate.sha256 === options.sha256 && (!options.modId || candidate.id === options.modId))
+    : options.modId ? eligible : candidates.length === 1 ? candidates : [];
+  if (!selected.length) {
+    if (!candidates.length) throw new Error("mod proxy release contains no mods");
+    throw new Error(options.modId || options.sha256
+      ? "mod proxy release does not contain the selected variant"
+      : "release contains multiple mod variants; select a mod from the marketplace");
+  }
+  const installed = options.installed?.tag === selectedTag
+    ? selected.find((candidate) => candidate.sha256 === options.installed?.sha256) : undefined;
+  const ordered = installed ? [installed, ...selected.filter((candidate) => candidate !== installed)] : selected;
+  const rejected: string[] = [];
+  let usable: GitHubRelease | undefined;
+  for (const candidate of ordered) {
+    let result: GitHubRelease;
+    try { result = await downloadCandidate(candidate); }
+    catch (error) {
+      if (!(error instanceof IncompatibleModSdkError) && !(error instanceof UnattestedVariantError)) throw error;
+      if (ordered.length === 1) throw error;
+      rejected.push(`${candidate.sha256}: ${error.message}`);
+      continue;
+    }
+    if (candidate === installed) return result;
+    if (usable) throw new Error(`multiple variants for ${options.modId}; select a variant explicitly`);
+    usable = result;
+  }
+  if (usable) return usable;
+  throw new Error(`no usable variant for ${options.modId}: ${rejected.join("; ")}`);
+
+  async function downloadCandidate(selected: (typeof candidates)[number]): Promise<GitHubRelease> {
+    const response = await request(`${base}${path}/-/releases/${encodeURIComponent(selectedTag)}/mods/${encodeURIComponent(selected.id)}/variants/${selected.sha256}/archive`);
+    const resolved = response.headers.get("x-mod-tag");
+    const sha256 = response.headers.get("x-mod-sha256");
+    const releaseId = response.headers.get("x-mod-release-id");
+    const assetId = response.headers.get("x-mod-asset-id");
+    if (resolved !== selectedTag) throw new Error("mod proxy returned a different release tag");
+    if (sha256 !== selected.sha256) throw new Error("mod proxy returned a different variant digest");
+    const positiveId = (value: string | null) =>
+      value && /^[1-9]\d*$/.test(value) && Number.isSafeInteger(Number(value)) ? Number(value) : null;
+    const release = positiveId(releaseId);
+    const asset = positiveId(assetId);
+    if (release === null || asset === null) throw new Error("mod proxy returned invalid release identity");
+    const archive = await boundedBody(response, device.limits.ram_bytes);
+    const verified = await verifyModReleaseIdentity(source, {
+      schema: 1, source: source.url, tag: resolved, releaseId: release, assetId: asset, sha256,
+    }, archive);
+    const manifest = verified.mod.meta.manifest;
+    if (manifest.id !== selected.id) throw new Error("mod proxy returned a different mod ID");
+    if (!options.sha256 && options.compatibility &&
+        (manifest.schema !== 3 || !satisfies(options.compatibility.sdk, manifest.sdk) ||
+          options.compatibility.firmware !== null &&
+          !supportsFirmware(manifest, options.compatibility.platform, options.compatibility.firmware)))
+      throw new Error("mod proxy returned an incompatible variant");
+    if (options.unattested) return verified;
+    const expect = { issuer: GITHUB_ACTIONS_ISSUER, repository: source.url, ref: `refs/tags/${verified.tag}` };
+    const reasons: string[] = [];
+    for (const { bundle } of await fetchProxiedAttestations(proxy, source, verified.tag, selected.id, verified.digest)) {
+      const verdict = await verifyAttestation(bundle, verified.digest, expect);
+      if (verdict.verified) return verified;
+      reasons.push(verdict.error ?? "not verified");
+    }
+    throw new UnattestedVariantError(`${source.url}@${verified.tag} has no valid attestation (${reasons.join("; ") || "none stored"})`);
+  }
 }
 
 /** The proxy's stored bundles for an archive digest; each one is checked to attest that digest. */
-export async function fetchProxiedAttestations(proxy: string, digest: string): Promise<{ bundle: SigstoreBundle; githubId?: number }[]> {
+export async function fetchProxiedAttestations(
+  proxy: string, source: ModSource, tag: string, modId: string, digest: string,
+): Promise<{ bundle: SigstoreBundle; githubId?: number }[]> {
   if (!/^[0-9a-f]{64}$/.test(digest)) throw new Error("invalid archive digest");
-  const response = await request(`${modProxyUrl(proxy)}/attestations/sha256/${digest}`);
-  const value: unknown = JSON.parse(new TextDecoder().decode(await boundedBody(response, 16 * 1024 * 1024)));
-  if (!value || typeof value !== "object" || !("bundles" in value) || !Array.isArray(value.bundles))
-    throw new Error("invalid mod proxy attestation set");
-  const ids: unknown = "githubIds" in value ? value.githubIds : [];
-  return value.bundles.map((bundle: unknown, i) => {
-    const id = Array.isArray(ids) ? ids[i] : undefined;
-    return { bundle: parseAttestationBundle(bundle, digest),
-      ...(typeof id === "number" && Number.isSafeInteger(id) && id > 0 ? { githubId: id } : {}) };
-  });
+  const path = `${modProxyUrl(proxy)}${repoPath(source)}/-/releases/${encodeURIComponent(tag)}/mods/${encodeURIComponent(modId)}/variants/${digest}/attestations`;
+  const result: { bundle: SigstoreBundle; githubId?: number }[] = [];
+  let after: string | undefined;
+  do {
+    const response = await request(`${path}${after ? `?after=${encodeURIComponent(after)}` : ""}`);
+    const value: unknown = JSON.parse(new TextDecoder().decode(await boundedBody(response, 16 * 1024 * 1024)));
+    if (!record(value) || !Array.isArray(value.bundles) || !Array.isArray(value.githubIds) ||
+        value.githubIds.length !== value.bundles.length ||
+        !(value.next === undefined || value.next === null || typeof value.next === "string"))
+      throw new Error("invalid mod proxy attestation set");
+    if (typeof value.next === "string" &&
+        (!/^[0-9a-f]{64}$/.test(value.next) || after !== undefined && value.next <= after))
+      throw new Error("invalid mod proxy attestation cursor");
+    for (let i = 0; i < value.bundles.length; i++) {
+      const githubId = value.githubIds[i];
+      if (!(githubId === null || typeof githubId === "number" && Number.isSafeInteger(githubId) && githubId > 0))
+        throw new Error("invalid mod proxy attestation set");
+      result.push({ bundle: parseAttestationBundle(value.bundles[i], digest),
+        ...(githubId !== null ? { githubId } : {}) });
+    }
+    after = typeof value.next === "string" ? value.next : undefined;
+  } while (after !== undefined);
+  return result;
 }

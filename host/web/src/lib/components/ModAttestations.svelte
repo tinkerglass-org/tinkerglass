@@ -4,18 +4,21 @@
   import { decodeStatement, GITHUB_ACTIONS_ISSUER, verifyAttestation, type AttestationStatement, type AttestationVerdict } from "#core/sigstore.ts";
   import { predicateLabel, provenanceView } from "#web/attestation-view.ts";
   import { highlightJson } from "#web/json-highlight.ts";
+  import type { ModSource } from "#core/mod/source.ts";
 
   type Item = { statement: AttestationStatement; verdict: AttestationVerdict; githubId?: number };
-  let { digest, archiveUrl, repoUrl, tag }: { digest: string; archiveUrl?: string; repoUrl?: string; tag?: string } = $props();
+  let { digest, source, id, archiveUrl, repoUrl, tag }: {
+    digest: string; source: ModSource; id: string; archiveUrl?: string; repoUrl?: string; tag?: string;
+  } = $props();
   let items = $state<Item[]>([]);
   let loading = $state(true);
   let error = $state("");
 
   $effect(() => {
-    const current = digest;
+    const current = digest, currentSource = source, currentTag = tag ?? "", currentId = id;
     let active = true;
     loading = true; error = ""; items = [];
-    loadAttestations(current)
+    loadAttestations(currentSource, currentTag, currentId, current)
       .then((bundles) => Promise.all(bundles.map(async ({ bundle, githubId }): Promise<Item> => ({
         statement: decodeStatement(bundle), verdict: await verifyAttestation(bundle, current, repoUrl && tag ? { issuer: GITHUB_ACTIONS_ISSUER, repository: repoUrl, ref: `refs/tags/${tag}` } : undefined),
         ...(githubId !== undefined ? { githubId } : {}),

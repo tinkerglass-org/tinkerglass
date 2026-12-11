@@ -55,20 +55,33 @@ test("mod list exposes the proxy catalog without changing it", async () => {
     writeFileSync(stub, `
 globalThis.fetch = async (input) => {
   const url = new URL(String(input));
-  if (url.pathname === "/mods") return Response.json(JSON.parse(process.env.FAKE_CATALOG));
-  if (url.pathname.startsWith("/attestations/")) return Response.json(null);
+  if (url.pathname === "/repos") return Response.json(JSON.parse(process.env.FAKE_CATALOG));
+  if (url.pathname.endsWith("/-/stars")) {
+    const stars = url.pathname.includes("/third/") ? null : url.pathname.includes("/other/") ? 0 : 4;
+    return Response.json({ stars });
+  }
+  if (url.pathname.endsWith("/-/mods/alpha/downloads")) return Response.json({ downloads: 2 });
+  if (url.pathname.endsWith("/-/mods/beta/downloads")) return Response.json({ downloads: 5 });
+  if (url.pathname.endsWith("/-/mods/gamma/downloads")) return Response.json({ downloads: 0 });
+  if (url.pathname.endsWith("/attestations")) return Response.json({ bundles: [], githubIds: [], github: null });
   throw new Error("unexpected request: " + url);
 };
 `);
     const root = fileURLToPath(new URL("../../..", import.meta.url));
     const args = [join(root, "host/cli/src/main.ts"), "mod", "list", "--mod-proxy=https://proxy.example", "--json"];
-    const catalog = { mods: [{ url: mod.source.url, stars: 4, downloads: 2, latest: mod.tag, releases: [{
-      tag: mod.tag, sha256: mod.digest, manifest: mod.mod.meta.manifest,
-    }] }, { url: "https://github.com/other/example", stars: 0, downloads: 5, releases: [{
-      tag: mod.tag, sha256: mod.digest, manifest: { ...mod.mod.meta.manifest, id: "beta", name: "Beta" },
-    }] }, { url: "https://github.com/third/example", stars: null, downloads: 0, releases: [{
-      tag: mod.tag, sha256: mod.digest, manifest: { ...mod.mod.meta.manifest, id: "gamma", name: "Gamma" },
-    }] }] };
+    const catalog = { repos: [
+      { url: mod.source.url, releases: [{ tag: mod.tag, releaseId: mod.releaseId, mods: { alpha: [{
+        assetId: mod.assetId, sha256: mod.digest, size: mod.archive.length, manifest: mod.mod.meta.manifest,
+      }] } }] },
+      { url: "https://github.com/other/example", releases: [{ tag: mod.tag, releaseId: 2, mods: { beta: [{
+        assetId: 3, sha256: mod.digest, size: mod.archive.length,
+        manifest: { ...mod.mod.meta.manifest, id: "beta", name: "Beta" },
+      }] } }] },
+      { url: "https://github.com/third/example", releases: [{ tag: mod.tag, releaseId: 3, mods: { gamma: [{
+        assetId: 4, sha256: mod.digest, size: mod.archive.length,
+        manifest: { ...mod.mod.meta.manifest, id: "gamma", name: "Gamma" },
+      }] } }] },
+    ] };
     const env = { ...process.env, NODE_OPTIONS: `--import=${stub}`, FAKE_CATALOG: JSON.stringify(catalog) };
     const result = JSON.parse(execFileSync(process.execPath, args, { cwd: root, env, encoding: "utf8" }));
     assert.equal(result.mods[0].id, "alpha");
@@ -82,6 +95,11 @@ globalThis.fetch = async (input) => {
     const text = execFileSync(process.execPath, args.filter((arg) => arg !== "--json"), { cwd: root, env, encoding: "utf8" });
     assert.match(text, /downloads=2 stars=4/);
     assert.match(text, /downloads=0 stars=unknown/);
+    Object.assign(catalog.repos[2].releases[0].mods.gamma[0], { yanked: "" });
+    const yanked = execFileSync(process.execPath, [...args.filter((arg) => arg !== "--json"), "--all"], {
+      cwd: root, env: { ...env, FAKE_CATALOG: JSON.stringify(catalog) }, encoding: "utf8",
+    });
+    assert.match(yanked, /gamma .* \(yanked\)/);
     for (const option of ["--sort", "--sort=invalid"]) {
       const badSort = spawnSync(process.execPath, [...args, option], { cwd: root, env, encoding: "utf8" });
       assert.equal(badSort.status, 1);
@@ -130,6 +148,45 @@ globalThis.fetch = async (input, options) => {
   return { ...process.env, NODE_OPTIONS: `--import=${stub}`, TG_PROXY_TOKEN_GITHUB_COM: "test-token",
     FAKE_DIR: dir, FAKE_CALLS: join(dir, "calls") };
 }
+
+function fakeVariantProxy(dir: string, mod: GitHubRelease): NodeJS.ProcessEnv {
+  const stub = join(dir, "variant-fetch.mjs");
+  const archive = join(dir, "variant.zip");
+  writeFileSync(archive, mod.archive);
+  writeFileSync(stub, `
+import fs from "node:fs";
+globalThis.fetch = async (input) => {
+  const url = String(input), digest = process.env.FAKE_DIGEST;
+  if (url.endsWith("/mods")) return Response.json({ mods: { alpha: [
+    { sha256: "0".repeat(64) }, { sha256: digest }
+  ] } });
+  if (url.endsWith("/variants/" + digest + "/archive")) return new Response(fs.readFileSync(process.env.FAKE_ARCHIVE), { headers: {
+    "x-mod-tag": process.env.FAKE_TAG, "x-mod-sha256": digest, "x-mod-release-id": "1", "x-mod-asset-id": "101"
+  } });
+  throw new Error("unexpected request: " + url);
+};
+`);
+  return { ...process.env, NODE_OPTIONS: `--import=${stub}`, FAKE_DIGEST: mod.digest,
+    FAKE_TAG: mod.tag, FAKE_ARCHIVE: archive };
+}
+
+test("mod fetch selects an exact cached variant", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "tg-mod-variant-"));
+  try {
+    const mod = await release("owner", "1.0.0", 1);
+    const root = fileURLToPath(new URL("../../..", import.meta.url));
+    const args = [join(root, "host/cli/src/main.ts"), "mod", "fetch", mod.source.url,
+      "--mod-proxy=https://proxy.example", "--allow-unattested", `--out=${join(dir, "out.zip")}`, "--json"];
+    const env = fakeVariantProxy(dir, mod);
+    const selection = ["--id=alpha", `--tag=${mod.tag}`, `--sha256=${mod.digest}`];
+    const output = JSON.parse(execFileSync(process.execPath, [...args, ...selection], { cwd: root, env, encoding: "utf8" }));
+    assert.equal(output.sha256, mod.digest);
+    assert.deepEqual(readFileSync(join(dir, "out.zip")), Buffer.from(mod.archive));
+    const incomplete = spawnSync(process.execPath, [...args, "--id=alpha"], { cwd: root, env, encoding: "utf8" });
+    assert.equal(incomplete.status, 1);
+    assert.match(JSON.parse(incomplete.stdout).error, /one exact mod variant/);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
 
 test("authenticated asset redirects never forward the token to another host", async () => {
   const mod = await release("owner", "1.0.0", 1);
@@ -224,23 +281,22 @@ test("mod fetch uses environment credentials and validates the release archive",
     assert.equal(readFileSync(join(dir, "calls"), "utf8").trim().split("\n").length, 4);
     assert.deepEqual(new Uint8Array(readFileSync(join(cache, "sha256", mod.digest))), mod.archive);
     rmSync(output);
-    const cached = execFileSync(process.execPath, args, { cwd: root, env: { ...env, FAKE_FAIL: "yes" }, encoding: "utf8" });
-    assert.equal(JSON.parse(cached).sha256, mod.digest);
-    assert.equal(readFileSync(join(dir, "calls"), "utf8").trim().split("\n").length, 5, "a new process tries the repository lookup once, then serves the cache");
+    const unavailable = spawnSync(process.execPath, args, { cwd: root, env: { ...env, FAKE_FAIL: "yes" }, encoding: "utf8" });
+    assert.equal(unavailable.status, 1);
+    assert.match(JSON.parse(unavailable.stdout).error, /forge answered HTTP 403/);
+    assert.equal(existsSync(output), false);
     const registry = createProxy({ dir: cache, refresh: false, fetch: async () => { throw new Error("unexpected network request"); } });
     try {
-      const listing = await (await registry.handle(new Request("http://p/mods"))).json() as
-        { mods: { url: string; downloads: number; releases: { sha256: string; manifest: { id: string } }[] }[] };
-      assert.equal(listing.mods[0].url, mod.source.url);
-      assert.equal(listing.mods[0].releases[0].sha256, mod.digest);
-      assert.equal(listing.mods[0].releases[0].manifest.id, "alpha");
-      assert.equal(listing.mods[0].downloads, 2);
+      const listing = await (await registry.handle(new Request("http://p/repos"))).json() as
+        { repos: { url: string; releases: { mods: Record<string, { sha256: string; manifest: { id: string } }[]> }[] }[] };
+      assert.equal(listing.repos[0].url, mod.source.url);
+      assert.equal(listing.repos[0].releases[0].mods.alpha[0].sha256, mod.digest);
+      assert.equal(listing.repos[0].releases[0].mods.alpha[0].manifest.id, "alpha");
     } finally { await registry.close(); }
     const listed = JSON.parse(execFileSync(process.execPath, [
       join(root, "host/cli/src/main.ts"), "mod", "list", `--proxy-dir=${cache}`, "--json",
     ], { cwd: root, env, encoding: "utf8" }));
     assert.equal(listed.mods[0].source.url, mod.source.url);
-    rmSync(output);
     rmSync(join(cache, "sha256", mod.digest));
     const data = new TextEncoder().encode("runtime");
     const sha256 = await sha256Hex(data);
@@ -333,6 +389,12 @@ exit 1
     assert.equal(result.changes[0].action, "add");
     assert.equal(result.changes[0].to.identity.sha256, mod.digest);
     assert.match(result.confirm, /^[0-9a-f]{64}$/);
+    const selected = JSON.parse(execFileSync(process.execPath, [
+      join(root, "host/cli/src/main.ts"), "mod", "plan", `--bundle=${bundle}`, mod.source.url,
+      "--mod-proxy=https://proxy.example", "--allow-unattested", "--id=alpha",
+      `--tag=${mod.tag}`, `--sha256=${mod.digest}`, "--json",
+    ], { cwd: root, env: { ...fakeVariantProxy(dir, mod), ADB: adb }, encoding: "utf8" }));
+    assert.equal(selected.changes[0].to.identity.sha256, mod.digest);
     const localPath = join(dir, "mod.zip");
     writeFileSync(localPath, mod.archive);
     const localArgs = [join(root, "host/cli/src/main.ts"), "mod", "plan", `--bundle=${bundle}`, localPath, "--json"];

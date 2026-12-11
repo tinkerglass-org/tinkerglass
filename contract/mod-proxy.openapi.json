@@ -182,6 +182,36 @@
         "responses": { "204": { "$ref": "#/components/responses/Preflight" } }
       }
     },
+    "/repos/{host}/{owner}/{repo}/-/latest": {
+      "parameters": [
+        { "$ref": "#/components/parameters/Host" },
+        { "$ref": "#/components/parameters/Owner" },
+        { "$ref": "#/components/parameters/Repo" }
+      ],
+      "post": {
+        "operationId": "announceLatestRelease",
+        "summary": "Resolve and cache the forge's latest stable release",
+        "description": "Uses proxy forge credentials. Applies the same admission, validation and rate limits as a tagged announcement.",
+        "responses": {
+          "200": {
+            "description": "Resolved tag and cached repository.",
+            "content": { "application/json": { "schema": {
+              "type": "object", "required": ["tag", "repo"],
+              "properties": {
+                "tag": { "$ref": "#/components/schemas/ReleaseSelector" },
+                "repo": { "$ref": "#/components/schemas/Repo" }
+              }
+            } } }
+          },
+          "429": { "$ref": "#/components/responses/RateLimited" },
+          "default": { "$ref": "#/components/responses/Error" }
+        }
+      },
+      "options": {
+        "operationId": "optionsLatestRelease",
+        "responses": { "204": { "$ref": "#/components/responses/Preflight" } }
+      }
+    },
     "/repos/{host}/{owner}/{repo}/-/releases/{tag}": {
       "parameters": [
         { "$ref": "#/components/parameters/Host" },

@@ -127,10 +127,10 @@ function github(releases: Record<string, Release[]>, calls: { url: string; auth:
     const headers = new Headers(init?.headers);
     calls.push({ url, auth: headers.get("authorization") });
     if (state.down) return new Response("down", { status: 503 });
-    const rel = /^https:\/\/api\.github\.com\/repos\/([^/]+\/[^/]+)\/releases\/tags\/([^/]+)$/.exec(url);
+    const rel = /^https:\/\/api\.github\.com\/repos\/([^/]+\/[^/]+)\/releases\/(?:tags\/([^/]+)|(latest))$/.exec(url);
     if (rel) {
       const list = releases[rel[1]];
-      const r = list?.find((x) => x.tag === decodeURIComponent(rel[2]));
+      const r = rel[3] ? list?.[0] : list?.find((x) => x.tag === decodeURIComponent(rel[2]));
       if (!r) return new Response("{}", { status: 404 });
       const entries = r.variants ?? Array.from({ length: r.assets ?? 1 }, () =>
         ({ assetId: r.assetId, name: "tinkerglass-mod.zip", zip: r.zip, digest: r.digest }));
@@ -210,6 +210,26 @@ const attestations = (digest: string, tag = "v1.0.0", repo = REPO, id = "alpha")
   `${repo}/-/releases/${tag}/mods/${id}/variants/${digest}/attestations`;
 const yankRoute = (digest: string, tag = "v1.0.0", repo = REPO, id = "alpha") =>
   `${repo}/-/releases/${tag}/mods/${id}/variants/${digest}/yank`;
+
+test("latest announcement uses proxy credentials and caches the resolved release", async () => {
+  const zip = await archive("1.0.0");
+  const h = await harness({ "owner/any-name": [{ tag: "v1.0.0", id: 1, assetId: 11, zip }] },
+    { env: { TG_PROXY_TOKEN_GITHUB_COM: "private-token" } });
+  try {
+    const response = await h.call(`${REPO}/-/latest`, { method: "POST" });
+    assert.equal(response.status, 200);
+    const result = await response.json() as { tag: string; repo: { releases: { tag: string }[] } };
+    assert.equal(result.tag, "v1.0.0");
+    assert.equal(result.repo.releases[0].tag, "v1.0.0");
+    assert.equal(response.headers.get("cache-control"), "no-store");
+    const latest = h.gh.calls.find((call) => call.url.endsWith("/releases/latest"));
+    assert.equal(latest?.auth, "Bearer private-token");
+    assert.equal(h.gh.calls.some((call) => call.url.includes("/releases/tags/")), false);
+    h.gh.state.topics = [];
+    assert.equal((await h.call(`${REPO}/-/latest`, { method: "POST" })).status, 422);
+    assert.equal((await h.call(`${REPO}/-/latest`)).status, 405);
+  } finally { await h.done(); }
+});
 
 test("announces only explicit tagged releases at the release endpoint", async () => {
   const zip = await archive("1.0.0");
@@ -888,8 +908,8 @@ test("JWT-protected deletes cascade and retain digest data while shared", async 
     assert.equal(clear.body, null);
     assert.equal(clear.headers.get("cache-control"), "no-store");
     assert.equal(clear.headers.get("access-control-allow-methods"), "GET, HEAD, POST, DELETE, OPTIONS");
-    const cleared = await (await h.call(attestations(digest1))).json() as { bundles: unknown[]; github: unknown };
-    assert.deepEqual(cleared, { sha256: digest1, bundles: [], github: null });
+    const cleared = await (await h.call(attestations(digest1))).json() as { bundles: unknown[]; github: unknown; githubIds: number[] };
+    assert.deepEqual(cleared, { sha256: digest1, bundles: [], githubIds: [], github: null });
     assert.ok(!existsSync(bundleFile));
 
     assert.equal((await h.call(attestations(digest1), {
@@ -2187,7 +2207,7 @@ test("announcing a repository does not count an archive download", async () => {
   const original = globalThis.fetch;
   try {
     globalThis.fetch = async (input, init) => h.proxy.handle(new Request(input, init));
-    assert.equal(await announceProxiedMod(BASE, modSource("https://github.com/owner/any-name")), "v1.0.0");
+    assert.equal(await announceProxiedMod(BASE, modSource("https://github.com/owner/any-name"), "v1.0.0"), "v1.0.0");
     const [mod] = await listKnownMods(BASE);
     assert.equal(mod.downloads, 0);
     const response = await h.call(`${REPO}/-/releases/v1.0.0/archive`);

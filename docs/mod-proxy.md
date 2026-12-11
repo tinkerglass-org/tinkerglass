@@ -48,8 +48,9 @@ seconds. Health, errors, announcements, uploads and preflight responses use `cac
 
 `<forge>` is the host. `<path>` is owner plus repository. The literal segment `-` ends it, so any repository name is
 unambiguous. Routes remain host-keyed so other adapters can be added later; only `github.com` is supported now.
-`<tag>` is a stable SemVer tag (optional `v`, at most 64 characters). `latest` is not accepted.
-Announcements require a tag in the release path; the former `POST /repos/<forge>/<path>[?tag=<tag>]` is removed.
+`<tag>` is a stable SemVer tag (optional `v`, at most 64 characters). `latest` is not accepted as a tag.
+Tagged announcements require a tag in the release path; latest announcements use the separate `/-/latest` route.
+The former `POST /repos/<forge>/<path>[?tag=<tag>]` is removed.
 
 | Route | Result |
 |---|---|
@@ -57,6 +58,7 @@ Announcements require a tag in the release path; the former `POST /repos/<forge>
 | `GET /repos/<forge>/<path>` | one `Repo`; 404 if never seen (no forge contact) |
 | `DELETE /repos/<forge>/<path>` | delete repository and its releases (needs `cache:delete`) |
 | `POST /repos/<forge>/<path>/-/releases/<tag>` | announce: fetch, verify and cache the entire release; returns the `Repo` |
+| `POST /repos/<forge>/<path>/-/latest` | resolve and announce the forge's latest stable release using proxy credentials; returns `{ tag, repo }` |
 | `DELETE /repos/<forge>/<path>/-/releases/<tag>` | delete release and descendants (needs `cache:delete`) |
 | `GET /repos/<forge>/<path>/-/stars` | `{ stars: number \| null }`; cached GitHub stars |
 | `GET /repos/<forge>/<path>/-/mods/<mod-id>/downloads` | `{ downloads: number }`; sum across releases and variants |

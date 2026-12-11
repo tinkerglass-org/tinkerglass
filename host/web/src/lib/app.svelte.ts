@@ -12,14 +12,17 @@ import { bootStartState, type BootStartState } from "#core/bootstart.ts";
 import { readBundle, sha256Hex, type Bundle } from "#core/bundle.ts";
 import { device, firmwareFromBuild, firmwareInfo, type FirmwareInfo } from "#core/contract.ts";
 import { sleep, type Device } from "#core/device.ts";
+import type { GitHubRelease } from "#core/github-mod.ts";
 import { tgd, isHealthy, status as tgdStatus, suspect, type TgdStatus } from "#core/tgd.ts";
 import { enterUsbMode, install, maybeEnterUsbMode, reloadSession, setBootStart, setSafeMode, startSession, uninstall, type SessionOpts, type SessionResult } from "#core/install.ts";
 import { AdbGoggles, LinkGoggles, dataPath, type Goggles } from "#core/goggles.ts";
 import { Capability, Role, Topic, USB_CLASS, USB_PROTOCOL, USB_SUBCLASS, connectControl, type ControlLink, type LinkEvent } from "#core/link.ts";
 import { isCore } from "#core/mod/manifest.ts";
 import { readInstalledLocalMod, readInstalledMods, readInstalledModsFrom, readInstalledPanel, type InstalledMod, type InstalledMods } from "#core/mod/installed.ts";
-import { localPlatformBundle, planLocalMods, planMarketplace, planMarketplaceUpdates, type LocalPlan, type MarketplacePlan } from "#core/mod/plan.ts";
-import { modSource } from "#core/mod/source.ts";
+import {
+  localBuildRelease, localPlatformBundle, planMarketplace,
+  type MarketplaceModSelection, type MarketplacePlan,
+} from "#core/mod/plan.ts";
 import { readLocalModRelease } from "#core/mod/compose.ts";
 import { detectLegacy, type LegacyInstall } from "#core/legacy.ts";
 import { defaultSelection, downgradeFor, platformDowngradeFor, platformUpdateFor, updateFor, type Update } from "#core/plan.ts";
@@ -31,12 +34,12 @@ import { timeline, type Timeline } from "./progress.ts";
 import { BUNDLE_PATH, BUNDLE_SHA256, PREVIEW_PR, SOURCE } from "./site.ts";
 import { BUSY_LOCK } from "./update.svelte.ts";
 import { WebAdbDevice, grantedAdbDevice, sameUsbDevice } from "./webadb.ts";
-import { downloadBrowserMod, downloadSelectedMod } from "./mod-proxy.ts";
+import { downloadBrowserMod, downloadSelectedMod, trustedMod } from "./mod-proxy.ts";
 
-export type MarketplacePreview = { snapshot: InstalledMods | null; prepared: MarketplacePlan; bootStart: boolean; downgrade: Update | null };
-export type LocalPreview = { snapshot: InstalledMods | null; prepared: LocalPlan; bootStart: boolean; downgrade: Update | null; bundleRevision?: string };
+export type MarketplacePreview = { snapshot: InstalledMods | null; prepared: MarketplacePlan; bootStart: boolean;
+  downgrade: Update | null; localBuild: boolean; trustedIds: string[]; bundleRevision?: string };
 export const localMods: { id: string; directory: string }[] =
-  import.meta.env.DEV ? JSON.parse(import.meta.env.VITE_TG_LOCAL_MODS ?? "[]") : [];
+  import.meta.env?.DEV ? JSON.parse(import.meta.env.VITE_TG_LOCAL_MODS ?? "[]") : [];
 export const localModIds = localMods.map(({ id }) => id);
 
 export type Screen = "start" | "connecting" | "install" | "marketplace" | "working" | "overview";
@@ -96,7 +99,7 @@ class App {
   /** counts presses on controls the running operation disabled: the progress flashes */
   nudges = $state(0);
   devMode = $state(stored("tg.dev", false));
-  /** install marketplace mods whose archive has no valid GitHub build attestation; never remembered */
+  /** Allow untrusted mods for this page session only. */
   allowUnattested = $state(false);
   needClick = $state(false);
   /** the page lost the goggles (unplugged, adb gone, two status reads in a row failed): what
@@ -158,6 +161,7 @@ class App {
   /** Developer mode keeps ADB connected (the terminal and the remote screen use it). */
   setDevMode(on: boolean) {
     this.devMode = on;
+    if (!on) this.allowUnattested = false;
     store("tg.dev", on);
     if (!this.usb || !this.link && !this.dev) return;
     if (on && !this.dev) void WebAdbDevice.connect(false, this.usb).then((d) => { this.dev = d; }, (e) => { this.error = String(e?.message ?? e); });
@@ -631,64 +635,67 @@ class App {
     return downgrade;
   }
 
-  async previewMarketplace(urls: string[], remove: string[], updates: boolean, files: File[] = [], tags: Record<string, string> = {}): Promise<MarketplacePreview> {
+  async previewMarketplace(selections: MarketplaceModSelection[], remove: string[], files: File[] = [],
+    expected?: InstalledMods | null, localIds: string[] = []): Promise<MarketplacePreview> {
+    const allowUnattested = this.allowUnattested;
+    if (new Set(localIds).size !== localIds.length || localIds.some((id) => !localModIds.includes(id)))
+      throw new Error("local mods are only available from the local development server");
+    if (localIds.length && !allowUnattested)
+      throw new Error("local mods require the Developer setting for untrusted mods");
     const goggles = this.g, link = this.link, dev = this.dev;
     if (!goggles) throw new Error("goggles disconnected");
     const snapshot = await this.previewSnapshot(goggles, link, dev);
-    const bundle = await this.loadBundle();
+    if (expected !== undefined && (snapshot?.dir !== expected?.dir || !!snapshot?.ram !== !!expected?.ram))
+      throw new Error("installed set changed; reopen the mod catalogue");
+    let bundle: Bundle;
+    let bundleRevision: string | undefined;
+    if (localIds.length && import.meta.env.DEV && import.meta.env.VITE_TG_LIVE_BUNDLE) {
+      const response = await this.liveBundle();
+      bundleRevision = response.headers.get("x-tg-revision") ?? undefined;
+      if (!bundleRevision) throw new Error("local bundle has no revision");
+      bundle = await readBundle(new Uint8Array(await response.arrayBuffer()), SOURCE);
+    } else {
+      bundle = await this.loadBundle();
+    }
     const platform = bundle.meta.mods.some((mod) => !isCore(mod.manifest.id)) ? localPlatformBundle(bundle) : bundle;
     const downgrade = this.previewDowngrade(snapshot, platform);
-    const exact = (source: Parameters<typeof downloadBrowserMod>[0], identity: { tag: string }) =>
-      downloadBrowserMod(source, identity.tag, this.allowUnattested);
-    const latest = (source: Parameters<typeof downloadBrowserMod>[0]) =>
-      updates ? downloadBrowserMod(source, undefined, this.allowUnattested) : downloadSelectedMod(source, tags, this.allowUnattested);
-    if (updates && files.length) throw new Error("updates cannot be combined with mod ZIPs");
+    const trustedIds = new Set<string>();
+    const noteTrust = async (release: GitHubRelease) => {
+      const id = release.mod.meta.manifest.id;
+      if (!allowUnattested || await trustedMod(release.source, release.tag, id, release.digest)) trustedIds.add(id);
+      return release;
+    };
+    const exact = async (source: Parameters<typeof downloadBrowserMod>[0], identity: { tag: string; sha256: string }) =>
+      noteTrust(await downloadBrowserMod(source, identity.tag, allowUnattested, { sha256: identity.sha256 }));
+    const latest = async (source: Parameters<typeof downloadBrowserMod>[0],
+      selection?: Pick<MarketplaceModSelection, "id"> & Partial<Pick<MarketplaceModSelection, "tag" | "sha256">>) => {
+      if (!selection?.id) throw new Error(`Select a marketplace variant for ${source.url}.`);
+      if (!selection.tag || !selection.sha256) throw new Error(`Select a marketplace version for ${selection.id}.`);
+      return noteTrust(await downloadSelectedMod({ source, ...selection, tag: selection.tag, sha256: selection.sha256 }, allowUnattested));
+    };
+    if (files.length && !allowUnattested) throw new Error("mod ZIPs require the Developer setting for untrusted mods");
     const local = [];
     for (const file of files) {
       if (file.size > device.limits.ram_bytes) throw new Error(`${file.name}: mod archive exceeds size limit`);
       const archive = new Uint8Array(await file.arrayBuffer());
       local.push(await readLocalModRelease(archive));
     }
+    for (const id of localIds) {
+      const mod = bundle.meta.mods.find((item) => item.manifest.id === id);
+      if (!mod || isCore(id) || mod.manifest.schema !== 3) throw new Error(`${id}: selected local mod is missing or invalid`);
+      local.push(await localBuildRelease(bundle, mod));
+    }
     const readLocal = (mod: InstalledMod) => {
       if (!snapshot) throw new Error("installed snapshot unavailable");
+      if (!allowUnattested) throw new Error(`${mod.id}: untrusted mods require the Developer setting`);
       return this.localRelease(snapshot, mod);
     };
-    const prepared = updates
-      ? await planMarketplaceUpdates(platform, snapshot, remove, this.fw?.version ?? null, exact, latest, readLocal)
-      : await planMarketplace(platform, snapshot, urls.map(modSource), remove, this.fw?.version ?? null, exact, latest, local, readLocal);
+    const prepared = await planMarketplace(platform, snapshot, selections, remove, this.fw?.version ?? null, exact, latest, local, readLocal);
     if (this.g !== goggles) throw new Error("goggles disconnected while preparing the preview");
     const bootStart = !!(await goggles.status())?.armed;
     if (this.g !== goggles) throw new Error("goggles disconnected while preparing the preview");
-    return { snapshot, prepared, bootStart, downgrade };
-  }
-
-  async previewLocal(ids: string[], urls: string[] = [], tags: Record<string, string> = {}): Promise<LocalPreview> {
-    if (!localModIds.length || ids.some((id) => !localModIds.includes(id)))
-      throw new Error("local mods are only available from the local development server");
-    const goggles = this.g, link = this.link, dev = this.dev;
-    if (!goggles) throw new Error("goggles disconnected");
-    const snapshot = await this.previewSnapshot(goggles, link, dev);
-    let local: Bundle;
-    let bundleRevision: string | undefined;
-    if (import.meta.env.DEV && import.meta.env.VITE_TG_LIVE_BUNDLE) {
-      const response = await this.liveBundle();
-      bundleRevision = response.headers.get("x-tg-revision") ?? undefined;
-      if (!bundleRevision) throw new Error("local bundle has no revision");
-      local = await readBundle(new Uint8Array(await response.arrayBuffer()), SOURCE);
-    } else {
-      local = await this.loadBundle();
-    }
-    const downgrade = this.previewDowngrade(snapshot, local);
-    const prepared = await planLocalMods({ ...local, source: "local" }, snapshot, ids, this.fw?.version ?? null,
-      (source, identity) => downloadBrowserMod(source, identity.tag, this.allowUnattested),
-      (mod) => {
-        if (!snapshot) throw new Error("installed snapshot unavailable");
-        return this.localRelease(snapshot, mod);
-      }, { sources: urls.map(modSource), readLatest: (source) => downloadSelectedMod(source, tags, this.allowUnattested) });
-    if (this.g !== goggles) throw new Error("goggles disconnected while preparing the preview");
-    const bootStart = !!(await goggles.status())?.armed;
-    if (this.g !== goggles) throw new Error("goggles disconnected while preparing the preview");
-    return { snapshot, prepared, bootStart, downgrade, bundleRevision };
+    return { snapshot, prepared, bootStart, downgrade, localBuild: localIds.length > 0,
+      trustedIds: [...trustedIds], bundleRevision };
   }
 
   private async liveBundle(): Promise<Response> {
@@ -697,7 +704,7 @@ class App {
     return response;
   }
 
-  private async checkLocalRevision(preview: LocalPreview): Promise<void> {
+  private async checkLocalRevision(preview: MarketplacePreview): Promise<void> {
     if (!preview.bundleRevision) return;
     const response = await this.liveBundle();
     const revision = response.headers.get("x-tg-revision");
@@ -709,7 +716,7 @@ class App {
   /** Install (or update) the mods and start them. Boot start stays as it is: an armed one
    *  stays armed; it is never switched on here (that is its own switch on the overview).
    *  `ram`: a try, gone after the goggles restart. */
-  install = (mods: string[], opts: { ram: boolean; downgrade?: boolean; marketplace?: MarketplacePreview; local?: LocalPreview }) => {
+  install = (mods: string[], opts: { ram: boolean; downgrade?: boolean; marketplace?: MarketplacePreview }) => {
     const update = !!this.status?.installed && !opts.ram;
     return this.guard(opts.ram ? "Trying" : opts.downgrade ? "Downgrading" : update ? "Updating" : "Installing", () => this.withAdb(async () => {
       const fw = this.fw ?? firmwareInfo(null);
@@ -717,11 +724,11 @@ class App {
       const snapshot = await readInstalledMods(this.dev!);
       if (!opts.ram && snapshot?.ram)
         throw new Error("end the temporary install before installing persistently; the underlying install must be previewed");
-      const confirmed = opts.marketplace ?? opts.local;
+      const confirmed = opts.marketplace;
       if (confirmed?.downgrade && (!this.devMode || !opts.downgrade))
         throw new Error("platform downgrades require Developer mode and an explicit downgrade confirmation");
-      if (opts.local && (!opts.ram || !localModIds.length)) throw new Error("local previews are only valid for temporary installs");
-      if (opts.local) await this.checkLocalRevision(opts.local);
+      if (confirmed?.localBuild && (!opts.ram || !localModIds.length)) throw new Error("local previews are only valid for temporary installs");
+      if (confirmed?.localBuild) await this.checkLocalRevision(confirmed);
       if (confirmed) {
         if (JSON.stringify(snapshot) !== JSON.stringify(confirmed.snapshot))
           throw new Error("installed set changed; preview the marketplace plan again");
@@ -748,7 +755,7 @@ class App {
         const res = await install(this.dev!, bundle, { mods, bootStart: (confirmed?.bootStart ?? !!this.status?.armed) && !opts.ram }, {
           firmware: fw, target: opts.ram ? "ram" : "vendor", log: this.log, replaceNatartos: true,
           preflight: async () => {
-            if (opts.local) await this.checkLocalRevision(opts.local);
+            if (confirmed?.localBuild) await this.checkLocalRevision(confirmed);
             if (JSON.stringify(snapshot) !== JSON.stringify(await readInstalledMods(this.dev!)))
               throw new Error("installed set changed before installation");
             if (confirmed && !!(await tgdStatus(this.dev!))?.armed !== confirmed.bootStart)

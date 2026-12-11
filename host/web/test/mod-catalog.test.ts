@@ -5,7 +5,7 @@ import { modSource } from "../../core/src/mod/source.ts";
 import type { Bundle } from "../../core/src/bundle.ts";
 import type { InstalledMods } from "../../core/src/mod/installed.ts";
 import type { KnownMod } from "../../core/src/mod/proxy.ts";
-import { catalogReleases, compatibleManifest, compatibleReleases, filterMods, spdxLicenseUrl, type ListedMod } from "../src/lib/mod-catalog.ts";
+import { availableUpdates, catalogChoices, catalogReleases, compatibleManifest, compatibleReleases, filterMods, isInstalledRelease, marketplaceSelection, modSelectionKey, modVariantKey, spdxLicenseUrl, type ListedMod } from "../src/lib/mod-catalog.ts";
 import { reviewWarnings } from "../src/lib/mod-review.ts";
 import { loadModDetails, type ModDetailsTarget } from "../src/lib/mod-details.ts";
 import { highlightJson } from "../src/lib/json-highlight.ts";
@@ -76,15 +76,71 @@ test("catalog groups cached releases by source and selects compatible non-yanked
   const versions = [version("v1.0.0", "^1.0.0"), version("v2.0.0", "^2.0.0"),
     version("v1.1.0", "^1.0.0"), version("v1.2.0", "^1.0.0", "unsafe"), version("v1.3.0", "^1.0.0", "")];
   assert.deepEqual(compatibleReleases(versions, "zv902", "1.0.1600").map((mod) => mod.tag), ["v1.1.0", "v1.0.0"]);
-  assert.deepEqual(catalogReleases(versions, "zv902", "1.0.1600", {}).map((mod) => mod.tag), ["v1.1.0"]);
-  assert.deepEqual(catalogReleases(versions, "zv902", "1.0.1600", { [source.url]: "v1.0.0" }).map((mod) => mod.tag), ["v1.0.0"]);
-  assert.deepEqual(catalogReleases(versions, "zv902", "3.0.0", {}), []);
-  assert.deepEqual(catalogReleases(versions, "zv902", "", {}), []);
-  assert.deepEqual(catalogReleases(versions, "zv902", "", {}, true).map((mod) => mod.tag), ["v2.0.0"]);
+  const compatible = compatibleReleases(versions, "zv902", "1.0.1600");
+  assert.deepEqual(catalogReleases(compatible, {}).map((mod) => mod.tag), ["v1.1.0"]);
+  assert.deepEqual(catalogReleases(compatible, { [modSelectionKey(versions[0])]: modVariantKey(versions[0]) }).map((mod) => mod.tag), ["v1.0.0"]);
+  assert.deepEqual(catalogReleases(compatibleReleases(versions, "zv902", "3.0.0"), {}), []);
+  assert.deepEqual(catalogReleases(compatibleReleases(versions, "zv902", ""), {}), []);
+  assert.deepEqual(catalogReleases(compatibleReleases(versions, "zv902", "", true), {}).map((mod) => mod.tag), ["v2.0.0"]);
   assert.equal(compatibleManifest(versions[0].manifest, "zv902", "2.0.0"), false);
+  const sdk2 = { ...versions[2], manifest: { ...versions[2].manifest, sdk: "^2.0.0" } };
+  assert.deepEqual(catalogReleases(compatibleReleases([sdk2, versions[0]], "zv902", "1.0.1600", false, "1.0.0"), {})
+    .map((mod) => mod.tag), ["v1.0.0"]);
+  assert.deepEqual(catalogReleases(compatibleReleases([sdk2, versions[0]], "zv902", "1.0.1600", false, "2.0.0"), {})
+    .map((mod) => mod.tag), ["v1.1.0"]);
+  assert.equal(compatibleManifest(sdk2.manifest, "zv902", "1.0.1600", false, "1.0.0"), false);
   assert.equal(compatibleManifest(validateManifest({ schema: 2, id: "legacy", name: "Legacy", version: "1",
     summary: "test", build: { preload: { src: ["main.c"] } } }), "zv902", "invalid"), true);
   assert.throws(() => compatibleReleases(versions, "zv902", "invalid"), /invalid firmware version/);
+});
+
+test("installed versions stay selected, can be removed, and untrusted variants stay hidden", () => {
+  const source = modSource("https://github.com/tinkerglass-org/example");
+  const m = manifest("alpha", "1.0.0");
+  const old = { source, tag: "v1.0.0", sha256: "a".repeat(64), id: m.id, name: m.name,
+    summary: m.summary, version: m.version, manifest: m, downloads: 0, stars: null, attestations: 1, trusted: true };
+  const newer = { ...old, tag: "v1.1.0", version: "1.1.0", manifest: manifest("alpha", "1.1.0"), sha256: "b".repeat(64) };
+  const untrusted = { ...newer, tag: "v1.2.0", version: "1.2.0", trusted: false };
+  const installed: InstalledMods["mods"] = [{ id: "alpha", version: old.version, release: {
+    identity: { schema: 1, source: source.url, tag: old.tag, sha256: old.sha256, releaseId: 1, assetId: 2 },
+    manifest: m, files: [],
+  } }];
+  const choices = catalogChoices([old, newer, untrusted], installed, false, "zv902", "1.0.1600");
+  assert.deepEqual(choices.map((mod) => mod.tag), ["v1.1.0", "v1.0.0"]);
+  assert.ok(isInstalledRelease(old, installed));
+  assert.equal(isInstalledRelease(newer, installed), false);
+  assert.equal(catalogReleases(choices, { [modSelectionKey(old)]: modVariantKey(old) })[0].tag, old.tag);
+  assert.deepEqual(marketplaceSelection(old, true, installed, [], []), { requests: [], removed: ["alpha"] });
+  assert.deepEqual(marketplaceSelection(old, false, installed, [], ["alpha"]), { requests: [], removed: [] });
+  assert.deepEqual(marketplaceSelection(newer, false, installed, [], ["alpha"]), { requests: [newer], removed: [] });
+  assert.deepEqual(marketplaceSelection(newer, true, installed, [newer], []), { requests: [], removed: ["alpha"] });
+  assert.equal(catalogChoices([untrusted], installed, false, "zv902", "1.0.1600").length, 0);
+  assert.equal(catalogChoices([untrusted], installed, true, "zv902", "1.0.1600").length, 1);
+  assert.equal(catalogChoices([{ ...old, yanked: "unsafe" }], installed, false, "zv902", "2.0.0").length, 1);
+});
+
+test("available updates use the newest compatible non-yanked release from the installed source", () => {
+  const source = modSource("https://github.com/tinkerglass-org/example");
+  const base = manifest("alpha", "1.0.0");
+  const mod = (version: string, extra: Partial<KnownMod> = {}): KnownMod => ({
+    source, id: "alpha", name: "Alpha", summary: base.summary, tag: `v${version}`, version,
+    manifest: manifest("alpha", version), sha256: "a".repeat(64), downloads: 0, stars: null, attestations: 1, ...extra,
+  });
+  const installed: InstalledMods["mods"][number] = { id: "alpha", version: "1.0.0", release: {
+    identity: { schema: 1, source: source.url, tag: "v1.0.0", sha256: "a".repeat(64), releaseId: 1, assetId: 2 },
+    manifest: base, files: [],
+  } };
+  const newer = mod("1.2.0"), variant = mod("1.2.0", { sha256: "b".repeat(64) });
+  const choices = catalogChoices([
+    { ...mod("1.1.0"), trusted: true }, { ...newer, trusted: true }, { ...variant, trusted: true },
+    { ...mod("1.3.0", { yanked: "unsafe" }), trusted: true },
+    { ...mod("2.0.0", { manifest: manifest("alpha", "2.0.0", { platforms: { zv902: "^2.0.0" } }) }), trusted: true },
+    { ...mod("3.0.0", { source: modSource("https://github.com/other/example") }), trusted: true },
+    { ...mod("4.0.0"), trusted: false },
+  ], [installed], false, "zv902", "1.0.1600");
+  assert.deepEqual(availableUpdates(installed, choices).map(({ sha256 }) => sha256), [newer.sha256, variant.sha256]);
+  assert.deepEqual(availableUpdates({ ...installed, release: null }, choices), []);
+  assert.deepEqual(availableUpdates(installed, [mod("2.0.0-rc.1")]), []);
 });
 
 test("license links use SPDX license pages only for single identifiers", () => {
@@ -104,8 +160,39 @@ test("mod details reject route parameters no link produces", async () => {
     { kind: "remote", source: "https://github.com/a/b/c" }, { kind: "remote", source: "https://user@github.com/a/b" },
     { kind: "remote", source: "https://github.com/a/b?x=1" }, { kind: "remote", source: "https://GitHub.com/a/b" },
     { kind: "remote", source: "https://github.com/a/b", tag: "v1/escape" },
+    { kind: "remote", source: "https://github.com/a/b", sha256: "invalid" },
   ];
   for (const target of targets) await assert.rejects(loadModDetails(target, deps), /Invalid|expected/, JSON.stringify(target));
+});
+
+test("catalog and details preserve same-tag variant digests", async () => {
+  const source = modSource("https://github.com/owner/example");
+  const base = manifest("alpha", "1.0.0");
+  const first: KnownMod = { source, tag: "v1.0.0", sha256: "a".repeat(64), id: "alpha",
+    name: base.name, version: base.version, summary: base.summary, manifest: base, stars: null, downloads: 0, attestations: 0 };
+  const second: KnownMod = { ...first, sha256: "b".repeat(64), manifest: { ...base, summary: "Second" } };
+  const key = modSelectionKey(first);
+  assert.equal(catalogReleases(compatibleReleases([first, second], "zv902", "1.0.1600"), { [key]: modVariantKey(second) })[0].sha256, second.sha256);
+  const incompatible = { ...first, manifest: { ...base, platforms: { zv902: "^2.0.0" } } };
+  const deps = { locals: [], platform: "zv902", firmware: "1.0.1600", listKnownMods: async () => [incompatible, second],
+    currentBundle: () => null, installedSnapshot: async () => null,
+    loadBundle: async (): Promise<Bundle> => ({ source: "local", files: new Map(), meta: {
+      schema: 1, name: "tinkerglass", version: "0.1.0", sdk: "1.0.0", runtime: { files: [] }, mods: [],
+    } }) };
+  const target = { kind: "remote" as const, source: source.url, tag: first.tag, id: first.id };
+  assert.equal((await loadModDetails(target, deps)).digest, second.sha256);
+  assert.equal((await loadModDetails({ ...target, sha256: first.sha256 }, deps)).digest, first.sha256);
+  const all = await loadModDetails({ ...target, sha256: second.sha256 }, { ...deps, listKnownMods: async () => [first, second] });
+  assert.deepEqual(all.versions?.map((version) => version.sha256), [first.sha256, second.sha256]);
+  await assert.rejects(loadModDetails({ ...target, sha256: "c".repeat(64) }, deps), /not in the marketplace/);
+  const other = { ...second, id: "beta", manifest: manifest("beta", second.version), sha256: "c".repeat(64) };
+  const multi = { ...deps, listKnownMods: async () => [first, second, other] };
+  const unqualified = await loadModDetails({ kind: "remote", source: source.url, tag: first.tag }, multi);
+  assert.equal(unqualified.id, "alpha");
+  assert.deepEqual(unqualified.versions?.map((version) => version.sha256), [first.sha256, second.sha256]);
+  const otherDetails = await loadModDetails({ kind: "remote", source: source.url, tag: first.tag, sha256: other.sha256 }, multi);
+  assert.equal(otherDetails.id, "beta");
+  assert.deepEqual(otherDetails.versions?.map((version) => version.sha256), [other.sha256]);
 });
 
 test("mod details resolve the exact source, checkout, or installed version", async () => {
@@ -158,12 +245,12 @@ test("mod details resolve the exact source, checkout, or installed version", asy
   await assert.rejects(loadModDetails({ kind: "installed", id: "alpha" }, deps), /not installed/);
 });
 
-test("review warns for final experimental and remote or ZIP mods, not removals", () => {
+test("review warns for unverified releases and local archives, not verified releases or removals", () => {
   const local = manifest("alpha", "1.0.0", { maturity: "alpha" });
   const remote = manifest("beta", "1.0.0");
   const zip = manifest("gamma", "1.0.0", { maturity: "beta" });
   const identity = { schema: 1 as const, source: "https://github.com/owner/example", tag: "v1.0.0", releaseId: 1, assetId: 2, sha256: "a".repeat(64) };
-  const result = reviewWarnings({
+  const prepared = {
     plan: { mods: [local, remote, zip].map((item) => ({ manifest: item, files: [] })) },
     changes: [
       { id: "alpha", action: "add-local", from: null, to: { version: "1.0.0", identity: null, capabilities: [] } },
@@ -171,5 +258,9 @@ test("review warns for final experimental and remote or ZIP mods, not removals",
       { id: "gamma", action: "add", from: null, to: { version: "1.0.0", identity: null, localSha256: "b".repeat(64), capabilities: [], panel: false } },
       { id: "removed", action: "remove", from: { version: "1.0.0", identity }, to: null },
     ],
-  });
+  } satisfies Parameters<typeof reviewWarnings>[0];
+  assert.deepEqual(reviewWarnings(prepared).untrusted, ["beta", "gamma"]);
+  const result = reviewWarnings(prepared, ["beta", "gamma"]);
+  assert.deepEqual(result.untrusted, ["gamma"]);
+  assert.deepEqual(result.experimental, ["alpha", "gamma"]);
 });

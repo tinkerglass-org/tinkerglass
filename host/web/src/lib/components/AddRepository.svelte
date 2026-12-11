@@ -1,10 +1,12 @@
 <script lang="ts">
   import { addBrowserRepository } from "#web/mod-proxy.ts";
+  import { app } from "#web/app.svelte.ts";
+  import type { KnownMod } from "#core/mod/proxy.ts";
 
   let { sources, disabled = false, onadd, onremove, onbusychange }: {
     sources: string[];
     disabled?: boolean;
-    onadd: (url: string, tag: string) => void;
+    onadd: (mods: KnownMod[]) => void;
     onremove: (url: string) => void;
     onbusychange: (busy: boolean) => void;
   } = $props();
@@ -19,11 +21,12 @@
     try {
       busy = true;
       onbusychange(true);
-      const release = await addBrowserRepository(url, sources);
-      onadd(release.url, release.tag);
+      const mods = await addBrowserRepository(url, sources, app.fw?.version ?? "", app.bundle?.meta.sdk, app.allowUnattested);
+      onadd(mods);
       url = "";
     } catch (e) {
       error = e instanceof Error ? e.message : String(e);
+      onadd([]);
     } finally {
       busy = false;
       onbusychange(false);

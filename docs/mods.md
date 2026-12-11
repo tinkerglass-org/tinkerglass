@@ -156,9 +156,12 @@ Verification checks the archive's digest, signing identity and source commit; th
 provenance also identifies the Actions run. The proxy itself does not verify signatures. The web app and
 the CLI do when they download a release through a proxy (`downloadProxiedMod`): the SHA-256 of the downloaded bytes must be
 attested by a Sigstore bundle whose certificate GitHub Actions issued for that repository and the release tag
-(`refs/tags/<tag>`), or the install is refused. Override with `--allow-unattested` (CLI) or the "Allow mods without a valid
-GitHub attestation" option (web). Downloads straight from GitHub (CLI without `--mod-proxy`), mod ZIPs and local checkouts are
-not attested; for GitHub they rely on the release asset digest. Any workflow in the repository can satisfy the check, so it
+(`refs/tags/<tag>`), or the install is refused. The web app additionally requires build provenance from a
+`github.com/tinkerglass-org` repository for the exact archive and tag. Its catalog hides other releases and local
+checkouts by default; Developer settings can enable untrusted mods for the current page session, including ZIPs.
+The CLI can override its attestation check with `--allow-unattested`. Downloads straight from GitHub
+(CLI without `--mod-proxy`), mod ZIPs and local checkouts are not attested; for GitHub they rely on the release asset digest.
+Any workflow in the repository can satisfy the check, so it
 proves where the archive was built, not that the workflow is trustworthy.
 The proxy caches GitHub provenance, SBOM and other attestation bundles by archive digest for later
 verification. It checks structure and subject digest only; see
@@ -243,12 +246,16 @@ or `~/.cache/tinkerglass/mods` if XDG is unset or relative;
 `--proxy-dir` and `--proxy-config` select another cache/config). Credentials come from the
 environment. If that cache is in use, pass `--mod-proxy=<url>` to fetch through its running
 proxy instead. This registers the mod there.
-Proxy credentials come from its environment, not the client.
+Proxy credentials come from its environment, not the client. A running proxy must support
+`POST /repos/<forge>/<path>/-/latest` for latest-release lookups.
 
-The web app lists all mods known to its proxy and accepts GitHub repository URLs one at a time, including
+The web app lists trusted mods known to its proxy and accepts GitHub repository URLs one at a time, including
 repositories not yet listed. Repositories must have the `tinkerglass-mod` topic; otherwise the API, CLI and app
-report how to add it. Adding an eligible repository fetches and selects its latest release.
-`./tg mod list` refreshes and lists the local proxy's catalog; use `--mod-proxy=<url>` for a running
+report how to add it. Adding an eligible repository fetches its latest release and selects its
+sole compatible, verified variant per mod. When several variants qualify, select one in the catalog.
+The untrusted-mod Developer setting also applies when adding a repository.
+`./tg mod list` refreshes and lists the local proxy's catalog, including variant digests; `--all` includes cached older releases.
+Use `--mod-proxy=<url>` for a running
 proxy, or `--proxy-dir` and `--proxy-config` for a different local cache and configuration. Sort
 the list with `--sort=downloads` or `--sort=stars`.
 The proxy fetches and caches each release; the app checks its identity and archive
@@ -256,8 +263,13 @@ again before use. The catalogue supports metadata search, source and maturity fi
 an attestation filter, and sorting by name, downloads, stars, attestations or author. Download counts cover only archives
 served by that proxy, not GitHub or other proxies. Missing star counts are omitted. Remote cards link to
 the repository and listed release; select a mod's title for its full metadata and highlighted manifest.
+Entries removed while the catalog loads are omitted and logged; refresh to load the current catalog.
 The catalog groups cached releases by repository and offers non-yanked versions compatible with the connected
-firmware. Without connected goggles, the public catalog shows all non-yanked versions and cannot check compatibility.
+firmware and selected platform SDK. Without connected goggles, the public catalog shows trusted non-yanked versions and cannot check compatibility.
+Installed releases are selected at their installed version; unselect them to remove them in the next plan.
+Installed mods without a visible trusted release remain installed but are hidden until the untrusted-mod setting is enabled.
+Cards show newer compatible, non-yanked releases already known to the marketplace. Keep the installed version or
+select an update per mod; the preview rejects incompatible dependencies instead of updating them automatically.
 Same-tag variants are identified by their archive digests. The selected tag and digest are pinned for the install preview; mod dependencies and conflicts are checked
 when preparing the plan. A proxy caches releases when they are requested or explicitly announced, not by enumerating
 GitHub releases.
@@ -265,8 +277,9 @@ Remote detail URLs identify the release as `/mod/<host>/<owner>/<repo>/<tag>?mod
 use `/mod/local/<directory>` (or `/mod/local` for a checkout at `mods/`). Installed
 mod details require the goggles to remain connected in the app. The bundled proxy supports only github.com; the host-keyed
 proxy API can add other adapters later.
-On a local development server, select Marketplace to manage remote or ZIP mods, or Local
-development to try checkout mods. Marketplace plans use only the platform from the local bundle.
+On a local development server, checkout and remote mods share the catalogue. Enable untrusted
+mods to select checkouts; a plan containing a checkout can only be tried until restart.
+Other plans use only the platform from the local bundle.
 The review
 shows the final mod changes and warns about experimental mods and third-party releases or ZIPs.
 `./tg web` starts a local proxy. Static sites default to `https://api.tinkerglass.org`.
@@ -301,6 +314,13 @@ Replace the example bundle name with the build output. URL arguments select the 
 without a URL an installed mod stays pinned to its exact release and is downloaded by tag.
 `--updates` checks the latest release
 for every installed repository-sourced mod; it cannot be combined with URL or ZIP arguments.
+With a proxy, updates choose a non-yanked variant compatible with the target firmware and SDK.
+With known firmware, an installed variant is retained when it remains eligible and verified at the same tag.
+Otherwise, updates choose the only variant that passes archive SDK and attestation checks; if several pass,
+or firmware is unknown and several are compatible, select one explicitly instead of using `--updates`.
+For a cached release, pass one repository
+URL with `--mod-proxy=<url> --id=<id> --tag=<tag> --sha256=<digest>` to `mod plan` and `mod apply`,
+or the same selection flags to `mod fetch`. Use `mod list --all` to find cached variants.
 An update fails if a repository's latest release changes its mod ID; select that repository explicitly instead.
 The web app also accepts ZIP files alongside repository URLs. ZIP mods are validated, and their
 unpacked device files, metadata and panel assets are installed on the goggles. Later plans and

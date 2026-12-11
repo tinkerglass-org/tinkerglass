@@ -1,19 +1,20 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
 import { modSource } from "../../core/src/mod/source.ts";
-import { compareModCounts, downloadProxiedMod, listKnownMods } from "../../core/src/mod/proxy.ts";
+import { compareModCounts, listKnownMods } from "../../core/src/mod/proxy.ts";
 import { serveProxy } from "../../proxy/src/server.ts";
-import { modReader } from "./mod-reader.ts";
+import { modReader, modSelection } from "./mod-reader.ts";
 import { proxyOptions } from "./proxy-options.ts";
 import { MOD, register, ROOT } from "./registry.ts";
 
 register(`${MOD}list`, {
   summary: "list available marketplace mods",
-  usage: "tg mod list [--sort=downloads|stars] [--mod-proxy=<url>] [--proxy-dir=<dir>] [--proxy-config=<file>]",
+  usage: "tg mod list [--all] [--sort=downloads|stars] [--mod-proxy=<url>] [--proxy-dir=<dir>] [--proxy-config=<file>]",
   run: async (a, out) => {
     for (const flag of a.flags.keys())
-      if (!["mod-proxy", "proxy-dir", "proxy-config", "sort", "json"].includes(flag)) throw new Error(`unknown mod list option --${flag}`);
+      if (!["mod-proxy", "proxy-dir", "proxy-config", "sort", "all", "json"].includes(flag)) throw new Error(`unknown mod list option --${flag}`);
     if (a.pos.length) throw new Error("mod list takes no arguments");
+    if (typeof a.flags.get("all") === "string") throw new Error("--all takes no value");
     for (const key of ["proxy-dir", "proxy-config", "mod-proxy"]) {
       const value = a.flags.get(key);
       if (value === true || value === "") throw new Error(`--${key} needs a value`);
@@ -27,11 +28,11 @@ register(`${MOD}list`, {
     const proxy = url ? null : await serveProxy({ ...proxyOptions(a, 0), port: 0, refresh: false });
     try {
       if (proxy) await proxy.proxy.refresh();
-      const mods = await listKnownMods(proxy ? proxy.url : String(url));
+      const mods = await listKnownMods(proxy ? proxy.url : String(url), a.flags.has("all"));
       if (sort) mods.sort((a, b) => compareModCounts(a[sort], b[sort]) ||
         a.name.localeCompare(b.name) || a.source.url.localeCompare(b.source.url));
       const lines = mods.map((mod) =>
-        `${mod.id} ${mod.version} ${mod.source.url} ${mod.tag} downloads=${mod.downloads} stars=${mod.stars ?? "unknown"}${mod.yanked ? ` (yanked: ${mod.yanked})` : ""}`);
+        `${mod.id} ${mod.version} ${mod.source.url} ${mod.tag} sha256:${mod.sha256} downloads=${mod.downloads} stars=${mod.stars ?? "unknown"}${mod.yanked !== undefined ? ` (yanked${mod.yanked ? `: ${mod.yanked}` : ""})` : ""}`);
       out(lines.join("\n") || "no mods available", { ok: true, mods });
       return 0;
     } finally { await proxy?.close(); }
@@ -40,11 +41,12 @@ register(`${MOD}list`, {
 
 register(`${MOD}fetch`, {
   summary: "cache/register and download a mod release (shared mod proxy cache; --mod-proxy: running proxy)",
-  usage: "tg mod fetch <repository URL> [--out=<file>] [--mod-proxy=<url>] [--proxy-dir=<dir>] [--proxy-config=<file>] [--allow-unattested]",
+  usage: "tg mod fetch <repository URL> [--id=<id> --tag=<tag> --sha256=<digest>] [--out=<file>] [--mod-proxy=<url>] [--proxy-dir=<dir>] [--proxy-config=<file>] [--allow-unattested]",
   run: async (a, out) => {
     for (const flag of a.flags.keys())
-      if (!["out", "mod-proxy", "proxy-dir", "proxy-config", "allow-unattested", "json"].includes(flag)) throw new Error(`unknown mod fetch option --${flag}`);
+      if (!["out", "mod-proxy", "proxy-dir", "proxy-config", "allow-unattested", "id", "tag", "sha256", "json"].includes(flag)) throw new Error(`unknown mod fetch option --${flag}`);
     if (a.pos.length !== 1) throw new Error("provide one mod repository URL");
+    const selection = modSelection(a);
     const output = a.flags.get("out");
     if (output === true || output === "") throw new Error("--out needs a file path");
     for (const key of ["proxy-dir", "proxy-config", "mod-proxy"]) {
@@ -53,9 +55,11 @@ register(`${MOD}fetch`, {
     }
     const source = modSource(a.pos[0]);
     const release = await (async () => {
-      if (a.flags.has("mod-proxy")) return modReader(a)(source);
+      if (a.flags.has("mod-proxy")) return modReader(a)(source, selection?.tag, selection);
       const proxy = await serveProxy({ ...proxyOptions(a, 0), port: 0, refresh: false });
-      try { return await downloadProxiedMod(proxy.url, source, undefined, { unattested: a.flags.has("allow-unattested") }); }
+      const flags = new Map(a.flags);
+      flags.set("mod-proxy", proxy.url);
+      try { return await modReader({ ...a, flags })(source, selection?.tag, selection); }
       finally { await proxy.close(); }
     })();
     const file = output

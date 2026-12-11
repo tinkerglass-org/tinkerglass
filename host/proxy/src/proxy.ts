@@ -165,13 +165,15 @@ export function createProxy(options: ProxyOptions = {}): Proxy {
     for (const digest of new Set(rows.map((row) => row.sha256))) await lookup(ref, tag, digest);
   }
 
-  async function resolve(ref: Ref, tag: string, force: boolean, beforeUpstream: () => void): Promise<ReleaseRow[]> {
+  async function resolve(
+    ref: Ref, tag: string, force: boolean, beforeUpstream: () => void, upstream?: ForgeRelease,
+  ): Promise<ReleaseRow[]> {
     const cached = store.release(ref.key, tag);
     if (cached.length && !force) return cached;
     beforeUpstream();
     const { rows, fresh } = await flight(`r:${ref.key}:${tag}`, async () => {
       let fr: ForgeRelease;
-      try { fr = await ref.forge.release(ref.path, tag); }
+      try { fr = upstream ?? await ref.forge.release(ref.path, tag); }
       catch (error) {
         if (cached.length && error instanceof ProxyError && error.transient) {
           log(`forge ${ref.host} unavailable, serving cached ${ref.key}@${cached[0].tag}: ${error.message}`);
@@ -423,6 +425,16 @@ export function createProxy(options: ProxyOptions = {}): Proxy {
     const dash = rest.indexOf("-");
     if (dash >= 0) {
       const tail = rest.slice(dash + 1);
+      if (tail.length === 1 && tail[0] === "latest") {
+        allow(request, ["POST"]);
+        const ref = makeRef(host, rest.slice(0, dash));
+        beforeUpstream();
+        const upstream = await ref.forge.release(ref.path);
+        try { checkTag(upstream.tag); } catch { throw new ProxyError(422, "release tag is not a stable SemVer version"); }
+        const rows = await resolve(ref, upstream.tag, true, beforeUpstream, upstream);
+        await lookupRelease(ref, upstream.tag, rows);
+        return jsonResponse(200, { tag: upstream.tag, repo: view(ref.key) });
+      }
       if (tail.length === 2 && tail[0] === "releases") {
         if (request.method === "DELETE") {
           if (adminPublicKey === undefined) throw new ProxyError(404, "admin operations are disabled");

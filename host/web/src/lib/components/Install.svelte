@@ -8,7 +8,6 @@
   import { IS_DEV, PREVIEW_PR, SOURCE } from "#web/site.ts";
   import Icon, { type IconName } from "./Icon.svelte";
   import MarketplaceInstall from "./MarketplaceInstall.svelte";
-  import LocalInstall from "./LocalInstall.svelte";
   import ExperimentalWarning from "./ExperimentalWarning.svelte";
 
   const preview = SOURCE === "preview";
@@ -36,7 +35,6 @@
   const hidden = $derived(picked.filter((m) => !mods.some((x) => x.manifest.id === m.manifest.id)).length);
   const reinstall = $derived(!!app.status?.installed);
   const blocked = $derived(!!app.busy);
-  let localMode = $state(true);
   const icon = (m: Manifest): IconName => m.id === "pcdisplay" ? "monitor" : m.id === "background" ? "image" : m.id === "sounds" ? "bolt" : "puzzle";
 
   function toggle(id: string, on: boolean) {
@@ -45,13 +43,7 @@
   const go = (ram: boolean) => app.install([...new Set([...chosen, ...required.keys()])], { ram });
 </script>
 
-{#if localModIds.length}
-  <div class="row">
-    <button class:primary={localMode} aria-pressed={localMode} disabled={blocked} onclick={() => { localMode = true; }}>Local development</button>
-    <button class:primary={!localMode} aria-pressed={!localMode} disabled={blocked} onclick={() => { localMode = false; }}>Marketplace</button>
-  </div>
-  {#if localMode}<LocalInstall />{:else}<MarketplaceInstall />{/if}
-{:else if app.status?.mods?.some((mod) => mod.kind !== "core") ||
+{#if localModIds.length || app.status?.mods?.some((mod) => mod.kind !== "core") ||
     (app.bundle && !app.bundle.meta.mods.some((mod) => !isCore(mod.manifest.id)))}
   <MarketplaceInstall />
 {:else}
@@ -80,7 +72,6 @@
         <span class="eyebrow">{reinstall ? "Your mods" : "Ready to install"}</span>
         <h2>{reinstall ? "Choose your mods" : "Install tinkerglass"} <span class="ver">{app.bundle?.meta.version ?? ""}</span></h2>
       </div>
-      {#if reinstall}<button class="ghost" onclick={() => (app.screen = "overview")} disabled={!!app.busy}>Cancel</button>{/if}
     </div>
     <p class="muted">
       {#if preview}
@@ -133,6 +124,7 @@
       <button class="primary big" onclick={() => go(false)} disabled={blocked}>
         <Icon name="download" /> {reinstall ? `Install ${selected} mod${selected === 1 ? "" : "s"}` : "Install"}
       </button>
+      {#if reinstall}<button class="ghost" onclick={() => (app.screen = "overview")} disabled={!!app.busy}>Cancel</button>{/if}
       <!-- not when installed (outside previews): a try would hide the installed mods until the next restart -->
       {#if !reinstall || preview}<button class="big ghost" onclick={() => go(true)} disabled={blocked}>Just try it (until restart)</button>{/if}
     </div>

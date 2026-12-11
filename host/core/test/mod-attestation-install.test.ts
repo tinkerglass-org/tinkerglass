@@ -29,11 +29,15 @@ test("a proxied archive without a valid attestation is refused unless explicitly
   let bundles: unknown[] = [];
   let attestationRequests = 0;
   globalThis.fetch = async (input) => {
-    if (String(input).includes("/attestations/")) {
+    const url = String(input);
+    if (url.endsWith("/mods")) return Response.json({ mods: { alpha: [{ sha256: digest }] } });
+    if (url.endsWith("/attestations")) {
       attestationRequests++;
-      return Response.json({ sha256: digest, bundles, github: null });
+      return Response.json({ sha256: digest, bundles, githubIds: bundles.map(() => null), github: null });
     }
-    return new Response(archive, { headers: { "x-mod-tag": "v1.0.0", "x-mod-sha256": digest, "x-mod-release-id": "1", "x-mod-asset-id": "2" } });
+    return new Response(archive, { headers: {
+      "x-mod-tag": "v1.0.0", "x-mod-sha256": digest, "x-mod-release-id": "1", "x-mod-asset-id": "2",
+    } });
   };
   try {
     await assert.rejects(downloadProxiedMod("https://proxy.example", source, "v1.0.0"), /no valid attestation \(none stored\)/);

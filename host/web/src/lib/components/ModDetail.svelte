@@ -3,13 +3,13 @@
   import { resolve } from "$app/paths";
   import { goto } from "$app/navigation";
   import AuthorLinks from "./AuthorLinks.svelte";
-  import { modArchiveUrl, modReleaseUrl } from "#core/mod/source.ts";
+  import { modReleaseUrl } from "#core/mod/source.ts";
   import { modMaturity } from "#core/mod/manifest.ts";
   import { device } from "#core/contract.ts";
   import { app, localMods } from "#web/app.svelte.ts";
-  import { maturityLabel, isGitHubSource, safeModLink, spdxLicenseUrl } from "#web/mod-catalog.ts";
+  import { maturityLabel, isGitHubSource, modVariantKey, safeModLink, spdxLicenseUrl } from "#web/mod-catalog.ts";
   import { loadModDetails, type ModDetails, type ModDetailsTarget } from "#web/mod-details.ts";
-  import { listKnownMods } from "#web/mod-proxy.ts";
+  import { listKnownMods, proxiedArchiveUrl } from "#web/mod-proxy.ts";
   import Icon from "#web/components/Icon.svelte";
   import ModStats from "#web/components/ModStats.svelte";
   import ModAttestations from "#web/components/ModAttestations.svelte";
@@ -54,9 +54,9 @@
           if (!active) return;
           detail = value;
           if (current.kind === "remote" && !current.tag && value.source && value.tag)
-            void goto(resolve("/mod/[host]/[owner]/[repo]/[tag]", {
+            void goto(`${resolve("/mod/[host]/[owner]/[repo]/[tag]", {
               host: new URL(value.source.url).hostname, owner: value.source.owner, repo: value.source.repo, tag: value.tag,
-            }), { replaceState: true });
+            })}?mod=${encodeURIComponent(value.id ?? value.manifest.id)}&sha256=${value.digest}`, { replaceState: true });
         },
         (e) => {
           if (active) error = e instanceof Error ? e.message : String(e);
@@ -99,20 +99,22 @@
         {#if manifest.authors?.length}<p class="muted byline">by <AuthorLinks authors={manifest.authors} /></p>{/if}
       </div>
       <p class="lead">{manifest.summary}</p>
-      {#if detail.source && detail.tag && detail.versions?.length}
+      {#if detail.source && detail.tag && detail.digest && detail.versions?.length}
         <label class="version">Version
-          <select value={detail.tag} onchange={(event) => {
+          <select value={modVariantKey({ tag: detail.tag, sha256: detail.digest })} onchange={(event) => {
             if (!detail?.source) return;
-            void goto(resolve("/mod/[host]/[owner]/[repo]/[tag]", {
+            const selected = detail.versions?.find((version) => modVariantKey(version) === event.currentTarget.value);
+            if (!selected) return;
+            void goto(`${resolve("/mod/[host]/[owner]/[repo]/[tag]", {
               host: new URL(detail.source.url).hostname, owner: detail.source.owner, repo: detail.source.repo,
-              tag: event.currentTarget.value,
-            }));
+              tag: selected.tag,
+            })}?mod=${encodeURIComponent(detail.id ?? detail.manifest.id)}&sha256=${selected.sha256}`);
           }}>
-            {#if !detail.versions.some((version) => version.tag === detail?.tag)}
-              <option value={detail.tag} disabled>{detail.tag} (not compatible)</option>
+            {#if !detail.versions.some((version) => version.tag === detail?.tag && version.sha256 === detail?.digest)}
+              <option value={modVariantKey({ tag: detail.tag, sha256: detail.digest })} disabled>{detail.tag} (not compatible)</option>
             {/if}
-            {#each detail.versions as version (version.tag)}
-              <option value={version.tag}>{version.version}</option>
+            {#each detail.versions as version (modVariantKey(version))}
+              <option value={modVariantKey(version)}>{version.version}{detail.versions.filter((other) => other.tag === version.tag).length > 1 ? ` · ${version.sha256}` : ""}</option>
             {/each}
           </select>
         </label>
@@ -243,7 +245,11 @@
         {/if}
       </section>
     {/if}
-    {#if detail.digest}<ModAttestations digest={detail.digest} archiveUrl={detail.source && detail.tag ? modArchiveUrl(detail.source, detail.tag) : undefined} repoUrl={detail.source?.url} tag={detail.tag} />{/if}
+    {#if detail.digest && detail.source && detail.tag && detail.id}
+      <ModAttestations source={detail.source} id={detail.id} digest={detail.digest}
+        archiveUrl={proxiedArchiveUrl(detail.source, detail.tag, detail.id, detail.digest)}
+        repoUrl={detail.source.url} tag={detail.tag} />
+    {/if}
   {/if}
 </section>
 

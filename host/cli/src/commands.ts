@@ -34,7 +34,7 @@ import { serveNetwork, stopServing } from "./serve.ts";
 import { installedNetwork, NETWORK_USAGE, networkChanges, networkJson, networkText } from "./network.ts";
 import { toConfig } from "../../../mods/network/web/settings.ts";
 import { explainUnopenable, windowsDrivers } from "./winusb.ts";
-import { modReader } from "./mod-reader.ts";
+import { modReader, modSelection } from "./mod-reader.ts";
 import { enablePlan } from "../../core/src/duml.ts";
 
 /** `--serial S` (with a space) parses as a bare flag and a positional: refused, or the command would act on
@@ -143,7 +143,7 @@ register(`${MOD}installed`, {
 
 async function marketplaceCmd(a: Args, out: Out, apply: boolean): Promise<number> {
     for (const flag of a.flags.keys())
-      if (!["bundle", "remove", "mod-proxy", "updates", "temporary", "serial", "json", "allow-unattested", ...(apply ? ["confirm"] : [])].includes(flag))
+      if (!["bundle", "remove", "mod-proxy", "updates", "temporary", "serial", "json", "allow-unattested", "id", "tag", "sha256", ...(apply ? ["confirm"] : [])].includes(flag))
         throw new Error(`unknown marketplace option --${flag}`);
     if (typeof a.flags.get("temporary") === "string") throw new Error("--temporary takes no value");
     const temporary = a.flags.has("temporary");
@@ -154,6 +154,9 @@ async function marketplaceCmd(a: Args, out: Out, apply: boolean): Promise<number
     if (typeof file !== "string" || !file) throw new Error("--bundle needs a core-only platform zip");
     if (typeof a.flags.get("updates") === "string") throw new Error("--updates takes no value");
     if (a.flags.has("updates") && a.pos.length) throw new Error("--updates cannot be combined with repository URLs or mod ZIPs");
+    const variant = modSelection(a);
+    if (variant && (a.flags.has("updates") || a.pos.length !== 1 || !/^https?:\/\//i.test(a.pos[0]) || !a.flags.has("mod-proxy")))
+      throw new Error("an exact mod variant requires one repository URL and --mod-proxy, without --updates");
     if (a.flags.has("serial") && !flagStr(a, "serial")) throw new Error("--serial needs a device serial");
     const remove = (a.modRemovals ?? []).flatMap((value) => {
       if (value === true || !value || value.split(",").some((id) => !/^[a-z][a-z0-9_]{1,31}$/.test(id)))
@@ -161,7 +164,8 @@ async function marketplaceCmd(a: Args, out: Out, apply: boolean): Promise<number
       return value.split(",");
     });
     const read = modReader(a);
-    const sources = a.pos.filter((arg) => /^https?:\/\//i.test(arg)).map(modSource);
+    const sources = a.pos.filter((arg) => /^https?:\/\//i.test(arg))
+      .map((arg) => variant ? { source: modSource(arg), ...variant } : modSource(arg));
     const local = [];
     for (const path of a.pos.filter((arg) => !/^https?:\/\//i.test(arg))) {
       let stat: ReturnType<typeof statSync>;
@@ -177,8 +181,12 @@ async function marketplaceCmd(a: Args, out: Out, apply: boolean): Promise<number
     const firmware = await deviceFirmware(dev);
     const snapshot = await readInstalledMods(dev);
     if (snapshot?.ram && !temporary) throw new Error("end the temporary install before previewing a persistent marketplace install");
-    const readExact = (source: ModSource, identity: ModReleaseIdentity) => read(source, identity.tag);
-    const readLatest = (source: ModSource) => read(source);
+    const readExact = (source: ModSource, identity: ModReleaseIdentity) =>
+      read(source, identity.tag, { sha256: identity.sha256 });
+    const readLatest = (source: ModSource, selection?: { id: string; tag?: string; sha256?: string; installed?: { tag: string; sha256: string } }) =>
+      read(source, selection?.tag, selection && a.flags.has("updates")
+        ? { ...selection, compatibility: { platform: device.platform, firmware: firmware.version, sdk: platform.meta.sdk } }
+        : selection);
     const readLocal = (mod: NonNullable<typeof snapshot>["mods"][number]) => {
       if (!snapshot) throw new Error("installed snapshot unavailable");
       return readInstalledLocalMod(snapshot, mod, (path) => dev.pull(path));
@@ -240,13 +248,13 @@ async function marketplaceCmd(a: Args, out: Out, apply: boolean): Promise<number
 
 register(`${MOD}plan`, {
   summary: "preview a complete marketplace mod set without installing it",
-  usage: "tg mod plan --bundle=<core-only zip> [repository URL or mod ZIP ... | --updates] [--remove=<id,...>] [--temporary] [--mod-proxy=<url>] [--allow-unattested] [--serial=S]",
+  usage: "tg mod plan --bundle=<core-only zip> [repository URL or mod ZIP ... | --updates] [--id=<id> --tag=<tag> --sha256=<digest>] [--remove=<id,...>] [--temporary] [--mod-proxy=<url>] [--allow-unattested] [--serial=S]",
   run: (a, out) => marketplaceCmd(a, out, false),
 });
 
 register(`${MOD}apply`, {
   summary: "install a previously previewed marketplace mod set",
-  usage: "tg mod apply --bundle=<core-only zip> [repository URL or mod ZIP ... | --updates] [--remove=<id,...>] [--temporary] [--mod-proxy=<url>] [--allow-unattested] --confirm=<confirmation> [--serial=S]",
+  usage: "tg mod apply --bundle=<core-only zip> [repository URL or mod ZIP ... | --updates] [--id=<id> --tag=<tag> --sha256=<digest>] [--remove=<id,...>] [--temporary] [--mod-proxy=<url>] [--allow-unattested] --confirm=<confirmation> [--serial=S]",
   run: (a, out) => marketplaceCmd(a, out, true),
 });
 
@@ -386,11 +394,11 @@ async function installCmd(a: Args, out: Out, target: "vendor" | "ram"): Promise<
     if (selected.some((id) => !localIds.includes(id))) throw new Error("positional IDs must name local mods");
     const read = modReader(a);
     const prepared = await planLocalMods(bundle, installedSnapshot, selected, fw.version,
-      (source, identity) => read(source, identity.tag),
+      (source, identity) => read(source, identity.tag, { sha256: identity.sha256 }),
       (mod) => {
         if (!installedSnapshot) throw new Error("installed snapshot unavailable");
         return readInstalledLocalMod(installedSnapshot, mod, (path) => dev.pull(path));
-      }, { sources, readLatest: (source) => read(source) });
+      }, { sources, readLatest: (source, selection) => read(source, undefined, selection) });
     if (JSON.stringify(installedSnapshot) !== JSON.stringify(await readInstalledMods(dev)))
       throw new Error("installed set changed while preparing the preview");
     const confirmation = await sha256Hex(new TextEncoder().encode(JSON.stringify({
