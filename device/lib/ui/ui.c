@@ -283,7 +283,7 @@ static int popup_open(tg_ui *ui) {
         ui->popup_lock = -1;
         return -2;
     }
-    ui->popup_len = sizeof(tg_popup_hdr) + (size_t)POP_W * POP_H * 4;
+    ui->popup_len = sizeof(tg_popup_hdr) + (size_t)ui->pop_w * ui->pop_h * 4;
     /* A crashed holder can leave both its mapping and its acknowledgement behind. */
     char ack[TGC_PATH_MAX];
     tgc_join(ack, sizeof ack, TG_PATH_RUN, TG_FILE_POPUP ".shown");
@@ -294,7 +294,7 @@ static int popup_open(tg_ui *ui) {
     void *m = mmap(NULL, ui->popup_len, PROT_READ | PROT_WRITE, MAP_SHARED, ui->popup_fd, 0);
     if (m == MAP_FAILED) return -1;
     ui->popup_map = m;
-    *ui->popup_map = (tg_popup_hdr){ .magic = TG_POPUP_MAGIC, .x = POP_X, .y = POP_Y, .w = POP_W, .h = POP_H };
+    *ui->popup_map = (tg_popup_hdr){ .magic = TG_POPUP_MAGIC, .x = ui->pop_x, .y = ui->pop_y, .w = ui->pop_w, .h = ui->pop_h };
     ui->popup = 1;
     return 0;
 }
@@ -682,9 +682,10 @@ int tg_ui_key(tg_ui *ui, int timeout_ms) {
 
 /* ---- open / close -------------------------------------------------------- */
 
-static tg_ui *open_common(const char *app, int popup) {
+static tg_ui *open_common(const char *app, int popup, int x, int y, int w, int h) {
     tg_ui *ui = calloc(1, sizeof *ui);
     if (!ui) return NULL;
+    ui->pop_x = x; ui->pop_y = y; ui->pop_w = w; ui->pop_h = h;
     snprintf(ui->app, sizeof ui->app, "%s", app ? app : "ui");
     ui->lease_fd = ui->key_fd[0] = ui->key_fd[1] = ui->popup_fd = ui->popup_lock = -1;
     pthread_mutex_init(&ui->mu, NULL);
@@ -704,7 +705,8 @@ static tg_ui *open_common(const char *app, int popup) {
         int rc = popup_open(ui);
         if (rc == -2) goto fail;
         if (rc == 0) {
-            tg_ui_message(ui, "", NULL);
+            if (popup == 2) memset(ui->px, 0, (size_t)TG_UI_W * TG_UI_H * 4);   /* a bar: nothing yet */
+            else tg_ui_message(ui, "", NULL);
             tg_ui_present(ui);
 #ifdef TG_HOST
             int ok = 1;
@@ -719,9 +721,10 @@ static tg_ui *open_common(const char *app, int popup) {
                 return ui;
             }
             keys_close(ui);
-            ui_log(ui, 'W', "core.display did not show the popup: full screen instead");
+            ui_log(ui, 'W', "core.display did not show the popup%s", popup == 2 ? "" : ": full screen instead");
         }
         popup_close(ui);
+        if (popup == 2) goto fail;
         ui->pushed = 0;
     }
 #ifndef TG_HOST
@@ -742,8 +745,13 @@ fail:
     return NULL;
 }
 
-tg_ui *tg_ui_open(const char *app) { return open_common(app, 0); }
-tg_ui *tg_ui_open_popup(const char *app) { return open_common(app, 1); }
+tg_ui *tg_ui_open(const char *app) { return open_common(app, 0, POP_X, POP_Y, POP_W, POP_H); }
+tg_ui *tg_ui_open_popup(const char *app) { return open_common(app, 1, POP_X, POP_Y, POP_W, POP_H); }
+
+tg_ui *tg_ui_open_popup_at(const char *app, int x, int y, int w, int h) {
+    if (w <= 0 || h <= 0 || x < 0 || y < 0 || x > TG_UI_W - w || y > TG_UI_H - h) return NULL;
+    return open_common(app, 2, x, y, w, h);
+}
 
 void tg_ui_close(tg_ui *ui) {
     if (!ui) return;

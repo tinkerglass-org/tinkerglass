@@ -6,7 +6,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { compile } from "svelte/compiler";
 import { render } from "svelte/server";
 
-test("mod catalog displays manifest validation errors", async () => {
+test("mod catalog filters alpha, labels beta and displays manifest errors", async () => {
   const dir = dirname(fileURLToPath(import.meta.url));
   const source = join(dir, "../src/lib/components/ModCatalog.svelte");
   const tmp = mkdtempSync(join(dir, ".catalog-test-"));
@@ -18,6 +18,17 @@ test("mod catalog displays manifest validation errors", async () => {
       sdk: "*", platforms: { zv902: "*" }, build: { preload: { src: ["main.c"] } } };
     const valid = render(Catalog, { props: { found: { "mods/example/mod.json": manifest } } }).body;
     assert.match(valid, /Example/);
+    const maturities = render(Catalog, { props: { found: {
+      "mods/alpha/mod.json": { ...manifest, id: "alpha", name: "Alpha", maturity: "alpha" },
+      "mods/beta/mod.json": { ...manifest, id: "beta", name: "Beta", maturity: "beta" },
+    } } }).body;
+    assert.doesNotMatch(maturities, />Alpha</);
+    assert.match(maturities, /Beta.*class="pill warn">BETA<\/span>/);
+    const preview = render(Catalog, { props: { found: {
+      "mods/alpha/mod.json": { ...manifest, id: "alpha", name: "Alpha", maturity: "alpha" },
+      "mods/beta/mod.json": { ...manifest, id: "beta", name: "Beta", maturity: "beta" },
+    }, showAlpha: true } }).body;
+    assert.match(preview, /Alpha.*class="pill warn">ALPHA<\/span>/);
     const invalid = render(Catalog, { props: { found: {
       "mods/example/mod.json": { ...manifest, build: { preload: { src: 42 } } },
     } } }).body;

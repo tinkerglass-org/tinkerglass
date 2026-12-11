@@ -12,7 +12,9 @@
  *    them while the GUI is hidden, the app's claimed keys while it shows;
  *  - a release passes only if the UI got the press, so the UI never thinks a
  *    key is still down (e.g. the OK that launched the app) and never sees a
- *    release without its press.
+ *    release without its press;
+ *  - a trigger key (the console's key on the home screen) is ours: its press,
+ *    its repeats and its release are dropped, and the press is counted.
  *
  * Header-only so a host test can drive it. SPDX-License-Identifier: AGPL-3.0-or-later
  */
@@ -22,9 +24,11 @@
 #include <linux/input.h>
 #include <stddef.h>
 
-/* One bit per key code: the UI got this key's press and not yet its release. */
+/* One bit per key code. down: the UI got this key's press and not yet its release; taken: its
+ * press was a trigger, so its repeats and release are ours too. */
 typedef struct {
     unsigned char down[(KEY_MAX + 8) / 8];
+    unsigned char taken[(KEY_MAX + 8) / 8];
 } kf_state;
 
 static inline int kf_watched(unsigned code, const unsigned *codes, int ncodes) {
@@ -33,20 +37,24 @@ static inline int kf_watched(unsigned code, const unsigned *codes, int ncodes) {
     return 0;
 }
 
-static inline int kf_is_down(const kf_state *s, unsigned code) {
-    return (__atomic_load_n(&s->down[code / 8], __ATOMIC_RELAXED) >> (code % 8)) & 1;
+static inline int kf_bit(const unsigned char *set, unsigned code) {
+    return (__atomic_load_n(&set[code / 8], __ATOMIC_RELAXED) >> (code % 8)) & 1;
 }
 
-static inline void kf_set_down(kf_state *s, unsigned code, int on) {
+static inline void kf_set_bit(unsigned char *set, unsigned code, int on) {
     unsigned char bit = (unsigned char)(1u << (code % 8));
-    if (on) __atomic_fetch_or(&s->down[code / 8], bit, __ATOMIC_RELAXED);
-    else __atomic_fetch_and(&s->down[code / 8], (unsigned char)~bit, __ATOMIC_RELAXED);
+    if (on) __atomic_fetch_or(&set[code / 8], bit, __ATOMIC_RELAXED);
+    else __atomic_fetch_and(&set[code / 8], (unsigned char)~bit, __ATOMIC_RELAXED);
 }
+
+static inline int kf_is_down(const kf_state *s, unsigned code) { return kf_bit(s->down, code); }
+static inline void kf_set_down(kf_state *s, unsigned code, int on) { kf_set_bit(s->down, code, on); }
 
 /* Filter n input events in place; returns how many are left (in order).
- * drop: the watched keys whose presses the UI must not get now. */
+ * drop: the watched keys whose presses the UI must not get now.
+ * trigger: a watched key whose press is ours now (0: none); *fired counts those presses. */
 static inline size_t kf_filter(kf_state *s, struct input_event *ev, size_t n, const unsigned *drop, int ndrop,
-                               const unsigned *codes, int ncodes) {
+                               const unsigned *codes, int ncodes, unsigned trigger, int *fired) {
     size_t out = 0;
     for (size_t i = 0; i < n; i++) {
         const struct input_event *e = &ev[i];
@@ -55,6 +63,13 @@ static inline size_t kf_filter(kf_state *s, struct input_event *ev, size_t n, co
             if (e->value == 0) {                 /* release: only after a press the UI got */
                 keep = kf_is_down(s, e->code);
                 kf_set_down(s, e->code, 0);
+                kf_set_bit(s->taken, e->code, 0);
+            } else if (kf_bit(s->taken, e->code)) {          /* repeat of a trigger's press */
+                keep = 0;
+            } else if (e->value == 1 && e->code == trigger) {
+                keep = 0;
+                kf_set_bit(s->taken, e->code, 1);
+                if (fired) (*fired)++;
             } else if (kf_watched(e->code, drop, ndrop)) {   /* press or repeat the app takes */
                 keep = 0;
             } else if (e->value == 1) {

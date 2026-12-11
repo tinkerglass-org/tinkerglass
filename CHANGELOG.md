@@ -24,10 +24,16 @@ manifest's `sdk` and `requires` ([docs/mods.md](docs/mods.md)). Newest first.
 
 - Launch requests through tg_request.h: several at once, none replacing another.
 - The More menu lists only core entries.
+- Requests from core.display's console key start the console as a tap does (`TG_LAUNCHED_BY=menu`).
+- The More menu entries stay available during liveview (they no longer copy Wireless Streaming's
+  enable rule).
 
 ### core.display 1.1.0
 
 - Status pills next to DJI's readouts, from `home.pills`, and the `status_icons` setting.
+- The console key: LEFT on the home screen opens the console; LEFT anywhere else stays DJI's. The
+  `console_key` setting turns it off.
+- Popups slide in from the right edge.
 
 ### core.link 1.1.1
 

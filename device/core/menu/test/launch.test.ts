@@ -51,11 +51,11 @@ test("a request left while the worker reads another waits for its next turn", as
   assert.deepEqual(left(), [], "taken requests are gone");
 });
 
-test("the console's requests start an app as a tap does (TG_LAUNCHED_BY=menu); the PC's and tgd's are requests", async () => {
+test("the console's and the console key's requests start an app as a tap does (TG_LAUNCHED_BY=menu); the PC's and tgd's are requests", async () => {
   const { drive, launchedBy } = setup();
-  drive("from settings demo.0 apps", "from link demo.0 pc", "from host demo.0 adb", "from tgd demo.0 boot", "take");
-  await until(() => launchedBy().length === 4, "all four started");
-  assert.deepEqual(launchedBy(), ["adb request", "apps menu", "boot request", "pc request"]);
+  drive("from settings demo.0 apps", "from display demo.0 key", "from link demo.0 pc", "from host demo.0 adb", "from tgd demo.0 boot", "take");
+  await until(() => launchedBy().length === 5, "all five started");
+  assert.deepEqual(launchedBy(), ["adb request", "apps menu", "boot request", "key menu", "pc request"]);
 });
 
 test("requests from several writers at once: each started once", async () => {

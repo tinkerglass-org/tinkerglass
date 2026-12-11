@@ -41,6 +41,8 @@
   const without = (id: string) => app.install(installedMods.map((m) => m.id).filter((x) => x !== id), { ram: false });
   const update = (ram: boolean) => app.install(app.update?.selection ?? app.selection(), { ram });
   const upd = $derived(app.update);
+  const down = $derived(upd ? null : app.downgrade);
+  const downgrade = (ram: boolean) => app.install(app.downgrade?.selection ?? app.selection(), { ram, downgrade: true });
   // a crash notice can be dismissed; it comes back only for a different crash
   const dismissedKey = "tg.crash.dismissed";
   let dismissed = $state((() => { try { return localStorage.getItem(dismissedKey); } catch { return null; } })());
@@ -70,7 +72,7 @@
             {#if phase === "lost"}The page lost its connection to the goggles (the cable, the USB port,
             or another program took them over). The mods keep running on them, and this page picks
             them up again by itself once they are back.
-            {:else if phase === "running" && app.finalCheck}Find them in the goggles' menu. For about half a minute they are being watched; if they crash, {app.op?.kind === "update" ? "the previous version comes back by itself" : "the goggles go back to their normal menu"}.
+            {:else if phase === "running" && app.finalCheck}Find them in the goggles' menu. For about half a minute they are being watched; if they crash, {app.op?.kind === "update" || app.op?.kind === "downgrade" ? "the previous version comes back by itself" : "the goggles go back to their normal menu"}.
             {:else if phase === "running"}Find them in the goggles' menu{s?.ram ? " until the goggles restart (this is a try)" : app.bootState === "on" ? ", now and after every power-on" : " until you switch the goggles off"}.
             {:else if phase === "starting"}The goggles' menu is restarting with the mods.
             {:else if phase === "paused"}Start at power-on is set to never (<code>tg boot never</code>): no mods start, here or at power-on.
@@ -157,6 +159,25 @@
         <span>Everything is installed anew, as one piece. Your settings{app.bootState === "on" ? " and start at power-on" : ""} stay as they are.</span>
         <div><button class="primary" onclick={() => update(false)} disabled={!!app.busy}><Icon name="download" size={18} /> Update</button></div>
       {/if}
+    </div>
+  {/if}
+
+  {#if down}
+    <div class="note warn down">
+      <Icon name="alert" />
+      <strong>This site has an older version: {down.from} → {down.to}</strong>
+      {#if down.changed.length || down.core}
+        <ul class="small">
+          {#each down.changed as c (c.id)}<li>{c.name} {c.from} → {c.to}</li>{/each}
+          {#if down.core}<li>tinkerglass' core</li>{/if}
+        </ul>
+      {/if}
+      {#if down.gone.length}<span>Not in this version: <strong>{down.gone.join(", ")}</strong>. It is left out; its settings stay on the goggles.</span>{/if}
+      <span>Developer mode only. Installed like an update (a new version directory, checked and switched as a whole). A permanent downgrade that fails its health check is rolled back to the installed version. A try until restart returns to the installed version after restart. Newer settings that the older version does not know are ignored.</span>
+      <div class="row">
+        <button onclick={() => downgrade(true)} disabled={!!app.busy}><Icon name="play" size={18} /> Try until restart</button>
+        <button class="danger" onclick={() => downgrade(false)} disabled={!!app.busy}><Icon name="download" size={18} /> Downgrade permanently</button>
+      </div>
     </div>
   {/if}
 
@@ -296,7 +317,7 @@
   .tabs button.active::after { transform: scaleX(1); }
   .empty { justify-items: center; text-align: center; padding: 32px; }
   .empty .ico { display: inline-grid; place-items: center; width: 48px; height: 48px; border-radius: 14px; background: var(--surface-2); color: var(--muted); }
-  .upd ul { margin: 0; padding-left: 20px; }
+  .upd ul, .down ul { margin: 0; padding-left: 20px; }
   .danger-zone { border-color: color-mix(in srgb, var(--bad) 35%, var(--line)); }
   @media (max-width: 600px) {
     .state { width: 36px; height: 36px; }

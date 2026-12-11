@@ -59,3 +59,12 @@ Action value layout (at `[4]`):
 
 EwSignal PLT interposition causes SIGSEGV after 30-40s. Keep signal-related
 functions `static`. Action dispatch uses marker-based slot patching on f[4]+0x20.
+
+## Enable outlet: keep clones available
+
+Item data `+0x50..+0x67` (`d[10..12]`) is the enable outlet, an EW property reference
+`{object, getter, setter}`. `MxBindableMenuItem_InitializeWithData` passes it to
+`MxBindableMenuItem_OnSetEnableOutlet`, which attaches `_onEnableOutlet` as an observer; that
+reads it with `EwOnGetBool` into the item's enabled flag (`+0x8c8`, which `Activate` checks).
+Wireless Streaming's outlet is false during liveview, so clones that keep it are greyed out and
+ignore OK. With `d[10..12] = 0` no observer is attached and the flag keeps its `_Init` value, 1.

@@ -15,15 +15,18 @@
  * What a set replaces is chosen by the sound the UI asks for (a WAV name;
  * DJI maps them all to a few buzzer patterns): the navigation clicks (move,
  * select, back) and the "connected" chime. Everything else, warnings above
- * all, stays stock in every choice, including "Off": a low battery must
- * never be silent, and with the clicks changed the stock beep of a warning
- * is easier to tell apart than before. Repeating sounds (count > 0) stay
- * stock too, since only DJI's player can stop them.
+ * all, keeps its stock pattern in every choice. Repeating sounds (count > 0)
+ * stay with DJI's player too, since only it can stop them.
  *
  * Volume scales the duty of every note we play (snd_duty), so it covers the
  * sets and, below or above 100 %, Original's clicks too: they are then played
  * from DJI's own patterns (buzzer.json) by us. At 100 % Original is the
- * untouched stock path. Warnings keep the stock volume, like their sound.
+ * untouched stock path.
+ *
+ * "Apply to all sounds" (on by default) carries volume and Off over to every note
+ * DJI's player plays: warnings, recording, repeating sounds, all at the same
+ * volume, and with Off all silent. Turned off, those keep the stock volume
+ * and always sound, so a low battery is never silent (snd_note_duty).
  *
  * Header-only so a host test can drive it. SPDX-License-Identifier: AGPL-3.0-or-later
  */
@@ -183,6 +186,15 @@ static inline int snd_decide(int c, int volume, const char *wav, unsigned count,
     if (!s) return SND_PASS;
     *out = &s->p[kind];
     return SND_PLAY;
+}
+
+/* The duty to play one of DJI's own notes with (one the UI's sound passed on
+ * to DJI's player), -1 to keep it silent. Our own notes never come here:
+ * they are scaled once, by play(). */
+static inline int snd_note_duty(int c, int volume, int all, int duty) {
+    if (!all) return duty;
+    if (c == SND_OFF) return -1;
+    return snd_duty(duty, volume);
 }
 
 #endif

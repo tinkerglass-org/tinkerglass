@@ -3,13 +3,14 @@
   // one primary action. "Try" (until the goggles restart) is the secondary one, except on
   // PR previews, where it comes first.
   import { app } from "#web/app.svelte.ts";
-  import { isCore, isExperimental, modMaturity, requiredIds, supportsFirmware, type Manifest } from "#core/mod/manifest.ts";
+  import { isAlpha, isCore, modMaturity, requiredIds, supportsFirmware, type Manifest } from "#core/mod/manifest.ts";
   import { device } from "#core/contract.ts";
-  import { IS_DEV } from "#web/site.ts";
+  import { IS_DEV, PREVIEW_PR } from "#web/site.ts";
   import Icon, { type IconName } from "./Icon.svelte";
 
   const mods = $derived(
-    (app.bundle?.meta.mods ?? []).filter((m) => !isCore(m.manifest.id) && (app.devMode || !isExperimental(m.manifest))),
+    (app.bundle?.meta.mods ?? []).filter((m) =>
+      !isCore(m.manifest.id) && (app.devMode || PREVIEW_PR !== undefined || !isAlpha(m.manifest))),
   );
   let chosen = $state<string[]>(app.selection());
   /** What the chosen mods require (the install adds it whatever its box says): id → the name of a mod that needs it */
@@ -22,7 +23,7 @@
     for (const id of chosen) add(byId.get(id));
     return out;
   });
-  /** What the install adds, counted from the whole bundle: a chosen experimental mod stays chosen with Developer mode off */
+  /** What the install adds, counted from the whole bundle: a chosen alpha mod stays chosen with Developer mode off */
   const picked = $derived(
     (app.bundle?.meta.mods ?? []).filter((m) => !isCore(m.manifest.id) && (chosen.includes(m.manifest.id) || required.has(m.manifest.id))),
   );
@@ -113,7 +114,7 @@
 
     {#if hidden}
       <p class="muted small" data-testid="hidden-selection">
-        {hidden} chosen experimental mod{hidden === 1 ? " is" : "s are"} not listed while Developer mode is off, and
+        {hidden} chosen alpha mod{hidden === 1 ? " is" : "s are"} not listed while Developer mode is off, and
         {hidden === 1 ? "is" : "are"} installed with the rest.
       </p>
     {/if}

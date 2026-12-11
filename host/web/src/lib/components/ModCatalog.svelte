@@ -1,12 +1,12 @@
 <script lang="ts">
-  import { isExperimental, validateManifest } from "#core/mod/manifest.ts";
+  import { isAlpha, modMaturity, validateManifest } from "#core/mod/manifest.ts";
 
-  let { found }: { found: Record<string, unknown> } = $props();
+  let { found, showAlpha = false }: { found: Record<string, unknown>; showAlpha?: boolean } = $props();
   const catalog = $derived.by(() => {
     try {
       return {
         mods: Object.entries(found).map(([path, value]) => validateManifest(value, path))
-          .filter((m) => !isExperimental(m)).sort((a, b) => a.name.localeCompare(b.name)),
+          .filter((m) => showAlpha || !isAlpha(m)).sort((a, b) => a.name.localeCompare(b.name)),
         error: null,
       };
     } catch (error) {
@@ -21,7 +21,7 @@
   <div class="grid">
     {#each catalog.mods as m (m.id)}
       <article class="card">
-        <h2>{m.name}</h2>
+        <h2>{m.name}{#if modMaturity(m) !== "stable"} <span class="pill warn">{modMaturity(m).toUpperCase()}</span>{/if}</h2>
         <p>{m.summary}</p>
         {#if m.description}<p class="small muted">{m.description}</p>{/if}
         {#if m.capabilities?.length}<p class="small">Does: {m.capabilities.join(" · ")}</p>{/if}

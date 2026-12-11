@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Bundle, BundleMod } from "../src/bundle.ts";
-import { authorNames, isExperimental, modMaturity, supportsFirmware, validateManifest } from "../src/mod/manifest.ts";
+import { authorNames, isAlpha, isExperimental, modMaturity, supportsFirmware, validateManifest } from "../src/mod/manifest.ts";
 import { defaultSelection, resolveSelection } from "../src/plan.ts";
 import { firmwareInfo } from "../src/contract.ts";
 import { install } from "../src/install.ts";
@@ -75,6 +75,8 @@ test("schema 3 validates structured authors and maturity while accepting legacy 
   assert.deepEqual(authorNames(modern), ["Ada"]);
   assert.equal(modMaturity(modern), "beta");
   assert.equal(isExperimental(modern), true);
+  assert.equal(isAlpha(modern), false);
+  assert.equal(isAlpha(mod("alpha", { maturity: "alpha" }).manifest), true);
   const legacy = mod("legacy", { authors: ["Ada"] }).manifest;
   assert.deepEqual(authorNames(legacy), ["Ada"]);
   assert.equal(modMaturity(mod("stable").manifest), "stable");
@@ -97,10 +99,10 @@ test("schema 3 rejects experimental and schema 2 retains its legacy behavior", (
   assert.equal(isExperimental(legacy), true);
 });
 
-test("maturity controls default selection and warns on end of life", () => {
+test("beta can be selected by default; alpha and end-of-life cannot", () => {
   const mods = ["stable", "alpha", "beta", "eol"].map((maturity) => mod(`mod_${maturity}`, { default: true, maturity }));
   const b = bundle(mods);
-  assert.deepEqual(defaultSelection(b), ["mod_stable"]);
+  assert.deepEqual(defaultSelection(b), ["mod_stable", "mod_beta"]);
   assert.match(resolveSelection(b, ["mod_eol"], null).warnings.join("\n"), /end-of-life/);
 });
 

@@ -19,7 +19,7 @@ before(() => {
 after(() => rmSync(TMP, { recursive: true, force: true }));
 
 const EV_SYN = 0, EV_KEY = 1, EV_MSC = 4;
-const OK = 28, BACK = 158, UP = 108, POWER = 116;
+const OK = 28, BACK = 158, UP = 108, LEFT = 106, POWER = 116;
 const SYN = `ev ${EV_SYN} 0 0`;
 const key = (code: number, value: number) => `ev ${EV_KEY} ${code} ${value}`;
 
@@ -67,4 +67,21 @@ test("UI shown with claimed keys: only those are kept from the UI, the others pa
   ]);
   assert.deepEqual(shown, [`1 ${UP} 1`, `1 ${UP} 0`, "0 0 0"], "OK and Back are the app's");
   assert.deepEqual(none, [`1 ${OK} 1`, `1 ${OK} 0`], "a UI menu is open: nothing is claimed");
+});
+
+test("the console's key on the home screen: its press fires, the press, repeats and release are dropped", () => {
+  const [r] = run([`trigger ${LEFT}`, key(LEFT, 1), SYN, key(LEFT, 2), key(LEFT, 2), key(OK, 1), key(OK, 0), key(LEFT, 0), SYN, "read"]);
+  assert.deepEqual(r, ["0 0 0", `1 ${OK} 1`, `1 ${OK} 0`, "0 0 0", "fired 1"], "other keys pass");
+});
+
+test("a trigger press stays ours after the trigger is disarmed (the home screen left meanwhile)", () => {
+  const [first, rest] = run([`trigger ${LEFT}`, key(LEFT, 1), "read", "trigger 0", key(LEFT, 2), key(LEFT, 0), "read"]);
+  assert.deepEqual(first, ["fired 1"]);
+  assert.deepEqual(rest, [], "neither the repeat nor the release reaches the UI");
+});
+
+test("disarmed: the key goes to the UI; a press the UI got keeps its repeats and release when armed later", () => {
+  const [ui, later] = run([key(LEFT, 1), "read", `trigger ${LEFT}`, key(LEFT, 2), key(LEFT, 0), key(LEFT, 1), "read"]);
+  assert.deepEqual(ui, [`1 ${LEFT} 1`]);
+  assert.deepEqual(later, [`1 ${LEFT} 2`, `1 ${LEFT} 0`, "fired 1"], "the next press is a trigger again");
 });

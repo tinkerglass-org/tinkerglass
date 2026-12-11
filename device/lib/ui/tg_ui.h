@@ -48,6 +48,10 @@ tg_ui *tg_ui_open(const char *app);
  * canvas starts transparent; tg_ui_pane and tg_ui_message draw the card). Falls back to
  * tg_ui_open's full screen when core.display can't show popups. */
 tg_ui *tg_ui_open_popup(const char *app);
+/* A popup of any size at (x, y), e.g. a bar at the screen's foot. Nothing is drawn for it: the
+ * canvas outside the rectangle is never shown, inside it starts transparent. No full-screen
+ * fallback: NULL when core.display can't show it (or the rectangle is off the screen). */
+tg_ui *tg_ui_open_popup_at(const char *app, int x, int y, int w, int h);
 /* Give everything back; the stock GUI shows again. */
 void tg_ui_close(tg_ui *ui);
 

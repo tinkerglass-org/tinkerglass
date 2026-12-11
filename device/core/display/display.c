@@ -28,6 +28,7 @@
  *  - Screenshot on request: write a scale (1, 2 or 4; empty = 1) to
  *    run/display/screencap.req, the GUI's scanout buffer appears as
  *    run/display/screencap.bgra (BGRA, 1920x1080 / scale, box-filtered).
+ *  - Clears a pointer DJI forgot to initialise, a crash at the UI's start (tutorial.h).
  *  - ui_post: runs a module's function on the UI thread. EwProcessSignals,
  *    which the UI's main loop (EwGuiRun in libew_gls) calls once per round
  *    through the PLT, is interposed; queued functions run after it.
@@ -40,6 +41,11 @@
  *    image's bitmap on the UI thread, and only that part is redrawn.
  *    The GUI stays visible around it; the buttons are kept from
  *    the UI as with the GUI-hide lease. The view goes when the lock does.
+ *    A new popup slides in from the right edge (slide.h, limits.popup_slide_ms).
+ *  - Console key: LEFT on the home screen (the UI's focus on its OSD view, the
+ *    gate DJI's own cursor keys use) is kept from the UI and starts the
+ *    console (core.settings) through a launch request; with a popup, a lease or
+ *    anything else of the UI open, LEFT is the UI's as before.
  *
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
@@ -65,8 +71,11 @@
 #include <unistd.h>
 
 #include "tg_popup.h"
+#include "tg_request.h"
 #include "tg.h"
 #include "keyfilter.h"
+#include "slide.h"
+#include "tutorial.h"
 #include "bgsupp.h"
 #include "badge.h"
 
@@ -88,10 +97,19 @@ static volatile int g_hidden_now;    /* a lease is applied (GUI at the lease's a
 static volatile int g_alpha_now;     /* the applied lease's GUI alpha (0: hidden) */
 static volatile int g_popup_now;     /* an app's popup is shown (keys kept from the UI) */
 static volatile int g_ui_busy;       /* the UI shows something that takes the buttons (UI thread) */
+static volatile int g_ui_home;       /* the UI's focus is on its OSD view: the home screen (UI thread) */
+static volatile int g_console_want;  /* the console key was pressed on the home screen; the worker asks */
+static volatile int g_console_key;   /* setting "console_key" */
 #define MAX_CLAIM 6
 static unsigned g_claim[MAX_CLAIM];  /* the lease's keys, kept from a shown UI while it is not busy */
 static volatile int g_nclaim;
 static volatile int g_active;        /* tg_mod_init ran: this is the modded dji_glasses */
+
+static long mono_ms(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (long)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+}
 
 /* ---- atomic entry detour (proven on hardware, see git history) ------------
  * push_frame is a small leaf whose first instruction is position independent.
@@ -251,7 +269,13 @@ static ssize_t ui_read(int fd, void *buf, size_t count) {
             drop = g_claim;
             ndrop = __atomic_load_n(&g_nclaim, __ATOMIC_ACQUIRE);
         }
-        size_t n = kf_filter(&g_kf, (struct input_event *)buf, in, drop, ndrop, g_kf_codes, ncodes);
+        /* the console key, only where the UI itself would ignore it (see ui_tick) */
+        unsigned trigger = !ndrop && __atomic_load_n(&g_console_key, __ATOMIC_RELAXED) &&
+                           !__atomic_load_n(&g_hidden_now, __ATOMIC_RELAXED) &&
+                           __atomic_load_n(&g_ui_home, __ATOMIC_RELAXED) ? TG_KEY_LEFT_CODE : 0;
+        int fired = 0;
+        size_t n = kf_filter(&g_kf, (struct input_event *)buf, in, drop, ndrop, g_kf_codes, ncodes, trigger, &fired);
+        if (fired) __atomic_store_n(&g_console_want, 1, __ATOMIC_RELAXED);
         if (n < in) __atomic_fetch_add(&g_kf_dropped, in - n, __ATOMIC_RELAXED);
         if (n) return (ssize_t)(n * sizeof(struct input_event));
         /* only filtered keys: a non-blocking reader is told "nothing yet", a
@@ -354,8 +378,18 @@ static volatile uint32_t g_pop_have;         /* the frame the bitmap holds (0: n
 /* UI thread only */
 static void *g_pop_view, *g_pop_raw, *g_pop_group, *g_pop_parent;
 static popmap *g_pop_pm;                     /* the popup the view shows */
+static XRect g_pop_at;                       /* where the group is now (root coordinates) */
+static long g_slide_t0 = -1;                 /* monotonic ms the slide-in started; -1: none */
 static void *g_pop_spare;                    /* a bitmap a failed popup left, for the next of its size */
 static XPoint g_pop_spare_sz;
+
+/* McTutorial::Manager::init() */
+__attribute__((visibility("default"))) void _ZN10McTutorial7Manager4initEv(void *self) {
+    void (*real)(void *) = (void (*)(void *))dlsym(RTLD_NEXT, "_ZN10McTutorial7Manager4initEv");
+    uint64_t was = tutorial_clear(self, dlsym(RTLD_NEXT, "_ZN10McTutorial7Manager15runStateMachineEv"));
+    if (was && H) TG_LOG(H, TG_INFO, "the tutorial's state pointer was 0x%llx before its init: cleared", (unsigned long long)was);
+    if (real) real(self);
+}
 
 typedef int (*needs_update_fn)(void *root);
 __attribute__((visibility("default"))) int CoreRoot__DoesNeedUpdate(void *root) {
@@ -393,6 +427,7 @@ static void popup_remove(void *arg) {
     if (pm == g_pop_pm) {
         popup_ack(0);
         if (g_pop_group && g_pop_parent) E.remove(g_pop_parent, g_pop_group);
+        g_slide_t0 = -1;
         /* the group, the view, its ResourcesBitmap and the bitmap are the UI's garbage now */
         g_pop_group = g_pop_view = g_pop_raw = NULL;
         g_pop_pm = NULL;
@@ -453,8 +488,11 @@ static void popup_apply(void *arg) {
         *(int *)(res + 52) = *(int *)(rb + 20);
         memcpy(res + 56, rb + 4, 8);
         res[65] = 1;
-        XRect r = { hd->x, hd->y, hd->x + hd->w, hd->y + hd->h }, local = { 0, 0, hd->w, hd->h };
+        /* off the right edge first; slide_step brings it to hd->x */
+        XRect r = { TG_SCREEN_W, hd->y, TG_SCREEN_W + hd->w, hd->y + hd->h }, local = { 0, 0, hd->w, hd->h };
         E.set_bounds(group, r);
+        g_pop_at = r;
+        g_slide_t0 = mono_ms();
         E.set_bounds(view, local);
         E.set_bitmap(view, res);
         E.add(group, view, 0);
@@ -478,6 +516,26 @@ failed:
     __atomic_store_n(&g_pop_have, seq, __ATOMIC_RELAXED);
 out:
     __atomic_store_n(&g_pop_pending, 0, __ATOMIC_RELEASE);
+}
+
+/* UI thread, every round: move a sliding popup; 1 while it moves. Frames copied meanwhile are
+ * invalidated in the group's own coordinates, so they stay right wherever the group is. */
+static int slide_step(void) {
+    if (g_slide_t0 < 0 || !g_pop_group || !g_pop_pm) return 0;
+    const tg_popup_hdr *hd = g_pop_pm->map;
+    long t = mono_ms() - g_slide_t0;
+    int x = slide_x(TG_SCREEN_W, hd->x, t, TG_LIMIT_POPUP_SLIDE_MS);
+    if (x != g_pop_at.x1) {
+        XRect was = g_pop_at, r = { x, hd->y, x + hd->w, hd->y + hd->h };
+        E.set_bounds(g_pop_group, r);
+        g_pop_at = r;
+        /* the strip the card left (it only moves left) */
+        XRect gone = { r.x2 < was.x1 ? was.x1 : r.x2, r.y1, was.x2, r.y2 };
+        if (gone.x1 < gone.x2) E.invalidate(g_pop_parent, gone);
+        E.invalidate(g_pop_group, (XRect){ 0, 0, hd->w, hd->h });
+    }
+    if (x == hd->x) g_slide_t0 = -1;
+    return 1;
 }
 
 /* worker: open the frame file of a new popup (NULL: none, or not a valid one yet) */
@@ -561,8 +619,11 @@ static void badge_load(void) {
 }
 
 __attribute__((visibility("default"))) void tg_mod_changed(int what) {
-    if (!(what & TG_CHANGED_CONFIG) || !g_nbsrc) return;
+    if (!(what & TG_CHANGED_CONFIG)) return;
     char value[16];
+    int key = H->cfg_get(NULL, "console_key", value, sizeof value) > 0 && value[0] == '1';
+    __atomic_store_n(&g_console_key, key, __ATOMIC_RELAXED);
+    if (!g_nbsrc) return;
     badge_show mode = badge_show_of(H->cfg_get(NULL, "status_icons", value, sizeof value) >= 0 ? value : NULL);
     __atomic_store_n(&g_badge_mode, mode, __ATOMIC_RELAXED);
 }
@@ -664,18 +725,23 @@ static void badge_sync(int sample) {
  * method table, and those are exported as __vmt_<Class>. Observed on the goggles (home screen,
  * no drone): the OSD layer is hidden while the menu (OK, Right) or the camera panel (Up) shows;
  * the quick bar (Down) appears as a Du* child of the drawer container; DJI's dialogs are on the
- * global dialog layer. Any of these means the UI is busy: it needs its buttons. */
+ * global dialog layer. Any of these means the UI is busy: it needs its buttons.
+ * Home: DJI's own cursor-key handler (DuFPVApplication_onCursorKey, the root's) acts only while
+ * the root's Focus is its DuOSDView child; with the menu, a drawer, the quick bar or a dialog
+ * open the focus is elsewhere. The console key uses the same gate. */
 static struct {
     int (*count_views)(void *);
     void *(*view_at)(void *, int);
     unsigned char (*get_visible)(void *);
     int (*get_opacity)(void *);
     void (*set_opacity)(void *, int);
-    void *vmt_osd, *vmt_dialogs, *vmt_drawer, *vmt_bg, *vmt_gripper;
+    void *vmt_osd, *vmt_dialogs, *vmt_drawer, *vmt_bg, *vmt_gripper, *vmt_osdview;
 } U;
 static int g_u_ok = -1;
 static int readable(const void *p, unsigned long len);
-static void *g_ul_root, *g_ul_osd, *g_ul_dialogs, *g_ul_drawer, *g_ul_bg;
+static void *g_ul_root, *g_ul_osd, *g_ul_dialogs, *g_ul_drawer, *g_ul_bg, *g_ul_osdview;
+/* CoreGroup's Focus field: DJI's onCursorKey reads the root's focus at this offset */
+#define EW_GROUP_FOCUS 0x98
 static volatile int g_bg_want;       /* worker: suppress the background (lease with alpha > 0) */
 
 static int ui_load(void) {
@@ -686,6 +752,7 @@ static int ui_load(void) {
              S(vmt_osd, "__vmt_DuOSDOALayer") && S(vmt_dialogs, "__vmt_DuGlobalDialogsGlobalDialogLayer") &&
              S(vmt_drawer, "__vmt_DuDrawerContainer") && S(vmt_bg, "__vmt_DuBackgroundBackgroundLayer") &&
              S(vmt_gripper, "__vmt_DuThemedControlsDrawerGripper");
+    S(vmt_osdview, "__vmt_DuOSDView");
     /* optional: without them the background simply stays */
     if (g_u_ok && !(S(get_opacity, "CoreGroup_OnGetOpacity") && S(set_opacity, "CoreGroup_OnSetOpacity")))
         TG_LOG(H, TG_WARN, "UI layers: no opacity setter; no background suppression");
@@ -698,7 +765,7 @@ static void *vmt_of(void *obj) { return obj ? *(void **)obj : NULL; }
 
 static void ui_find_layers(void *root) {
     g_ul_root = root;
-    g_ul_osd = g_ul_dialogs = g_ul_drawer = g_ul_bg = NULL;
+    g_ul_osd = g_ul_dialogs = g_ul_drawer = g_ul_bg = g_ul_osdview = NULL;
     int n = U.count_views(root);
     for (int i = 0; i < n; i++) {
         void *v = U.view_at(root, i), *vmt = vmt_of(v);
@@ -706,9 +773,11 @@ static void ui_find_layers(void *root) {
         else if (vmt == U.vmt_dialogs) g_ul_dialogs = v;
         else if (vmt == U.vmt_drawer) g_ul_drawer = v;
         else if (vmt == U.vmt_bg) g_ul_bg = v;
+        else if (vmt && vmt == U.vmt_osdview) g_ul_osdview = v;
     }
-    TG_LOG(H, TG_INFO, "UI layers: osd %s, dialogs %s, drawer %s, background %s", g_ul_osd ? "found" : "missing",
-           g_ul_dialogs ? "found" : "missing", g_ul_drawer ? "found" : "missing", g_ul_bg ? "found" : "missing");
+    TG_LOG(H, TG_INFO, "UI layers: osd %s, dialogs %s, drawer %s, background %s, osd view %s", g_ul_osd ? "found" : "missing",
+           g_ul_dialogs ? "found" : "missing", g_ul_drawer ? "found" : "missing", g_ul_bg ? "found" : "missing",
+           g_ul_osdview ? "found" : "missing");
 }
 
 /* A drawer is open when its container holds a Du* view besides the grippers (the Mx* gesture
@@ -753,6 +822,8 @@ static void ui_tick(void) {
     int busy = (g_ul_osd && !U.get_visible(g_ul_osd)) || (g_ul_dialogs && U.get_visible(g_ul_dialogs)) ||
                (g_ul_drawer && drawer_open(g_ul_drawer));
     __atomic_store_n(&g_ui_busy, busy, __ATOMIC_RELAXED);
+    int home = g_ul_osdview && *(void **)((char *)root + EW_GROUP_FOCUS) == g_ul_osdview;
+    __atomic_store_n(&g_ui_home, home, __ATOMIC_RELAXED);
     if (!g_ul_bg || !U.get_opacity || !U.set_opacity) return;
     int was = g_bgs.suppressed;
     bgsupp_tick(&g_bgs, __atomic_load_n(&g_bg_want, __ATOMIC_RELAXED), g_ul_bg, bg_get_opacity, bg_set_opacity);
@@ -936,6 +1007,15 @@ static void *worker(void *arg) {
         int sample = ++badge_ticks * 20 >= TG_STATUS_BADGE_POLL_MS;
         if (sample) badge_ticks = 0;
         badge_sync(sample);
+        if (__atomic_exchange_n(&g_console_want, 0, __ATOMIC_RELAXED)) {
+            /* a press on the goggles: core.menu starts it with TG_LAUNCHED_BY=menu, as a tap */
+            static const char line[] = "core.settings\n";
+            char prefix[300], path[TG_REQUEST_PATH];
+            snprintf(prefix, sizeof prefix, "%s/%s", TG_PATH_RUN, TG_FILE_LAUNCH);
+            if (tg_request_put(prefix, "display", line, sizeof line - 1, path, sizeof path) < 0)
+                TG_LOG(H, TG_WARN, "console key: no launch request: %s", strerror(errno));
+            else TG_LOG(H, TG_INFO, "console key: console requested");
+        }
         /* while an app hides the GUI it answers screenshots itself (tg_ui) */
         if (!(g_hidden_now && !g_alpha_now) && access(g_req, F_OK) == 0) { int sc = read_scale(); unlink(g_req); screencap(sc); }
 
@@ -1024,6 +1104,7 @@ __attribute__((visibility("default"))) int EwProcessSignals(void) {
         for (int i = 0; i < n; i++) q[i].fn(q[i].arg);
         if (n) r = 1;   /* something may have changed: let the loop update */
     }
+    if (slide_step()) r = 1;
     ui_tick();
     return r;
 }

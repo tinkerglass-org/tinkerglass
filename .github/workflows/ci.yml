@@ -62,7 +62,11 @@ jobs:
         run: ./tg dev build --experimental
       # attested on main, so without objects from the experimental build above
       - name: Build the release bundle
+        if: github.event_name != 'pull_request'
         run: ./tg dev build --no-cache
+      - name: Build the PR preview bundle with alpha mods
+        if: github.event_name == 'pull_request'
+        run: ./tg dev build --no-cache --experimental
       - name: Committed generated contract headers are current
         run: |
           git diff --exit-code device/sdk/tg_contract.h ':(glob)mods/*/gen/**'

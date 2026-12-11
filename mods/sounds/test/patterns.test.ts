@@ -27,6 +27,9 @@ function run(...cmds: string[][]): string[][] {
 const decide = (choice: string, wav: string, count = 0, volume = 100) =>
   run(["decide", choice, String(count), wav, String(volume)])[0][0];
 const duty = (d: number, v: number) => Number(run(["duty", String(d), String(v)])[0][0]);
+/** the duty a note of DJI's player gets (-1 = silent) */
+const note = (choice: string, volume: number, all: boolean, d: number) =>
+  Number(run(["note", choice, String(volume), all ? "1" : "0", String(d)])[0][0]);
 
 const manifest = validateManifest(JSON.parse(readFileSync(resolve(HERE, "../mod.json"), "utf8")));
 const SETS = ["Soft click", "Chime", "Bubble", "Wood", "Tick"];
@@ -79,7 +82,7 @@ test("a set replaces the clicks by kind and the connected chime", () => {
   }
 });
 
-test("warnings and every other sound stay stock in every choice, Off included", () => {
+test("warnings and every other sound go to DJI's player in every choice, Off included", () => {
   for (const choice of [...SETS, "Off"])
     for (const wav of STOCK_ALWAYS) assert.equal(decide(choice, wav), "pass", `${choice}: ${wav}`);
 });
@@ -152,7 +155,7 @@ test("Original at 100 % is the stock path; at another volume we play DJI's own p
   assert.equal(decide("Original", "13-Connected.wav", 0, 200), `play 2730/${duty(8, 200)}/50 0/0/30 2730/${duty(8, 200)}/50`);
 });
 
-test("volume never touches warnings or repeating sounds, and Off stays off", () => {
+test("warnings and repeating sounds go to DJI's player at any volume (Apply to all sounds scales them there), and Off stays off", () => {
   for (const choice of ["Original", ...SETS, "Off"])
     for (const v of [10, 200]) {
       for (const wav of STOCK_ALWAYS) assert.equal(decide(choice, wav, 0, v), "pass", `${choice} ${v}: ${wav}`);
@@ -164,4 +167,22 @@ test("volume never touches warnings or repeating sounds, and Off stays off", () 
 test("a set's notes are scaled by the volume", () => {
   const p = pattern("Chime", "select");
   assert.equal(decide("Chime", "2-ButtonAndSelectBox.wav", 0, 150), `play ${p.map((n) => `${n.hz}/${duty(n.duty, 150)}/${n.ms}`).join(" ")}`);
+});
+
+test("Apply to all sounds: a live toggle, on by default", () => {
+  const f = manifest.config!.all;
+  assert.deepEqual([f.type, f.default, f.live], ["bool", true, true]);
+});
+
+test("Apply to all sounds on: DJI's own notes get the volume, and Off silences them", () => {
+  for (const choice of ["Original", ...SETS])
+    for (const v of [10, 50, 100, 200])
+      for (const d of [8, 30, 50]) assert.equal(note(choice, v, true, d), duty(d, v), `${choice} ${v} %: duty ${d}`);
+  assert.equal(note("Original", 100, true, 8), 8, "Original at 100 % stays stock");
+  for (const d of [8, 50]) assert.equal(note("Off", 100, true, d), -1);
+});
+
+test("Apply to all sounds off: DJI's own notes stay stock, even with Off", () => {
+  for (const choice of ["Original", ...SETS, "Off"])
+    for (const v of [10, 200]) assert.equal(note(choice, v, false, 8), 8, `${choice} ${v} %`);
 });

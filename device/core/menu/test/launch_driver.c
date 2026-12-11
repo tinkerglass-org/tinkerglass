@@ -4,7 +4,7 @@
  *   line <menu line, "|" for a tab>   add an entry from the menu file: "added", "bad" or "full"
  *   more <id>     whether the entry goes into the More menu: "more 1" or "more 0"
  *   put <line>    a writer's request
- *   from <writer> <line>   that writer's request (the console is "settings")
+ *   from <writer> <line>   that writer's request (the console is "settings", its key core.display's "display")
  *   race <line>   a writer's request, left while the next take reads one
  *   take          one turn of the worker; "taken"
  *   stale         what the UI's start does: drop all there is, unread; "taken"

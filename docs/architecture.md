@@ -150,6 +150,17 @@ Result:
   background layer's opacity, set to 0 and back: never its visibility, which the UI reads back as
   state; hiding the layer moved the UI's key focus to it and could leave the UI blank), and
   screenshots on request (`run/display/screencap.req`).
+  The console key: LEFT on the home screen opens the console. The gate is DJI's own: the root's
+  cursor-key handler acts only while the root's focus is its `DuOSDView` child (with the menu, a
+  drawer, the quick bar or a dialog open the focus is elsewhere), and on the home screen it does
+  nothing with Left. The UI thread publishes that state; the key filter keeps a LEFT press, its
+  repeats and its release from the UI only while it holds, no popup shows and no app holds the
+  lease, and the worker leaves core.menu a launch request for `core.settings` (writer `display`,
+  started with `TG_LAUNCHED_BY=menu` like a tap). A second press while the console starts starts
+  a second instance that cannot take the popup lock and exits. With core.display's `console_key`
+  setting off (it is on by default), LEFT reaches the UI untouched. Every new popup slides in
+  from the right edge (ease-out over `limits.popup_slide_ms`), moved on the UI thread; frames copied
+  meanwhile are invalidated in the popup's own coordinates.
   It also draws the status pills (`badge.h`): a card left of DJI's bottom readouts, as tall as
   their icons (`contract/device.json` `status_badge`), with the pills the mods declare
   (`home.pills` in mod.json, [mods.md](mods.md#home)) in Home order. Each pill is a `pill=` line
@@ -438,7 +449,8 @@ tinkerglass settings app, the web app's form for a mod's `config` stays as the f
 | Changes to DJI's own screens | only entries in DJI's menus (`core.menu`) and narrow hooks (`background`) | patching DJI's widget objects per mod breaks with every firmware and takes the stock UI down with it |
 
 Implemented: `device/lib/ui` (`tg_ui.h`; a program opts in with `"use": ["ui"]`) and the
-settings app `core.settings` (More → Tinkerglass, the only entry tinkerglass adds there). It is a
+settings app `core.settings` (More → Tinkerglass, the only entry tinkerglass adds there, or LEFT
+on the home screen: core.display's console key). It is a
 console with a rail of five categories: Home (read-only status: cards, a row per mod that
 declares one, devices and viewers, recent errors: [mods.md](mods.md#home)), Apps (the mods' menu
 entries by their `kind`), Settings (a page per mod), Logs (tinkerglass.log and the logs mods
@@ -579,7 +591,7 @@ Embedded Wizard state may only be touched there; `core.display` runs queued func
 image loader's cache key changes with the picture. Without the symbols (another firmware) a
 choice shows after the next UI start.
 
-### Button sounds
+### Sounds
 
 The buzzer is a piezo on a PWM output, owned by DJI's `BuzzerManager` in `libapp_util.so`. The
 UI asks for a sound by WAV name (`buzzer_play`); the manager maps the name to a note list and
@@ -592,15 +604,24 @@ flag and buzzer mutex still apply. Options considered: changing pitches inside
 only the pattern name, so a warning and a click can't be told apart), writing the PWM files
 ourselves (gapless, but device access of our own under the UI's policy). A set replaces the
 navigation clicks (move, select, back) and the connected chime; warnings, recording and every
-other sound stay stock in every choice, "Off" included, because a silent low-battery warning is
-worse than an unwanted beep. Known limit: `playBack` switches the output off around every note
+other sound keep their stock pattern in every choice. Known limit: `playBack` switches the output off around every note
 (~6 ms), so glides and decays are made of steps of 8 ms or more.
 
 Volume: a piezo's loudness follows the PWM duty cycle (the fundamental's amplitude is
 sin(π·duty), loudest at 50 %; the stock click uses 8 %, a quarter of the possible amplitude).
 The `volume` setting (10–200 %) scales the duty of every note the mod plays by that amplitude.
 Away from 100 %, "Original" plays DJI's own click patterns (`B_DI`, `B_DIDI`) through the mod,
-scaled; at 100 % it is the untouched stock path. Warnings keep the stock volume.
+scaled; at 100 % it is the untouched stock path.
+
+Apply to all sounds (`all`, on by default): every note of DJI's player ends in `gs_buzzer_playback(buzzer,
+freq, duty, ms)`, which `SoundWithBuzzerPolicy::playBack` reaches through libapp_util's PLT, so the
+preload wraps it. With the setting on, the wrapper scales the duty of DJI's notes by the volume, or
+for "Off" sleeps for the note's length instead of sounding (DJI's timing, repeats and stop stay as
+they are). Notes from the mod's own thread are scaled already and pass untouched. Turned off,
+everything but the clicks keeps the stock volume and sounds even with "Off", so a low battery is
+never silent. Nothing in `dji_glasses` calls libapp_util's direct-PWM helpers
+(`gs_buzzer_warning`, `gs_buzzer_BatWarning`, `gs_buzzer_pairing*`); every sound comes through
+`buzzer_play`.
 
 ### Remote access (people and agents)
 

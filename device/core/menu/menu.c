@@ -15,9 +15,9 @@
  *
  * Launch requests (tg_request.h, contract files.launch): a line "<entry id or mod id> [extra
  * args...]" starts that entry's app as a tap does (same environment, same SELinux domain as the
- * UI; TG_LAUNCHED_BY=request unless the console wrote it), with the extra args after the entry's
- * own. The console, tgd, core.link and `tg dev open` use them instead of starting apps from the
- * ADB shell, whose domain and environment differ.
+ * UI; TG_LAUNCHED_BY=request unless the console or core.display's console key wrote it), with the
+ * extra args after the entry's own. The console, core.display, tgd, core.link and `tg dev open`
+ * use them instead of starting apps from the ADB shell, whose domain and environment differ.
  *
  * Order: our entries first (by priority), then DJI's own: the stock Reload runs on data that
  * reports no items, then we add ours and the stock items in that order.
@@ -25,6 +25,11 @@
  * MxBindableAbstractMenu_Reload; for the More menu, items are cloned from the
  * last stock item and added with AddItemFromData. Postreload is resolved by
  * name (MxBindableAbstractMenu_Postreload), not through vtable slot 58.
+ *
+ * The template's enable outlet (item data +0x50: an EW property reference that
+ * MxBindableMenuItem_onEnableOutlet reads) is DJI's rule for Wireless Streaming, which greys
+ * it out during liveview. The clones get an empty one instead: with no reference the item
+ * attaches no observer and keeps the enabled state its _Init gives it, so ours stay available.
  *
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
@@ -279,15 +284,17 @@ static void launch_request(char *line, const char *by) {
     launch(&c, by);
 }
 
-/* The console's Apps rows are the goggles' own menu for the mods (the More menu has only the core entries), so its
- * requests start an app as a tap does; every other writer (the PC through core.link or ADB, tgd) is a request. */
+/* The console's Apps rows are the goggles' own menu for the mods (the More menu has only the core entries), and
+ * core.display writes for the console key, so their requests start an app as a tap does; every other writer (the
+ * PC through core.link or ADB, tgd) is a request. */
 static void take_requests(void) {
-    char paths[TG_REQUEST_MAX][TG_REQUEST_PATH], console[sizeof g_launch + 16];
+    char paths[TG_REQUEST_MAX][TG_REQUEST_PATH], console[sizeof g_launch + 16], key[sizeof g_launch + 16];
     snprintf(console, sizeof console, "%ssettings-", g_launch);
+    snprintf(key, sizeof key, "%sdisplay-", g_launch);
     int n = tg_request_list(g_launch, paths, TG_REQUEST_MAX);
     for (int i = 0; i < n; i++) {
         char line[512];
-        const char *by = strncmp(paths[i], console, strlen(console)) ? "request" : "menu";
+        const char *by = strncmp(paths[i], console, strlen(console)) && strncmp(paths[i], key, strlen(key)) ? "request" : "menu";
         if (tg_request_take(paths[i], line, sizeof line) > 0) launch_request(line, by);
     }
 }
@@ -405,6 +412,7 @@ static void inject(void *self, void *menudata, int add_stock) {
         d[16] = (unsigned long)name;
         if (sub) d[17] = (unsigned long)sub;
         d[5] = (unsigned long)(icon ? icon : stock_bmp);
+        d[10] = d[11] = d[12] = 0;   /* no enable outlet: always available */
         g_add_item(self, s->item_data);
     }
     if (add_stock)

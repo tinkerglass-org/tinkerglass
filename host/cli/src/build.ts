@@ -6,7 +6,7 @@ import { copyFileSync, existsSync, globSync, mkdirSync, readdirSync, readFileSyn
 import { homedir } from "node:os";
 import { basename, dirname, join, relative } from "node:path";
 import { BUNDLE_SCHEMA, sha256Hex, writeBundle, type BundleMeta, type BundleMod, type FileEntry, type Label } from "../../core/src/bundle.ts";
-import { dirName, isCore, isExperimental, modRoot, preloadPath, requiredIds, validateManifest, type BuildUnit, type Manifest } from "../../core/src/mod/manifest.ts";
+import { dirName, isAlpha, isCore, modRoot, preloadPath, requiredIds, validateManifest, type BuildUnit, type Manifest } from "../../core/src/mod/manifest.ts";
 import device from "../../../contract/device.json" with { type: "json" };
 import { gen, genMod, MOD_CONTRACT } from "./gen.ts";
 import { checkModProtos, protoStatus } from "./genproto.ts";
@@ -68,7 +68,8 @@ function toolchain(ndk: string) {
   const bin = join(ndk, "toolchains/llvm/prebuilt", host, "bin");
   const exe = process.platform === "win32" ? ".exe" : "";
   return { cc: join(bin, `clang${exe}`), target: `--target=aarch64-linux-android${API}`,
-    strip: join(bin, `llvm-strip${exe}`), readelf: join(bin, `llvm-readelf${exe}`) };
+    strip: join(bin, `llvm-strip${exe}`), readelf: join(bin, `llvm-readelf${exe}`),
+    lld: join(bin, `ld.lld${exe}`), objcopy: join(bin, `llvm-objcopy${exe}`) };
 }
 
 /** Run a build tool synchronously; its output goes into the error only when it fails. */
@@ -110,7 +111,7 @@ export function discoverMods(root: string): { dir: string; manifest: Manifest }[
   });
 }
 
-/** The mods a bundle carries: experimental ones only when asked for (--experimental, or
+/** The mods a bundle carries: alpha ones only when asked for (--experimental, or
  * --only naming the mod), and --only leaves out every optional mod it does not name. What a
  * carried mod requires comes with it, or the bundle could not be installed. */
 export function modsForBuild<T extends { manifest: Manifest }>(
@@ -119,7 +120,7 @@ export function modsForBuild<T extends { manifest: Manifest }>(
 ): T[] {
   const byId = new Map(mods.map((m) => [m.manifest.id, m.manifest]));
   const carried = new Set( mods.filter(({ manifest }) =>
-    (!isExperimental(manifest) || !!opts.experimental || !!opts.only?.includes(manifest.id)) &&
+    (!isAlpha(manifest) || !!opts.experimental || !!opts.only?.includes(manifest.id)) &&
     (!opts.only || isCore(manifest.id) || opts.only.includes(manifest.id))).map((m) => m.manifest.id));
   const add = (id: string) => {
     const m = byId.get(id);
@@ -257,6 +258,18 @@ export async function build(
     }
     for (const [name, unit] of Object.entries(m.build?.bins ?? {}))
       compile("exe", `${rootRel}/bin/${name}`, ...withLibs(unit, expand(dir, unit.src), dir));
+    for (const [name, img] of Object.entries(m.build?.images ?? {})) {
+      const rel = `${rootRel}/assets/${name}`, obj = join(objs, `${name}.o`), elf = join(objs, `${name}.elf`);
+      mkdirSync(dirname(join(stage, rel)), { recursive: true });
+      run(tc.cc, ["--target=armv7em-none-eabi", "-mcpu=cortex-m7", "-mthumb", "-mfloat-abi=soft", "-O2", "-ffreestanding", "-fno-builtin",
+        "-std=gnu11", "-Wall", "-Wextra", "-Werror", "-c", "-o", obj, join(dir, img.src)]);
+      run(tc.lld, ["-T", join(dir, img.ld), "-o", elf, obj]);       // undefined symbols are errors
+      run(tc.objcopy, ["-O", "binary", elf, join(stage, rel)]);
+      const size = statSync(join(stage, rel)).size;
+      if (size > img.max) throw new Error(`${rel}: ${size} bytes, ${img.max} at most`);
+      files.set(rel, { local: join(stage, rel), mode: "0644", label: "file" });
+      say(`  ${rel} (${size} bytes)`);
+    }
     for (const a of m.assets ? expand(dir, m.assets) : []) {
       const rel = `${rootRel}/assets/${basename(a)}`;
       mkdirSync(dirname(join(stage, rel)), { recursive: true });

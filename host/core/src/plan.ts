@@ -2,7 +2,7 @@
 // the generated menu file. Pure (no device access), shared by web and CLI.
 import { sha256Hex, type Bundle, type BundleMod, type FileEntry } from "./bundle.ts";
 import { device } from "./contract.ts";
-import { dirName, isCore, isExperimental, modMaturity, modRoot, preloadPath, supportsFirmware } from "./mod/manifest.ts";
+import { dirName, isAlpha, isCore, modMaturity, modRoot, preloadPath, supportsFirmware } from "./mod/manifest.ts";
 import { satisfies, valid } from "semver";
 
 /** Core modules in preload order. */
@@ -128,6 +128,7 @@ export function menuText(mods: BundleMod[]): string {
  *   bool  <id> <key> <default 1|0> <label>
  *   enum  <id> <key> <default> <label> <option|option|…>
  *   int   <id> <key> <default> <label> <min|max|step[|unit]>   (a slider on the goggles)
+ *   open  <id> <menu entry id> <label>   after the fields: a first row on the Settings page that starts that app
  *   live  <id> <key>        after its field: the mod applies it by itself, no reload
  *   when  <id> <key> <other key> <value|value…>   after its field, one per key it names: shown only
  *                           while that setting holds one of the values (bool as 1|0)
@@ -163,6 +164,8 @@ export function settingsText(mods: BundleMod[]): string {
       for (const [ref, want] of Object.entries(f.when ?? {}))
         lines.push(["when", id, k, ref, [want].flat().map((v) => typeof v === "boolean" ? (v ? "1" : "0") : String(v)).join("|")].join("\t"));
     }
+    const at = (m.manifest.menu ?? []).findIndex((e) => e.in_settings !== undefined);
+    if (fields.length && at >= 0) lines.push(["open", id, `${id}.${at}`, clean(m.manifest.menu![at].in_settings!)].join("\t"));
   }
   return lines.join("\n") + "\n";
 }
@@ -217,10 +220,10 @@ export async function makePlan(bundle: Bundle, sel: Selection, firmware: string 
   };
 }
 
-/** Default selection: every non-experimental mod marked default. */
+/** Default selection: every stable or beta mod marked default. */
 export function defaultSelection(bundle: Bundle): string[] {
   return bundle.meta.mods
-    .filter((m) => !isCore(m.manifest.id) && m.manifest.default && !isExperimental(m.manifest) && modMaturity(m.manifest) !== "eol")
+    .filter((m) => !isCore(m.manifest.id) && m.manifest.default && !isAlpha(m.manifest) && modMaturity(m.manifest) !== "eol")
     .map((m) => m.manifest.id);
 }
 
@@ -257,6 +260,38 @@ export function compareVersions(a: string, b: string): number {
   return 0;
 }
 
+/** What installing `bundle` over the installed version changes, and whether that goes back to an
+ * older tinkerglass version, an older mod or an older core module. Null when nothing differs. */
+function diffInstalled(
+  installed: { version?: string; mods?: { id: string; version: string; kind: "core" | "mod" }[] } | null,
+  bundle: Bundle,
+): { change: Update; older: boolean } | null {
+  if (!installed?.version) return null;
+  const from = installed.version, to = bundle.meta.version;
+  const order = compareVersions(to, from);
+  const byId = new Map(bundle.meta.mods.map((m) => [m.manifest.id, m.manifest]));
+  const changed: ModChange[] = [];
+  const gone: string[] = [];
+  const selection: string[] = [];
+  let core = false;
+  let older = order < 0;
+  for (const m of installed.mods ?? []) {
+    const b = byId.get(m.id);
+    if (m.kind === "core" || isCore(m.id)) {
+      if (b?.version !== m.version) { core = true; if (b && compareVersions(b.version, m.version) < 0 && order <= 0) older = true; }
+      continue;
+    }
+    if (!b) { gone.push(m.id); continue; }
+    selection.push(m.id);
+    if (b.version !== m.version) {
+      if (compareVersions(b.version, m.version) < 0 && order <= 0) older = true;
+      changed.push({ id: m.id, name: b.name, from: m.version, to: b.version });
+    }
+  }
+  if (from === to && !changed.length && !core && !gone.length) return null;
+  return { change: { from, to, changed, core, gone, selection }, older };
+}
+
 /** What an update to `bundle` would change on the goggles, or null when they already run it or
  * run something newer. An update is a full install of the installed mods (a new version
  * directory, verified and switched as a whole), so it never leaves a half-updated mix behind.
@@ -267,30 +302,16 @@ export function updateFor(
   installed: { version?: string; mods?: { id: string; version: string; kind: "core" | "mod" }[] } | null,
   bundle: Bundle,
 ): Update | null {
-  if (!installed?.version) return null;
-  const from = installed.version, to = bundle.meta.version;
-  const order = compareVersions(to, from);
-  if (order < 0) return null;
-  const byId = new Map(bundle.meta.mods.map((m) => [m.manifest.id, m.manifest]));
-  const changed: ModChange[] = [];
-  const gone: string[] = [];
-  const selection: string[] = [];
-  let core = false;
-  let older = false;
-  for (const m of installed.mods ?? []) {
-    const b = byId.get(m.id);
-    if (m.kind === "core" || isCore(m.id)) {
-      if (b?.version !== m.version) { core = true; if (b && compareVersions(b.version, m.version) < 0) older = true; }
-      continue;
-    }
-    if (!b) { gone.push(m.id); continue; }
-    selection.push(m.id);
-    if (b.version !== m.version) {
-      if (compareVersions(b.version, m.version) < 0) older = true;
-      changed.push({ id: m.id, name: b.name, from: m.version, to: b.version });
-    }
-  }
-  if (order === 0 && older) return null;
-  if (from === to && !changed.length && !core && !gone.length) return null;
-  return { from, to, changed, core, gone, selection };
+  const d = diffInstalled(installed, bundle);
+  return d && !d.older ? d.change : null;
+}
+
+/** What installing `bundle` would change when that goes back to an older version (the opposite of
+ * `updateFor`), or null. Only developer mode offers it. */
+export function downgradeFor(
+  installed: { version?: string; mods?: { id: string; version: string; kind: "core" | "mod" }[] } | null,
+  bundle: Bundle,
+): Update | null {
+  const d = diffInstalled(installed, bundle);
+  return d?.older ? d.change : null;
 }

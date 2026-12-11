@@ -23,14 +23,14 @@
   const left = $derived(formatRemaining(est?.remainingS ?? null));
   const R = 52, C = 2 * Math.PI * R;
   let showLog = $state(false);
-  const verb = $derived(({ try: "Trying", update: "Updating", install: "Installing", restart: "Restarting", save: "Applying" } as const)[app.op?.kind ?? "install"]);
+  const verb = $derived(({ try: "Trying", update: "Updating", downgrade: "Downgrading", install: "Installing", restart: "Restarting", save: "Applying" } as const)[app.op?.kind ?? "install"]);
 </script>
 
 {#if tl && est && slim}
   <div class="slim" role="status">
     <span class="spin"></span>
     <span class="txt"><strong>Making sure the mods stay up</strong> <span class="muted">· {left ? `about ${left} left` : "estimating…"}</span></span>
-    <span class="muted small why">{app.op?.kind === "update" ? "If they crash in this time, the previous version comes back by itself." : "If they crash in this time, the goggles go back to their normal menu."}</span>
+    <span class="muted small why">{app.op?.kind === "update" || app.op?.kind === "downgrade" ? "If they crash in this time, the previous version comes back by itself." : "If they crash in this time, the goggles go back to their normal menu."}</span>
     <span class="bar-s"><span style="width: {Math.round(fraction * 100)}%"></span></span>
   </div>
 {:else if tl && est}

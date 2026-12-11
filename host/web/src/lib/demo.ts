@@ -143,6 +143,7 @@ export async function demo(name: string) {
       app.link = { launch: async () => ({ pid: 0 }), close: async () => {} } as unknown as typeof app.link;
       break;
     }
+    case "downgrade": connect(); app.status = status({ version: "9.0.0" }); app.setDevMode(true); app.screen = "overview"; break;
     case "more": connect(); app.status = status(); app.screen = "overview"; app.setDevMode(true); break;
   }
 }
