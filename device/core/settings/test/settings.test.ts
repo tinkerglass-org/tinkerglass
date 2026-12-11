@@ -308,29 +308,50 @@ test("a setting shows only while its when holds, as edited on the page; the focu
   assert.equal(conf(r, "network"), "hotspot_5g=0\nchannel=7\nmode=join\nband=5low\n");
 });
 
-test("System: every action says what it does, and every row is red", () => {
+test("System: groups actions and shows a distinct icon for each", () => {
   const r = root();
-  assert.deepEqual(last(r, SYSTEM).items.map((i) => i.label),
-    ["Reboot goggles", "Stop Tinkerglass until reboot", "Turn off Tinkerglass permanently"]);
+  const items = last(r, SYSTEM).items;
+  assert.deepEqual(items.map((i) => i.label),
+    ["Reboot", "Power off", "TINKERGLASS", "Stop until reboot", "Turn off permanently"]);
+  const actionIcons = items.filter((i) => i.icon);
+  assert.equal(actionIcons.length, 4);
+  assert.equal(new Set(actionIcons.map((i) => i.icon)).size, 4);
   const dir = mkdtempSync(join(TMP, "frames-"));
   run(r, SYSTEM, join(dir, "f-%02d.ppm"));
-  // row 0 has the focus; rows 1 and 2 are the ones that were not red
-  for (const y of [327, 433]) assert.ok(count(lastFrame(dir, "f-"), 700, y, 1500, y + 96, [0xff, 0x6b, 0x6b]) > 50, `row at ${y}`);
+  assert.ok(count(lastFrame(dir, "f-"), 716, 361, 744, 389, [0xff, 0x6b, 0x6b]) > 0, "reboot icon is visible");
+});
+
+test("Power off asks first, then requests power-off from the running session", async () => {
+  const r = root();
+  const runDir = join(r, "data/tinkerglass/run");
+  const lock = join(runDir, "session.lock");
+  const ready = join(runDir, "session.ready");
+  const holder = spawn("flock", [lock, "sh", "-c", 'touch "$1"; IFS= read -r _', "sh", ready], { stdio: ["pipe", "ignore", "ignore"] });
+  try {
+    for (let i = 0; i < 100 && !existsSync(ready); i++)
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    assert.ok(existsSync(ready), "session lock acquired");
+    run(r, `${SYSTEM},DOWN,OK,LEFT,OK`);
+    assert.equal(readFileSync(join(runDir, "power.req"), "utf8"), "off\n");
+  } finally {
+    holder.stdin.end("stop\n");
+    await new Promise((resolve) => holder.once("exit", resolve));
+  }
 });
 
 test("Stop asks first: Back keeps the mods running, OK stops them", () => {
   const stop = (r: string) => existsSync(join(r, "data/tinkerglass/run/stop.req"));
   const r = root();
-  run(r, `${SYSTEM},DOWN,OK,BACK,BACK`);
+  run(r, `${SYSTEM},DOWN,DOWN,OK,BACK,BACK`);
   assert.ok(!stop(r));
   const r2 = root();
-  run(r2, `${SYSTEM},DOWN,OK,OK`);
+  run(r2, `${SYSTEM},DOWN,DOWN,OK,OK`);
   assert.ok(stop(r2));
 });
 
 test("Turn off reports what it could not do: the console stays to retry a failed stop", () => {
   const tg = (r: string, p: string) => join(r, "data/tinkerglass", p);
-  const OFF = `${SYSTEM},DOWN,DOWN,OK,LEFT,OK`;   // the danger dialog's focus starts on Cancel
+  const OFF = `${SYSTEM},DOWN,DOWN,DOWN,OK,LEFT,OK`;   // the danger dialog's focus starts on Cancel
   const r = root();
   mkdirSync(tg(r, "state"));
   mkdirSync(tg(r, "run/stop.req"));   // a directory where the request goes: the write fails
@@ -391,7 +412,7 @@ const status = (r: string, id: string, ...lines: string[]) => writeFileSync(join
 
 // what each frame said (TG_UI_TEXT, device/lib/ui/draw.c)
 const K = { SUBMENU: 0, TOGGLE: 1, HEADER: 5, HERO: 7, LIVE: 8, ROW: 9, ALERT: 10, NOTE: 11, FILTER: 12, BAR: 13, LOG: 14 } as const;
-interface Item { kind: number; label: string; value: string; detail: string; tag: string; dot: string; level: number; sel: boolean }
+interface Item { kind: number; label: string; value: string; detail: string; tag: string; dot: string; icon: number; level: number; sel: boolean }
 interface Screen { title: string; note: string; content: boolean; live: { label: string; value: string; dot: string }[]; items: Item[] }
 function screens(r: string, keys: string, remember = false): Screen[] {
   const file = join(mkdtempSync(join(TMP, "text-")), "screens.txt");
@@ -402,7 +423,7 @@ function screens(r: string, keys: string, remember = false): Screen[] {
     if (f[0] === "screen") out.push({ title: f[1], note: f[2], content: f[3] === "1", live: [], items: [] });
     else if (f[0] === "live") out.at(-1)!.live.push({ label: f[1], value: f[2], dot: f[3] });
     else if (f[0] === "item")
-      out.at(-1)!.items.push({ kind: +f[1], label: f[2], value: f[3], detail: f[4], tag: f[5], dot: f[6], level: +f[8], sel: f[9] === "*" });
+      out.at(-1)!.items.push({ kind: +f[1], label: f[2], value: f[3], detail: f[4], tag: f[5], dot: f[6], icon: +f[7], level: +f[8], sel: f[9] === "*" });
   }
   return out;
 }

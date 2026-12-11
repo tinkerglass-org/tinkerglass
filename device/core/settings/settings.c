@@ -412,7 +412,7 @@ static void change(field_t *f, int dir) {
 }
 
 /* ACT_STOP_ONLY: Turn off stopped the mods but could not keep them off at power-on */
-enum { ACT_NONE = -1, ACT_REBOOT, ACT_STOP, ACT_OFF, ACT_STOP_ONLY };
+enum { ACT_NONE = -1, ACT_REBOOT, ACT_POWER_OFF, ACT_STOP, ACT_OFF, ACT_STOP_ONLY };
 
 static int request(const char *dir, const char *file, const char *what) {
     char p[TGC_PATH_MAX];
@@ -564,10 +564,12 @@ static void build_mods(frame_t *f) {
     }
 }
 
-static const struct { const char *label, *question, *consequence, *ok; int danger; } actions[] = {
-    { "Reboot goggles", "Reboot the goggles?", "The mods start again after the reboot.", "Reboot", 1 },
-    { "Stop Tinkerglass until reboot", "Stop Tinkerglass?", "The mods stop now and start again after the next reboot. Settings stay.", "Stop", 0 },
-    { "Turn off Tinkerglass permanently", "Turn off Tinkerglass?", "It stays off after reboots, until you turn it on from the PC.", "Turn off", 1 },
+static const struct { int action, icon, danger; const char *label, *question, *consequence, *ok; } actions[] = {
+    { ACT_REBOOT, TG_ICON_REBOOT, 1, "Reboot", "Reboot the goggles?", "The mods start again after the reboot.", "Reboot now" },
+    { ACT_POWER_OFF, TG_ICON_SYSTEM, 1, "Power off", "Power off the goggles?", "The goggles turn off until you press the power button.", "Power off now" },
+    { ACT_NONE, TG_ICON_NONE, 0, "TINKERGLASS", NULL, NULL, NULL },
+    { ACT_STOP, TG_ICON_DISABLE, 0, "Stop until reboot", "Stop Tinkerglass?", "The mods stop now and start again after the next reboot. Settings stay.", "Stop" },
+    { ACT_OFF, TG_ICON_UNINSTALL, 1, "Turn off permanently", "Turn off Tinkerglass?", "It stays off after reboots, until you turn it on from the PC.", "Turn off" },
 };
 
 /* The app a page opens, when this install has it in Apps */
@@ -933,7 +935,9 @@ static void render(tg_ui *ui, console_t *c, frame_t *f) {
     case TAB_LOGS: build_logs(f); break;
     case TAB_SYSTEM:
         for (size_t i = 0; i < sizeof actions / sizeof actions[0]; i++)
-            add(f, (tg_ui_item){ .label = actions[i].label, .kind = TG_ITEM_ACTION, .danger = 1 });
+            add(f, (tg_ui_item){ .label = actions[i].label,
+                                 .kind = actions[i].action == ACT_NONE ? TG_ITEM_HEADER : TG_ITEM_ACTION,
+                                 .icon = actions[i].icon, .danger = actions[i].action != ACT_NONE });
         break;
     }
     restore_selection(c, f);
@@ -1042,17 +1046,20 @@ static int pills_key(console_t *c, const frame_t *f, int key) {
 }
 
 static int system_key(tg_ui *ui, console_t *c, int i) {
+    if (actions[i].action == ACT_NONE) return 0;
+    int action = actions[i].action;
     int a = tg_ui_dialog(ui, actions[i].question, actions[i].consequence, actions[i].ok, "Cancel", actions[i].danger);
     if (a != 1) return a < 0;
-    if (i == ACT_REBOOT) {
-        if (tgc_power_request(0) == 0) c->action = i;
-        else tgc_log('E', "settings", "cannot request the reboot: %s", strerror(errno));
-        if (c->action == ACT_NONE) c->note = "Not rebooted";
+    if (action == ACT_REBOOT || action == ACT_POWER_OFF) {
+        int off = action == ACT_POWER_OFF;
+        if (tgc_power_request(off) == 0) c->action = action;
+        else tgc_log('E', "settings", "cannot request the %s: %s", off ? "power-off" : "reboot", strerror(errno));
+        if (c->action == ACT_NONE) c->note = off ? "Not powered off" : "Not rebooted";
     } else {
-        int off = i == ACT_OFF && request(TG_PATH_STATE, TG_FILE_DISABLED, "disabled\n");
+        int off = action == ACT_OFF && request(TG_PATH_STATE, TG_FILE_DISABLED, "disabled\n");
         int stop = request(TG_PATH_RUN, TG_FILE_STOP_REQ, "stop\n");
-        if (stop) c->action = i == ACT_OFF && !off ? ACT_STOP_ONLY : i;
-        else c->note = off ? "Off at power-on, not stopped" : i == ACT_OFF ? "Not turned off" : "Not stopped";
+        if (stop) c->action = action == ACT_OFF && !off ? ACT_STOP_ONLY : action;
+        else c->note = off ? "Off at power-on, not stopped" : action == ACT_OFF ? "Not turned off" : "Not stopped";
     }
     c->failed = c->action == ACT_NONE;
     return c->action != ACT_NONE;
@@ -1177,6 +1184,10 @@ int main(void) {
 
     if (c.action == ACT_REBOOT) {
         tg_ui_message(ui, "Rebooting…", NULL);
+        tg_ui_present(ui);
+        usleep(1500000);
+    } else if (c.action == ACT_POWER_OFF) {
+        tg_ui_message(ui, "Powering off…", NULL);
         tg_ui_present(ui);
         usleep(1500000);
     } else if (c.action == ACT_STOP) {

@@ -29,11 +29,14 @@ test("the console reports what it shows: rail, rows, selection, a dialog, closed
     const text = readFileSync(rig.run(device.files.ui_state), "utf8");
     assert.match(text, /^tgui\t1\nseq\t\d+\nreq\thost-\S+\npid\t\d+\napp\tsettings\nopen\t1\nkeys\t0\n/);
     await d.tab("System");
-    await d.select("Stop Tinkerglass until reboot");
+    await d.select("Stop until reboot");
     const sys = d.state!;
     assert.equal(sys.focus, "content");
-    assert.equal(sys.items.find((i) => i.index === sys.sel)?.label, "Stop Tinkerglass until reboot");
-    assert.ok(sys.items.every((i) => i.danger && i.selectable));
+    assert.equal(sys.items.find((i) => i.index === sys.sel)?.label, "Stop until reboot");
+    assert.deepEqual(sys.items.map((i) => i.label),
+      ["Reboot", "Power off", "TINKERGLASS", "Stop until reboot", "Turn off permanently"]);
+    assert.ok(sys.items.filter((i) => i.selectable).every((i) => i.danger));
+    assert.equal(sys.items.find((i) => i.label === "TINKERGLASS")?.selectable, false);
     await d.close();
     assert.equal(d.state?.open, false);
   });
@@ -105,30 +108,30 @@ test("the Logs filter pills: Left/Right among them, a value set through their li
 test("OK on a row or dialog button marked dangerous is refused unless allowed, and sends no key", async () => {
   await withRig(async (rig, d) => {
     await d.go("System");
-    await d.select("Reboot goggles");
+    await d.select("Reboot");
     const sent = rig.keys().length;
-    await assert.rejects(d.ok(), (e: UiError) => /refused: "Reboot goggles" is marked dangerous/.test(e.message) && e.state !== null);
+    await assert.rejects(d.ok(), (e: UiError) => /refused: "Reboot" is marked dangerous/.test(e.message) && e.state !== null);
     await assert.rejects(d.press(["UP", "OK"]), /refused/);
     assert.equal(rig.keys().length, sent + 1, "only the UP went out");
     assert.ok(!existsSync(rig.run(device.files.power_req)));
   });
   await withRig(async (rig, d) => {
-    await d.go("System/Reboot goggles");
+    await d.go("System/Reboot");
     assert.equal(d.state!.modal?.kind, "dialog");
     assert.equal(d.state!.modal?.sel, 1, "a dangerous dialog opens on Cancel");
-    await d.select("Reboot");
+    await d.select("Reboot now");
     await assert.rejects(d.ok(), /refused: OK would confirm "Reboot the goggles\?"/);
     await d.select("Cancel");
     await d.ok();
     assert.equal(d.state!.modal, null);
     assert.ok(!existsSync(rig.run(device.files.power_req)));
-  }, ["Reboot goggles"]);
+  }, ["Reboot"]);
 });
 
 test("a key that was not ours stops the next press: the row OK was meant for may be gone", async () => {
   await withRig(async (rig, d) => {
     await d.go("System");
-    await d.select("Stop Tinkerglass until reboot");
+    await d.select("Stop until reboot");
     const s = d.state!;
     appendFileSync(rig.fifo, "DOWN\n");   // someone on the joystick: the selection moves to a dangerous row
     const end = Date.now() + 3000;

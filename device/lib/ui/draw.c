@@ -566,6 +566,10 @@ static void pane_row(tg_ui *ui, const tg_ui_item *it, pb r, int focused) {
     int rx = r.x + r.w - 24;
     row_shell(ui, r, focused, it->danger);
     int lx = r.x + 26, vw = 0;
+    if (it->icon) {
+        tg_icon(ui, it->icon, lx, r.y + (r.h - 28) / 2, 28, it->level, it->danger ? C_DANGER : C_MUTED);
+        lx += 40;
+    }
     switch (it->kind) {
     case TG_ITEM_TOGGLE:
         vw = toggle(ui, rx, r.y + (r.h - SWITCH_H) / 2, it->value && *it->value == '1');

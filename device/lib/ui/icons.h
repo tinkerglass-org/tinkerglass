@@ -7,7 +7,8 @@
 enum tg_ui_icon {
     TG_ICON_NONE, TG_ICON_HOME, TG_ICON_APPS, TG_ICON_SETTINGS, TG_ICON_SYSTEM, TG_ICON_WIFI,
     TG_ICON_CAST, TG_ICON_SIGNAL, TG_ICON_ROUTER, TG_ICON_DEVICES, TG_ICON_LOGS, TG_ICON_FAULT,
-    TG_ICON_PERSON, TG_ICON_DISPLAY, TG_ICON_PICTURE,
+    TG_ICON_PERSON, TG_ICON_DISPLAY, TG_ICON_PICTURE, TG_ICON_REBOOT, TG_ICON_DISABLE,
+    TG_ICON_UNINSTALL,
 };
 
 static inline int tg_ui_icon_named(const char *name) {
@@ -101,6 +102,17 @@ static inline unsigned icon_sample(int icon, int level, float x, float y) {
     case TG_ICON_PICTURE:
         on = FRAME(2, 3, 22, 21) || DISC(8, 8.5f, 1.6f) || LINE(4, 17, 9, 12) || LINE(9, 12, 12, 15) ||
              LINE(12, 15, 16, 10) || LINE(16, 10, 20, 14);
+        break;
+    case TG_ICON_REBOOT:
+        on = (RING(12, 12, 8) && !(x > 15 && y < 10)) || LINE(20, 4, 20, 10) || LINE(20, 10, 14, 10);
+        break;
+    case TG_ICON_DISABLE:
+        on = RING(12, 12, 8) || LINE(5, 19, 19, 5);
+        break;
+    case TG_ICON_UNINSTALL:
+        on = LINE(4, 5, 20, 5) || LINE(8, 5, 9, 3) || LINE(9, 3, 15, 3) || LINE(15, 3, 16, 5) ||
+             LINE(6, 8, 7, 21) || LINE(7, 21, 17, 21) || LINE(17, 21, 18, 8) ||
+             LINE(10, 9, 10, 18) || LINE(14, 9, 14, 18);
         break;
     default: break;
     }
