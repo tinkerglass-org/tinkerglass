@@ -18,7 +18,7 @@ manifest's `sdk` and `requires` ([docs/mods.md](docs/mods.md)). Newest first.
 
 ### core.settings 1.3.0
 
-- The console: Home with rows, cards and pills from `home`; Mods, one page per mod that starts with
+- The console: Home with rows, cards and pills from `home`; Mods, in name order, one page per mod that starts with
   its `app`, `toggle` and `action` entries (`hidden` ones are not listed), then its Home status, its
   settings and, read-only, its `string` settings; Logs. The Apps and Settings categories are gone:
   nothing starts from the list itself.

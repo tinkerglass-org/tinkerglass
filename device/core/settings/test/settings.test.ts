@@ -443,7 +443,8 @@ function screens(r: string, keys: string, remember = false): Screen[] {
 const last = (r: string, keys: string) => screens(r, keys).at(-1)!;
 const of = (s: Screen, kind: number) => s.items.filter((i) => i.kind === kind);
 const DOT = { GREY: "ff6b7b7e", GREEN: "ff3ec46d", AMBER: "ffffb020", RED: "ffe5484d", BLUE: "ff3b8cf6" };
-const MODS_LIST = "DOWN,OK";   // the Mods list: Stream, PC Display, Background (radar has no page)
+const MODS_LIST = "DOWN,OK";   // the Mods list, by name: Background, PC Display, Stream (radar has no page)
+const STREAM = `${MODS_LIST},DOWN,DOWN`;   // its row
 
 test("home lines come from mod.json home: cards, footer, pills, logs", () => {
   assert.equal(settingsText(bundle(radar)),
@@ -511,7 +512,7 @@ test("a FIFO where a mod's status, log or toggle state goes blocks nothing: it i
   const r = withMenu(radar, ...MODS);
   for (const f of [join(runDir(r, "radar"), "status"), join(runDir(r, "radar"), "radar.log"), join(runDir(r, "stream"), "bridge.pid")])
     execFileSync("mkfifo", [f]);
-  const s = last(r, `${MODS_LIST},OK`);   // the console would hang on the first open
+  const s = last(r, `${STREAM},OK`);   // the console would hang on the first open
   assert.equal(of(s, K.TOGGLE)[0].value, "0");
   assert.equal(of(last(r, "BACK"), K.LIVE)[0].value, "Asleep  ·  no drones seen");
 });
@@ -528,11 +529,11 @@ test("the Mods list: a row per mod with a page, its switch's state, nothing star
   const list = last(r, MODS_LIST);
   assert.equal(list.title, "Mods");
   assert.deepEqual(list.items.map((i) => [i.kind, i.label, i.value]),
-    [[K.SUBMENU, "Stream", "Off"], [K.SUBMENU, "PC Display", ""], [K.SUBMENU, "Background", ""]], "radar is on Home only");
+    [[K.SUBMENU, "Background", ""], [K.SUBMENU, "PC Display", ""], [K.SUBMENU, "Stream", "Off"]], "by name; radar is on Home only");
   assert.equal(list.items[1].detail, "The goggles as a PC screen", "without settings: what its entry does");
   writeFileSync(join(runDir(r, "stream"), "bridge.pid"), `${process.pid}\n`);
-  assert.equal(last(r, MODS_LIST).items[0].value, "On", "on while the program in its state file lives");
-  for (const key of ["OK", "RIGHT"]) assert.equal(last(r, `${MODS_LIST},${key}`).title, "Stream", `${key} enters the page`);
+  assert.equal(last(r, MODS_LIST).items[2].value, "On", "on while the program in its state file lives");
+  for (const key of ["OK", "RIGHT"]) assert.equal(last(r, `${STREAM},${key}`).title, "Stream", `${key} enters the page`);
   run(r, `${MODS_LIST},DOWN,OK,BACK,BACK`);
   assert.equal(launched(r), "", "neither entering nor leaving starts anything");
 });
@@ -540,13 +541,13 @@ test("the Mods list: a row per mod with a page, its switch's state, nothing star
 test("a page's first row is its switch: it asks core.menu to run the program and stays", () => {
   for (const key of ["OK", "RIGHT", "LEFT"]) {
     const r = withMenu();
-    const s = last(r, `${MODS_LIST},OK,${key}`);
+    const s = last(r, `${STREAM},OK,${key}`);
     assert.equal(launched(r), "stream.0\n");
     assert.equal(s.title, "Stream");
     assert.deepEqual([of(s, K.TOGGLE)[0].value, of(s, K.TOGGLE)[0].detail], ["1", "Starting…"]);
   }
   const r = withMenu();
-  const page = last(r, `${MODS_LIST},OK`);
+  const page = last(r, `${STREAM},OK`);
   assert.deepEqual(page.items.map((i) => [i.kind, i.label, i.sel]),
     [[K.TOGGLE, "Stream", true], [K.HERO, "Status", false], [3, "Bitrate", false]], "the hidden entry has no row");
   assert.equal(page.items[0].detail, "Share the view", "the entry's subtitle");
@@ -556,14 +557,14 @@ test("a page's first row is its switch: it asks core.menu to run the program and
 
 test("a page shows the mod's status: its idle reading, a live one, a failure that says why", () => {
   const r = withMenu();
-  const hero = () => of(last(r, `${MODS_LIST},OK`), K.HERO)[0];
+  const hero = () => of(last(r, `${STREAM},OK`), K.HERO)[0];
   assert.deepEqual([hero().value, hero().detail, hero().dot], ["Off", "Switch it on", DOT.GREY]);
   status(r, "stream", `pid=${process.pid}`, "tone=green", "value=2 watching", "detail=50 fps");
   assert.deepEqual([hero().value, hero().detail, hero().dot], ["2 watching", "50 fps", DOT.GREEN]);
   // a press that brought nothing up: no pid, so it stays until the mod replaces it
   status(r, "stream", "tone=red", "value=Not connected", "detail=Set the network name and password in the web app");
   assert.deepEqual([hero().value, hero().detail, hero().dot], ["Not connected", "Set the network name and password in the web app", DOT.RED]);
-  assert.equal(of(last(r, `${MODS_LIST},DOWN,DOWN,OK`), K.HERO).length, 0, "a mod without home has no status row");
+  assert.equal(of(last(r, `${MODS_LIST},OK`), K.HERO).length, 0, "a mod without home has no status row");
 });
 
 test("strings are read-only rows set in the web app; a password shows only whether it is set", () => {
@@ -586,6 +587,13 @@ test("strings are read-only rows set in the web app; a password shows only wheth
   writeFileSync(join(r, "data/tinkerglass/config/link.conf"), "mode=join\nname=home\npass=hunter22\n");
   assert.deepEqual(page().slice(2).map((i) => i[2]), ["home", "set"], "the password's text never shows");
   assert.equal(of(last(r, RAIL), K.SUBMENU)[0].detail, "Mode join", "strings are not previewed");
+});
+
+test("the Mods list is in name order, whatever the case", () => {
+  const named = (id: string, name: string) => validateManifest({ ...pcMod, id, name });
+  const r = withMenu(named("bb", "beta"), named("cc", "Gamma"), named("aa", "Alpha"));
+  assert.deepEqual(last(r, MODS_LIST).items.map((i) => i.label), ["Alpha", "beta", "Gamma"]);
+  assert.equal(last(r, `${MODS_LIST},DOWN,OK`).title, "beta", "a row opens its own page");
 });
 
 test("a mod without settings has a page of its entries; a core mod's entries stay in the More menu", () => {
@@ -631,13 +639,13 @@ test("an app whose request cannot be written keeps the console open, to try agai
   assert.equal(launched(r), "pcdisplay.0\n", "OK again starts it");
 });
 
-// Background's page (after Stream and PC Display), a new picture, Back applies it (the reload comes at
-// closing), then Stream's page, its switch focused
-const APPLIED = "DOWN,OK,DOWN,DOWN,OK,RIGHT,BACK,UP,UP,OK";
+// Background's page (the first), a new picture, Back applies it (the reload comes at closing), then
+// Stream's page (after PC Display), its switch focused
+const APPLIED = "DOWN,OK,OK,RIGHT,BACK,DOWN,DOWN,OK";
 
 test("after a change that needs a reload, what a page starts goes to the next UI, with the reload", () => {
   const r = withMenu();
-  const s = screens(r, `${APPLIED},OK,BACK,DOWN,OK,OK`);   // Stream's switch, then PC Display
+  const s = screens(r, `${APPLIED},OK,BACK,UP,OK,OK`);   // Stream's switch, then PC Display
   assert.equal(conf(r), "picture=Aurora\n");
   assert.ok(s.some((x) => x.title === "Stream" && of(x, K.TOGGLE)[0]?.detail === "After applying"), "the switch says when");
   const runRoot = join(r, "data/tinkerglass/run");
@@ -663,7 +671,7 @@ test("a reload that cannot be prepared keeps the console open and hands nothing 
   const r = withMenu();
   const runRoot = join(r, "data/tinkerglass/run");
   mkdirSync(join(runRoot, ".reload.req"));   // a directory where the request is prepared: the write fails
-  const s = screens(r, "DOWN,OK,DOWN,DOWN,OK,RIGHT,BACK,UP,OK,OK,BACK,BACK,BACK");   // Background, then PC Display's app
+  const s = screens(r, "DOWN,OK,OK,RIGHT,BACK,DOWN,OK,OK,BACK,BACK,BACK");   // Background, then PC Display's app
   assert.deepEqual(s.map((x) => x.note).filter(Boolean), ["Applied", "Not applied", "Not applied"], "for the app, then for Back on the rail");
   assert.ok(!existsSync(join(runRoot, "reload.req")));
   assert.deepEqual(readdirSync(runRoot).filter((f) => f.includes("launch.after-")), [], "nothing for the next UI either");
@@ -685,9 +693,9 @@ test("keys: the rail and the content stop at their ends; Right or OK enters, Lef
   assert.equal(last(r, `${MODS_LIST},LEFT,DOWN,BACK`).title, "Logs", "Left returns to the rail");
   assert.equal(last(r, `${MODS_LIST},BACK,DOWN,BACK`).title, "Logs", "Back in the content returns to the rail");
   const s = last(r, `${MODS_LIST},UP,UP`);
-  assert.equal(s.items.find((i) => i.sel)?.label, "Stream", "Up at the first row stays there");
+  assert.equal(s.items.find((i) => i.sel)?.label, "Background", "Up at the first row stays there");
   const down = last(r, `${MODS_LIST},DOWN,DOWN,DOWN`);
-  assert.equal(down.items.find((i) => i.sel)?.label, "Background", "Down at the last row stays there");
+  assert.equal(down.items.find((i) => i.sel)?.label, "Stream", "Down at the last row stays there");
   assert.equal(last(r, "BACK,OK").title, "Home", "Back on the rail closes: the OK after it is never read");
 });
 
@@ -1025,11 +1033,11 @@ test("the last category and its row come back on the next open", () => {
   assert.match(readFileSync(remember(r), "utf8"), /^1 1 /, "Mods, on the rail, in this layout");
   const again = screens(r, "OK", true);
   assert.deepEqual([again[0].title, again[0].content], ["Mods", false]);
-  assert.equal(again[1].items.find((i) => i.sel)?.label, "Background");
+  assert.equal(again[1].items.find((i) => i.sel)?.label, "Stream");
   writeFileSync(remember(r), "1 1 0 99999 0 0\n");
   const far = screens(r, "OK,LEFT,BACK", true);
   assert.ok(!far[0].content, "it opens on the rail");
-  assert.equal(far[1].items.find((i) => i.sel)?.label, "Background", "an out-of-range cursor clamps to the last row");
+  assert.equal(far[1].items.find((i) => i.sel)?.label, "Stream", "an out-of-range cursor clamps to the last row");
   writeFileSync(remember(r), "2 0 0 0 1 0 0\n");
   assert.equal(screens(r, "", true)[0].title, "Home", "the layout with Apps and Settings is not restored: its tabs moved");
 });

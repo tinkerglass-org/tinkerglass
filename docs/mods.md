@@ -207,7 +207,7 @@ token-enabled proxy on a trusted network; do not expose it publicly if private r
   `use` is for programs (`build.bins`); a preload cannot have it.
 - `data` slots appear as uploads in the app and land in `/data/tinkerglass/data/<id>/<file>`.
 - The More menu shows only the core entries (tinkerglass, and entries a preload adds with the
-  menu service). The console's Mods list has one row per mod with a page; a row only opens the page (a mod's
+  menu service). The console's Mods list has one row per mod with a page, in name order; a row only opens the page (a mod's
   switch shows its state there, but is changed only on the page). The page starts with the mod's `menu` entries
   by `priority` (lower = higher up), then its Home status (with `home`: the card's reading, so a failure that
   says why shows next to the switch), its settings and its strings. `kind` says what an entry's row does:

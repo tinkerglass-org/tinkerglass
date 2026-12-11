@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
 #include <unistd.h>
@@ -403,6 +404,17 @@ static void link_apps(void) {
         kept++;
     }
     g_nmods = kept;
+}
+
+/* The list in name order, whatever order the mods were installed in */
+static void sort_mods(void) {
+    static modset_t t;
+    for (int i = 1; i < g_nmods; i++)
+        for (int j = i; j > 0 && strcasecmp(g_mods[j - 1].name, g_mods[j].name) > 0; j--) {
+            t = g_mods[j];
+            g_mods[j] = g_mods[j - 1];
+            g_mods[j - 1] = t;
+        }
 }
 
 static const home_t *home_of(const modset_t *m) {
@@ -1229,6 +1241,7 @@ int main(void) {
     for (int i = 0; i < g_nmods; i++) load_values(&g_mods[i]);
     load_apps();
     link_apps();
+    sort_mods();
     sort_home();
     tg_ui *ui = tg_ui_open_popup("settings");
     if (!ui) return 1;
