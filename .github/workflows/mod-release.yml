@@ -53,8 +53,8 @@ jobs:
           const mod = validateManifest(JSON.parse(readFileSync('../mod/mod.json', 'utf8')));
           if (mod.schema !== 3) throw new Error('external mods require manifest schema 3');
           if (prerelease(mod.version) || process.env.GITHUB_REF_TYPE !== 'tag' ||
-              ![mod.version, `v${mod.version}`].includes(process.env.GITHUB_REF_NAME))
-            throw new Error('release tag must match the mod version');
+              process.env.GITHUB_REF_NAME !== `v${mod.version}`)
+            throw new Error('release tag must be v followed by the mod version');
           appendFileSync(process.env.GITHUB_OUTPUT, `id=${mod.id}\npanel=${!!mod.web?.panel}\n`);
           NODE
         id: mod

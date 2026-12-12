@@ -11,7 +11,7 @@ const workflow = readFileSync(join(root, ".github/workflows/mod-release.yml"), "
 
 function step(name: string): string {
   const section = workflow.split(`      - name: ${name}\n`)[1]?.split("\n      - name: ")[0];
-  const body = section?.match(/        run: \|\n((?:          .*\n)+)/)?.[1];
+  const body = section?.concat("\n").match(/        run: \|\n((?:          .*\n)+)/)?.[1];
   if (!body) throw new Error(`workflow step missing: ${name}`);
   return body.replace(/^ {10}/gm, "");
 }
@@ -32,11 +32,13 @@ test("release workflow validates a mod and announces its tag on the proxy route"
       GITHUB_REPOSITORY: "owner/example", MOD_PROXY: "https://proxy.example/", CALLS: calls, PATH: `${bin}:${process.env.PATH}` };
     execFileSync("sh", ["-c", step("Verify mod and release tag")], { cwd: platform, env });
     assert.match(readFileSync(output, "utf8"), /id=alpha\npanel=false/);
-    const invalid = spawnSync("sh", ["-c", step("Verify mod and release tag")], {
-      cwd: platform, env: { ...env, GITHUB_REF_NAME: "v2.0.0" }, encoding: "utf8",
-    });
-    assert.notEqual(invalid.status, 0);
-    assert.match(invalid.stderr, /release tag must match/);
+    for (const tag of ["v2.0.0", "1.0.0"]) {
+      const invalid = spawnSync("sh", ["-c", step("Verify mod and release tag")], {
+        cwd: platform, env: { ...env, GITHUB_REF_NAME: tag }, encoding: "utf8",
+      });
+      assert.notEqual(invalid.status, 0);
+      assert.match(invalid.stderr, /release tag must be v followed by the mod version/);
+    }
     const curl = join(bin, "curl");
     writeFileSync(curl, "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$CALLS\"\n");
     chmodSync(curl, 0o755);

@@ -115,8 +115,9 @@ Publish it as the release's only mod asset and use the mod's version, optionally
 `v`, as the release tag. Add the `tinkerglass-mod` topic in the GitHub repository's About settings;
 the proxy and direct CLI downloads reject repositories without it before fetching releases.
 The topic is not publisher verification. Hashes detect corruption; they do not prove
-who published a release. The mod repositories use the reusable `mod-release.yml` workflow:
-pushing a matching `v` tag builds and publishes the archive.
+who published a release. Mod repositories can use the reusable `mod-build.yaml` workflow for
+branch and pull request builds, and `mod-release.yml` to build and publish a matching `v` tag.
+The release workflow requires the `v` prefix, even though archive readers also accept unprefixed tags.
 After publication, it announces the release to `https://api.tinkerglass.org` by default.
 Override the `mod-proxy` input to use another proxy, or set it to `""` to disable announcements.
 The reusable workflow signs build provenance before publication; failure blocks the release.
@@ -126,19 +127,28 @@ toolchain and pins its actions. GitHub Enterprise Server does not provide the re
 workflow identity context. Define supported SDK/app versions before publishing: archive readers require
 an exact SDK match, so an SDK bump can make existing mod releases incompatible with newer apps and
 new mod releases incompatible with older apps.
-For example, add `.github/workflows/release.yml` to the mod repository:
+For example, add `.github/workflows/ci.yml` to the mod repository:
 
 ```yaml
-name: Release mod
+name: Build and release
 on:
   push:
+    branches: [main]
     tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
 permissions:
-  contents: write
-  id-token: write
-  attestations: write
+  contents: read
 jobs:
+  build:
+    if: github.ref_type != 'tag'
+    uses: tinkerglass-org/tinkerglass/.github/workflows/mod-build.yaml@<platform-commit-sha>
   release:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
     uses: tinkerglass-org/tinkerglass/.github/workflows/mod-release.yml@<platform-commit-sha>
 ```
 
