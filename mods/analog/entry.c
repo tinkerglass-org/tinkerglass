@@ -250,7 +250,7 @@ static int conf_keep_channel(const char *path, econf_t *c)
         }
         used += (size_t)snprintf(out + used, sizeof out - used, "band=%s\nchannel=%d\nfreq_mhz=%d\nlocked=1\n",
                                  BANDS[c->band], c->channel, c->freq);
-        rc = files_replace(path, out, used) ? 1 : 0;
+        rc = files_write(path, out, used, 1) ? 1 : 0;
     }
     close(lock);
     return rc;

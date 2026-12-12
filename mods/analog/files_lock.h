@@ -30,18 +30,27 @@ static inline int files_lock(const char *path)
 /* A conf that could not be read may start empty only if there is none: else its other keys would be lost */
 static inline int files_missing(const char *path) { return access(path, F_OK) != 0 && errno == ENOENT; }
 
-static inline int files_replace(const char *path, const char *data, size_t n)
+/* keep: on flash before it is named, and the name too, for what must survive the power going */
+static inline int files_write(const char *path, const char *data, size_t n, int keep)
 {
     char tmp[512];
     int k = snprintf(tmp, sizeof tmp, "%s.tmp", path);
     if (k < 0 || (size_t)k >= sizeof tmp) return -1;
     int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
     if (fd < 0) return -1;
-    int ok = write(fd, data, n) == (ssize_t)n;
-    if (close(fd) == 0 && ok && rename(tmp, path) == 0) return 0;
-    unlink(tmp);
-    return -1;
+    int ok = write(fd, data, n) == (ssize_t)n && (!keep || fsync(fd) == 0);
+    if (close(fd) != 0 || !ok || rename(tmp, path) != 0) { unlink(tmp); return -1; }
+    if (!keep) return 0;
+    char *slash = strrchr(tmp, '/');
+    if (slash) *slash = 0;
+    fd = open(slash ? tmp : ".", O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return -1;
+    ok = fsync(fd) == 0;
+    close(fd);
+    return ok ? 0 : -1;
 }
+
+static inline int files_replace(const char *path, const char *data, size_t n) { return files_write(path, data, n, 0); }
 
 static inline int files_mode_locked(const char *path, int analog, int create)
 {
