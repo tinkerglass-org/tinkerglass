@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import type { Manifest } from "#core/mod/manifest.ts";
-import { buildVersion, modsForBuild } from "../src/build.ts";
+import { buildVersion, generated, modsForBuild } from "../src/build.ts";
 
 const mod = (id: string, experimental = false) =>
   ({ dir: id, manifest: { id, experimental } as Manifest });
@@ -64,4 +64,18 @@ test("a build is <version>-dev-<commit> unless TG_VERSION_SUFFIX says otherwise"
   assert.equal(buildVersion(root), "0.3.0");
   process.env.TG_VERSION_SUFFIX = "pr-7-abcdef1";
   assert.equal(buildVersion(root), "0.3.0-pr-7-abcdef1");
+});
+
+test("build.generate: a module's files go to assets/, a bad name or no bytes fails the build", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "tg-generate-"));
+  try {
+    writeFileSync(join(dir, "ok.ts"), "export default (dir: string) => ({ \"a-1.dpf\": new Uint8Array([dir.length > 0 ? 7 : 0]) });\n");
+    writeFileSync(join(dir, "name.ts"), "export default () => ({ \"../x\": new Uint8Array(1) });\n");
+    writeFileSync(join(dir, "bytes.ts"), "export default () => ({ \"x\": \"text\" });\n");
+    assert.deepEqual(await generated(dir, "ok.ts"), [["a-1.dpf", Uint8Array.of(7)]]);
+    await assert.rejects(generated(dir, "name.ts"), /bad file name/);
+    await assert.rejects(generated(dir, "bytes.ts"), /is not bytes/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

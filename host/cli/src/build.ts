@@ -5,6 +5,7 @@ import { execFileSync } from "node:child_process";
 import { copyFileSync, existsSync, globSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, relative } from "node:path";
+import { pathToFileURL } from "node:url";
 import { BUNDLE_SCHEMA, sha256Hex, writeBundle, type BundleMeta, type BundleMod, type FileEntry, type Label } from "../../core/src/bundle.ts";
 import { dirName, isAlpha, isCore, modRoot, preloadPath, requiredIds, validateManifest, type BuildUnit, type Manifest } from "../../core/src/mod/manifest.ts";
 import device from "../../../contract/device.json" with { type: "json" };
@@ -98,6 +99,18 @@ function gitRev(root: string): string | undefined {
   } catch {
     return undefined;
   }
+}
+
+/** The files a mod's build.generate module makes for its assets/: its default export, called with
+ *  the mod's directory, returns { name: bytes }. */
+export async function generated(dir: string, module: string): Promise<[string, Uint8Array][]> {
+  const made: unknown = await (await import(pathToFileURL(join(dir, module)).href)).default(dir);
+  if (!made || typeof made !== "object") throw new Error(`${module}: its default export returned no files`);
+  return Object.entries(made).map(([name, bytes]) => {
+    if (!/^[A-Za-z0-9._-]{1,64}$/.test(name)) throw new Error(`${module}: bad file name ${JSON.stringify(name)}`);
+    if (!(bytes instanceof Uint8Array)) throw new Error(`${module}: ${name} is not bytes`);
+    return [name, bytes];
+  });
 }
 
 export function discoverMods(root: string): { dir: string; manifest: Manifest }[] {
@@ -279,6 +292,17 @@ export async function build(
       mkdirSync(dirname(join(stage, rel)), { recursive: true });
       copyFileSync(a, join(stage, rel));
       files.set(rel, { local: join(stage, rel), mode: "0644", label: "file" });
+    }
+    if (m.build?.generate) {
+      const made = await generated(dir, m.build.generate);
+      for (const [name, bytes] of made) {
+        const rel = `${rootRel}/assets/${name}`;
+        if (files.has(rel)) throw new Error(`${m.build.generate}: ${name} is already an asset`);
+        mkdirSync(dirname(join(stage, rel)), { recursive: true });
+        writeFileSync(join(stage, rel), bytes);
+        files.set(rel, { local: join(stage, rel), mode: "0644", label: "file" });
+      }
+      say(`  ${made.length} file(s) from ${m.build.generate}`);
     }
     modFiles.set(m.id, [...files.keys()].filter((k) => !before.has(k)));
     if (isCore(m.id) && dirName(m.id) !== basename(dir)) warnings.push(`${m.id} lives in ${basename(dir)}`);
