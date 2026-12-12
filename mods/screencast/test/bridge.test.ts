@@ -71,7 +71,7 @@ esac\n`, { mode: 0o700 });
     tap: () => spawn(BIN, ["--serve"], { env: { ...env, TG_LAUNCHED_BY: "menu" }, stdio: "ignore" }),
     /** a launch request, as from tg screencast or the panel */
     request: () => spawn(BIN, ["--serve"], { env: { ...env, TG_LAUNCHED_BY: "request" }, stdio: "ignore" }),
-    /** tg screencast --serve (a request that names the network) and --stop */
+    /** tg screencast serve (a request that names the network) and stop */
     serve: () => spawn(BIN, ["--serve", "--network"], { env: { ...env, TG_LAUNCHED_BY: "request" }, stdio: "ignore" }),
     stop: () => spawn(BIN, ["--serve", "--stop"], { env: { ...env, TG_LAUNCHED_BY: "request" }, stdio: "ignore" }),
     until: async (why: string, ok: () => boolean, ms = 5000) => {

@@ -1,4 +1,4 @@
-// `tg screencast --serve` and `--stop`: the bridge's launch requests that a tap in the console
+// `tg screencast serve` and `stop`: the bridge's launch requests that a tap in the console
 // cannot be told apart from by name. A plain launch request is USB (mods/screencast/README.md).
 import { device, devPath } from "../../core/src/contract.ts";
 import { launchApp } from "../../core/src/apps.ts";

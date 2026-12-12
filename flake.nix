@@ -44,6 +44,7 @@
               nodejs_24
               pnpm_12
               android-tools
+              ffmpeg
               gh
               git
               pkg-config

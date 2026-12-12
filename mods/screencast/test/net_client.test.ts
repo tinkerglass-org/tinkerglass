@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFile } from "node:child_process";
+import { execFile, execFileSync, spawnSync } from "node:child_process";
 import { EventEmitter, once } from "node:events";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { createServer, type AddressInfo } from "node:net";
@@ -151,8 +151,80 @@ test("CLI: both host spellings record the frame; EOF without DONE fails after th
     await assert.rejects(run(`--host=${host}`), { code: 1, stdout: /"ok":false.*network:/ });
     assert.deepEqual(readFileSync(file), Buffer.from(keyUnit));
     await assert.rejects(run("--host"), { code: 1, stdout: /--host needs HOST/ });
-    await assert.rejects(run("--host", host), { code: 1, stdout: /--host needs HOST/ });
+    await assert.rejects(run("--host", host), { code: 2, stdout: /unknown command screencast/ });
   } finally { server.close(); rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("CLI: duration, Ctrl+C and screenshot finalize playable captures", {
+  skip: spawnSync("ffmpeg", ["-version"], { stdio: "ignore" }).status !== 0 ? "ffmpeg not installed (nix develop)" : false,
+}, async () => {
+  const dir = mkdtempSync(join(tmpdir(), "cast-capture-cli-"));
+  const main = fileURLToPath(new URL("../../../host/cli/src/main.ts", import.meta.url));
+  const frame = execFileSync("ffmpeg", ["-v", "error", "-f", "rawvideo", "-pixel_format", "nv12",
+    "-video_size", "16x16", "-framerate", "30", "-i", "pipe:0", "-frames:v", "1",
+    "-c:v", "libx264", "-tune", "zerolatency", "-f", "h264", "pipe:1"], { input: Buffer.alloc(384, 128) });
+  const server = createServer((socket) => {
+    let bytes = Buffer.alloc(0), seq = 0;
+    let timer: ReturnType<typeof setInterval> | undefined;
+    socket.on("error", () => {});
+    socket.on("close", () => clearInterval(timer));
+    socket.on("data", (chunk: Buffer) => {
+      if (timer) return;
+      bytes = Buffer.concat([bytes, chunk]);
+      const at = bytes.indexOf("HELO");
+      if (at < 0 || bytes.length < at + 12) return;
+      socket.write(record("INFO", be32(VERSION, bytes.readUInt32BE(at + 8), 16, 16, 30, PIXFMT.H264)));
+      const send = () => socket.write(fram(seq++, frame));
+      send();
+      timer = setInterval(send, 1000 / 15); // INFO's rate is an upper bound, not the delivered rate.
+    });
+  }).listen(0, "127.0.0.1");
+  try {
+    await once(server, "listening");
+    const host = `127.0.0.1:${(server.address() as AddressInfo).port}`;
+    for (const mode of ["duration", "interrupt", "screenshot"]) {
+      const file = join(dir, `${mode}.${mode === "screenshot" ? "png" : "mp4"}`);
+      const args = [mode === "screenshot" ? "screenshot" : "record", file, ...(mode === "duration" ? ["--duration=0.4"] : [])];
+      const child = execFile(process.execPath, ["--import", "tsx", main, "screencast", `--host=${host}`, ...args], { timeout: 10000 });
+      const done = new Promise<string>((resolve, reject) => {
+        let output = "";
+        let interrupted = false;
+        child.stdout!.on("data", (chunk: Buffer) => {
+          output += chunk.toString();
+          if (mode === "interrupt" && !interrupted && output.includes("casting the liveview")) {
+            interrupted = true;
+            child.kill("SIGINT");
+          }
+        });
+        child.once("error", reject);
+        child.once("exit", (code) => code === 0 ? resolve(output) : reject(new Error(`${mode}: exit ${code}\n${output}`)));
+      });
+      const output = await done;
+      assert.match(output, mode === "duration" ? /duration reached/ : mode === "interrupt" ? /stopped here/ : /screenshot saved/);
+      const probe = JSON.parse(execFileSync("ffprobe", ["-v", "error", "-count_frames", "-show_streams", "-of", "json", file], { encoding: "utf8" }));
+      const stream = probe.streams[0];
+      assert.equal(stream.codec_name, mode === "screenshot" ? "png" : "h264");
+      assert.equal(stream.width, 16);
+      assert.equal(stream.height, 16);
+      assert.ok(Number(stream.nb_read_frames) >= 1);
+      if (mode === "screenshot") assert.equal(Number(stream.nb_read_frames), 1);
+      if (mode === "duration") assert.ok(Math.abs(Number(stream.duration) - 0.4) < 0.15, `duration ${stream.duration}`);
+    }
+  } finally { server.close(); rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("CLI: screencast subcommands appear in help and reject invalid invocations before connecting", async () => {
+  const main = fileURLToPath(new URL("../../../host/cli/src/main.ts", import.meta.url));
+  const run = (...args: string[]) => promisify(execFile)(process.execPath, ["--import", "tsx", main, "--json", ...args], { timeout: 10000 });
+  const help = JSON.parse((await run("screencast", "--help")).stdout);
+  for (const subcommand of ["serve", "stop", "record", "screenshot"])
+    assert.match(help.commands[`screencast ${subcommand}`], new RegExp(`^tg screencast ${subcommand}`));
+  await assert.rejects(run("screencast", "unknown"), { code: 2, stdout: /unknown command screencast unknown/ });
+  await assert.rejects(run("screencast", "record"), { code: 1, stdout: /needs one output file/ });
+  await assert.rejects(run("screencast", "screenshot"), { code: 1, stdout: /needs one output file/ });
+  await assert.rejects(run("screencast", "serve", "--discover"), { code: 1, stdout: /screencast serve takes only --serial/ });
+  await assert.rejects(run("screencast", "stop", "extra"), { code: 1, stdout: /unexpected screencast argument/ });
+  await assert.rejects(run("screencast", "--stop", "--out=x"), { code: 1, stdout: /screencast stop takes only --serial/ });
 });
 
 test("a bridge refusing in network mode fails the start with its reason", async () => {

@@ -29,35 +29,35 @@ function fake(opts: { log: { id: string; text: string }; locked?: boolean; after
 
 const old = { id: "10", text: "5 not serving: stale\n" };
 
-test("--serve asks for the network and reports where the new bridge listens, ignoring the old log", async () => {
+test("serve asks for the network and reports where the new bridge listens, ignoring the old log", async () => {
   const { dev, requests } = fake({ log: old, after: (_l, s) => { s.log = { id: "11", text: "1 mode network (asked)\n2 listening on 192.168.4.1 TCP 47800\n" }; } });
   assert.match(await serveNetwork(dev, () => {}, 2000), /192\.168\.4\.1:47800/);
   assert.deepEqual(requests, ["screencast --network"]);
 });
 
-test("--serve throws the bridge's reason when the network has no link", async () => {
+test("serve throws the bridge's reason when the network has no link", async () => {
   const { dev } = fake({ log: old, after: (_l, s) => { s.log = { id: "12", text: "1 not serving: the network mod has no link to give (switch Network on)\n" }; } });
   await assert.rejects(serveNetwork(dev, () => {}, 2000), /the network mod has no link to give/);
 });
 
-test("--serve does not take an old bridge's log for the answer and times out with the tail", async () => {
+test("serve does not take an old bridge's log for the answer and times out with the tail", async () => {
   const { dev } = fake({ log: { id: "10", text: "5 listening on 10.0.0.1 TCP 1\n" }, after: () => {} });
   await assert.rejects(serveNetwork(dev, () => {}, 600), /did not start listening/);
 });
 
-test("--serve throws at once the reason a launch appended to the running bridge's log", async () => {
+test("serve throws at once the reason a launch appended to the running bridge's log", async () => {
   const { dev } = fake({ log: old, after: (_l, s) => { s.log = { id: "10", text: `${old.text}6 not serving: the running Screen Cast bridge does not exit\n` }; } });
   const t0 = Date.now();
   await assert.rejects(serveNetwork(dev, () => {}, 5000), /^Error: the running Screen Cast bridge does not exit$/);
   assert.ok(Date.now() - t0 < 2000);
 });
 
-test("--serve refuses a bridge that chose USB (one that predates --network)", async () => {
+test("serve refuses a bridge that chose USB (one that predates --network)", async () => {
   const { dev } = fake({ log: old, after: (_l, s) => { s.log = { id: "13", text: "1 mode usb (asked)\n" }; } });
   await assert.rejects(serveNetwork(dev, () => {}, 2000), /does not know --network/);
 });
 
-test("--stop waits for the bridge's lock to go, and says so when none held it", async () => {
+test("stop waits for the bridge's lock to go, and says so when none held it", async () => {
   const running = fake({ log: old, locked: true, after: (l, s) => { if (l === "screencast --stop") setTimeout(() => { s.locked = false; }, 300); } });
   assert.equal(await stopServing(running.dev, 3000), true);
   assert.deepEqual(running.requests, ["screencast --stop"]);
@@ -67,14 +67,24 @@ test("--stop waits for the bridge's lock to go, and says so when none held it", 
   await assert.rejects(stopServing(stuck.dev, 500), /did not stop/);
 });
 
-test("tg screencast --serve and --stop take only --serial, and not both", async () => {
+test("tg screencast serve and stop take only --serial", async () => {
+  await import("../src/commands.ts");
+  const { commands } = await import("../src/registry.ts");
+  const run = (subcommand: string, flags: Record<string, string | true>, pos: string[] = []) =>
+    commands[`screencast ${subcommand}`]!.run({ cmd: `screencast ${subcommand}`, pos, flags: new Map(Object.entries(flags)), json: false }, () => {});
+  await assert.rejects(run("serve", { discover: true }), /screencast serve takes only --serial \(got --discover\)/);
+  await assert.rejects(run("stop", { out: "x" }), /screencast stop takes only --serial/);
+  await assert.rejects(run("serve", { serial: true }), /--serial needs a value/);
+  await assert.rejects(run("serve", {}, ["x"]), /unexpected screencast argument: x/);
+  await assert.rejects(run("stop", {}, ["x"]), /unexpected screencast argument: x/);
+});
+
+test("legacy --serve and --stop spellings remain available", async () => {
   await import("../src/commands.ts");
   const { commands } = await import("../src/registry.ts");
   const run = (flags: Record<string, string | true>, pos: string[] = []) =>
     commands.screencast!.run({ cmd: "screencast", pos, flags: new Map(Object.entries(flags)), json: false }, () => {});
-  await assert.rejects(run({ serve: true, stop: true }), /not both/);
-  await assert.rejects(run({ serve: true, discover: true }), /--serve takes only --serial \(got --discover\)/);
-  await assert.rejects(run({ stop: true, out: "x" }), /--stop takes only --serial/);
-  await assert.rejects(run({ serve: "yes" }), /takes no value/);
-  await assert.rejects(run({ serve: true }, ["x"]), /unexpected screencast argument: x/);
+  await assert.rejects(run({ serve: true, discover: true }), /screencast serve takes only --serial/);
+  await assert.rejects(run({ stop: true, out: "x" }), /screencast stop takes only --serial/);
+  await assert.rejects(run({ serve: true, stop: true }), /use --serve or --stop, not both/);
 });

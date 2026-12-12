@@ -24,15 +24,39 @@ tg screencast --source=drone --scale=1 --fps=10   # 1440x1080, what USB 2.0 carr
 tg screencast --source=drone --out=cam.nv12       # record; play with: ffplay -f rawvideo -pixel_format nv12 -video_size 720x540 cam.nv12
 tg screencast --tcp=7878            # serve 127.0.0.1:7878 to players (OBS, ffplay)
 tg screencast --out=lv.h264         # record; play with: ffplay -f h264 lv.h264
+tg screencast record lv.mp4 --duration=30  # playable video; needs ffmpeg (included in nix develop)
+tg screencast record lv.mkv        # record until Ctrl+C, then finalize the file
+tg screencast screenshot frame.png # save one decoded screencast frame, then exit (needs ffmpeg)
 tg screencast --stdout | ffmpeg -f h264 -i - -c copy lv.mp4
 ```
 
 Or the Screen Cast panel in the web app (format "H.264 liveview", the default; "Drone camera"
-is shown with a canvas conversion of the NV12 frames). The liveview decodes with WebCodecs, so
+is shown with a canvas conversion of the NV12 frames). Choose Format in the settings below the
+viewer and statistics; it is locked while a cast starts or runs. The liveview decodes with WebCodecs, so
 it needs a browser that has them, e.g. Chrome or Edge, and says so when it does not. Both start
 the bridge through the control link (control 0), so the goggles must be in the tinkerglass USB
 mode with the mods running; ADB is not needed. More → tinkerglass → Apps → Screen Cast on the goggles starts the
 bridge too: a PC then has 30 s to connect.
+
+Below the panel's preview, above its statistics, the **Record** toggle records the displayed canvas with the
+browser's `captureStream()` and `MediaRecorder` APIs. Toggle it off to save
+WebM (or MP4 if the browser only supports that); stopping the cast or leaving the panel also
+finishes the recording. Recordings have no audio and stay in browser memory until downloaded,
+so keep their length within available memory. **Screenshot** saves the current
+displayed frame as PNG with the canvas `toBlob()` API. Recording support depends on the browser;
+unsupported formats and capture failures are shown in the panel.
+
+CLI `tg screencast record FILE` uses ffmpeg: liveview H.264 is copied without re-encoding; drone NV12 is
+encoded as H.264. Choose a compatible container extension, such as `.mp4` or `.mkv`.
+`--duration=SECONDS` accepts positive fractional seconds and starts counting after the cast
+starts; without it, press Ctrl+C to finish. `tg screencast screenshot FILE.png` decodes one frame of a
+new cast and exits. These capture the screencast, not DJI's settings UI, and support the same
+source and transport options as watching. Capture destinations must be local file paths; FFmpeg
+URL schemes are rejected. FFmpeg availability, destination existence and directory writability
+are checked before the bridge starts. Existing files are not overwritten. Use one output option
+at a time; plain `tg screencast --out=FILE` still writes the unchanged raw stream.
+The `serve` and `stop` subcommands are recommended; the former `--serve` and `--stop` spellings
+remain supported as aliases.
 
 `--tcp` listens on 127.0.0.1 only, but every program and every user account on this computer
 that connects to the port gets the video; on a shared computer use ffplay, `--out` or `--stdout`.
@@ -64,7 +88,9 @@ skipped, the decoder queue, and a latency estimate (the bridge's stamp to the pi
 page; the offset between the two clocks comes from PING/PONG round trips, the shortest one
 wins; the encoder's own delay and the display's are not included). The panel shows it with two
 sparklines and one of five states: connecting, waiting (for a key frame), live, stalled (no
-frame for 1 s), ended (with the reason). `tg screencast` prints the same as one line every 5 s.
+frame for 1 s), ended (with the reason). Statistics start collapsed: one line shows the state,
+displayed frame rate, video bitrate and latency. Expand it for the full counters and graphs.
+`tg screencast` prints the same as one line every 5 s.
 The logic is [web/health.ts](web/health.ts), tested in `test/health.test.ts`; `test/cast.test.ts`
 runs a whole session against a recorded stream (`web/replay.ts`), which is also what the web
 app's `?demo=cast` plays (docs/dev.md).
@@ -129,16 +155,16 @@ ends the session. After 30 minutes without a casting PC or a discovery request o
 bridge exits. A tap in the menu serves the network; a launch request (`tg screencast` without
 `--host` or `--discover`, the panel, `tg dev open`) starts the bridge for USB, replacing a running
 one, unless it carries an argument: `--network` serves the network link and fails, without falling
-back to USB, when the link is not up; `--stop` only stops a running bridge. `tg screencast --serve`
-and `--stop` send those requests over ADB, so a cast can be started and ended from a script:
+back to USB, when the link is not up; `--stop` only stops a running bridge. `tg screencast serve`
+and `tg screencast stop` send those requests over ADB, so a cast can be started and ended from a script:
 
 ```sh
 tg network --mode=ap --ap_psk='a long passphrase'  # or --mode=join --ssid=home --psk='…'
 # on the goggles: More → tinkerglass → Apps → Network on, then Apps → Screen Cast; on the PC:
 tg screencast --host=192.168.4.1                    # ap, once the PC has joined the hotspot
 tg screencast --discover                            # ap or join: finds the goggles
-tg screencast --serve                               # start the network cast from the PC (ADB), instead of the Apps switch
-tg screencast --stop                                # end it (a watching PC gets DONE; the link stays up)
+tg screencast serve                                 # start the network cast from the PC (ADB), instead of the Apps switch
+tg screencast stop                                  # end it (a watching PC gets DONE; the link stays up)
 ```
 
 A web page cannot play the network stream (a browser opens no raw TCP or UDP connections):

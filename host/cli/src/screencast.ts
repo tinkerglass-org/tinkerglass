@@ -1,8 +1,10 @@
 // `tg screencast`: a Screen Cast session (mods/screencast/web/cast.ts) over USB or TCP, its
 // frames written to ffplay, stdout, a file or local TCP clients.
 import { spawn } from "node:child_process";
-import { createWriteStream } from "node:fs";
+import { constants as fsConstants, createWriteStream } from "node:fs";
+import { access, lstat } from "node:fs/promises";
 import { connect, createServer, type Socket } from "node:net";
+import { dirname, resolve } from "node:path";
 import { Writable } from "node:stream";
 import { finished } from "node:stream/promises";
 import { device } from "../../core/src/contract.ts";
@@ -15,8 +17,9 @@ import { PIXFMT, type Info, type Want } from "../../../mods/screencast/web/wire.
 
 export interface ScreencastOpts {
   want: Want;
-  sink: "ffplay" | "stdout" | "file" | "tcp";
+  sink: "ffplay" | "stdout" | "file" | "tcp" | "record" | "screenshot";
   file?: string;
+  duration?: number;
   port?: number;
   /** the goggles' serial (USB iSerialNumber, the one adb shows) when more than one DJI device is attached */
   serial?: string;
@@ -146,6 +149,79 @@ function input(info: Info): string[] {
   return ["-f", "h264", "-framerate", String(info.fps)];
 }
 
+function localCapturePath(file?: string): string {
+  const windowsDrivePath = process.platform === "win32" && /^[A-Za-z]:[\\/]/.test(file ?? "");
+  if (!file || file === "-") throw new Error("capture output needs a local file path");
+  if (!windowsDrivePath && /^[A-Za-z][A-Za-z0-9+.-]*:/.test(file))
+    throw new Error("capture output must be a local file path, not an FFmpeg URL");
+  return resolve(file);
+}
+
+async function preflightCapture(file?: string): Promise<void> {
+  const output = localCapturePath(file);
+  try {
+    await lstat(output);
+    throw new Error(`${output}: output already exists; refusing to overwrite`);
+  } catch (e) {
+    if (!(e instanceof Error && "code" in e && e.code === "ENOENT")) throw e;
+  }
+  await access(dirname(output), fsConstants.W_OK);
+  await new Promise<void>((ok, fail) => {
+    const child = spawn("ffmpeg", ["-version"], { stdio: "ignore" });
+    child.once("error", (e) => fail(new Error(`ffmpeg: ${e.message} (install ffmpeg to record or take screenshots)`)));
+    child.once("close", (code, signal) => {
+      if (code === 0) ok();
+      else fail(new Error(`ffmpeg -version exited with ${code === null ? `signal ${signal}` : code}`));
+    });
+  });
+}
+
+function captureSink(o: ScreencastOpts, info: Info, fail: (why: string) => void, stopped: (why: string) => void): Sink {
+  const screenshot = o.sink === "screenshot";
+  const file = localCapturePath(o.file);
+  const output = screenshot ? ["-frames:v", "1", "-c:v", "png", "-f", "image2pipe"]
+    : info.pixfmt === PIXFMT.H264 ? ["-c:v", "copy", "-avoid_negative_ts", "make_zero"] : ["-c:v", "libx264", "-preset", "veryfast", "-pix_fmt", "yuv420p"];
+  // INFO's fps is a hint or an upper bound, not the delivered rate.
+  const timing = screenshot ? [] : ["-use_wallclock_as_timestamps", "1"];
+  const child = spawn("ffmpeg", ["-hide_banner", "-loglevel", "error", "-nostdin", "-n",
+    "-abort_on", "empty_output", "-fflags", "+genpts",
+    "-probesize", "32", "-analyzeduration", "0", ...timing, ...input(info), "-i", "pipe:0", "-an", ...output, file],
+  { stdio: ["pipe", "ignore", "pipe"], detached: true });
+  let stderr = "", closing = false, killed = false, spawnFailed = false;
+  child.stderr.on("data", (chunk: Buffer) => { stderr = (stderr + chunk.toString()).slice(-4096); });
+  const exited = new Promise<void>((resolve) => {
+    child.once("error", (e) => { spawnFailed = true; fail(`ffmpeg: ${e.message} (install ffmpeg to record or take screenshots)`); });
+    child.once("close", (code, signal) => {
+      // Some ffmpeg releases report output-open errors on stderr but still exit with 0.
+      if (!spawnFailed && !killed && (code !== 0 || stderr.trim())) fail(`ffmpeg ${code === null ? `killed by ${signal}` : `exited with ${code}`}${stderr.trim() ? `: ${stderr.trim()}` : ""}`);
+      else if (code === 0 && !closing) {
+        if (screenshot) stopped("screenshot saved");
+        else fail("ffmpeg ended before the recording stopped");
+      }
+      resolve();
+    });
+  });
+  child.stdin.on("error", (e: NodeJS.ErrnoException) => {
+    // A one-frame encoder can close stdin before its successful exit arrives.
+    if (screenshot && e.code === "EPIPE") return;
+    fail(`ffmpeg input: ${e.message}`);
+  });
+  o.log(`${screenshot ? "saving screenshot" : "recording"} to ${file}`);
+  return {
+    stream: child.stdin,
+    close: async () => {
+      closing = true;
+      child.stdin.end();
+      const timer = setTimeout(() => {
+        killed = true;
+        fail(`ffmpeg did not finish writing ${o.file} within 15 s; output may be incomplete`);
+        child.kill("SIGKILL");
+      }, 15000);
+      try { await exited; } finally { clearTimeout(timer); }
+    },
+  };
+}
+
 function tcpSink(port: number, info: Info, log: (s: string) => void, fail: (why: string) => void): Sink {
   const clients = new Set<Socket>();
   const server = createServer((s) => {
@@ -177,6 +253,9 @@ function tcpSink(port: number, info: Info, log: (s: string) => void, fail: (why:
 
 export function makeSink(o: ScreencastOpts, info: Info, fail: (why: string) => void, stopped: (why: string) => void): Sink {
   switch (o.sink) {
+    case "record":
+    case "screenshot":
+      return captureSink(o, info, fail, stopped);
     case "stdout":
       process.stdout.on("error", (e) => fail(`stdout: ${e.message}`));
       return {
@@ -245,14 +324,16 @@ async function goggles(serial?: string): Promise<USBDevice> {
 /** Cast until the goggles end it or the user presses Ctrl-C. Resolves with why it ended. */
 export async function screencast(o: ScreencastOpts): Promise<string> {
   const networked = !!o.host || !!o.discover;
+  if (o.sink === "record" || o.sink === "screenshot") await preflightCapture(o.file);
   const usb = networked ? undefined : await goggles(o.serial);
   const pipe = networked ? await openBridge(o) : undefined;
   const health = new Health(false);
   const out: { sink?: Sink } = {};       // made at the first frame, when its format is known
   let cast: Cast | undefined;
   let failure = "";
+  let stopReason = "";
   const fail = (why: string) => { failure ||= why; void cast?.stop(failure); };
-  const stopped = (why: string) => void cast?.stop(why);
+  const stopped = (why: string) => { stopReason ||= why; void cast?.stop(why); };
   // a sink this far behind drops frames (an H.264 stream resumes at a key frame) instead of buffering without bound
   let dropping = false;
   try {
@@ -266,21 +347,25 @@ export async function screencast(o: ScreencastOpts): Promise<string> {
       },
     });
   } catch (e) {
+    await out.sink?.close();
     await usb?.close().catch(() => {});
     await pipe?.close().catch(() => {});
     throw e;
   }
   const running = cast;
   if (failure) void running.stop(failure);
+  else if (stopReason) void running.stop(stopReason);
   const { info } = running;
   o.log(info.pixfmt === PIXFMT.NV12 ? `casting the drone's picture, NV12 ${info.w}x${info.h} at up to ${info.fps} fps`
     : `casting the liveview stream, H.264 ${info.w}x${info.h}`);
   // with --stdout the frames own stdout and the health lines would only add noise on stderr
   const report = o.sink === "stdout" ? undefined : setInterval(() => o.log(healthLine(health.snapshot())), HEALTH_EVERY_MS);
   const interrupt = () => void running.stop("stopped here");
+  const duration = o.duration === undefined ? undefined : setTimeout(() => void running.stop("duration reached"), o.duration * 1000);
   process.once("SIGINT", interrupt);
   process.once("SIGTERM", interrupt);
   const why = await running.ended;
+  clearTimeout(duration);
   clearInterval(report);
   process.off("SIGINT", interrupt);
   process.off("SIGTERM", interrupt);
