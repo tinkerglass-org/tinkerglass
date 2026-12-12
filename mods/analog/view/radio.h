@@ -20,6 +20,7 @@ typedef struct {
     uint64_t t_us;                      /* when it had arrived */
     uint32_t gain_epoch;                /* changes of gain that have reached the samples: from the first frame with the next
                                            number on, the samples are at the new gain */
+    int gain;                           /* theirs, in dB */
     union { struct iqp_frame_hdr h; uint8_t bytes[RADIO_FRAME_MAX]; } u;
 } radio_frame_t;
 

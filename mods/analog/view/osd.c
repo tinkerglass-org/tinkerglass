@@ -11,7 +11,7 @@
 #define STEPS   10
 #define DBM_MIN (-95)           /* no step */
 #define DBM_MAX (-35)           /* all of them */
-#define NOISE_0 25              /* %: nothing but noise (view.c, NOISE_ONLY and above) */
+#define NOISE_0 17              /* %: view.c's NOISE_ONLY, from which on there is no video */
 
 int g_osd_on;
 static uint32_t g_word;         /* atomic: 4 x 5 bits of steps, 7 of quality */

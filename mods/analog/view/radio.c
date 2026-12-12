@@ -46,6 +46,7 @@ static struct {
     radio_frame_t *ring; unsigned wr, rd;
     int gain_want, gain_now, gain_ok;
     uint32_t epoch, epoch_wait;         /* radio_frame_t.gain_epoch; frames until it counts the last change */
+    int gain_in;                        /* radio_frame_t.gain */
     int hasty;                          /* only looking: the stock firmware never answers */
     unsigned urb;                       /* bytes an IN transfer: the stream's frame size */
     uint32_t carry;                     /* samples dropped here, owed to the next frame's `lost` */
@@ -305,8 +306,8 @@ static int take_frame(unsigned bytes) {
     radio_frame_t *f = full ? &spare : &R.ring[R.wr % RING];
     if (read_exact(f->u.bytes, bytes) < 0) return -1;
     if (f->u.h.magic != IQP_MAGIC || f->u.h.n + sizeof f->u.h > bytes) return -1;
-    if (R.epoch_wait && --R.epoch_wait == 0) R.epoch++;
-    f->gain_epoch = R.epoch;
+    if (R.epoch_wait && --R.epoch_wait == 0) { R.epoch++; R.gain_in = R.gain_now; }
+    f->gain_epoch = R.epoch; f->gain = R.gain_in;
     if (full) R.carry += f->u.h.n + f->u.h.lost;
     else { f->u.h.lost += R.carry; R.carry = 0; f->t_us = now_us(); }
     pthread_mutex_lock(&R.mu);
@@ -492,6 +493,7 @@ int radio_start(int antennas, uint32_t flags) {
     R.first = (req_t){ MAGIC, CMD_IQ_STREAM_PACKED, { CHUNK, (uint32_t)antennas,
         four ? (RADIO_FRAME_MAX - 1024u - hdr) / 8u : raw ? (RADIO_FRAME_2 - hdr - IQP_PH8X2_PRELUDE) / 2u : RADIO_FRAME - hdr, flags | IQP_F_KEEP } };
     __atomic_store_n(&R.stop, 0, __ATOMIC_RELEASE); R.wr = R.rd = 0; R.carry = 0;
+    R.gain_in = R.gain_now;
     memset(&R.st, 0, sizeof R.st);
     R.good_us = now_us();
     if (pthread_create(&R.th, NULL, reader, NULL) != 0) return -1;

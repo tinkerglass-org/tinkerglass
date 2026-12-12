@@ -420,6 +420,7 @@ static struct {
 } C = { .mu = PTHREAD_MUTEX_INITIALIZER, .cv = PTHREAD_COND_INITIALIZER };
 
 static int g_peak[4], g_ant;            /* by antenna; the one in use */
+static int g_peak_gain[4];              /* dB: what each peak was measured at, which may not be the gain asked for now */
 
 /* No picture for a while: what was learnt of the offset may be noise */
 static void offset_doubt(void) {
@@ -554,9 +555,9 @@ static void osd_field(int video) {
     float p[4];
     pthread_mutex_lock(&C.mu);
     memcpy(p, g_osdp, sizeof p);
-    const int ant = g_ant, peak = g_peak[g_ant];
+    const int ant = g_ant, peak = g_peak[g_ant], gain = g_peak_gain[g_ant];
     pthread_mutex_unlock(&C.mu);
-    const int dbm = (int)lrint(20 * log10((peak < 1 ? 1 : peak) / 2047.0)) - g_gain - 30;
+    const int dbm = (int)lrint(20 * log10((peak < 1 ? 1 : peak) / 2047.0)) - gain - 30;
     osd_set(__atomic_load_n(&g_four, __ATOMIC_RELAXED) ? p : NULL, ant, dbm, steps ? (int)(jumps * 100ull / steps) : 100, video);
     fields = jumps = steps = 0;
 }
@@ -614,6 +615,7 @@ static void *cleaner(void *arg) {
             const uint32_t pk = r->u.h.peak;
             g_ant = (int)IQP_FMT_ANT(r->u.h.fmt);
             g_peak[g_ant] = (int)pk;
+            g_peak_gain[g_ant] = g_file || r->gain == RADIO_GAIN_NONE ? g_gain : r->gain;
             if (!g_level.n || pk < g_level.min) g_level.min = pk;
             if (pk > g_level.max) g_level.max = pk;
             g_level.sum += pk; g_level.n++;
