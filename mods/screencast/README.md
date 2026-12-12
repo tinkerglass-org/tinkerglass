@@ -31,7 +31,8 @@ tg screencast --stdout | ffmpeg -f h264 -i - -c copy lv.mp4
 ```
 
 Or the Screen Cast panel in the web app (format "H.264 liveview", the default; "Drone camera"
-is shown with a canvas conversion of the NV12 frames). The liveview decodes with WebCodecs, so
+is shown with a canvas conversion of the NV12 frames). Choose Format in the settings below the
+viewer and statistics; it is locked while a cast starts or runs. The liveview decodes with WebCodecs, so
 it needs a browser that has them, e.g. Chrome or Edge, and says so when it does not. Both start
 the bridge through the control link (control 0), so the goggles must be in the tinkerglass USB
 mode with the mods running; ADB is not needed. More → tinkerglass → Apps → Screen Cast on the goggles starts the
@@ -87,7 +88,9 @@ skipped, the decoder queue, and a latency estimate (the bridge's stamp to the pi
 page; the offset between the two clocks comes from PING/PONG round trips, the shortest one
 wins; the encoder's own delay and the display's are not included). The panel shows it with two
 sparklines and one of five states: connecting, waiting (for a key frame), live, stalled (no
-frame for 1 s), ended (with the reason). `tg screencast` prints the same as one line every 5 s.
+frame for 1 s), ended (with the reason). Statistics start collapsed: one line shows the state,
+displayed frame rate, video bitrate and latency. Expand it for the full counters and graphs.
+`tg screencast` prints the same as one line every 5 s.
 The logic is [web/health.ts](web/health.ts), tested in `test/health.test.ts`; `test/cast.test.ts`
 runs a whole session against a recorded stream (`web/replay.ts`), which is also what the web
 app's `?demo=cast` plays (docs/dev.md).

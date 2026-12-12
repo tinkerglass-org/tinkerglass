@@ -166,8 +166,8 @@
   {/if}
   <canvas bind:this={canvas} class:hidden={!cast} aria-label="The goggles' video"></canvas>
   {#if !cast}
+    {#if format !== "h264"}
     <div class="row small">
-      {#if format !== "h264"}
       <label>Size
         <select bind:value={scale} disabled={starting}>
           <option value={1}>1440×1080 (full)</option>
@@ -180,14 +180,8 @@
           {#each [5, 10, 15, 20, 30] as f (f)}<option value={f}>{f}</option>{/each}
         </select>
       </label>
-      {/if}
-      <label>Format
-        <select value={format} onchange={(e) => pick(e.currentTarget.value as Format)} disabled={starting}>
-          <option value="h264">H.264 liveview (drone video + OSD)</option>
-          <option value="nv12">Drone camera (no OSD, raw)</option>
-        </select>
-      </label>
     </div>
+    {/if}
     <div><button class="primary" onclick={start} disabled={starting || !(app.usb ?? app.dev?.usb)}><Icon name="play" size={18} /> {starting ? "Starting…" : "Start"}</button></div>
   {:else}
     <div class="row">
@@ -206,11 +200,20 @@
   {#if note}<div class="small muted"><Message text={note} /></div>{/if}
 </div>
 {/if}
-<Listeners />
+<div class="stack tight">
+  <label class="small format-setting">Format
+    <select value={format} onchange={(e) => pick(e.currentTarget.value as Format)} disabled={starting || !!cast}>
+      <option value="h264">H.264 liveview (drone video + OSD)</option>
+      <option value="nv12">Drone camera (no OSD, raw)</option>
+    </select>
+  </label>
+  <Listeners />
+</div>
 
 <style>
   .tight { gap: 8px; }
   label { display: inline-flex; gap: 6px; align-items: center; }
+  .format-setting { flex-direction: column; align-items: stretch; gap: 4px; }
   .hidden { display: none; }
   button.recording { color: var(--bad); background: var(--bad-soft); border-color: var(--bad); }
   canvas { max-width: 100%; height: auto; border: 1px solid var(--line, #333); border-radius: 6px; background: #000; }
