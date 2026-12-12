@@ -98,9 +98,11 @@ int tgc_cfg_normalize(const tgc_cfg_field *f, const char *v, char *out, size_t n
 /* The effective value: the stored one (checked) or the default; a key that is not in the schema
  * but stored comes back as stored. Its length, or -1 if neither. */
 int tgc_cfg_get(const char *mod, const char *key, char *out, size_t n);
+/* Read several effective values from one file revision; each output has the same capacity. */
+int tgc_cfg_get_many(const char *mod, int count, const char *const *keys, char *const *out, size_t n);
 /* Store some keys of one mod: checked, other lines kept, atomic, under a lock. A key that is not
- * in the schema is refused (bad names it, errno ENOENT). *reload: a changed key is not live.
- * 0, or -1 with errno. */
+ * in the schema is refused (bad names it, errno ENOENT). String fields whose default is #RRGGBB
+ * accept only complete #RRGGBB values. *reload: a changed key is not live. 0, or -1 with errno. */
 int tgc_cfg_set(const char *mod, int count, const char *const *keys, const char *const *values,
                 int *reload, char *bad, size_t badn);
 /* The ids of the mods with settings, '\n'-separated; how many. */
