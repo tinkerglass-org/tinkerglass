@@ -886,6 +886,8 @@ void tg_ui_pane(tg_ui *ui, const tg_ui_screen *s) {
     int rows = bar_index >= 0 ? bar_index : s->n;
     int pin = s->pinned > 0 && s->pinned <= rows ? s->pinned : 0, pin_h = 0;
     for (int i = rows - pin; i < rows; i++) pin_h += item_h(&s->items[i]) + (i + 1 < rows ? item_gap(&s->items[i]) : 0);
+    /* contract limits.settings_strings (6) keeps a console page's strings and header (272 px) under this
+     * half of the pane even with an Apply bar (309 px) */
     if (pin_h > (foot - top) / 2) pin = pin_h = 0;
     int pin_y = foot - pin_h;
     int bottom = pin ? pin_y - 12 : foot;

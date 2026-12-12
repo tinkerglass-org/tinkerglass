@@ -178,6 +178,8 @@ token-enabled proxy on a trusted network; do not expose it publicly if private r
   `maturity: "stable"`. Schema 2 retains `experimental`.
 - `int` settings are sliders on the goggles and in the app (`min`, `max`, `step`, optional
   `unit` such as `"%"`).
+- A mod has at most 32 settings, of which at most 6 `string` ones (`contract/device.json` `limits`
+  `settings_fields` and `settings_strings`: what its page on the goggles holds); validation refuses more.
 - `string` settings are text fields in the app; the goggles have no keyboard, so the mod's page lists them
   read-only under "Set in the web app", at the foot of the page (a `secret` one only as set, not set or the default); with
   `"secret": true` (a password) the app's field is a password field and `tg config` hides the

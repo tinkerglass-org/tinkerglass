@@ -188,6 +188,14 @@ export function validateManifest(m: unknown, where = "mod.json"): Manifest {
     if ((e.kind === "toggle") !== (e.state !== undefined)) fail(`menu entry ${e.label}: a toggle needs state, and only a toggle has one`);
     if (e.page_label !== undefined && e.kind === "hidden") fail(`menu entry ${e.label}: a hidden entry has no row for page_label`);
   }
+  // the console's page holds settings_fields settings; its strings sit pinned at the foot, where
+  // settings_strings rows always fit (device/lib/ui/draw.c, the pinned block: at most half the pane)
+  const fields = Object.values(x.config ?? {});
+  if (fields.length > device.limits.settings_fields)
+    fail(`config: ${fields.length} settings; a mod's page on the goggles holds ${device.limits.settings_fields}`);
+  const strings = fields.filter((f) => f.type === "string").length;
+  if (strings > device.limits.settings_strings)
+    fail(`config: ${strings} string settings; a mod's page on the goggles shows ${device.limits.settings_strings}`);
   for (const [k, f] of Object.entries(x.config ?? {})) {
     // labels and values travel in the device's tab-separated settings file, which C reads as a string
     const text = /^[^\t\r\n|\0]{1,60}$/;
