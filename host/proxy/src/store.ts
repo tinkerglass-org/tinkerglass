@@ -63,7 +63,7 @@ export class Store {
         CREATE TABLE IF NOT EXISTS lookup_generations (digest TEXT PRIMARY KEY, generation INTEGER NOT NULL);
       `);
       let currentVersion = (this.db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version;
-      if (currentVersion > 8) throw new Error(`unsupported proxy database version ${currentVersion}`);
+      if (currentVersion > 9) throw new Error(`unsupported proxy database version ${currentVersion}`);
       if (currentVersion < 2) {
         const columns = this.db.prepare("PRAGMA table_info(releases)").all() as unknown as { name: string }[];
         if (!columns.some((column) => column.name === "mod_id")) {
@@ -140,6 +140,13 @@ export class Store {
             DROP TABLE release_images_old;`);
         }
         this.db.exec("PRAGMA user_version = 8");
+        currentVersion = 8;
+      }
+      if (currentVersion < 9) {
+        const columns = this.db.prepare("PRAGMA table_info(bundles)").all() as unknown as { name: string }[];
+        if (!columns.some((column) => column.name === "github_id"))
+          this.db.exec("ALTER TABLE bundles ADD COLUMN github_id INTEGER");
+        this.db.exec("PRAGMA user_version = 9");
       }
       this.db.exec("COMMIT");
     } catch (error) {
@@ -148,8 +155,6 @@ export class Store {
       throw error;
     }
     this.db.exec("CREATE INDEX IF NOT EXISTS releases_sha ON releases (sha256)");
-    if (!(this.db.prepare("PRAGMA table_info(bundles)").all() as unknown as { name: string }[]).some((c) => c.name === "github_id"))
-      this.db.exec("ALTER TABLE bundles ADD COLUMN github_id INTEGER");
   }
 
   close() { this.db.close(); }
