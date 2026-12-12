@@ -364,6 +364,8 @@ static int load_schema(void) {
             home->page = 1;
             home->page_idle = *t[2] ? t[2] : home->idle;
             home->page_hint = *t[3] ? t[3] : home->hint;
+            modset_t *dst = mod_slot(m);   /* the card alone makes a page, without settings or entries */
+            if (dst && !m) { m = dst; m->id = id; m->name = name; g_nmods++; }
         }
         else if (!strcmp(t[0], "log") && home && n >= 4) source_add(t[2], id, t[3]);
         else if (!strcmp(t[0], "live") && m && n >= 3) {
@@ -392,6 +394,11 @@ static int load_schema(void) {
     return 0;
 }
 
+static const home_t *home_of(const modset_t *m) {
+    for (int i = 0; i < g_nhome; i++) if (!strcmp(g_home[i].id, m->id)) return &g_home[i];
+    return NULL;
+}
+
 /* Each page's entries among this install's menu; a mod with nothing left to show leaves the list. */
 static void link_apps(void) {
     int kept = 0;
@@ -405,7 +412,8 @@ static void link_apps(void) {
                     m->app[m->napp++] = a;
                     break;
                 }
-        if (!m->napp && !m->nf) continue;
+        const home_t *h = home_of(m);
+        if (!m->napp && !m->nf && !(h && h->page)) continue;
         if (kept != i) g_mods[kept] = *m;
         kept++;
     }
@@ -421,11 +429,6 @@ static void sort_mods(void) {
             g_mods[j] = g_mods[j - 1];
             g_mods[j - 1] = t;
         }
-}
-
-static const home_t *home_of(const modset_t *m) {
-    for (int i = 0; i < g_nhome; i++) if (!strcmp(g_home[i].id, m->id)) return &g_home[i];
-    return NULL;
 }
 
 static void load_values(modset_t *m) {

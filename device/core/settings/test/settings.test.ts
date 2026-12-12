@@ -678,6 +678,15 @@ test("rows hidden below are counted right under the last row shown, not in the k
   assert.ok(lines.length > 5 && lines.at(-1)! < 940, `the marker sits above the key hints (${lines[0]}..${lines.at(-1)})`);
 });
 
+test("a status card alone makes a page: the mod is in the Mods list", () => {
+  const watch = validateManifest({ ...radar, id: "watch", name: "Watch", page: { status: true } });
+  const r = withMenu(watch, pcMod);
+  assert.deepEqual(last(r, MODS_LIST).items.map((i) => i.label), ["PC Display", "Watch"]);
+  const page = last(r, `${MODS_LIST},DOWN,OK`);
+  assert.deepEqual([page.title, page.items.map((i) => [i.kind, i.label, i.value])], ["Watch", [[K.HERO, "Status", "Asleep"]]]);
+  assert.deepEqual(last(withMenu(radar, pcMod), MODS_LIST).items.map((i) => i.label), ["PC Display"], "without page: Home only");
+});
+
 test("a mod without settings has a page of its entries; a core mod's entries stay in the More menu", () => {
   assert.match(settingsText(bundle(pcMod)), /^open\tpcdisplay\tpcdisplay\.0\tPC Display$/m);
   const core = validateManifest({ ...pcMod, id: "core.extra", name: "Extra" });
