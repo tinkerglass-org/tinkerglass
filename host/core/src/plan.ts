@@ -125,6 +125,7 @@ export function menuText(mods: BundleMod[]): string {
  *   footer <id> <label>
  *   pills <id> <glyph|glyph…>
  *   log   <id> <label> <file in run/<id>/>
+ *   page  <id> <idle> <hint>   after home: the mod's page shows its status card (empty: home's wording)
  *   bool  <id> <key> <default 1|0> <label>
  *   open  <id> <menu entry id> <label>   before the fields, one per entry that is not hidden, by priority:
  *                           the first rows of the mod's page (its switch, or what starts its app)
@@ -158,6 +159,7 @@ export function settingsText(mods: BundleMod[]): string {
       if (h.footer) lines.push(["footer", id, h.footer].join("\t"));
       if (h.pills) lines.push(["pills", id, h.pills.join("|")].join("\t"));
       for (const l of h.logs ?? []) lines.push(["log", id, l.label, l.file].join("\t"));
+      if (m.manifest.page?.status) lines.push(["page", id, clean(m.manifest.page.idle ?? ""), clean(m.manifest.page.hint ?? "")].join("\t"));
     }
     for (const { e, i } of entries) lines.push(["open", id, `${id}.${i}`, clean(e.page_label ?? e.label)].join("\t"));
     for (const [k, f] of fields) {

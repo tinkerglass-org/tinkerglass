@@ -209,8 +209,8 @@ token-enabled proxy on a trusted network; do not expose it publicly if private r
 - The More menu shows only the core entries (tinkerglass, and entries a preload adds with the
   menu service). The console's Mods list has one row per mod with a page, in name order; a row only opens the page (a mod's
   switch shows its state there, but is changed only on the page). The page starts with the mod's `menu` entries
-  by `priority` (lower = higher up), then its Home status (with `home`: the card's reading, so a failure that
-  says why shows next to the switch), its settings and its strings. `kind` says what an entry's row does:
+  by `priority` (lower = higher up), then its status card if it has a `page` block (below), its settings and
+  its strings. `kind` says what an entry's row does:
   `app` (default) is a row with `›` that starts the program and closes the console (the program
   shows its own screen); `toggle` is a switch that starts the program and stays, on while the pid
   in the run-root file `state` (e.g. `my_mod/tool.pid`, the pid alone or `pid=` and `start=` lines from `tg_status_self`) lives.
@@ -279,6 +279,18 @@ gets each part by declaring it in `home` and writing a status file. The limits (
 
 A mod without `home` has no Home row. The row's label is the first menu entry that is not hidden
 (else the mod's name). Rows past `mods` collapse into "N more mods".
+
+The mod's page in the console shows the same reading as a card only when the mod asks for it with a
+`page` block beside `home` (a mod whose status says why its switch failed wants it there; one whose
+page is only settings does not):
+
+```json
+"page": {
+  "status": true,              // the status card on the page; needs `home`, whose status file feeds it
+  "idle": "Off",               // the reading while there is no live status (default: home's idle)
+  "hint": "Switch it on"       // the line under it (default: home's hint)
+}
+```
 
 The status file is `key=value` lines, written whole ([device/sdk/tg_status.h](../device/sdk/tg_status.h):
 `tg_status_store` renames a temporary file over it) and only when it changes, since `run/` is on

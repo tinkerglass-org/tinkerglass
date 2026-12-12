@@ -392,6 +392,7 @@ const streamMod = validateManifest({
   config: { mbit: { type: "int", label: "Bitrate", default: 4, min: 2, max: 20, step: 1, unit: "Mbit/s", live: true } },
   home: { order: 20, glyph: "cast", idle: "Off", hint: "Switch it on", card: true, footer: "Stream",
     pills: ["cast"], logs: [{ label: "Bridge", file: "bridge.log" }] },
+  page: { status: true },
 });
 const pcMod = validateManifest({
   schema: 2, id: "pcdisplay", name: "PC Display", version: "1", summary: "s", build: { bins: { pcdisplay_bridge: { src: ["p.c"] } } },
@@ -565,6 +566,16 @@ test("a page shows the mod's status: its idle reading, a live one, a failure tha
   status(r, "stream", "tone=red", "value=Not connected", "detail=Set the network name and password in the web app");
   assert.deepEqual([hero().value, hero().detail, hero().dot], ["Not connected", "Set the network name and password in the web app", DOT.RED]);
   assert.equal(of(last(r, `${MODS_LIST},OK`), K.HERO).length, 0, "a mod without home has no status row");
+  assert.equal(of(last(r, `${MODS_LIST},DOWN,OK`), K.HERO).length, 0, "nor one with home but no page block");
+});
+
+test("a page block can word the card its own way; what it leaves out is home's", () => {
+  const worded = validateManifest({ ...streamMod, page: { status: true, idle: "Not casting" } });
+  assert.match(settingsText(bundle(worded)), /^page\tstream\tNot casting\t$/m);
+  assert.doesNotMatch(settingsText(bundle(pcMod)), /^page\t/m, "no page block, no line");
+  const hero = of(last(withMenu(worded), `${MODS_LIST},OK`), K.HERO)[0];
+  assert.deepEqual([hero.value, hero.detail], ["Not casting", "Switch it on"]);
+  assert.throws(() => validateManifest({ ...background, page: { status: true } }), /page: status needs a home block/);
 });
 
 test("strings are read-only rows set in the web app; a password shows only whether it is set", () => {
@@ -639,7 +650,7 @@ test("a mod without settings has a page of its entries; a core mod's entries sta
   const core = validateManifest({ ...pcMod, id: "core.extra", name: "Extra" });
   assert.doesNotMatch(settingsText(bundle(core)), /^open\t/m);
   const page = last(withMenu(pcMod), `${MODS_LIST},OK`);
-  assert.deepEqual(page.items.map((i) => [i.kind, i.label]), [[K.SUBMENU, "PC Display"], [K.HERO, "Status"]]);
+  assert.deepEqual(page.items.map((i) => [i.kind, i.label]), [[K.SUBMENU, "PC Display"]], "its home has no page block: no card");
 });
 
 test("a page lists as many entries as core.menu holds: none is left without a launch path", () => {

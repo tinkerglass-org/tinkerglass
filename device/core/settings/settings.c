@@ -59,9 +59,10 @@ static int g_napps;
 
 typedef struct {
     const char *id, *label, *glyph, *idle, *hint, *footer;
+    const char *page_idle, *page_hint;   /* the card on the mod's page (page != 0): its own wording, else idle and hint */
     char path[TGC_PATH_MAX];
     struct stat file;
-    int order, card, live;
+    int order, card, page, live;
     tg_status st;
 } home_t;
 static home_t g_home[MAX_MODS];
@@ -359,6 +360,11 @@ static int load_schema(void) {
             tgc_join(home->path, sizeof home->path, TG_PATH_RUN, rel);
         } else if (!strcmp(t[0], "card") && home) home->card = 1;
         else if (!strcmp(t[0], "footer") && home && n >= 3) home->footer = t[2];
+        else if (!strcmp(t[0], "page") && home && n >= 4) {
+            home->page = 1;
+            home->page_idle = *t[2] ? t[2] : home->idle;
+            home->page_hint = *t[3] ? t[3] : home->hint;
+        }
         else if (!strcmp(t[0], "log") && home && n >= 4) source_add(t[2], id, t[3]);
         else if (!strcmp(t[0], "live") && m && n >= 3) {
             field_t *f = find_field(m, t[2]);
@@ -635,8 +641,8 @@ static void page_add(frame_t *f, tg_ui_item it, int what, int i) {
     add(f, it);
 }
 
-/* A mod's page: its menu entries first (its switch, or what starts its app), then its status (as Home shows
- * it), the settings it has, those only the web app sets, read-only at the foot, and the Apply bar. */
+/* A mod's page: its menu entries first (its switch, or what starts its app), then its status card (with a
+ * `page` block), the settings it has, those only the web app sets, read-only at the foot, and the Apply bar. */
 static void build_page(frame_t *f, modset_t *m) {
     for (int k = 0; k < m->napp; k++) {
         const app_t *a = &g_apps[m->app[k]];
@@ -650,9 +656,9 @@ static void build_page(frame_t *f, modset_t *m) {
                                       .kind = a->kind == APP_ACTION ? TG_ITEM_ACTION : TG_ITEM_SUBMENU }, ROW_APP, m->app[k]);
     }
     const home_t *h = home_of(m);
-    if (h)
+    if (h && h->page)
         page_add(f, (tg_ui_item){ .label = "Status", .kind = TG_ITEM_HERO, .icon = home_icon(h),
-                                  .value = h->live ? h->st.value : h->idle, .detail = h->live ? h->st.detail : h->hint,
+                                  .value = h->live ? h->st.value : h->page_idle, .detail = h->live ? h->st.detail : h->page_hint,
                                   .dot = TONE_DOT[h->live ? h->st.tone : TG_TONE_GREY],
                                   .tag = h->live && *h->st.tag ? h->st.tag : NULL, .level = h->live ? h->st.level : 0 },
                  ROW_INFO, 0);

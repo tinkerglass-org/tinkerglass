@@ -79,6 +79,14 @@ export interface HomeDecl {
   logs?: { label: string; file: string }[];  // log files in run/<id>/ for the Logs screen
 }
 
+/** The status card on the mod's page in the console (docs/mods.md, The console). Opt-in; it reads the
+ *  status file `home` names, and `idle` and `hint` default to `home`'s. */
+export interface PageDecl {
+  status?: boolean;       // show the card
+  idle?: string;          // the reading without a live status
+  hint?: string;          // the line under it
+}
+
 /** SDK libraries a program can use (device/lib/<name>). */
 export const SDK_LIBS = ["ui", "nanopb", "usbvideo"] as const;
 
@@ -113,6 +121,7 @@ interface ManifestFields {
   config?: Record<string, ConfigField>;
   data?: Record<string, DataSlot>;
   home?: HomeDecl;
+  page?: PageDecl;
   web?: { panel?: string };
 }
 
@@ -206,6 +215,7 @@ export function validateManifest(m: unknown, where = "mod.json"): Manifest {
     }
   }
   if (x.home !== undefined) validateHome(x.home, fail);
+  if (x.page?.status && !x.home) fail("page: status needs a home block: the card shows home's status file");
   return x;
 }
 

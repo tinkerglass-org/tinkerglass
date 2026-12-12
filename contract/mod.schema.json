@@ -70,6 +70,15 @@
       "additionalProperties": { "$ref": "#/$defs/dataSlot" }
     },
     "home": { "$ref": "#/$defs/home" },
+    "page": {
+      "description": "The mod's page in the goggles' console (docs/mods.md, The console): status true shows the status card home's status file feeds, with idle and hint defaulting to home's. Runtime requires home for status.",
+      "type": "object",
+      "properties": {
+        "status": { "type": "boolean" },
+        "idle": { "allOf": [{ "$ref": "#/$defs/homeText" }, { "maxLength": 48 }] },
+        "hint": { "allOf": [{ "$ref": "#/$defs/homeText" }, { "maxLength": 64 }] }
+      }
+    },
     "web": {
       "type": "object",
       "properties": { "panel": { "$ref": "#/$defs/relativePath" } }
