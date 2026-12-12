@@ -443,6 +443,13 @@ static void no_signal(const char *status, char *out, size_t n)
  * left, in case it never does. */
 static int g_coming;
 
+/* The mod's setting, which is not in the file the channel is remembered in */
+static int auto_rec_on(void)
+{
+    char v[8];
+    return H->cfg_get(NULL, "auto_rec", v, sizeof v) > 0 && v[0] == '1';
+}
+
 static void stock_ui_step(void)
 {
     char status[512], msg[STOCK_UI_MESSAGE] = "";
@@ -455,10 +462,8 @@ static void stock_ui_step(void)
     }
     if (g_coming > 0) g_coming--;
     stock_ui_set(on || g_coming > 0, connecting, msg);
-    static char conf[8192];
-    if (read_file(g_conf, conf, sizeof conf) < 0) conf[0] = 0;
     const int toggle = unlink(g_rec_toggle) == 0;
-    record_step(on, have ? status : NULL, kv_int(conf, "auto_rec", 0), toggle);
+    record_step(on, have ? status : NULL, auto_rec_on(), toggle);
 }
 
 static void home_step(void)

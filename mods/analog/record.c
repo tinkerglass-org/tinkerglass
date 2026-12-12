@@ -242,10 +242,13 @@ static void auto_step(int analog, const char *status, int auto_on, int toggle)
         return;
     }
     const int viewing = status && !strncmp(status, "state=viewing\n", 14);
-    const int want = record_auto(&a, auto_on, record_runs(), viewing, viewing && status_int(status, "\nlink="),
+    const int s = state_of(manager());          /* the worker never makes DJI's RecordManager */
+    const int want = record_auto(&a, auto_on, s == STARTING || s == RECORDING, viewing, viewing && status_int(status, "\nlink="),
                                  viewing ? status_int(status, "\nsync=") : 0, viewing && status_int(status, "\nvideo="),
                                  now_ns(CLOCK_MONOTONIC) / 1000000);
-    if (want >= 0) stock_ui_post(apply_want, (void *)(intptr_t)want);
+    if (want < 0) return;
+    TG_LOG(H, TG_INFO, "recording: by itself: %s", want ? "the picture locked" : "the signal is gone");
+    stock_ui_post(apply_want, (void *)(intptr_t)want);
 }
 
 /* GlassCoolie::handleRecordCaptureKeyEvent(bool, unsigned char) */

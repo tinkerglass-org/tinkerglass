@@ -23,7 +23,15 @@ int stock_ui_analog(void) { return fake_analog; }
 int stock_ui_flying(void) { return 0; }
 void stock_ui_set(int analog, int connecting, const char *message) { (void)analog; (void)connecting; (void)message; }
 void stock_ui_refuse_later(const char *why) { (void)why; }
-int stock_ui_post(void (*fn)(void *), void *arg) { (void)fn; (void)arg; return 0; }
+static int posted = -1;
+int stock_ui_post(void (*fn)(void *), void *arg) { (void)fn; posted = (int)(intptr_t)arg; return 0; }
+static const char *fake_auto_rec = "0";
+static int fake_cfg_get(const char *mod, const char *key, char *out, int n)
+{
+    (void)mod;
+    return strcmp(key, "auto_rec") ? -1 : snprintf(out, (size_t)n, "%s", fake_auto_rec);
+}
+static void fake_log(int level, const char *f, ...) { (void)level; (void)f; }
 
 static int toggled[2];
 static void *toggled_self;
@@ -232,6 +240,25 @@ int main(void)
     record_auto(&a, 1, 1, 1, 0, 0, 1, 2000);
     CHECK(record_auto(&a, 1, 1, 1, 0, 0, 1, 60000) == -1, "a weak picture without a lock is still recorded");
     CHECK(record_auto(&a, 1, 1, 0, 0, 0, 0, 61000) == 0, "no picture at all, the Album: stop");
+
+    /* ---- auto recording, from the setting and analog.status to the press asked of the UI ---- */
+    static tg_host host;
+    host.cfg_get = fake_cfg_get;
+    host.log = (void *)fake_log;
+    const tg_host *was_host = H;
+    H = &host;
+    static const char locked[] = "state=viewing\nlink=1\nvideo=1\nnoise=0\nsync=100\n";
+    CHECK(!auto_rec_on(), "off unless set");
+    auto_step(1, locked, auto_rec_on(), 0);
+    CHECK(posted == -1, "off: nothing asked");
+    fake_auto_rec = "1";
+    CHECK(auto_rec_on(), "read as the mod's setting");
+    auto_step(1, locked, auto_rec_on(), 0);
+    CHECK(posted == 1, "locked: a start asked");
+    auto_step(1, locked, 1, 1);
+    CHECK(posted == 2, "Back twice: the other state asked");
+    auto_step(0, NULL, 1, 0);
+    H = was_host;
 
     /* ---- the record button ---- */
     CHECK(record_wanted(BY_QUICK_BAR, 0, 0) == 1 && record_wanted(BY_QUICK_BAR, 0, 1) == 0, "a press starts, the next one stops");
