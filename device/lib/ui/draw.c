@@ -460,7 +460,8 @@ static void draw_head(tg_ui *ui, const tg_ui_screen *s, pb c, int px, int pw) {
     }
     if (s->head.status && *s->head.status) {
         int sw = tg_ui_text_width(ui, TG_FONT_SMALL, s->head.status);
-        if (sw > pw / 2) sw = pw / 2;
+        const int room = pw - tg_ui_text_width(ui, TG_FONT_TITLE, s->head.title) - 22;      /* what the title leaves */
+        if (sw > room) sw = room;
         text_fit(ui, TG_FONT_SMALL, tend - sw, y + 54, s->head.status, sw, C_MUTED);
         tend -= sw + 22;
     }
