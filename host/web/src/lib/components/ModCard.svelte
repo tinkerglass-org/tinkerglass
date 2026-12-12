@@ -199,7 +199,7 @@
 <style>
   /* a mod's card wears the accent gradient along its top edge */
   .mod { position: relative; overflow: hidden; padding: 24px; gap: 16px; }
-  .mod::before { content: ""; position: absolute; inset: 0 0 auto; height: 3px; background: var(--grad); }
+  .mod::before { content: ""; position: absolute; inset: 0 0 auto; height: 3px; background: var(--accent); }
   .mod-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-start; gap: 12px 16px;
     padding-bottom: 14px; border-bottom: 1px solid var(--line); }
   .mod-title-row { display: flex; gap: 12px; align-items: flex-start; min-width: 0; flex: 1 1 280px; }

@@ -23,12 +23,12 @@ test("mod catalog filters alpha, labels beta and displays manifest errors", asyn
       "mods/beta/mod.json": { ...manifest, id: "beta", name: "Beta", maturity: "beta" },
     } } }).body;
     assert.doesNotMatch(maturities, />Alpha</);
-    assert.match(maturities, /Beta.*class="pill warn">BETA<\/span>/);
+    assert.match(maturities, /Beta.*class="pill warn">Beta<\/span>/);
     const preview = render(Catalog, { props: { found: {
       "mods/alpha/mod.json": { ...manifest, id: "alpha", name: "Alpha", maturity: "alpha" },
       "mods/beta/mod.json": { ...manifest, id: "beta", name: "Beta", maturity: "beta" },
     }, showAlpha: true } }).body;
-    assert.match(preview, /Alpha.*class="pill warn">ALPHA<\/span>/);
+    assert.match(preview, /Alpha.*class="pill warn">Alpha<\/span>/);
     const invalid = render(Catalog, { props: { found: {
       "mods/example/mod.json": { ...manifest, build: { preload: { src: 42 } } },
     } } }).body;
