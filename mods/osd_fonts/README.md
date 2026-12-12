@@ -86,7 +86,8 @@ frame and then END. Anything else leaves DJI's atlases. Host-tested in `test/pac
 (every preset, damaged files and fuzzed streams, under ASan with `TG_ASAN=1`).
 
 Verified on the goggles before this rework, with an aircraft sending a Betaflight OSD: the stock
-sizes above, the live switch and back to DJI's, and that the goggles render a pack's RGB. The
+sizes above, the live switch and back to DJI's; a local test build also showed a pack's RGB
+colour on the goggles. The
 files served as they are, the presets with outlines and colour, and the INAV canvas are **not yet
 validated** on hardware. Without an aircraft the goggles never ask for an atlas; when they do,
 they load both canvases (BFAuto and BFHD) even with a single canvas selected.

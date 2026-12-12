@@ -148,7 +148,7 @@
     if (out.length > limit * 1024) throw new Error(`the converted font is ${(out.length / 1024).toFixed(0)} KB, more than the ${limit} KB this slot takes`);
     await app.setData(ID, fileOf(fc), out);
     if (app.error) return;
-    if (pick[fc] !== "uploaded") await set(FC[fc].key, "uploaded");
+    await set(FC[fc].key, "uploaded");      // also when chosen already, as the re-upload fix (#60) was validated
     note = { part: fc, text: `${file.name}: ${(out.length / 1024).toFixed(0)} KB written to the goggles.` };
   }
 
