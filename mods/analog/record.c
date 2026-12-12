@@ -26,6 +26,7 @@
 #include <math.h>
 #include <pthread.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <stdint.h>
@@ -153,6 +154,26 @@ int record_wanted(int trigger, int long_press, int running)
     return !running;
 }
 
+/* A lock lost for a moment keeps the recording: it stops after lost_ms without one, and not while there is still a
+ * picture. A start is tried once a lock, so one stopped by hand stays stopped until the signal has been gone. */
+int record_auto(record_auto_t *a, int on, int running, int viewing, int link, int sync, int video, long long now_ms)
+{
+    if (viewing && sync > 0) a->lost = 0;
+    else if (!a->lost) a->lost = now_ms ? now_ms : 1;
+    const int gone = a->lost && now_ms - a->lost >= TG_REC_AUTO_LOST_MS && !(viewing && video);
+    if (gone) a->armed = 1;
+    if (!on) { a->mine = 0; a->armed = 1; return -1; }
+    if (running) {
+        if (gone && a->mine) { a->mine = 0; return 0; }
+        if (link) a->armed = 0;
+        return -1;
+    }
+    if (!a->armed || !viewing || !link) return -1;
+    a->armed = 0;
+    a->mine = 1;
+    return 1;
+}
+
 static int state(void) { return R.get ? R.state(R.get()) : IDLE; }
 int record_runs(void) { int s = state(); return s == STARTING || s == RECORDING; }
 
@@ -194,6 +215,37 @@ int record_press(int trigger, int long_press)
     } else if (r == 0 && !want) F_SET(F.t1, now_ns(CLOCK_MONOTONIC));
     TG_LOG(H, r ? TG_WARN : TG_INFO, "recording: %s (trigger %d, was %d): %d", want ? "start" : "stop", trigger, s, r);
     return 1;
+}
+
+enum { WANT_STOP, WANT_START, WANT_OTHER };
+
+/* UI thread, as DJI's own buttons start and stop theirs */
+static void apply_want(void *arg)
+{
+    const int want = (int)(intptr_t)arg;
+    if (want == WANT_OTHER || record_runs() != want) record_press(RECORD_BY_QUICK_BAR, 0);
+}
+
+static int status_int(const char *status, const char *key)
+{
+    const char *v = strstr(status, key);
+    return v ? atoi(v + strlen(key)) : 0;
+}
+
+static void auto_step(int analog, const char *status, int auto_on, int toggle)
+{
+    static record_auto_t a = { 1, 0, 0 };
+    if (!analog) { a = (record_auto_t){ 1, 0, 0 }; return; }
+    if (toggle) {
+        a.mine = 0;             /* by hand now */
+        stock_ui_post(apply_want, (void *)(intptr_t)WANT_OTHER);
+        return;
+    }
+    const int viewing = status && !strncmp(status, "state=viewing\n", 14);
+    const int want = record_auto(&a, auto_on, record_runs(), viewing, viewing && status_int(status, "\nlink="),
+                                 viewing ? status_int(status, "\nsync=") : 0, viewing && status_int(status, "\nvideo="),
+                                 now_ns(CLOCK_MONOTONIC) / 1000000);
+    if (want >= 0) stock_ui_post(apply_want, (void *)(intptr_t)want);
 }
 
 /* GlassCoolie::handleRecordCaptureKeyEvent(bool, unsigned char) */
@@ -284,8 +336,9 @@ static void retime_step(void *rm)
     }
 }
 
-void record_step(int analog, const char *status)
+void record_step(int analog, const char *status, int auto_on, int toggle)
 {
+    auto_step(analog, status, auto_on, toggle);
     void *rm = manager();
     const char *standard = status ? strstr(status, "\nstandard=") : NULL;
     const int pal = standard && !strncmp(standard, "\nstandard=PAL\n", 14);

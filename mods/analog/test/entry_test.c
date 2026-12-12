@@ -17,11 +17,13 @@
 #include "../record.c"
 #include "../playback.c"
 #include "../see_through.c"
+#include "../view/quickkey.h"
 static int fake_analog = 1;
 int stock_ui_analog(void) { return fake_analog; }
 int stock_ui_flying(void) { return 0; }
 void stock_ui_set(int analog, int connecting, const char *message) { (void)analog; (void)connecting; (void)message; }
 void stock_ui_refuse_later(const char *why) { (void)why; }
+int stock_ui_post(void (*fn)(void *), void *arg) { (void)fn; (void)arg; return 0; }
 
 static int toggled[2];
 static void *toggled_self;
@@ -200,6 +202,36 @@ int main(void)
     PUSH_STATE(&vst_mgr, 0, 0);
     g_gate = (gate_t){ 0 };
     fake_analog = 1;
+
+    /* ---- Back pushed twice ---- */
+    long long first = 0;
+    CHECK(!quickkey_twice(&first, 1000, 0, 500) && quickkey_twice(&first, 1400, 0, 500), "two pushes close together");
+    CHECK(!quickkey_twice(&first, 1500, 0, 500), "a third is a first again");
+    CHECK(!quickkey_twice(&first, 2500, 0, 500), "too far apart");
+    CHECK(!quickkey_twice(&first, 2600, 1, 500) && !quickkey_twice(&first, 2700, 0, 500), "one a menu takes counts for nothing");
+
+    /* ---- auto recording ---- */
+    record_auto_t a = { 1, 0, 0 };
+    CHECK(record_auto(&a, 0, 0, 1, 1, 100, 1, 1000) == -1, "off: nothing");
+    CHECK(record_auto(&a, 1, 0, 1, 0, 40, 1, 2000) == -1, "no lock yet");
+    CHECK(record_auto(&a, 1, 0, 1, 1, 100, 1, 3000) == 1, "locked: start");
+    CHECK(record_auto(&a, 1, 1, 1, 0, 0, 0, 4000) == -1 && record_auto(&a, 1, 1, 1, 0, 0, 0, 8999) == -1, "lost under 5 s: kept");
+    CHECK(record_auto(&a, 1, 1, 1, 1, 90, 1, 9000) == -1 && record_auto(&a, 1, 1, 1, 0, 0, 0, 10000) == -1, "back, and lost again");
+    CHECK(record_auto(&a, 1, 1, 1, 0, 0, 0, 14999) == -1 && record_auto(&a, 1, 1, 1, 0, 0, 0, 15000) == 0, "5 s gone: stop");
+    CHECK(record_auto(&a, 1, 0, 1, 1, 100, 1, 16000) == 1, "the signal back: a new one");
+    a.mine = 0;                 /* stopped by hand */
+    CHECK(record_auto(&a, 1, 0, 1, 1, 100, 1, 17000) == -1, "stays stopped while locked");
+    record_auto(&a, 1, 0, 1, 0, 0, 0, 18000);
+    record_auto(&a, 1, 0, 1, 0, 0, 0, 23000);
+    CHECK(record_auto(&a, 1, 0, 1, 1, 100, 1, 24000) == 1, "until the signal has been gone");
+    a = (record_auto_t){ 1, 0, 0 };
+    CHECK(record_auto(&a, 1, 1, 1, 1, 100, 1, 1000) == -1 && record_auto(&a, 1, 1, 1, 0, 0, 0, 2000) == -1 &&
+          record_auto(&a, 1, 1, 1, 0, 0, 0, 9000) == -1, "one started by hand is never stopped");
+    a = (record_auto_t){ 1, 0, 0 };
+    record_auto(&a, 1, 0, 1, 1, 100, 1, 1000);
+    record_auto(&a, 1, 1, 1, 0, 0, 1, 2000);
+    CHECK(record_auto(&a, 1, 1, 1, 0, 0, 1, 60000) == -1, "a weak picture without a lock is still recorded");
+    CHECK(record_auto(&a, 1, 1, 0, 0, 0, 0, 61000) == 0, "no picture at all, the Album: stop");
 
     /* ---- the record button ---- */
     CHECK(record_wanted(BY_QUICK_BAR, 0, 0) == 1 && record_wanted(BY_QUICK_BAR, 0, 1) == 0, "a press starts, the next one stops");

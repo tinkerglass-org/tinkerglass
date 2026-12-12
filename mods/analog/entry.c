@@ -44,6 +44,7 @@
 #include "record.h"
 #include "see_through.h"
 #include "stock_ui.h"
+#include "tg_analog_contract.h"
 
 #define ENTER_FRESH_MS 5000
 #define POLL_MS 250
@@ -243,7 +244,7 @@ static int64_t wall_ms(void)
 
 static const tg_host *H;
 static char g_dir[96], g_cmd[192], g_conf[192], g_status[192];
-static char g_enter[192], g_menu[192], g_launch[192], g_leave[192];
+static char g_enter[192], g_menu[192], g_launch[192], g_leave[192], g_rec_toggle[192];
 static char g_flying[192];
 static char g_lock[192], g_radio[192], g_view[300], g_hook[300], g_out[300], g_home[300];
 
@@ -454,7 +455,10 @@ static void stock_ui_step(void)
     }
     if (g_coming > 0) g_coming--;
     stock_ui_set(on || g_coming > 0, connecting, msg);
-    record_step(on, have ? status : NULL);
+    static char conf[8192];
+    if (read_file(g_conf, conf, sizeof conf) < 0) conf[0] = 0;
+    const int toggle = unlink(g_rec_toggle) == 0;
+    record_step(on, have ? status : NULL, kv_int(conf, "auto_rec", 0), toggle);
 }
 
 static void home_step(void)
@@ -554,6 +558,7 @@ int analog_entry_start(const tg_host *host)
     snprintf(g_enter, sizeof g_enter, "%s/analog-enter", g_dir);
     snprintf(g_menu, sizeof g_menu, "%s/menu.cmd", g_dir);
     snprintf(g_leave, sizeof g_leave, "%s/analog-leave", g_dir);
+    snprintf(g_rec_toggle, sizeof g_rec_toggle, "%s/" TG_REC_AUTO_TOGGLE_FILE, g_dir);
     snprintf(g_launch, sizeof g_launch, "%s/%s", TG_PATH_RUN, TG_FILE_LAUNCH);
     snprintf(g_lock, sizeof g_lock, "%s/service.lock", g_dir);      /* view/service.h */
     snprintf(g_radio, sizeof g_radio, "%s/radio", g_dir);
@@ -565,6 +570,7 @@ int analog_entry_start(const tg_host *host)
     snprintf(g_flying, sizeof g_flying, "%s/" FILES_FLYING, g_dir);
     unlink(g_flying);
     unlink(g_leave);      /* a marker from a UI that died unclaimed is stale */
+    unlink(g_rec_toggle);
     pthread_t th;
     pthread_attr_t a;
     pthread_attr_init(&a);
