@@ -278,7 +278,9 @@ gets each part by declaring it in `home` and writing a status file. The limits (
 ```
 
 A mod without `home` has no Home row. The row's label is the first menu entry that is not hidden
-(else the mod's name). Rows past `mods` collapse into "N more mods".
+(else the mod's name). A mod shows once: the first `cards` mods with `card` get a card on top and no
+row; the others (a card that did not fit too) are STATUS rows, and rows past `mods` collapse into
+"N more mods".
 
 The mod's page in the console shows the same reading as a card only when the mod asks for it with a
 `page` block beside `home` (a mod whose status says why its switch failed wants it there; one whose

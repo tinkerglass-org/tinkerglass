@@ -464,9 +464,8 @@ test("Home shows only what the mods declare, read-only: cards, status rows in or
   const r = withMenu();
   const s = last(r, "BACK");
   assert.deepEqual(of(s, K.HERO).map((i) => [i.label, i.value, i.detail]), [["Stream", "Off", "Switch it on"]]);
-  assert.deepEqual(of(s, K.LIVE).map((i) => [i.label, i.value, i.dot]), [
-    ["Stream", "Off  ·  Switch it on", DOT.GREY], ["PC Display", "Idle  ·  connect over USB", DOT.GREY]],
-    "Background declares no home: no row");
+  assert.deepEqual(of(s, K.LIVE).map((i) => [i.label, i.value, i.dot]), [["PC Display", "Idle  ·  connect over USB", DOT.GREY]],
+    "Stream is a card, not a row too; Background declares no home: no row");
   assert.deepEqual(s.live.map((l) => [l.label, l.value, l.dot]), [["Stream", "Off", DOT.GREY]]);
   assert.ok(s.items.every((i) => !i.sel), "nothing on Home takes the keys");
   run(r, "RIGHT,OK,RIGHT,LEFT,BACK,BACK");
@@ -480,7 +479,6 @@ test("a live status fills the card, the row, the footer and the devices; a dead 
   const s = last(r, "BACK");
   const [card] = of(s, K.HERO);
   assert.deepEqual([card.value, card.detail, card.tag, card.dot], ["2 watching", "50 fps", "LAN", DOT.GREEN]);
-  assert.equal(of(s, K.LIVE)[0].value, "2 watching  ·  50 fps");
   assert.deepEqual(s.live.map((l) => [l.value, l.dot]), [["2 watching", DOT.GREEN]]);
   assert.ok(of(s, K.HEADER).some((h) => h.label === "DEVICES & VIEWERS  ·  1 device  ·  2 watching"), "one address, merged");
   assert.deepEqual(of(s, K.ROW).map((i) => [i.label, i.value, i.tag, i.dot]),
@@ -495,7 +493,7 @@ test("a mod gets a row, a card, a footer line, devices and a Logs source only by
   const r = withMenu(radar, ...MODS);
   const idle = last(r, "BACK");
   assert.equal(of(idle, K.HERO)[0].label, "Radar", "its order puts its card first");
-  assert.deepEqual([of(idle, K.LIVE)[0].label, of(idle, K.LIVE)[0].value], ["Radar", "Asleep  ·  no drones seen"]);
+  assert.deepEqual(of(idle, K.LIVE).map((i) => i.label), ["PC Display"], "the cards' mods have no row");
   status(r, "radar", "tone=blue", "value=3 drones", "detail=nearest 120 m", "short=3 seen", "device=10.0.0.7\tmavic");
   writeFileSync(join(runDir(r, "radar"), "radar.log"), "1700000000 cannot reach the receiver\n1700000001 sweep done\n");
   const s = last(r, "BACK");
@@ -515,14 +513,26 @@ test("a FIFO where a mod's status, log or toggle state goes blocks nothing: it i
     execFileSync("mkfifo", [f]);
   const s = last(r, `${STREAM},OK`);   // the console would hang on the first open
   assert.equal(of(s, K.TOGGLE)[0].value, "0");
-  assert.equal(of(last(r, "BACK"), K.LIVE)[0].value, "Asleep  ·  no drones seen");
+  assert.deepEqual([of(last(r, "BACK"), K.HERO)[0].value, of(last(r, "BACK"), K.HERO)[0].detail], ["Asleep", "no drones seen"]);
 });
 
-test("Home keeps four status rows and counts the rest", () => {
+test("Home keeps four status rows besides the cards and counts the rest", () => {
   const extra = (id: string, order: number) => validateManifest({ ...radar, id, name: id, home: { order, glyph: "fault" } });
-  const s = last(withMenu(radar, streamMod, pcMod, extra("aa", 40), extra("bb", 50)), "BACK");
-  assert.equal(of(s, K.LIVE).length, 4);
+  const s = last(withMenu(radar, streamMod, pcMod, extra("aa", 40), extra("bb", 50), extra("cc", 60), extra("dd", 70)), "BACK");
+  assert.deepEqual(of(s, K.HERO).map((i) => i.label), ["Radar", "Stream"]);
+  assert.deepEqual(of(s, K.LIVE).map((i) => i.label), ["PC Display", "aa", "bb", "cc"]);
   assert.equal(of(s, K.NOTE)[0].label, "1 more mod");
+});
+
+test("a card that does not fit stays a status row; with only cards there is no STATUS section", () => {
+  const card = (id: string, order: number) => validateManifest({ ...radar, id, name: id, home: { order, glyph: "fault", card: true } });
+  const three = last(withMenu(card("aa", 1), card("bb", 2), card("cc", 3)), "BACK");
+  assert.deepEqual([of(three, K.HERO).map((i) => i.label), of(three, K.LIVE).map((i) => i.label)], [["aa", "bb"], ["cc"]]);
+  const two = last(withMenu(card("aa", 1), card("bb", 2)), "BACK");
+  assert.deepEqual([of(two, K.LIVE).length, of(two, K.NOTE).map((i) => i.label)], [0, ["No errors in the log"]], "no note that no mod reports a status");
+  assert.ok(!of(two, K.HEADER).some((h) => h.label === "STATUS"));
+  const none = last(withMenu(background), "BACK");
+  assert.deepEqual(of(none, K.NOTE).map((i) => i.label), ["No mod reports a status", "No errors in the log"]);
 });
 
 test("the Mods list: a row per mod with a page, its switch's state, nothing started from the list", () => {

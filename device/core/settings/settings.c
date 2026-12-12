@@ -546,12 +546,14 @@ static const char *home_value(const home_t *h) {
     return *detail ? strf("%s  ·  %s", value, detail) : value;
 }
 
+/* A mod's reading shows once: as one of the cards on top, else as a STATUS row */
 static void build_home(frame_t *f) {
-    int cards = 0;
+    int cards = 0, carded[MAX_MODS] = { 0 };
     for (int i = 0; i < g_nhome && cards < TG_HOME_CARDS; i++) {
         const home_t *h = &g_home[i];
         if (!h->card) continue;
         cards++;
+        carded[i] = 1;
         add(f, (tg_ui_item){ .label = h->label, .kind = TG_ITEM_HERO, .icon = home_icon(h),
                                        .value = h->live ? h->st.value : h->idle,
                                        .detail = h->live ? h->st.detail : h->hint,
@@ -560,15 +562,18 @@ static void build_home(frame_t *f) {
                                        .level = h->live ? h->st.level : 0 });
     }
 
-    add(f, (tg_ui_item){ .label = "STATUS", .kind = TG_ITEM_HEADER });
-    for (int i = 0; i < g_nhome && i < TG_HOME_MODS; i++) {
+    int rows = g_nhome - cards, shown = 0;
+    if (rows || !g_nhome) add(f, (tg_ui_item){ .label = "STATUS", .kind = TG_ITEM_HEADER });
+    for (int i = 0; i < g_nhome && shown < TG_HOME_MODS; i++) {
         const home_t *h = &g_home[i];
+        if (carded[i]) continue;
+        shown++;
         add(f, (tg_ui_item){ .label = h->label, .kind = TG_ITEM_LIVE, .icon = home_icon(h),
                                        .level = h->live ? h->st.level : 0, .value = home_value(h),
                                        .dot = h->live ? TONE_DOT[h->st.tone] : TG_UI_DOT_GREY });
     }
-    if (g_nhome > TG_HOME_MODS) {
-        int more = g_nhome - TG_HOME_MODS;
+    if (rows > shown) {
+        int more = rows - shown;
         add(f, (tg_ui_item){ .label = strf("%d more mod%s", more, more == 1 ? "" : "s"), .kind = TG_ITEM_NOTE });
     }
     if (!g_nhome)
