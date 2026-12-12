@@ -270,7 +270,7 @@ static void temp_text(char *out, size_t n) {
     size_t used = 0;
     int screen = 0;                     /* the left one was written */
     for (size_t i = 0; i < sizeof t / sizeof t[0]; i++) {
-        if (t[i].deg <= 0 || t[i].deg >= TG_TEMPERATURE_LOG_MAX_C || used >= n) continue;
+        if (!(t[i].deg > 0 && t[i].deg < TG_TEMPERATURE_LOG_MAX_C) || used >= n) continue;   /* "nan" too */
         const int second = *t[i].name == '/', join = second && screen;
         if (join) used -= 2;            /* the degree sign of the left one */
         used += (size_t)snprintf(out + used, n - used, "%s%s%s%.0f\xc2\xb0", join || !used ? "" : "  ", second && !join ? "Screen" : t[i].name,
