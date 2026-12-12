@@ -655,6 +655,29 @@ test("the strings set in the web app sit at the pane's foot, however few rows ar
   assert.equal(header(3), one, "the same place with more rows above");
 });
 
+test("rows hidden below are counted right under the last row shown, not in the key hints", () => {
+  const page = (fields: number) => validateManifest({
+    schema: 2, id: "lots", name: "Lots", version: "1", summary: "s", build: { preload: { src: ["l.c"] } },
+    config: Object.fromEntries(Array.from({ length: fields }, (_, i) => [`on${i}`, { type: "bool", label: `Switch ${i}`, default: false, live: true }])),
+  });
+  // lines of the pane's middle that are partly accent: the marker's text (a focused row's edge is a whole line)
+  const marker = (fields: number) => {
+    const dir = mkdtempSync(join(TMP, "more-"));
+    run(root(undefined, bundle(page(fields))), `${RAIL},OK`, join(dir, "f-%02d.ppm"));
+    const px = pixels(join(dir, "f-04.ppm"));
+    const lines: number[] = [];
+    for (let y = 300; y < 1000; y++) {
+      let n = 0;
+      for (let x = 1000; x < 1250; x++) { const [r, g, b] = px(x, y); n += +(g > 150 && b > 140 && g - r > 70); }
+      if (n && n < 200) lines.push(y);
+    }
+    return lines;
+  };
+  assert.deepEqual(marker(3), [], "all rows fit: no marker");
+  const lines = marker(12);
+  assert.ok(lines.length > 5 && lines.at(-1)! < 940, `the marker sits above the key hints (${lines[0]}..${lines.at(-1)})`);
+});
+
 test("a mod without settings has a page of its entries; a core mod's entries stay in the More menu", () => {
   assert.match(settingsText(bundle(pcMod)), /^open\tpcdisplay\tpcdisplay\.0\tPC Display$/m);
   const core = validateManifest({ ...pcMod, id: "core.extra", name: "Extra" });
