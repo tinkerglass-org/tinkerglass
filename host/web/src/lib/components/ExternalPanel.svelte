@@ -11,7 +11,7 @@
   import { connectControl, openInterface, Role, USB_PROTOCOL } from "#core/link.ts";
   import type { InstalledMod, InstalledMods } from "#core/mod/installed.ts";
   import { app } from "#web/app.svelte.ts";
-  import { installedPanelAsset, PanelHost, type PanelOperations } from "#web/panel-host.ts";
+  import { installedPanelAsset, PanelHost, PanelPreferences, type PanelOperations } from "#web/panel-host.ts";
   import type { Manifest } from "#core/mod/manifest.ts";
 
   let { snapshot, mod, onerror }: { snapshot: InstalledMods; mod: InstalledMod; onerror?: (message: string) => void } = $props();
@@ -89,6 +89,7 @@
   }
 
   function operations(manifest: Manifest, readFile: (path: string) => Promise<Uint8Array>): PanelOperations {
+    const preferences = () => new PanelPreferences(window.localStorage, manifest.id);
     const file = (slot: string) => {
       const path = manifest.data?.[slot]?.file;
       if (!path) throw new Error("unknown data slot");
@@ -140,6 +141,23 @@
         await app.removeData(mod.id, manifest.data![slot].file);
         if (app.error) throw new Error(app.error);
       },
+      readFile: async (path, limit) => {
+        const goggles = current();
+        let bytes: Uint8Array | null;
+        if (goggles.via === "link") {
+          if (!app.link) throw new Error("control link disconnected");
+          bytes = await app.link.readWhole(path, limit + 1);
+        } else {
+          if (!app.dev) throw new Error("ADB disconnected");
+          bytes = await app.dev.pull(path, limit);
+        }
+        current();
+        if (!bytes) throw new Error("file not found");
+        if (bytes.length > limit) throw new Error("file exceeds size limit");
+        return bytes;
+      },
+      getPreference: async (key) => preferences().get(key),
+      setPreference: async (key, value) => { preferences().set(key, value); },
       requestRestart: async () => {
         current(); idle();
         if (restartDecision) throw new Error("restart confirmation already pending");
@@ -149,10 +167,11 @@
         });
         restartDecision = null;
         restartConfirm = false;
-        if (!approved) return;
+        if (!approved) return false;
         current(); idle();
         await app.restart();
         if (app.error) throw new Error(app.error);
+        return true;
       },
       launch: async (index, args) => {
         current(); idle();
@@ -164,7 +183,7 @@
         try {
           current();
           if (destroyed || token !== request) throw new Error("panel closed");
-          await control.launch({ entry: `${mod.id}.${index}`, args, replace: true, readyTimeoutMs: 10000 });
+          await control.launch({ entry: `${mod.id}.${index}`, args, replace: true, readyTimeoutMs: device.limits.link_ready_max_ms });
         } finally { if (!existing) await control.close(); }
       },
       openVideo: async () => {

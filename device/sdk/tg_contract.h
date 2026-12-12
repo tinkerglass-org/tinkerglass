@@ -26,6 +26,7 @@
 #define TG_PATH_STAGE "/data/tinkerglass/stage"
 #define TG_PATH_UPLOADS "/data/tinkerglass/uploads"
 #define TG_PATH_UI_BINARY "/system/bin/dji_glasses"
+#define TG_PATH_STOCK_BACKGROUND "/system/etc/extern_bitmap/background_disconnect.jpg"
 #define TG_PATH_DJI_LIB_DIR "/system/lib64"
 #define TG_PATH_SHELL "/system/bin/sh"
 #define TG_PATH_INPUT_DIR "/dev/input"

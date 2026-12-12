@@ -1,3 +1,5 @@
+import device from "../../contract/device.json" with { type: "json" };
+
 export interface PanelManifest {
   id: string;
   name: string;
@@ -15,7 +17,11 @@ export interface PanelClient {
   readData(slot: string): Promise<Uint8Array | null>;
   writeData(slot: string, bytes: Uint8Array): Promise<void>;
   removeData(slot: string): Promise<void>;
+  readFile(path: string): Promise<Uint8Array>;
+  getPreference(key: string): Promise<string | null>;
+  setPreference(key: string, value: string): Promise<void>;
   restart(): Promise<void>;
+  requestRestart(): Promise<boolean>;
   launch(index: number, args?: string[]): Promise<void>;
   video: {
     open(): Promise<void>;
@@ -29,7 +35,7 @@ export interface PanelClient {
 const record = (value: unknown): value is Record<string, unknown> =>
   !!value && typeof value === "object" && !Array.isArray(value);
 
-/** Connect from the panel's sandbox; all requests are scoped by the host. */
+/** Connect from the panel's sandbox; the host validates requests. */
 export function connectPanel(): Promise<PanelClient> {
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => {
@@ -140,7 +146,19 @@ export function connectPanel(): Promise<PanelClient> {
         },
         writeData: (slot, data) => sendBytes("data.set", data, { slot }),
         removeData: (slot) => done("data.remove", { slot }),
+        readFile: (path) => bytes("file.get", { path }),
+        getPreference: async (key) => {
+          const value = await request("preference.get", { key });
+          if (value !== null && typeof value !== "string") throw new Error("invalid panel preference response");
+          return value;
+        },
+        setPreference: (key, value) => done("preference.set", { key, value }),
         restart: () => done("restart.request"),
+        requestRestart: async () => {
+          const value = await request("restart.request");
+          if (typeof value !== "boolean") throw new Error("app does not report restart confirmation; update the app");
+          return value;
+        },
         launch: (index, args = []) => done("launch", { index, args }),
         video: {
           open: () => done("video.open"),
@@ -154,3 +172,10 @@ export function connectPanel(): Promise<PanelClient> {
     window.addEventListener("message", init);
   });
 }
+export const panelLimits = {
+  screencastRecordBytes: device.limits.screencast_record_max,
+  liveviewFirstFrameMs: device.liveview_clean.first_frame_ms,
+};
+export const panelPaths = {
+  stockBackground: device.paths.stock_background,
+};

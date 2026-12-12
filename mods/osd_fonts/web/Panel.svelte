@@ -103,9 +103,10 @@
     }
     if (atlas.length > maxKb * 1024) throw new Error(`the atlas is ${(atlas.length / 1024).toFixed(0)} KB, more than ${maxKb} KB`);
     await client.writeData("goggles_pack", atlas);
+    let restartNeeded = false;
     if (gfont !== "uploaded") await set("goggles_font", "uploaded");
-    else if ((await client.status()).running) await client.restart();
-    note = { part: "goggles", text: `${file.name}: ${ofaGlyphs(atlas)![0]} glyphs, ${(atlas.length / 1024).toFixed(0)} KB on the goggles.` };
+    else if ((await client.status()).running) restartNeeded = !(await client.requestRestart());
+    note = { part: "goggles", text: `${file.name}: ${ofaGlyphs(atlas)![0]} glyphs, ${(atlas.length / 1024).toFixed(0)} KB on the goggles.${restartNeeded ? " Restart the goggles' UI to apply it." : ""}` };
   }
 
   async function picked(el: HTMLInputElement, part: "overlay" | "goggles") {

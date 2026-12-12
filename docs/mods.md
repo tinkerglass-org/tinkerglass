@@ -192,14 +192,24 @@ Build and pack a standalone panel with:
 ```
 
 The client exposes `manifest`, `asset(path)`, `status()`, `getConfig()`,
-`setConfig(values)`, `readData(slot)`, `writeData(slot, bytes)`, `removeData(slot)`,
-`restart()`, `launch(menuIndex, args)` and `video.open/send/recv/close`. All operations are
+`setConfig(values)`, `readData(slot)`, `writeData(slot, bytes)`, `removeData(slot)`, `readFile(path)`,
+`restart()`, `requestRestart()`, `launch(menuIndex, args)` and `video.open/send/recv/close`. All operations are
 asynchronous. `asset` reads panel files and indexed `assets/` files from the installed mod.
 Builds flatten source asset globs, so use `assets/<basename>` for installed assets;
-`restart()` asks the host to confirm before reloading the goggles' UI. A panel may call every operation;
-there are no per-panel permissions. Configuration keys, data slots and menu entries are limited to the mod's manifest;
+`restart()` and `requestRestart()` ask the host to confirm before reloading the goggles' UI;
+`requestRestart()` returns `false` if cancelled. Configuration keys,
+data slots and menu entries are limited to the mod's manifest;
 data and video payloads have size limits. Video is exclusive to one panel. Close
 the client when finished. See [panel.ts](../device/sdk/panel.ts) for types.
+Any panel can call `readFile(path)` to read an absolute device path, bounded by the platform RAM
+limit. This exposes device files to panel code without confirmation; install panels you trust.
+`panelPaths.stockBackground` names the stock JPEG path.
+`getPreference(key)` and `setPreference(key, value)` store small browser-local preferences
+separately for each mod; they are not stored on the goggles. Keys contain 1–64 ASCII letters,
+digits, `_` or `-`; values are at most 1024 UTF-16 code units, with at most 4096 code units
+in the serialized preferences for one mod.
+The SDK also exports `panelLimits.screencastRecordBytes` and
+`panelLimits.liveviewFirstFrameMs` from the platform contract for Screen Cast panels.
 
 New installs store panel files on the goggles along with their indexed metadata.
 The app reads panel files from the goggles for both local and remote mods.

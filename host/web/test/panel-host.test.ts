@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { validateManifest } from "../../core/src/mod/manifest.ts";
-import { installedPanelAsset, PanelHost, type PanelOperations, type PanelVideo } from "../src/lib/panel-host.ts";
+import { device } from "../../core/src/contract.ts";
+import { installedPanelAsset, PanelHost, PanelPreferences, type PanelOperations, type PanelVideo } from "../src/lib/panel-host.ts";
 
-function fixture(openVideo?: () => Promise<PanelVideo>) {
+function fixture(openVideo?: () => Promise<PanelVideo>, readFile?: (path: string) => Promise<Uint8Array>,
+  getPreference?: (key: string) => Promise<string | null>, restartApproved = false) {
   const manifest = validateManifest({
     schema: 3, id: "alpha", name: "Alpha", version: "1.0.0", summary: "test",
     platforms: { zv902: "1.0.1600" },
@@ -23,7 +25,10 @@ function fixture(openVideo?: () => Promise<PanelVideo>) {
     readData: async () => new Uint8Array([1, 2]),
     writeData: async (slot) => { calls.push(`write:${slot}`); },
     removeData: async (slot) => { calls.push(`remove:${slot}`); },
-    requestRestart: async () => { calls.push("restart"); },
+    readFile: readFile ?? (async (path) => { calls.push(`read:${path}`); return new Uint8Array([1, 2]); }),
+    getPreference: getPreference ?? (async (key) => { calls.push(`get:${key}`); return "nv12"; }),
+    setPreference: async (key, value) => { calls.push(`set:${key}:${value}`); },
+    requestRestart: async () => { calls.push("restart"); return restartApproved; },
     launch: async (index, args) => { calls.push(`launch:${index}:${args.join(",")}`); },
     openVideo: openVideo ?? (async () => ({
       send: async () => { calls.push("send"); },
@@ -51,6 +56,74 @@ function fixture(openVideo?: () => Promise<PanelVideo>) {
 
   return { host, port: channel.port2, calls, request, releaseRead: () => releaseRead?.(new Uint8Array([7])) };
 }
+
+test("panel preferences validate requests and propagate storage failures", async () => {
+  const f = fixture();
+  const failed = fixture(undefined, undefined, async () => { throw new Error("storage denied"); });
+  try {
+    assert.equal((await f.request("preference.get", { key: "../other" })).ok, false);
+    assert.equal((await f.request("preference.set", { key: "format", value: "x".repeat(1025) })).ok, false);
+    assert.equal((await f.request("preference.get", { key: "format" })).result, "nv12");
+    assert.equal((await f.request("preference.set", { key: "format", value: "h264" })).ok, true);
+    assert.deepEqual(f.calls, ["get:format", "set:format:h264"]);
+    assert.match(String((await failed.request("preference.get", { key: "format" })).error), /storage denied/);
+  } finally {
+    for (const panel of [f, failed]) { await panel.host.close(); panel.port.close(); }
+  }
+});
+
+test("panel restart returns whether the user approved it", async () => {
+  const cancelled = fixture();
+  const approved = fixture(undefined, undefined, undefined, true);
+  try {
+    assert.equal((await cancelled.request("restart.request")).result, false);
+    assert.equal((await approved.request("restart.request")).result, true);
+  } finally {
+    for (const panel of [cancelled, approved]) { await panel.host.close(); panel.port.close(); }
+  }
+});
+
+test("browser preferences persist per mod and reject oversized or corrupt storage", () => {
+  const values = new Map<string, string>();
+  const storage: Storage = {
+    get length() { return values.size; },
+    clear: () => values.clear(),
+    getItem: (key) => values.get(key) ?? null,
+    key: (index) => [...values.keys()][index] ?? null,
+    removeItem: (key) => { values.delete(key); },
+    setItem: (key, value) => { values.set(key, value); },
+  };
+  const first = new PanelPreferences(storage, "alpha");
+  const second = new PanelPreferences(storage, "beta");
+  first.set("format", "nv12");
+  first.set("__proto__", "safe");
+  assert.equal(new PanelPreferences(storage, "alpha").get("format"), "nv12");
+  assert.equal(first.get("__proto__"), "safe");
+  assert.equal(second.get("format"), null);
+  first.set("a", "x".repeat(1024));
+  first.set("b", "x".repeat(1024));
+  first.set("c", "x".repeat(1024));
+  assert.throws(() => first.set("d", "x".repeat(1024)), /size limit/);
+  values.set("tinkerglass.panel.alpha.preferences", '{"format":1}');
+  assert.throws(() => first.get("format"), /invalid panel preferences/);
+});
+
+test("panel file reads validate paths and bounds and report device errors", async () => {
+  const panel = fixture();
+  const oversized = fixture(undefined, async () => new Uint8Array(device.limits.ram_bytes + 1));
+  const failed = fixture(undefined, async () => { throw new Error("device read failed"); });
+  try {
+    for (const path of ["relative", "/data/../vendor/x", "/data//x", "/data/x\0", "/"])
+      assert.equal((await panel.request("file.get", { path })).ok, false);
+    assert.deepEqual(panel.calls, []);
+    assert.deepEqual((await panel.request("file.get", { path: "/system/example" })).result, new Uint8Array([1, 2]));
+    assert.deepEqual(panel.calls, ["read:/system/example"]);
+    assert.match(String((await oversized.request("file.get", { path: "/data/x" })).error), /size limit/);
+    assert.match(String((await failed.request("file.get", { path: "/data/x" })).error), /device read failed/);
+  } finally {
+    for (const f of [panel, oversized, failed]) { await f.host.close(); f.port.close(); }
+  }
+});
 
 test("video opened after panel teardown is immediately released", async () => {
   let resolveOpen!: (video: PanelVideo) => void;
@@ -131,7 +204,7 @@ test("panel operations are scoped to declared settings and slots", async () => {
     assert.equal((await f.request("data.set", { slot: "image", bytes: new Uint8Array(1024) })).ok, true);
     assert.equal((await f.request("launch", { index: 1, args: [] })).ok, false);
     assert.equal((await f.request("launch", { index: 0, args: [] })).ok, true);
-    assert.equal((await f.request("restart.request")).ok, true);
+    assert.equal((await f.request("restart.request")).result, false);
     assert.deepEqual(f.calls, ["config:new", "write:image", "launch:0:", "restart"]);
   } finally { await f.host.close(); f.port.close(); }
 });

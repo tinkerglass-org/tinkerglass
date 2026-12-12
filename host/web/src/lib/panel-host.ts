@@ -16,7 +16,10 @@ export interface PanelOperations {
   readData(slot: string, limit: number): Promise<Uint8Array | null>;
   writeData(slot: string, bytes: Uint8Array): Promise<void>;
   removeData(slot: string): Promise<void>;
-  requestRestart(): Promise<void>;
+  readFile(path: string, limit: number): Promise<Uint8Array>;
+  getPreference(key: string): Promise<string | null>;
+  setPreference(key: string, value: string): Promise<void>;
+  requestRestart(): Promise<boolean>;
   launch(index: number, args: string[]): Promise<void>;
   openVideo(): Promise<PanelVideo>;
 }
@@ -26,6 +29,43 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
 const has = (value: object, key: string) => Object.hasOwn(value, key);
 const MAX_PENDING = 8;
 const MAX_VIDEO_BYTES = 4 * 1024 * 1024;
+const MAX_PREFERENCES_LENGTH = 4096;
+const PREFERENCE_KEY = /^[a-zA-Z0-9_-]{1,64}$/;
+
+export class PanelPreferences {
+  private readonly storageKey: string;
+
+  constructor(private readonly storage: Storage, id: string) {
+    this.storageKey = `tinkerglass.panel.${id}.preferences`;
+  }
+
+  private read(): Record<string, string> {
+    const raw = this.storage.getItem(this.storageKey);
+    if (raw === null) return {};
+    if (raw.length > MAX_PREFERENCES_LENGTH) throw new Error("panel preferences exceed size limit");
+    const value: unknown = JSON.parse(raw);
+    if (!isRecord(value)) throw new Error("invalid panel preferences");
+    const entries: [string, string][] = [];
+    for (const [key, item] of Object.entries(value)) {
+      if (!PREFERENCE_KEY.test(key) || typeof item !== "string" || item.length > 1024)
+        throw new Error("invalid panel preferences");
+      entries.push([key, item]);
+    }
+    return Object.fromEntries(entries);
+  }
+
+  get(key: string): string | null {
+    const values = this.read();
+    return has(values, key) ? values[key] : null;
+  }
+
+  set(key: string, value: string): void {
+    const values = this.read();
+    const raw = JSON.stringify({ ...values, [key]: value });
+    if (raw.length > MAX_PREFERENCES_LENGTH) throw new Error("panel preferences exceed size limit");
+    this.storage.setItem(this.storageKey, raw);
+  }
+}
 
 export function installedPanelAsset(id: string, files: FileEntry[], path: string): FileEntry | undefined {
   if (!path.startsWith("assets/") || path.length > device.limits.max_path ||
@@ -109,9 +149,29 @@ export class PanelSession {
       case "data.remove":
         await this.ops.removeData(this.slot(params.slot).name);
         return null;
-      case "restart.request":
-        await this.ops.requestRestart();
+      case "file.get": {
+        const path = params.path;
+        if (typeof path !== "string" || path.length > device.limits.max_path ||
+            !path.startsWith("/") || path.includes("\0") ||
+            path.slice(1).split("/").some((part) => !part || part === "." || part === ".."))
+          throw new Error("invalid file path");
+        const bytes = await this.ops.readFile(path, device.limits.ram_bytes);
+        if (!(bytes instanceof Uint8Array) || bytes.byteLength > device.limits.ram_bytes)
+          throw new Error("file exceeds size limit");
+        return bytes;
+      }
+      case "preference.get":
+        if (typeof params.key !== "string" || !PREFERENCE_KEY.test(params.key))
+          throw new Error("invalid preference key");
+        return this.ops.getPreference(params.key);
+      case "preference.set":
+        if (typeof params.key !== "string" || !PREFERENCE_KEY.test(params.key) ||
+            typeof params.value !== "string" || params.value.length > 1024)
+          throw new Error("invalid preference");
+        await this.ops.setPreference(params.key, params.value);
         return null;
+      case "restart.request":
+        return this.ops.requestRestart();
       case "launch": {
         if (!Number.isSafeInteger(params.index) || typeof params.index !== "number" ||
             params.index < 0 || params.index >= (this.manifest.menu?.length ?? 0) ||
