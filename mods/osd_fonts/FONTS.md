@@ -13,6 +13,12 @@ stored as 8-bit coverage). The mod's own code is AGPL-3.0-or-later; the art keep
 | `text-{betaflight,clarity,default,bold,digital,large,vision}.dpf`, `icons-betaflight.dpf` | `resources/osd/1/*.mcm` in [betaflight-configurator][bf] | GPL-3.0, `LICENSE-GPL3.txt` |
 | `text-atkinson.dpf`, `goggles-atkinson.ofa` | Atkinson Hyperlegible 1.006, Copyright 2020 Braille Institute of America, Inc. | SIL OFL 1.1, `OFL.txt` |
 
+The sources of the overlay presets are in `fonts/`, unchanged from the same commits:
+`fonts/betaflight/*.mcm` from `resources/osd/1` of [betaflight-configurator][bf] and
+`fonts/inav/36x54` from `resources/osd/digital/default/36x54` of [inav-configurator][inav] (both
+GPL-3.0, `LICENSE-GPL3.txt`), and `fonts/atkinson/*.png`, Atkinson Hyperlegible's ASCII cells as
+rasterised for `text-atkinson.dpf` (SIL OFL 1.1, `OFL.txt`).
+
 Neither configurator names an author for its individual fonts; the licence is the repository's.
 
 The preferred form of the GPL art (what to edit, and what the files are built from) is in those

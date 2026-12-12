@@ -11,7 +11,8 @@
   import { app } from "#web/app.svelte.ts";
   import type { Manifest } from "#core/mod/manifest.ts";
   import { dataPath } from "#core/goggles.ts";
-  import { drawRow, fontToTextLayer, loadFontFace, readSheets } from "./dpf.ts";
+  import { drawRow, fontToTextLayer, loadFontFace } from "./canvas.ts";
+  import { readSheets } from "./dpf.ts";
   import { buildOfa, drawSample, fontToFaces, ofaGlyphs } from "./ofa.ts";
 
   let { manifest }: { manifest: Manifest } = $props();

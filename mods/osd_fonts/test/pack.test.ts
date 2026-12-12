@@ -7,7 +7,8 @@ import { readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { ccSanitized, hostC } from "../../../host/testing.ts";
-import { buildDpf, SHEETS } from "../web/dpf.ts";
+import { SHEETS } from "../web/canvas.ts";
+import { buildDpf } from "../web/dpf.ts";
 import { tmpDir } from "../../../host/leftovers.ts";
 
 const { after, before, test } = hostC;
@@ -111,7 +112,7 @@ test("the encoder round-trips through the decoder", () => {
 
 test("a text layer from the app's converter is one the mod reads and composes", () => {
   const sheets = SHEETS.map((sh) => ({
-    name: sh.name, cw: sh.cw, ch: sh.ch, w: sh.cw * 16, h: sh.ch * 4, rows: 4,
+    name: sh.name, cw: sh.cw, ch: sh.ch, cols: 16, w: sh.cw * 16, h: sh.ch * 4, rows: 4,
     rgba: Uint8Array.from({ length: sh.cw * 16 * sh.ch * 4 * 4 }, (_, i) => (i % 4 === 3 ? (i >> 7) & 0xff : 255)),
   }));
   const file = join(TMP, "uploaded.dpf");
