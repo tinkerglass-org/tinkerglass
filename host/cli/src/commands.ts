@@ -567,29 +567,52 @@ register("network", {
   },
 });
 
+const castOptions = "[--serial=S | --host=HOST[:PORT] | --discover [--discovery-port=PORT]] [--source=liveview|drone] [--scale=1|2|4] [--fps=1..30]";
+
 register("screencast", {
   summary: "watch the goggles' H.264 liveview (drone video + OSD) or the drone's own picture (raw NV12) here (Screen Cast mod, over USB or the network)",
-  usage: "tg screencast [--serial=S | --host=HOST[:PORT] | --discover [--discovery-port=PORT]] [--source=liveview|drone] [--scale=1|2|4] [--fps=1..30] [--out=FILE | --stdout | --tcp[=PORT]]\n       tg screencast --serve [--serial=S]   start the goggles' bridge on the Network link (needs it up; no USB fallback), then watch with --discover\n       tg screencast --stop [--serial=S]    stop the running bridge",
-  run: (a, out) => stdoutErrors(a, async () => {
-    if (a.flags.has("serve") || a.flags.has("stop")) {
+  usage: `tg screencast ${castOptions} [--out=FILE | --stdout | --tcp[=PORT]]`,
+  run: (a, out) => runScreencast(a, out),
+});
+
+for (const capture of ["record", "screenshot"] as const) register(`screencast ${capture}`, {
+  summary: capture === "record" ? "save a playable video with ffmpeg; finish with Ctrl+C or --duration=SECONDS"
+    : "save one decoded screencast frame as PNG with ffmpeg, then exit",
+  usage: `tg screencast ${capture} ${capture === "record" ? "FILE" : "FILE.png"} ${castOptions}${capture === "record" ? " [--duration=SECONDS]" : ""}`,
+  run: (a, out) => runScreencast(a, out, capture),
+});
+
+for (const which of ["serve", "stop"] as const) register(`screencast ${which}`, {
+  summary: which === "serve" ? "start the goggles' bridge on the Network link (needs it up; no USB fallback), then watch with --discover"
+    : "stop the running Screen Cast bridge",
+  usage: `tg screencast ${which} [--serial=S]`,
+  run: (a, out) => runScreencastControl(which, a, out),
+});
+
+function runScreencast(a: Args, out: Out, capture?: "record" | "screenshot"): Promise<number> {
+  return stdoutErrors(a, async () => {
+    if (!capture && (a.flags.has("serve") || a.flags.has("stop"))) {
       const serve = shows(a, "serve"), stop = shows(a, "stop");
-      if (serve === stop) throw new Error(serve ? "use --serve or --stop, not both" : "--serve and --stop take no value");
-      const which = serve ? "serve" : "stop";
-      for (const k of a.flags.keys()) if (!["serve", "stop", "serial", "json"].includes(k)) throw new Error(`--${which} takes only --serial (got --${k})`);
-      if (a.pos.length) throw new Error(`unexpected screencast argument: ${a.pos[0]}`);
-      const dev = await connectDevice(serial(a));
-      if (which === "serve") {
-        const line = await serveNetwork(dev, progress(a, out));
-        out(line, { ok: true, serving: true });
-      } else {
-        const was = await stopServing(dev);
-        out(was ? "stopped the Screen Cast bridge" : "no Screen Cast bridge was running", { ok: true, stopped: was });
-      }
-      return 0;
+      if (serve === stop) throw new Error("use --serve or --stop, not both");
+      return runScreencastControl(serve ? "serve" : "stop", a, out, true);
     }
+    for (const moved of ["serve", "stop", "record", "screenshot"])
+      if (a.flags.has(moved)) throw new Error(`--${moved} moved to tg screencast ${moved}`);
+    if (capture) {
+      if (a.pos.length !== 1 || !a.pos[0]) throw new Error(`screencast ${capture} needs one output file`);
+      for (const k of ["out", "stdout", "tcp"])
+        if (a.flags.has(k)) throw new Error(`screencast ${capture} takes a file argument, not --${k}`);
+    } else if (a.pos.length) throw new Error(`unexpected screencast argument: ${a.pos[0]}`);
     // a flag that takes a value must have one: `--fps` alone is an error, not the default
-    for (const k of ["source", "scale", "fps", "out", "serial"])
-      if (a.flags.has(k) && typeof a.flags.get(k) !== "string") throw new Error(`--${k} needs a value (--${k}=…)`);
+    for (const k of ["source", "scale", "fps", "out", "serial", "duration"])
+      if (a.flags.has(k) && !flagStr(a, k)) throw new Error(`--${k} needs a value (--${k}=…)`);
+    if (["out", "stdout", "tcp"].filter((k) => a.flags.has(k)).length > 1)
+      throw new Error("use only one of --out, --stdout or --tcp");
+    const durationValue = flagStr(a, "duration");
+    const duration = durationValue === undefined ? undefined : Number(durationValue);
+    if (duration !== undefined && (!Number.isFinite(duration) || duration <= 0 || duration * 1000 > 2147483647))
+      throw new Error("--duration must be positive seconds (at most 2147483.647)");
+    if (duration !== undefined && capture !== "record") throw new Error("--duration goes with tg screencast record");
     const num = (k: string, ok: (n: number) => boolean, what: string) => {
       const v = flagStr(a, k);
       if (v === undefined) return undefined;
@@ -613,25 +636,40 @@ register("screencast", {
     if (a.flags.has("discovery-port") && (discoveryPort === undefined || !discover)) throw new Error("--discovery-port=PORT goes with --discover");
     const networked = !!host || discover;
     if (networked && serial(a)) throw new Error("--serial selects a USB device; use it without --host or --discover");
-    if (a.pos.length) throw new Error(`unexpected screencast argument: ${a.pos[0]}`);
     if (networked && format === "nv12" && scale !== undefined && scale !== 4) throw new Error("NV12 over the network needs --scale=4");
     const castScale = networked && format === "nv12" ? 4 : scale;
     const tcp = a.flags.get("tcp");
     const port = typeof tcp === "string" ? num("tcp", (n) => n >= 1 && n <= 65535, "a port (1..65535)") : undefined;
-    const file = flagStr(a, "out");
-    const sink = tcp !== undefined ? "tcp" : file ? "file" : a.flags.has("stdout") ? "stdout" : "ffplay";
+    const file = capture ? a.pos[0] : flagStr(a, "out");
+    const sink = capture ?? (tcp !== undefined ? "tcp" : file ? "file" : a.flags.has("stdout") ? "stdout" : "ffplay");
     // with --stdout the frames own stdout: say everything else on stderr
     const log = sink === "stdout" ? (s: string) => void process.stderr.write(`${s}\n`) : progress(a, out);
-    const why = await screencast({ want: { format, scale: castScale, fps }, sink, file, port, serial: serial(a), host, discover, discoveryPort, log });
+    const why = await screencast({ want: { format, scale: castScale, fps }, sink, file, duration, port, serial: serial(a), host, discover, discoveryPort, log });
     if (sink === "stdout") log(`screen cast ended: ${why}`);
     else out(`screen cast ended: ${why}`, { ok: true, ended: why });
     return 0;
-  }),
-});
+  });
+}
+
+async function runScreencastControl(which: "serve" | "stop", a: Args, out: Out, legacy = false): Promise<number> {
+  const allowed = legacy ? ["serial", "json", which] : ["serial", "json"];
+  for (const k of a.flags.keys()) if (!allowed.includes(k)) throw new Error(`screencast ${which} takes only --serial (got --${k})`);
+  if (a.pos.length) throw new Error(`unexpected screencast argument: ${a.pos[0]}`);
+  if (a.flags.has("serial") && !flagStr(a, "serial")) throw new Error("--serial needs a value (--serial=…)");
+  const dev = await connectDevice(serial(a));
+  if (which === "serve") {
+    const line = await serveNetwork(dev, progress(a, out));
+    out(line, { ok: true, serving: true });
+  } else {
+    const was = await stopServing(dev);
+    out(was ? "stopped the Screen Cast bridge" : "no Screen Cast bridge was running", { ok: true, stopped: was });
+  }
+  return 0;
+}
 
 /** With --stdout the frames own stdout: errors (bad flags, no goggles, a broken sink) go to stderr. */
 async function stdoutErrors(a: Args, run: () => Promise<number>): Promise<number> {
-  if (!a.flags.has("stdout") || a.flags.has("tcp") || flagStr(a, "out")) return run();
+  if (a.cmd !== "screencast" || !a.flags.has("stdout") || a.flags.has("tcp") || flagStr(a, "out")) return run();
   try { return await run(); }
   catch (e) { process.stderr.write(`error: ${e instanceof Error ? e.message : String(e)}\n`); return 1; }
 }

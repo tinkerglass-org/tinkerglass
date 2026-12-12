@@ -28,6 +28,7 @@ export function parseArgs(argv: string[]): Args {
   }
   let cmd = pos.shift() ?? "help";
   if (cmd === "dev") cmd = pos.length ? `${DEV}${pos.shift()}` : "help";
+  if (cmd === "screencast" && pos.length) cmd += ` ${pos.shift()}`;
   if (cmd === "mod") {
     cmd = pos.length ? `${MOD}${pos.shift()}` : "help";
     if (cmd === `${MOD}proxy` && ["token", "yank", "attestation", "drop"].includes(pos[0] ?? "")) {
