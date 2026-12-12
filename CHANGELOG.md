@@ -14,9 +14,15 @@ manifest's `sdk` and `requires` ([docs/mods.md](docs/mods.md)). Newest first.
 - Manifest: `page_label` on any `menu` entry that is not hidden (its row's label on the mod's page). It
   replaces `in_settings`, which was only for an app's row on the Settings page and is now ignored.
 - UI toolkit: console panes, icons and the mono font; a pane's `pinned` rows stay at its foot.
+- UI toolkit: `tg_ui_set_palette` and the shared `tg_palette` roles.
 - Removed from the UI toolkit: `tg_ui_list`, `tg_ui_note` and `TG_ITEM_LINK` (now `TG_ITEM_SUBMENU`). A
   mod that used them builds again only after porting; mods already built keep working.
 - Mod release archives built with an older SDK of the same major are accepted.
+
+### core.settings 1.4.0
+
+- Uses the Themes mod's selected palette, including live changes from the console,
+  CLI or web app and individual Custom colors; without the mod, keeps its original colors.
 
 ### core.settings 1.3.0
 
