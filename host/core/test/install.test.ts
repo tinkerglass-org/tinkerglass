@@ -666,10 +666,11 @@ test("the mods count as running at the loader's early report; finalize still wai
 test("a start that looks fine early but never gets healthy is still rolled back", async () => {
   const dev = await goggles();
   const first = await install(dev, await bundle("0.1.0"), { mods: [], bootStart: false }, { firmware: fw, target: "vendor", log: quiet });
-  writeFileSync(join(dev.root, "ui.mode"), "late-crash");
+  writeFileSync(join(dev.root, "ui.mode"), "report-then-crash");
   let early = false;
   const res = await install(dev, await bundle("0.2.0"), { mods: [], bootStart: false }, {
-    firmware: fw, target: "vendor", log: quiet, healthTimeoutMs: 15000, running: () => { early = true; },
+    firmware: fw, target: "vendor", log: quiet, healthTimeoutMs: 15000,
+    running: () => { early = true; writeFileSync(join(dev.root, "ui.crash"), "crash"); },
   });
   assert.equal(early, true, "the early report was seen");
   assert.equal(res.ok, false);
