@@ -54,7 +54,7 @@ static const char *const BANDS[11] = { "A","B","E","F","R","L","D","U","O","H","
 
 /* ---- the decision, over the files' contents (host-tested) --------------- */
 
-typedef enum { E_NOTHING = 0, E_TUNE, E_LIST, E_SEARCH } entry_act_t;
+typedef enum { E_NOTHING = 0, E_TUNE } entry_act_t;
 
 typedef struct { int mode, locked, band, channel, freq, scan_bands; } econf_t;
 
@@ -98,19 +98,20 @@ static void tune_cmd(char *out, size_t n, const econf_t *c)
              BANDS[c->band], c->channel + 1, c->freq);
 }
 
-/* An armed O4 aircraft first. "Already analog" is the conf's mode: the radio's status has
- * no mode key, so
- * the conf is the UI's own record of what it switched. A remembered
- * channel on a digital conf is tuned at once. */
-static entry_act_t decide(const char *conf, int flying, long enter_age_ms)
+/* An armed O4 aircraft first. Else straight to a channel, analog on or not: the remembered one, or R1 */
+static entry_act_t decide(int flying, long enter_age_ms)
 {
     if (enter_age_ms < 0 || enter_age_ms > ENTER_FRESH_MS) return E_NOTHING;
-    if (flying) return E_NOTHING;
-    econf_t c;
-    conf_load(&c, conf);
-    if (c.mode) return E_LIST;
-    if (c.locked) return E_TUNE;
-    return E_SEARCH;
+    return flying ? E_NOTHING : E_TUNE;
+}
+
+#define R1_MHZ 5658
+static void conf_default(econf_t *c)
+{
+    if (c->locked) return;
+    c->band = 4;    /* R */
+    c->channel = 0;
+    c->freq = R1_MHZ;
 }
 
 /* What the service is needed for, when none runs. `last`: the last command
@@ -225,13 +226,30 @@ static int conf_set_mode(const char *path, const char *value)
     return rc;
 }
 
-/* The menu's launch request (core.menu, tg_request.h): "<mod> [args…]", picked up by the
- * UI's launch thread within ~100 ms. One file per request, published by rename. */
-static int launch_app(const char *prefix, const char *args)
+/* The channel as the channel list saves it, every other line passed through. All or nothing. */
+static int conf_set_channel(const char *path, const econf_t *c)
 {
-    char line[128], path[TG_REQUEST_PATH];
-    int len = snprintf(line, sizeof line, "analog%s%s\n", args ? " " : "", args ? args : "");
-    return len > 0 && (size_t)len < sizeof line && tg_request_put(prefix, "analog", line, (size_t)len, path, sizeof path) == 0 ? 0 : -1;
+    static const char *const keys[] = { "band=", "channel=", "freq_mhz=", "locked=" };
+    char cur[8192], out[sizeof cur + 96];
+    const int lock = files_lock(path);
+    if (lock < 0) return -1;
+    const long n = read_file(path, cur, sizeof cur);
+    int rc = -1;
+    if ((n >= 0 && n < (long)sizeof cur - 1) || files_missing(path)) {
+        size_t used = 0;
+        for (const char *p = n > 0 ? cur : ""; *p; ) {
+            const size_t len = strcspn(p, "\n");
+            int ours = 0;
+            for (int k = 0; k < 4; k++) ours |= !strncmp(p, keys[k], strlen(keys[k]));
+            if (!ours && len) { memcpy(out + used, p, len); used += len; out[used++] = '\n'; }
+            p += len + (p[len] == '\n');
+        }
+        used += (size_t)snprintf(out + used, sizeof out - used, "band=%s\nchannel=%d\nfreq_mhz=%d\nlocked=1\n",
+                                 BANDS[c->band], c->channel, c->freq);
+        rc = files_replace(path, out, used);
+    }
+    close(lock);
+    return rc;
 }
 
 static int64_t wall_ms(void)
@@ -243,7 +261,7 @@ static int64_t wall_ms(void)
 
 static const tg_host *H;
 static char g_dir[96], g_cmd[192], g_conf[192], g_status[192];
-static char g_enter[192], g_menu[192], g_launch[192], g_leave[192];
+static char g_enter[192], g_menu[192], g_leave[192];
 static char g_flying[192];
 static char g_lock[192], g_radio[192], g_view[300], g_hook[300], g_out[300], g_home[300];
 
@@ -271,39 +289,24 @@ static int entry_step(void)
     econf_t c;
     conf_load(&c, conf);
     char line[64];
-    switch (decide(conf, flying, age)) {
-    case E_NOTHING:
+    if (decide(flying, age) == E_NOTHING) {
         if (age >= 0 && age <= ENTER_FRESH_MS && flying)
             TG_LOG(H, TG_INFO, "entry refused: armed");
         else
             TG_LOG(H, TG_INFO, "entry ignored: analog-enter %s",
                    age >= 0 ? "stale" : "missing");
         return -1;
-    case E_TUNE:
-        tune_cmd(line, sizeof line, &c);
-        if (cmd_append(g_cmd, line) == 0 && conf_set_mode(g_conf, "1") == 0) {
-            TG_LOG(H, TG_INFO, "entry: tuned %s%d %d MHz at once",
-                   BANDS[c.band], c.channel + 1, c.freq);
-            return 0;
-        }
-        TG_LOG(H, TG_WARN, "entry: the tune command could not be written");
-        return -1;
-    case E_LIST:
-        if (launch_app(g_launch, NULL) == 0) {
-            TG_LOG(H, TG_INFO, "entry: already analog, the channel list");
-            return 0;
-        }
-        TG_LOG(H, TG_WARN, "entry: the launch request could not be written");
-        return -1;
-    case E_SEARCH:
-        snprintf(line, sizeof line, "search %s", c.scan_bands ? "common" : "all");
-        if (cmd_append(g_cmd, line) == 0 && launch_app(g_launch, "--entry-search") == 0) {
-            TG_LOG(H, TG_INFO, "entry: nothing remembered, %s + the list", line);
-            return 0;
-        }
-        TG_LOG(H, TG_WARN, "entry: the search command could not be written");
-        return -1;
     }
+    if (!c.locked) {
+        conf_default(&c);
+        if (conf_set_channel(g_conf, &c) != 0) TG_LOG(H, TG_WARN, "entry: R1 could not be saved");
+    }
+    tune_cmd(line, sizeof line, &c);
+    if (cmd_append(g_cmd, line) == 0 && conf_set_mode(g_conf, "1") == 0) {
+        TG_LOG(H, TG_INFO, "entry: tuned %s%d %d MHz at once", BANDS[c.band], c.channel + 1, c.freq);
+        return 0;
+    }
+    TG_LOG(H, TG_WARN, "entry: the tune command could not be written");
     return -1;
 }
 
@@ -554,7 +557,6 @@ int analog_entry_start(const tg_host *host)
     snprintf(g_enter, sizeof g_enter, "%s/analog-enter", g_dir);
     snprintf(g_menu, sizeof g_menu, "%s/menu.cmd", g_dir);
     snprintf(g_leave, sizeof g_leave, "%s/analog-leave", g_dir);
-    snprintf(g_launch, sizeof g_launch, "%s/%s", TG_PATH_RUN, TG_FILE_LAUNCH);
     snprintf(g_lock, sizeof g_lock, "%s/service.lock", g_dir);      /* view/service.h */
     snprintf(g_radio, sizeof g_radio, "%s/radio", g_dir);
     entry_run_paths(H, g_dir);
@@ -577,7 +579,8 @@ int analog_entry_start(const tg_host *host)
 #ifdef TG_ANALOG_TEST
 /* The host test drives decide() and the formatting helpers directly. */
 void test_no_signal(const char *status, char *out, size_t n) { no_signal(status, out, n); }
-entry_act_t test_decide(const char *conf, int flying, long age) { return decide(conf, flying, age); }
+entry_act_t test_decide(int flying, long age) { return decide(flying, age); }
+int test_default_channel(const char *path, const char *conf) { econf_t c; conf_load(&c, conf); conf_default(&c); return conf_set_channel(path, &c); }
 service_act_t test_service(const char *cmds, int ours, int flying, const char *conf) { char l[96]; last_line(cmds, l, sizeof l); return decide_service(l, ours, flying, conf); }
 int test_wants_screen(const char *cmds, int ours, const char *conf) { char l[96]; last_line(cmds, l, sizeof l); return wants_screen(decide_service(l, ours, 0, conf), l); }
 int test_works(const char *status) { return works(status); }

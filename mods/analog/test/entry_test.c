@@ -48,26 +48,11 @@ int main(void)
     entry_run_paths(&(tg_host){ .path = fake_run_path }, "/data/test");
     CHECK(!strcmp(g_out, "/run/test/service.log"), "service output belongs to the session");
     /* ---- freshness: analog-enter qualifies the command ---- */
-    CHECK(test_decide("", 0, 0) == E_SEARCH, "fresh, nothing remembered: search");
-    CHECK(test_decide("", 0, ENTER_FRESH_MS) == E_SEARCH, "exactly 5 s is still fresh");
-    CHECK(test_decide("", 0, ENTER_FRESH_MS + 1) == E_NOTHING, "stale: ignored");
-    CHECK(test_decide("", 0, -1) == E_NOTHING, "missing: ignored");
-
-    /* ---- armed always refuses ---- */
-    CHECK(test_decide("locked=1\nband=R\n", 1, 0) == E_NOTHING, "armed refuses");
-    CHECK(test_decide("", 1, 0) == E_NOTHING, "armed refuses even on air");
-
-    /* ---- the entry table (the status carries no mode; the conf is it) ---- */
-    CHECK(test_decide("locked=1\nband=R\nchannel=4\nfreq_mhz=5806\n", 0, 0) == E_TUNE,
-          "remembered, digital: tune at once");
-    CHECK(test_decide("mode=1\nband=R\nchannel=4\nfreq_mhz=5806\n", 0, 0) == E_LIST,
-          "conf says analog: the list, no retune");
-    CHECK(test_decide("mode=1\nlocked=1\nband=R\nchannel=4\nfreq_mhz=5806\n", 0, 0) == E_LIST,
-          "analog with a picture: still the list, no retune");
-    CHECK(test_decide("", 0, 0) == E_SEARCH,
-          "a link without any conf is still nothing remembered");
-    CHECK(test_decide("locked=0\nmode=0\n", 0, 0) == E_SEARCH,
-          "nothing remembered: search + the list");
+    CHECK(test_decide(0, 0) == E_TUNE, "fresh: straight to a channel");
+    CHECK(test_decide(0, ENTER_FRESH_MS) == E_TUNE, "exactly 5 s is still fresh");
+    CHECK(test_decide(0, ENTER_FRESH_MS + 1) == E_NOTHING, "stale: ignored");
+    CHECK(test_decide(0, -1) == E_NOTHING, "missing: ignored");
+    CHECK(test_decide(1, 0) == E_NOTHING, "armed refuses");
 
     /* ---- the tune command (ch is 1-based on the wire) ---- */
     char cmd[64];
@@ -119,6 +104,14 @@ int main(void)
     CHECK(test_set_mode(path, "1") != 0, "more than fits: refused");
     f = fopen(path, "r"); const size_t kept = fread(text, 1, sizeof text - 1, f); fclose(f);
     CHECK(kept == sizeof text - 1 && !memcmp(text, "mode=0\nxxx", 10), "and the file left alone");
+    unlink(path);
+    CHECK(test_default_channel(path, "") == 0, "nothing remembered, no conf yet: R1 saved");
+    f = fopen(path, "r"); text[fread(text, 1, sizeof text - 1, f)] = 0; fclose(f);
+    CHECK(!strcmp(text, "band=R\nchannel=0\nfreq_mhz=5658\nlocked=1\n"), "as the channel list saves it");
+    f = fopen(path, "w"); fputs("mode=1\nband=A\nchannel=3\ntheme=Ember\n", f); fclose(f);
+    CHECK(test_default_channel(path, "mode=1\nband=A\nchannel=3\n") == 0, "a conf without a lock: R1");
+    f = fopen(path, "r"); text[fread(text, 1, sizeof text - 1, f)] = 0; fclose(f);
+    CHECK(!strcmp(text, "mode=1\ntheme=Ember\nband=R\nchannel=0\nfreq_mhz=5658\nlocked=1\n"), "the other lines kept");
     unlink(path);
     snprintf(path, sizeof path, "%s/files.lock", dir); unlink(path); rmdir(dir);
 
