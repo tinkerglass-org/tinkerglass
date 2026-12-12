@@ -234,6 +234,51 @@ static void storage_text(char *out, size_t n) {
     snprintf(out, n, "Data %llu%% used", used * 100 / v.f_blocks);
 }
 
+/* The goggles expose no thermal sensor: DJI's programs log the temperatures, every few seconds. The last value of
+ * `key` in the log's tail, then `skip` to the number itself; 0: none */
+static float log_value(const char *tail, const char *key, const char *skip) {
+    const char *last = NULL;
+    for (const char *q = strstr(tail, key); q; q = strstr(q + 1, key)) last = q;
+    const char *v = last ? strstr(last, skip) : NULL;
+    return v && v - last < TG_TEMPERATURE_LOG_VALUE_WINDOW ? (float)atof(v + strlen(skip)) : 0;
+}
+
+static void temp_text(char *out, size_t n) {
+    static char buf[TG_TEMPERATURE_LOG_LOG_TAIL + 1];
+    char p[TGC_PATH_MAX];
+    out[0] = 0;
+    FILE *f = fopen(tgc_path(p, sizeof p, TG_PATH_BLACKBOX_LOG), "re");
+    if (!f) return;
+    size_t got = 0;
+    if (fseek(f, 0, SEEK_END) == 0) {
+        const long size = ftell(f), take = size > TG_TEMPERATURE_LOG_LOG_TAIL ? TG_TEMPERATURE_LOG_LOG_TAIL : size;
+        if (take > 0 && fseek(f, size - take, SEEK_SET) == 0) got = fread(buf, 1, (size_t)take, f);
+    }
+    fclose(f);
+    for (size_t i = 0; i < got; i++) if (!buf[i]) buf[i] = ' ';
+    buf[got] = 0;
+    /* the groups and the pack are in tenths, the screens in degrees, one each eye */
+    const float left = log_value(buf, TG_TEMPERATURE_LOG_PANEL, TG_TEMPERATURE_LOG_PANEL_LEFT), right = log_value(buf, TG_TEMPERATURE_LOG_PANEL, TG_TEMPERATURE_LOG_PANEL_RIGHT);
+    const struct { const char *name; float deg; } t[] = {
+        { "CPU", log_value(buf, TG_TEMPERATURE_LOG_CPU, TG_TEMPERATURE_LOG_GROUP_KEY) / 10 },
+        { "Radio", log_value(buf, TG_TEMPERATURE_LOG_RADIO, TG_TEMPERATURE_LOG_GROUP_KEY) / 10 },
+        { "RF", log_value(buf, TG_TEMPERATURE_LOG_RF, TG_TEMPERATURE_LOG_GROUP_KEY) / 10 },
+        { "Screen", left },
+        { "/", right },                 /* joined to the one before */
+        { "Batt", log_value(buf, TG_TEMPERATURE_LOG_PACK, TG_TEMPERATURE_LOG_PACK_KEY) / 10 },
+    };
+    size_t used = 0;
+    int screen = 0;                     /* the left one was written */
+    for (size_t i = 0; i < sizeof t / sizeof t[0]; i++) {
+        if (!(t[i].deg > 0 && t[i].deg < TG_TEMPERATURE_LOG_MAX_C) || used >= n) continue;   /* "nan" too */
+        const int second = *t[i].name == '/', join = second && screen;
+        if (join) used -= 2;            /* the degree sign of the left one */
+        used += (size_t)snprintf(out + used, n - used, "%s%s%s%.0f\xc2\xb0", join || !used ? "" : "  ", second && !join ? "Screen" : t[i].name,
+                                 join ? "" : " ", (double)t[i].deg);
+        screen |= *t[i].name == 'S';
+    }
+}
+
 static void load_apps(void) {
     char p[TGC_PATH_MAX];
     tgc_join(p, sizeof p, TG_PATH_CURRENT, TG_FILE_MENU);
@@ -758,7 +803,7 @@ typedef struct {
     line_id anchor[NTABS];
     int reload, ready, action, failed, nafter;   /* ready: the reload and its apps are prepared */
     const char *note;
-    char uptime[32], storage[32];
+    char uptime[32], storage[32], temp[96];
     char launch[TG_REQUEST_PATH];          /* an app's request, published once the popup is gone */
     char after[MAX_AFTER * (TXT + 1)];     /* ids the reload at closing would stop: for the next UI */
     char after_req[TG_REQUEST_PATH];       /* their request to tgd, prepared */
@@ -839,7 +884,10 @@ static int refresh(console_t *c) {
         if (a->want < 0) continue;
         if (on == a->want || tgc_mono_ms() >= a->until) { a->want = -1; changed = 1; }
     }
-    char up[sizeof c->uptime], data[sizeof c->storage];
+    char up[sizeof c->uptime], data[sizeof c->storage], temp[sizeof c->temp];
+    temp_text(temp, sizeof temp);
+    changed |= strcmp(temp, c->temp) != 0;
+    strcpy(c->temp, temp);
     uptime_text(up, sizeof up);
     storage_text(data, sizeof data);
     changed |= strcmp(up, c->uptime) != 0 || strcmp(data, c->storage) != 0;
@@ -929,6 +977,7 @@ static void render(tg_ui *ui, console_t *c, frame_t *f) {
     case TAB_HOME:
         build_home(f);
         head.status = *c->uptime && *c->storage ? strf("%s  ·  %s", c->uptime, c->storage) : *c->uptime ? c->uptime : c->storage;
+        if (*c->temp) head.status = c->temp;          /* they take the line: its width */
         break;
     case TAB_APPS: build_apps(f); break;
     case TAB_MODS: build_mods(f); break;
