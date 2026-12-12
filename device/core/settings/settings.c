@@ -240,40 +240,42 @@ static float log_value(const char *tail, const char *key, const char *skip) {
     const char *last = NULL;
     for (const char *q = strstr(tail, key); q; q = strstr(q + 1, key)) last = q;
     const char *v = last ? strstr(last, skip) : NULL;
-    return v && v - last < TG_TEMP_VALUE_WINDOW ? (float)atof(v + strlen(skip)) : 0;
+    return v && v - last < TG_TEMPERATURE_LOG_VALUE_WINDOW ? (float)atof(v + strlen(skip)) : 0;
 }
 
 static void temp_text(char *out, size_t n) {
-    static char buf[TG_TEMP_LOG_TAIL + 1];
+    static char buf[TG_TEMPERATURE_LOG_LOG_TAIL + 1];
     char p[TGC_PATH_MAX];
     out[0] = 0;
     FILE *f = fopen(tgc_path(p, sizeof p, TG_PATH_BLACKBOX_LOG), "re");
     if (!f) return;
     size_t got = 0;
     if (fseek(f, 0, SEEK_END) == 0) {
-        const long size = ftell(f), take = size > TG_TEMP_LOG_TAIL ? TG_TEMP_LOG_TAIL : size;
+        const long size = ftell(f), take = size > TG_TEMPERATURE_LOG_LOG_TAIL ? TG_TEMPERATURE_LOG_LOG_TAIL : size;
         if (take > 0 && fseek(f, size - take, SEEK_SET) == 0) got = fread(buf, 1, (size_t)take, f);
     }
     fclose(f);
     for (size_t i = 0; i < got; i++) if (!buf[i]) buf[i] = ' ';
     buf[got] = 0;
     /* the groups and the pack are in tenths, the screens in degrees, one each eye */
-    const float left = log_value(buf, TG_TEMP_PANEL, TG_TEMP_PANEL_LEFT), right = log_value(buf, TG_TEMP_PANEL, TG_TEMP_PANEL_RIGHT);
+    const float left = log_value(buf, TG_TEMPERATURE_LOG_PANEL, TG_TEMPERATURE_LOG_PANEL_LEFT), right = log_value(buf, TG_TEMPERATURE_LOG_PANEL, TG_TEMPERATURE_LOG_PANEL_RIGHT);
     const struct { const char *name; float deg; } t[] = {
-        { "CPU", log_value(buf, TG_TEMP_CPU, TG_TEMP_GROUP_KEY) / 10 },
-        { "Radio", log_value(buf, TG_TEMP_RADIO, TG_TEMP_GROUP_KEY) / 10 },
-        { "RF", log_value(buf, TG_TEMP_RF, TG_TEMP_GROUP_KEY) / 10 },
+        { "CPU", log_value(buf, TG_TEMPERATURE_LOG_CPU, TG_TEMPERATURE_LOG_GROUP_KEY) / 10 },
+        { "Radio", log_value(buf, TG_TEMPERATURE_LOG_RADIO, TG_TEMPERATURE_LOG_GROUP_KEY) / 10 },
+        { "RF", log_value(buf, TG_TEMPERATURE_LOG_RF, TG_TEMPERATURE_LOG_GROUP_KEY) / 10 },
         { "Screen", left },
         { "/", right },                 /* joined to the one before */
-        { "Batt", log_value(buf, TG_TEMP_PACK, TG_TEMP_PACK_KEY) / 10 },
+        { "Batt", log_value(buf, TG_TEMPERATURE_LOG_PACK, TG_TEMPERATURE_LOG_PACK_KEY) / 10 },
     };
     size_t used = 0;
+    int screen = 0;                     /* the left one was written */
     for (size_t i = 0; i < sizeof t / sizeof t[0]; i++) {
-        if (t[i].deg <= 0 || t[i].deg >= TG_TEMP_MAX_C || used >= n) continue;
-        const int join = *t[i].name == '/' && used >= 2;
+        if (t[i].deg <= 0 || t[i].deg >= TG_TEMPERATURE_LOG_MAX_C || used >= n) continue;
+        const int second = *t[i].name == '/', join = second && screen;
         if (join) used -= 2;            /* the degree sign of the left one */
-        used += (size_t)snprintf(out + used, n - used, "%s%s%s%.0f\xc2\xb0", join || !used ? "" : "  ", t[i].name, join ? "" : " ",
-                                 (double)t[i].deg);
+        used += (size_t)snprintf(out + used, n - used, "%s%s%s%.0f\xc2\xb0", join || !used ? "" : "  ", second && !join ? "Screen" : t[i].name,
+                                 join ? "" : " ", (double)t[i].deg);
+        screen |= *t[i].name == 'S';
     }
 }
 

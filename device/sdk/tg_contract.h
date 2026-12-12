@@ -279,17 +279,17 @@
 #define TG_NETWORK_HOLD_POLL_MS 1000
 #define TG_NETWORK_STOP_WAIT_MS 6000
 #define TG_NETWORK_UP_MS 90000
-#define TG_TEMP_LOG_TAIL 262144
-#define TG_TEMP_VALUE_WINDOW 200
-#define TG_TEMP_MAX_C 150
-#define TG_TEMP_CPU "e3t_temperature_group,"
-#define TG_TEMP_RADIO "s2_temperature_group,"
-#define TG_TEMP_RF "rf_temperature_group,"
-#define TG_TEMP_GROUP_KEY "<->"
-#define TG_TEMP_PANEL "panel_temperature: left:"
-#define TG_TEMP_PANEL_LEFT "left:"
-#define TG_TEMP_PANEL_RIGHT "right:"
-#define TG_TEMP_PACK "real_soc:"
-#define TG_TEMP_PACK_KEY "temperature:"
+#define TG_TEMPERATURE_LOG_LOG_TAIL 262144
+#define TG_TEMPERATURE_LOG_VALUE_WINDOW 200
+#define TG_TEMPERATURE_LOG_MAX_C 150
+#define TG_TEMPERATURE_LOG_CPU "e3t_temperature_group,"
+#define TG_TEMPERATURE_LOG_RADIO "s2_temperature_group,"
+#define TG_TEMPERATURE_LOG_RF "rf_temperature_group,"
+#define TG_TEMPERATURE_LOG_GROUP_KEY "<->"
+#define TG_TEMPERATURE_LOG_PANEL "panel_temperature: left:"
+#define TG_TEMPERATURE_LOG_PANEL_LEFT "left:"
+#define TG_TEMPERATURE_LOG_PANEL_RIGHT "right:"
+#define TG_TEMPERATURE_LOG_PACK "real_soc:"
+#define TG_TEMPERATURE_LOG_PACK_KEY "temperature:"
 
 #endif /* TG_CONTRACT_H */
