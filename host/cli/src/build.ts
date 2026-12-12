@@ -15,9 +15,9 @@ import { allSettledOrThrow, exec, ObjCache, toolchainId } from "./objcache.ts";
 
 const API = 28;
 const ALLOWED_NEEDED = new Set(["libc.so", "libdl.so", "libm.so", "liblog.so"]);
-// code and assets on /vendor per version; tgd keeps the previous one too. fw 01.00.1600 has about
-// 84 MB free there, the bundled OSD font atlases are about 0.7 MB of this
-const BUDGET_BYTES = 3 * 1024 * 1024;
+// code and assets on /vendor per version; tgd keeps the previous one too. fw 01.00.1600: /vendor is
+// 141 MB with 80.7 MB free while a build is installed (6.1 MB tree)
+const BUDGET_BYTES = 5 * 1024 * 1024;
 
 export interface BuildResult {
   version: string;
