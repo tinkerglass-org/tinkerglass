@@ -12,7 +12,9 @@
   import type { InstalledMod, InstalledMods } from "#core/mod/installed.ts";
   import { app } from "#web/app.svelte.ts";
   import { installedPanelAsset, PanelHost, PanelPreferences, type PanelOperations } from "#web/panel-host.ts";
+  import { panelDocument, panelHeight } from "#web/panel-frame.ts";
   import type { Manifest } from "#core/mod/manifest.ts";
+  import appCss from "../../app.css?inline";
 
   let { snapshot, mod, onerror }: { snapshot: InstalledMods; mod: InstalledMod; onerror?: (message: string) => void } = $props();
   let frame: HTMLIFrameElement | undefined = $state();
@@ -20,6 +22,7 @@
   let release = $state<Awaited<ReturnType<typeof app.installedPanel>> | null>(null);
   let error = $state("");
   let loading = $state(false);
+  let height = $state(480);
   let restartConfirm = $state(false);
   let restartDecision: ((approved: boolean) => void) | null = null;
   let host: PanelHost | null = null;
@@ -46,6 +49,7 @@
     restartDecision = null;
     restartConfirm = false;
     html = null;
+    height = 480;
     release = null;
     initialized = false;
     const old = host;
@@ -78,7 +82,7 @@
       current();
       const bytes = downloaded.files.get(downloaded.entry);
       if (!bytes) throw new Error("release has no panel entry");
-      html = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+      html = panelDocument(new TextDecoder("utf-8", { fatal: true }).decode(bytes), appCss);
       release = downloaded;
     } catch (e) {
       if (!destroyed && token === request) {
@@ -247,8 +251,14 @@
     if (liveMod && event.id === mod.id) void open();
   };
   onMount(() => {
+    const resize = (event: MessageEvent<unknown>) => {
+      const next = panelHeight(event, frame?.contentWindow ?? null);
+      if (next !== null) height = next;
+    };
+    window.addEventListener("message", resize);
     if (import.meta.hot) import.meta.hot.on("tg:panel-changed", panelChanged);
     void open();
+    return () => window.removeEventListener("message", resize);
   });
   onDestroy(() => {
     destroyed = true;
@@ -262,7 +272,7 @@
     <p class="small muted" role="status">Loading panel…</p>
   {:else if html !== null}
     <iframe bind:this={frame} title="{mod.id} panel" sandbox="allow-scripts" allow="display-capture"
-      srcdoc={html} onload={loaded}></iframe>
+      srcdoc={html} onload={loaded} style:height="{height}px"></iframe>
   {/if}
   {#if restartConfirm}
     <div class="confirm" role="alertdialog" aria-modal="true" aria-labelledby="panel-restart-title">
@@ -279,6 +289,6 @@
 
 <style>
   .tight { gap: 8px; }
-  iframe { width: 100%; min-height: 480px; border: 0; }
+  iframe { width: 100%; border: 0; display: block; }
   .confirm { display: grid; gap: 10px; padding: 14px; border: 1px solid var(--line); border-radius: var(--r-sm); }
 </style>

@@ -226,6 +226,8 @@ The app reads panel files from the goggles for both local and remote mods.
 Panels open automatically and replace generic settings and data uploads when available.
 Mod metadata uses the same card as the catalogue, above a divider, with the panel
 or generic settings below.
+The host applies the app's styles and sizes the iframe to its content, including for previously
+installed panels. Panel-specific styles can override the app's defaults with more specific selectors.
 Panels have no separate open/close controls. Device access
 closes when leaving the mod tab, reloading, navigating or disconnecting. Older installs without stored panels
 need a reinstall; panels are never downloaded from the marketplace.

@@ -3,6 +3,29 @@ import { test } from "node:test";
 import { validateManifest } from "../../core/src/mod/manifest.ts";
 import { device } from "../../core/src/contract.ts";
 import { installedPanelAsset, PanelHost, PanelPreferences, type PanelOperations, type PanelVideo } from "../src/lib/panel-host.ts";
+import { panelDocument, panelHeight } from "../src/lib/panel-frame.ts";
+
+test("panel height messages are scoped to the current frame and bounded", () => {
+  const source = {} as Window;
+  const event = (data: unknown, from = source) => ({ source: from, data }) as MessageEvent<unknown>;
+  assert.equal(panelHeight(event({ type: "tinkerglass-panel-height", height: 420.1 }), source), 421);
+  assert.equal(panelHeight(event({ type: "tinkerglass-panel-height", height: 0 }), source), 1);
+  for (const height of [-1, Infinity, NaN, 1_000_001, "500"])
+    assert.equal(panelHeight(event({ type: "tinkerglass-panel-height", height }), source), null);
+  assert.equal(panelHeight(event({ type: "other", height: 500 }), source), null);
+  assert.equal(panelHeight(event({ type: "tinkerglass-panel-height", height: 500 }, {} as Window), source), null);
+  assert.equal(panelHeight(event({ type: "tinkerglass-panel-height", height: 500 }), null), null);
+});
+
+test("panel document keeps the doctype and safely embeds host styles", () => {
+  const html = '<!doctype html><html><head></head><body><p>panel</p></body></html>';
+  const result = panelDocument(html, 'p::after { content: "</script>"; }');
+  assert.match(result, /^<!doctype html><script>/);
+  assert.ok(result.endsWith(html.slice("<!doctype html>".length)));
+  assert.equal((result.match(/<\/script>/gi) ?? []).length, 1);
+  assert.ok(result.includes("\\u003c/script>"));
+  assert.ok(panelDocument("<div>panel</div>", "").endsWith("<div>panel</div>"));
+});
 
 function fixture(openVideo?: () => Promise<PanelVideo>, readFile?: (path: string) => Promise<Uint8Array>,
   getPreference?: (key: string) => Promise<string | null>, restartApproved = false) {
