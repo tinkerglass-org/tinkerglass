@@ -125,6 +125,21 @@
       "ro.build.display.id"
     ]
   },
+  "temperature_log": {
+    "$comment": "core.settings: the temperatures on Home, read from the end of DJI's blackbox log (paths.blackbox_log; log_tail is about 25 s of it). Each line is found by its marker, and its value follows the next key within value_window bytes. The groups and the pack are in tenths of a degree, the screens in degrees. Outside 0 to max_c a value is not shown.",
+    "log_tail": 262144,
+    "value_window": 200,
+    "max_c": 150,
+    "cpu": "e3t_temperature_group,",
+    "radio": "s2_temperature_group,",
+    "rf": "rf_temperature_group,",
+    "group_key": "<->",
+    "panel": "panel_temperature: left:",
+    "panel_left": "left:",
+    "panel_right": "right:",
+    "pack": "real_soc:",
+    "pack_key": "temperature:"
+  },
   "limits": {
     "log_bytes": 262144,
     "log_line": 512,
