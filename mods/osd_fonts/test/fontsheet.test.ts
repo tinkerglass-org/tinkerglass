@@ -271,7 +271,7 @@ test("glyphs: NNN.png per code, sparse codes transparent, count rounded to 256",
   assert.equal(grid.has(0), false);
 });
 
-test("glyphs: multi-code images are skipped by default (as gen_dpf.py) and split with composites", () => {
+test("glyphs: multi-code images are split into their codes", () => {
   // 008-009.png: two cells side by side; 010_014.png: five cells, 3 across, wrapping
   const pair = sheetImage(36, 54, 2, 1);           // cell art for codes 0 and 1 side by side
   const range = new Uint8Array(108 * 108 * 4);
@@ -281,11 +281,9 @@ test("glyphs: multi-code images are skipped by default (as gen_dpf.py) and split
   }
   const files = [glyph(1), { name: "008-009.png", bytes: encodePng(pair.w, pair.h, pair.rgba) },
                  { name: "010_014.png", bytes: encodePng(108, 108, range) }, { name: "font.png", bytes: new Uint8Array(1) }];
-  const plain = decodeGlyphFolder(files);
-  assert.equal(plain.has(8), false);
-  assert.equal(plain.has(12), false);
-  assert.deepEqual(plain.skipped.sort(), ["008-009.png: multi-code image (composites off)", "010_014.png: multi-code image (composites off)", "font.png: not a glyph name"]);
-  const all = decodeGlyphFolder(files, { composites: true });
+  const all = decodeGlyphFolder(files);
+  assert.deepEqual(all.skipped, ["font.png: not a glyph name"]);
+  assert.ok(all.has(8) && all.has(12));
   assert.deepEqual(all.cell(8), cellArt(0, 36, 54), "first listed code takes the first cell");
   assert.deepEqual(all.cell(9), cellArt(1, 36, 54));
   for (let i = 0; i < 5; i++) assert.deepEqual(all.cell(10 + i), cellArt(10 + i, 36, 54), `code ${10 + i}`);
@@ -296,5 +294,5 @@ test("glyphs: mixed sizes, empty folders and bad PNGs are refused", () => {
   assert.throws(() => decodeGlyphFolder([]), /no NNN\.png/);
   assert.throws(() => decodeGlyphFolder([{ name: "005.png", bytes: Uint8Array.of(1, 2) }]), /005\.png: png: not a PNG/);
   const small = { name: "008-009.png", bytes: encodePng(36, 54, new Uint8Array(36 * 54 * 4)) };
-  assert.throws(() => decodeGlyphFolder([glyph(1), small], { composites: true }), /does not hold 2 cells/);
+  assert.throws(() => decodeGlyphFolder([glyph(1), small]), /does not hold 2 cells/);
 });

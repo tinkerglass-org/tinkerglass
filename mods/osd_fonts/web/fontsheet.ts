@@ -151,12 +151,12 @@ export type GlyphFile = { name: string; bytes: Uint8Array };
 /** INAV configurator glyph folder (one size directory, e.g. resources/osd/digital/default/36x54)
  *  -> cell grid. Pass the directory's files; names may carry a path.
  *
- * `NNN.png` is the glyph for code NNN, read the way gen_dpf.py reads the set. The folder also has
- * multi-code images, laid out as hdosd-font-tool reads them: `008-009.png` lists codes (cells left
- * to right, wrapping at the image width) and `257_296.png` is an inclusive range. gen_dpf.py skips
- * these, so they are skipped unless `composites` is true. The cell size is that of the NNN.png
- * files, which must all agree; codes no file defines are transparent and has() is false. */
-export function decodeGlyphFolder(files: Iterable<GlyphFile>, opts: { composites?: boolean } = {}): CellGrid {
+ * `NNN.png` is the glyph for code NNN. The folder also has multi-code images, laid out as
+ * hdosd-font-tool reads them: `008-009.png` lists codes (cells left to right, wrapping at the image
+ * width) and `257_296.png` is an inclusive range; INAV's 36x54 set defines 122 of its 419 codes
+ * this way. The cell size is that of the NNN.png files, which must all agree; codes no file
+ * defines are transparent and has() is false. */
+export function decodeGlyphFolder(files: Iterable<GlyphFile>): CellGrid {
   const singles = new Map<number, Image>();
   const multis: { name: string; codes: number[]; img: Image }[] = [];
   const skipped: string[] = [];
@@ -174,7 +174,6 @@ export function decodeGlyphFolder(files: Iterable<GlyphFile>, opts: { composites
     }
     if (!codes) { skipped.push(`${name}: not a glyph name`); continue; }
     if (codes.some((c) => c > 4095)) throw new Error(`${name}: code above 4095`);
-    if (codes.length > 1 && !opts.composites) { skipped.push(`${name}: multi-code image (composites off)`); continue; }
     let img: Image;
     try { img = decodePng(f.bytes); } catch (e) { throw new Error(`${name}: ${(e as Error).message}`); }
     if (codes.length === 1) singles.set(codes[0], img);
