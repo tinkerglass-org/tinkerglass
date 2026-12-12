@@ -2,6 +2,7 @@
 // scaling per source kind, which source fills which code, colour kept, and the presets built from
 // the real sources in fonts/.
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { test } from "node:test";
@@ -9,7 +10,8 @@ import { fileURLToPath } from "node:url";
 import { ATLASES, buildAtlas, gridGlyphs, INAV_SYMBOL_SLOTS, resample, sheetGlyphs, type Fc, type Glyphs } from "../web/atlas.ts";
 import { readSheets, type Sheet } from "../web/dpf.ts";
 import { decodeGlyphFolder, type CellGrid } from "../web/fontsheet.ts";
-import generate, { PRESETS, recipe, sources } from "../presets.ts";
+import generate, { PRESETS } from "../presets.ts";
+import { validateManifest } from "../../../host/core/src/mod/manifest.ts";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const MOD = resolve(HERE, "..");
@@ -110,62 +112,37 @@ test("every preset is a file of its flight controller's two atlases at the stock
   }
 });
 
-// ---- equivalence with the packs the mod composed until now ------------------------------------
+// ---- the presets as built ------------------------------------------------------------------
 
-const ASSETS = join(MOD, "assets");
-const pack = (f: string) => readSheets(new Uint8Array(readFileSync(join(ASSETS, f))));
+// Locked when the old composed packs were removed: then, with the outline off, every preset's
+// coverage equalled theirs except INAV's 122 codes from multi-code files and 0x22/0x24/0x27
+// (which the old packs lacked or blanked) and rounding in the Auto cells resampled from 36x54
+// (at most 29 of 255, 0.17 on average). A change here changes what the goggles show.
+const LOCKED: Record<string, string> = {
+  "bf-betaflight.dpf": "92ddd7fc78b8ab2c",
+  "bf-clarity.dpf": "9e7eef14b4308550",
+  "bf-default.dpf": "7a28c0be7d78b26b",
+  "bf-bold.dpf": "9887f4cc0bf410b1",
+  "bf-digital.dpf": "c27681044fc592de",
+  "bf-large.dpf": "0204f35b1161771e",
+  "bf-vision.dpf": "0ecc327fa35241bc",
+  "bf-inav.dpf": "8bc1c95b28dec24c",
+  "bf-atkinson.dpf": "39eec1717473e96b",
+  "inav-inav.dpf": "3a33c7014a45218a",
+  "inav-atkinson.dpf": "a7f582fdbafd1865",
+};
 
-/** The atlas the old mod composed from a text layer and an icons layer (dpf.h compose). */
-function composed(text: string, icons: string, name: string): Sheet {
-  const ic = pack(`icons-${icons}.dpf`).find((s) => s.name === name)!;
-  const tl = pack(`text-${text}.dpf`).find((s) => s.name === (name.includes("Auto") ? "MxDisplayPortBFAutoFont" : "MxDisplayPortBFHDFont"))!;
-  const out = Uint8Array.from(ic.rgba);
-  for (let code = 0x20; code <= 0x5f; code++) {
-    const t = code - 0x20;
-    for (let y = 0; y < ic.ch; y++) {
-      const d = ((Math.floor(code / 16) * ic.ch + y) * ic.w + (code % 16) * ic.cw) * 4;
-      const s = ((Math.floor(t / 16) * ic.ch + y) * tl.w + (t % 16) * ic.cw) * 4;
-      out.set(tl.rgba.subarray(s, s + ic.cw * 4), d);
-    }
-  }
-  return { ...ic, rgba: out };
-}
+test("the presets are the ones checked against the old packs", () => {
+  const files = generate(MOD);
+  assert.deepEqual(Object.fromEntries(Object.entries(files).map(([n, b]) => [n, createHash("sha256").update(b).digest("hex").slice(0, 16)])), LOCKED);
+});
 
-test("without the outline, the presets' coverage is what the old packs composed", () => {
-  // Expected differences: INAV's 122 codes from multi-code files (the old packs lacked them) and
-  // its symbols at 0x22/0x24/0x27 (the old text layer blanked them); the Auto cells resampled from
-  // 36x54 differ by rounding (the old packs used Pillow's bicubic).
-  const multi = new Set<number>(INAV_SYMBOL_SLOTS);
-  for (const f of readdirSync(join(MOD, "fonts/inav/36x54"))) {
-    const list = f.match(/^(\d+(?:-\d+)+)\.png$/), range = f.match(/^(\d+)_(\d+)\.png$/);
-    if (list) list[1].split("-").forEach((c) => multi.add(Number(c)));
-    if (range) for (let c = Number(range[1]); c <= Number(range[2]); c++) multi.add(c);
-  }
-  const src = sources(MOD, { outline: false });
-  for (const fc of ["bf", "inav"] as Fc[]) {
-    for (const name of PRESETS[fc]) {
-      for (const shape of ATLASES[fc]) {
-        const { symbols, text } = recipe(fc, name, src);
-        const now = buildAtlas(fc, shape, symbols, text);
-        const old = composed(name, fc === "bf" ? "betaflight" : "inav", shape.name);
-        const resampled = shape.cw === 44 && (fc === "inav" || name === "inav");
-        let worst = 0, sum = 0, n = 0;
-        for (let code = 1; code < 16 * shape.rows; code++) {
-          if (multi.has(code) && (fc === "inav" || name === "inav")) continue;
-          for (let y = 0; y < shape.ch; y++) {
-            for (let x = 0; x < shape.cw; x++) {
-              const i = ((Math.floor(code / 16) * shape.ch + y) * now.w + (code % 16) * shape.cw + x) * 4 + 3;
-              const d = Math.abs(now.rgba[i] - old.rgba[i]);
-              worst = Math.max(worst, d);
-              sum += d;
-              n++;
-            }
-          }
-        }
-        const what = `${fc}-${name} ${shape.name}`;
-        if (!resampled) assert.equal(worst, 0, `${what}: mean ${(sum / n).toFixed(4)}`);
-        else assert.ok(worst <= 32 && sum / n < 0.25, `${what}: worst ${worst}, mean ${(sum / n).toFixed(3)}`);
-      }
-    }
-  }
+test("the settings offer exactly the presets, dji and uploaded", () => {
+  const m = validateManifest(JSON.parse(readFileSync(join(MOD, "mod.json"), "utf8")));
+  assert.deepEqual(m.config?.bf_font?.options, ["dji", ...PRESETS.bf, "uploaded"]);
+  assert.deepEqual(m.config?.inav_font?.options, ["dji", ...PRESETS.inav, "uploaded"]);
+  assert.equal(m.config?.bf_font?.default, "dji");
+  assert.equal(m.config?.inav_font?.default, "dji");
+  assert.equal(m.build?.generate, "presets.ts");
+  assert.deepEqual([m.data?.bf_pack?.file, m.data?.inav_pack?.file], ["osd_fonts-bf.dpf", "osd_fonts-inav.dpf"]);
 });
