@@ -59,6 +59,10 @@ uint32_t *tg_ui_pixels(tg_ui *ui);                /* canvas, TG_UI_W x TG_UI_H *
 int tg_ui_present(tg_ui *ui);                     /* 0 ok */
 /* Next key, waiting up to timeout_ms (-1 = forever). TG_UI_NONE on timeout. */
 int tg_ui_key(tg_ui *ui, int timeout_ms);
+/* Enable key sounds through the stock UI, including any installed sounds mod. */
+void tg_ui_key_sounds(tg_ui *ui);
+/* Play the opening key sound when the key was handled before opening the UI. */
+void tg_ui_key_sound(tg_ui *ui, int key);
 
 /* ---- drawing ---------------------------------------------------------- */
 void tg_ui_gradient(tg_ui *ui, uint32_t top, uint32_t bottom);

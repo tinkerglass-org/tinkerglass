@@ -610,6 +610,12 @@ The buzzer is a piezo on a PWM output, owned by DJI's `BuzzerManager` in `libapp
 UI asks for a sound by WAV name (`buzzer_play`); the manager maps the name to a note list and
 plays it note by note through `BuzzerManager::playBack(freq, duty %, ms)`.
 
+The settings console runs in a separate process. Each button action sends a small datagram to
+`core.display`, which calls `buzzer_play` in the UI process, even at list boundaries.
+All keys request `2-ButtonAndSelectBox.wav`, like DJI's menu.
+The home-screen shortcut sounds when the console opens. The sounds mod's selected set,
+volume and mute therefore apply there too; without the mod, DJI plays the stock clicks.
+
 Mod `sounds` interposes `buzzer_play` and plays its own note lists through that same
 `playBack` from its own thread, so it writes nothing the stock UI doesn't write and DJI's mute
 flag and buzzer mutex still apply. Options considered: changing pitches inside

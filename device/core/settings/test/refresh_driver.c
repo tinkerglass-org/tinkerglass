@@ -2,6 +2,7 @@
 #define main settings_main
 #include "../settings.c"
 #undef main
+#include "ui_internal.h"
 
 /* Let a host test replace the real files between refreshes, without racing a redraw timer. */
 int main(int argc, char **argv) {
@@ -10,10 +11,11 @@ int main(int argc, char **argv) {
     g_sources[0].label = "tinkerglass";
     g_nsources = 1;
     console_t c = { .content = 1, .tab = TAB_LOGS, .page = -1 };
+    tg_ui ui = { .sound_fd = -1 };
     frame_t f = {0};
     char cmd[64];
     while (fgets(cmd, sizeof cmd, stdin)) {
-        if (!strcmp(cmd, "down\n")) handle_key(NULL, &c, &f, TG_UI_DOWN);
+        if (!strcmp(cmd, "down\n")) handle_key(&ui, &c, &f, TG_UI_DOWN);
         if (!strcmp(cmd, "mod\n") && g_ncomp) { strcpy(g_filter, g_comp[0]); g_view_dirty = 1; }
         int changed = refresh_logs();
         f.n = 0;

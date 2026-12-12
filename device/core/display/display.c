@@ -82,6 +82,7 @@
 #include "bgsupp.h"
 #include "badge.h"
 #include "doubletap.h"
+#include "uisound.h"
 
 TG_MOD("core.display");
 
@@ -1046,17 +1047,39 @@ static void *worker(void *arg) {
     blending_set_fn bset = NULL;
     int busy_published = 0;
     unsigned badge_ticks = 0;
+    char sound_path[256];
+    snprintf(sound_path, sizeof sound_path, "%s/%s", TG_PATH_RUN, TG_FILE_UI_SOUND_SOCKET);
+    int sound_fd = ui_sound_open(sound_path);
+    if (sound_fd < 0) TG_LOG(H, TG_WARN, "button sound socket: %s", strerror(errno));
+    ui_sound_player sound_play = NULL;
+    int sound_warned = 0, sound_invalid_warned = 0;
     unlink(g_hidden);
     unlink(g_busy_path);
     for (;;) {
         nanosleep(&ts, NULL);
+        if (sound_fd >= 0) {
+            if (!sound_play) sound_play = (ui_sound_player)dlsym(RTLD_DEFAULT, "buzzer_play");
+            if (!sound_play && !sound_warned) {
+                TG_LOG(H, TG_WARN, "button sounds: buzzer_play unavailable");
+                sound_warned = 1;
+            }
+            int sound_result = ui_sound_poll(sound_fd, sound_play);
+            if (sound_result < 0) {
+                TG_LOG(H, TG_WARN, "button sound socket: %s", strerror(errno));
+                close(sound_fd);
+                sound_fd = -1;
+            } else if (sound_result && !sound_invalid_warned) {
+                TG_LOG(H, TG_WARN, "button sound socket: invalid request");
+                sound_invalid_warned = 1;
+            }
+        }
         popup_poll();
         int sample = ++badge_ticks * 20 >= TG_STATUS_BADGE_POLL_MS;
         if (sample) badge_ticks = 0;
         badge_sync(sample);
         if (__atomic_exchange_n(&g_console_want, 0, __ATOMIC_RELAXED)) {
             /* a press on the goggles: core.menu starts it with TG_LAUNCHED_BY=menu, as a tap */
-            static const char line[] = "core.settings\n";
+            static const char line[] = "core.settings --console-key\n";
             char prefix[300], path[TG_REQUEST_PATH];
             snprintf(prefix, sizeof prefix, "%s/%s", TG_PATH_RUN, TG_FILE_LAUNCH);
             if (tg_request_put(prefix, "display", line, sizeof line - 1, path, sizeof path) < 0)

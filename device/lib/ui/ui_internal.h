@@ -32,6 +32,7 @@ struct tg_ui {
     /* buttons */
     int key_fd[2];
     int64_t opened_ms, back_down_ms;
+    int key_sounds, sound_fd, sound_warned;
     /* GUI-hide lease */
     int lease_fd;
     /* popup mode: shared frame file and its lock (core.display shows it) */

@@ -22,6 +22,8 @@
 #include <sys/stat.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
+#include <sys/socket.h>
+#include <sys/un.h>
 #include <time.h>
 #include <unistd.h>
 #ifndef TG_HOST
@@ -327,6 +329,8 @@ __attribute__((unused)) static int popup_shown(void) {
     return access(p, F_OK) == 0;
 }
 
+enum { UI_KEY_BACK_HELD = TG_UI_EXIT + 1 };
+
 #ifndef TG_HOST
 /* ---- device: DJI display HAL ------------------------------------------- */
 
@@ -573,7 +577,7 @@ static int key_next(tg_ui *ui, int timeout_ms) {
         answer_screencap(ui);
         ui_state_poll(ui);
         int64_t now = tgc_mono_ms();
-        if (ui->back_down_ms && now - ui->back_down_ms >= 1500) { ui->back_down_ms = 0; return TG_UI_EXIT; }
+        if (ui->back_down_ms && now - ui->back_down_ms >= 1500) { ui->back_down_ms = 0; return UI_KEY_BACK_HELD; }
         if (end >= 0 && now >= end) return TG_UI_NONE;
         struct pollfd pf[2] = { { ui->key_fd[0], POLLIN, 0 }, { ui->key_fd[1], POLLIN, 0 } };
         int wait = end >= 0 && end - now < 100 ? (int)(end - now) : 100;
@@ -657,7 +661,7 @@ static int key_next(tg_ui *ui, int timeout_ms) {
             if (ch != '\n') { if (len < sizeof line - 1) line[len++] = ch; continue; }
             line[len] = 0;
             len = 0;
-            for (int i = 1; i < 8; i++) if (!strcmp(line, names[i])) return i;
+            for (int i = 1; i < 8; i++) if (!strcmp(line, names[i])) return i == TG_UI_EXIT ? UI_KEY_BACK_HELD : i;
         }
         return TG_UI_EXIT;
     }
@@ -666,7 +670,7 @@ static int key_next(tg_ui *ui, int timeout_ms) {
         pos = strchr(pos, ',');
         if (pos) *pos++ = 0;
         if (!strcmp(tok, "TIMEOUT") && timeout_ms >= 0) return TG_UI_NONE;
-        for (int i = 1; i < 8; i++) if (!strcmp(tok, names[i])) return i;
+        for (int i = 1; i < 8; i++) if (!strcmp(tok, names[i])) return i == TG_UI_EXIT ? UI_KEY_BACK_HELD : i;
     }
     return TG_UI_EXIT;
 }
@@ -676,9 +680,46 @@ static int key_next(tg_ui *ui, int timeout_ms) {
 int tg_ui_key(tg_ui *ui, int timeout_ms) {
     ui_state_flush(ui);
     int k = key_next(ui, timeout_ms);
+    if (k == UI_KEY_BACK_HELD) {
+        tg_ui_key_sound(ui, TG_UI_BACK);
+        k = TG_UI_EXIT;
+    } else tg_ui_key_sound(ui, k);
     if (k != TG_UI_NONE) ui->st_keys++;
     return k;
 }
+
+void tg_ui_key_sound(tg_ui *ui, int k) {
+    if (ui->key_sounds && k >= TG_UI_UP && k <= TG_UI_BACK) {
+        struct sockaddr_un a = { .sun_family = AF_UNIX };
+        char path[TGC_PATH_MAX];
+        tgc_join(path, sizeof path, TG_PATH_RUN, TG_FILE_UI_SOUND_SOCKET);
+        int n = snprintf(a.sun_path, sizeof a.sun_path, "%s", path);
+        if (ui->sound_fd < 0) {
+            ui->sound_fd = socket(AF_UNIX, SOCK_DGRAM, 0);
+            if (ui->sound_fd >= 0 &&
+                (fcntl(ui->sound_fd, F_SETFD, FD_CLOEXEC) < 0 || fcntl(ui->sound_fd, F_SETFL, O_NONBLOCK) < 0)) {
+                int e = errno;
+                close(ui->sound_fd);
+                ui->sound_fd = -1;
+                errno = e;
+            }
+        }
+        unsigned char sound = 's';
+        int ok = n >= 0 && (size_t)n < sizeof a.sun_path && ui->sound_fd >= 0 &&
+                 sendto(ui->sound_fd, &sound, 1, 0, (struct sockaddr *)&a, sizeof a) == 1;
+        if (!ok && !ui->sound_warned) {
+            const char *why = n < 0 || (size_t)n >= sizeof a.sun_path ? "socket path too long" : strerror(errno);
+#ifdef TG_HOST
+            fprintf(stderr, "%s: button sounds unavailable: %s\n", ui->app, why);
+#else
+            ui_log(ui, 'W', "button sounds unavailable: %s", why);
+#endif
+            ui->sound_warned = 1;
+        } else if (ok) ui->sound_warned = 0;
+    }
+}
+
+void tg_ui_key_sounds(tg_ui *ui) { ui->key_sounds = 1; }
 
 /* ---- open / close -------------------------------------------------------- */
 
@@ -687,7 +728,7 @@ static tg_ui *open_common(const char *app, int popup, int x, int y, int w, int h
     if (!ui) return NULL;
     ui->pop_x = x; ui->pop_y = y; ui->pop_w = w; ui->pop_h = h;
     snprintf(ui->app, sizeof ui->app, "%s", app ? app : "ui");
-    ui->lease_fd = ui->key_fd[0] = ui->key_fd[1] = ui->popup_fd = ui->popup_lock = -1;
+    ui->lease_fd = ui->key_fd[0] = ui->key_fd[1] = ui->popup_fd = ui->popup_lock = ui->sound_fd = -1;
     pthread_mutex_init(&ui->mu, NULL);
     ui->opened_ms = tgc_mono_ms();
     signal(SIGTERM, on_stop);
@@ -756,6 +797,7 @@ tg_ui *tg_ui_open_popup_at(const char *app, int x, int y, int w, int h) {
 void tg_ui_close(tg_ui *ui) {
     if (!ui) return;
     st_write(ui, 0);
+    if (ui->sound_fd >= 0) close(ui->sound_fd);
     keys_close(ui);
     popup_close(ui);
     lease_give(ui);              /* the GUI comes back on top first */
