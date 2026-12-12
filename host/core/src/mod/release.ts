@@ -140,7 +140,7 @@ export async function readModRelease(zip: Uint8Array, tag?: string): Promise<Mod
     const preload = relative === `${manifest.id}.so` && !!manifest.build?.preload;
     const bin = relative.startsWith("bin/") && !!manifest.build?.bins &&
       Object.hasOwn(manifest.build.bins, relative.slice(4));
-    const asset = relative.startsWith("assets/") && !!manifest.assets?.length;
+    const asset = relative.startsWith("assets/") && (!!manifest.assets?.length || !!manifest.build?.generate);
     if (!(preload || bin || asset) ||
         item.mode !== (bin ? "0755" : "0644") || item.label !== (bin ? "exec" : preload ? "lib" : "file"))
       throw new Error(`invalid mode, label or path for ${file.path}`);
