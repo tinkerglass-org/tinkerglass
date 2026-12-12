@@ -226,8 +226,9 @@ static int conf_set_mode(const char *path, const char *value)
     return rc;
 }
 
-/* The channel as the channel list saves it, every other line passed through. All or nothing. */
-static int conf_set_channel(const char *path, const econf_t *c)
+/* The remembered channel into c, or R1 saved as the channel list saves one, every other line passed through. Decided
+ * under the lock, so that a choice the list has just saved stays. -1: the settings cannot be read; 1: R1 not saved. */
+static int conf_keep_channel(const char *path, econf_t *c)
 {
     static const char *const keys[] = { "band=", "channel=", "freq_mhz=", "locked=" };
     char cur[8192], out[sizeof cur + 96];
@@ -236,6 +237,9 @@ static int conf_set_channel(const char *path, const econf_t *c)
     const long n = read_file(path, cur, sizeof cur);
     int rc = -1;
     if ((n >= 0 && n < (long)sizeof cur - 1) || files_missing(path)) {
+        conf_load(c, n > 0 ? cur : "");
+        if (c->locked) { close(lock); return 0; }
+        conf_default(c);
         size_t used = 0;
         for (const char *p = n > 0 ? cur : ""; *p; ) {
             const size_t len = strcspn(p, "\n");
@@ -246,7 +250,7 @@ static int conf_set_channel(const char *path, const econf_t *c)
         }
         used += (size_t)snprintf(out + used, sizeof out - used, "band=%s\nchannel=%d\nfreq_mhz=%d\nlocked=1\n",
                                  BANDS[c->band], c->channel, c->freq);
-        rc = files_replace(path, out, used);
+        rc = files_replace(path, out, used) ? 1 : 0;
     }
     close(lock);
     return rc;
@@ -298,8 +302,9 @@ static int entry_step(void)
         return -1;
     }
     if (!c.locked) {
-        conf_default(&c);
-        if (conf_set_channel(g_conf, &c) != 0) TG_LOG(H, TG_WARN, "entry: R1 could not be saved");
+        const int kept = conf_keep_channel(g_conf, &c);
+        if (kept < 0) { TG_LOG(H, TG_WARN, "entry: the settings cannot be read"); return -1; }
+        if (kept > 0) TG_LOG(H, TG_WARN, "entry: R1 could not be saved");
     }
     tune_cmd(line, sizeof line, &c);
     if (cmd_append(g_cmd, line) == 0 && conf_set_mode(g_conf, "1") == 0) {
@@ -580,7 +585,7 @@ int analog_entry_start(const tg_host *host)
 /* The host test drives decide() and the formatting helpers directly. */
 void test_no_signal(const char *status, char *out, size_t n) { no_signal(status, out, n); }
 entry_act_t test_decide(int flying, long age) { return decide(flying, age); }
-int test_default_channel(const char *path, const char *conf) { econf_t c; conf_load(&c, conf); conf_default(&c); return conf_set_channel(path, &c); }
+int test_keep_channel(const char *path, char *tune, size_t n) { econf_t c; const int rc = conf_keep_channel(path, &c); if (rc >= 0) tune_cmd(tune, n, &c); return rc; }
 service_act_t test_service(const char *cmds, int ours, int flying, const char *conf) { char l[96]; last_line(cmds, l, sizeof l); return decide_service(l, ours, flying, conf); }
 int test_wants_screen(const char *cmds, int ours, const char *conf) { char l[96]; last_line(cmds, l, sizeof l); return wants_screen(decide_service(l, ours, 0, conf), l); }
 int test_works(const char *status) { return works(status); }

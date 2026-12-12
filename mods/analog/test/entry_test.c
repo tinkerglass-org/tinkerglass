@@ -105,13 +105,18 @@ int main(void)
     f = fopen(path, "r"); const size_t kept = fread(text, 1, sizeof text - 1, f); fclose(f);
     CHECK(kept == sizeof text - 1 && !memcmp(text, "mode=0\nxxx", 10), "and the file left alone");
     unlink(path);
-    CHECK(test_default_channel(path, "") == 0, "nothing remembered, no conf yet: R1 saved");
+    char tune[96];
+    CHECK(test_keep_channel(path, tune, sizeof tune) == 0, "nothing remembered, no conf yet: R1 saved");
     f = fopen(path, "r"); text[fread(text, 1, sizeof text - 1, f)] = 0; fclose(f);
     CHECK(!strcmp(text, "band=R\nchannel=0\nfreq_mhz=5658\nlocked=1\n"), "as the channel list saves it");
     f = fopen(path, "w"); fputs("mode=1\nband=A\nchannel=3\ntheme=Ember\n", f); fclose(f);
-    CHECK(test_default_channel(path, "mode=1\nband=A\nchannel=3\n") == 0, "a conf without a lock: R1");
+    CHECK(test_keep_channel(path, tune, sizeof tune) == 0, "a conf without a lock: R1");
     f = fopen(path, "r"); text[fread(text, 1, sizeof text - 1, f)] = 0; fclose(f);
     CHECK(!strcmp(text, "mode=1\ntheme=Ember\nband=R\nchannel=0\nfreq_mhz=5658\nlocked=1\n"), "the other lines kept");
+    f = fopen(path, "w"); fputs("band=A\nchannel=3\nfreq_mhz=5805\nlocked=1\n", f); fclose(f);
+    CHECK(test_keep_channel(path, tune, sizeof tune) == 0 && strstr(tune, "band A ch 4 freq 5805"), "one saved meanwhile is tuned");
+    f = fopen(path, "r"); text[fread(text, 1, sizeof text - 1, f)] = 0; fclose(f);
+    CHECK(!strcmp(text, "band=A\nchannel=3\nfreq_mhz=5805\nlocked=1\n"), "and not replaced");
     unlink(path);
     snprintf(path, sizeof path, "%s/files.lock", dir); unlink(path); rmdir(dir);
 
