@@ -18,6 +18,7 @@ several of these.
 | Home | `home` | a row, card, pills, footer line and logs on the console's Home ([Home](#home)) |
 | User data | `data` | upload slots in the app; stored in `data/<id>/` |
 | Files | `assets` | installed next to the code |
+| Files made at build time | `build.generate` | a TypeScript module run by `tg dev build`: its default export takes the mod's directory and returns `{ name: bytes }`, installed in `assets/` (`mods/osd_fonts/presets.ts`) |
 | Code for another processor | `build.images` | a raw image among the assets (the radio's Cortex-M7; see `mods/analog`) |
 | A web panel | `web.panel` | first-party only |
 

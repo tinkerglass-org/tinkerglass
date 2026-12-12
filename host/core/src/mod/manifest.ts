@@ -107,7 +107,10 @@ interface ManifestFields {
   links?: { source?: string; homepage?: string; issues?: string; companions?: { label: string; url: string }[] };
   default?: boolean;
   capabilities?: string[];
-  build?: { preload?: BuildUnit; bins?: Record<string, BuildUnit>; images?: Record<string, ImageUnit>; protos?: BuildProto[] };
+  build?: {
+    preload?: BuildUnit; bins?: Record<string, BuildUnit>; images?: Record<string, ImageUnit>; protos?: BuildProto[];
+    generate?: string;    // a TypeScript module whose default export (mod dir) → { name: bytes } adds files to assets/
+  };
   assets?: string[];      // globs relative to the mod directory
   menu?: MenuEntry[];
   config?: Record<string, ConfigField>;
