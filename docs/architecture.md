@@ -171,6 +171,13 @@ Result:
   status files once per `poll_ms`; only a change posts a new card to the UI thread, which replaces
   a disabled group (never focused, takes no keys) in the UI's root and restacks an open popup
   above it. It is hidden while an app holds the GUI lease or the UI is busy.
+  The overlay card is one mod's always-on picture in the same way, analog's reception HUD: the
+  mod holds `LOCK_EX` on `run/display/overlay.lock` and publishes `tg_popup.h` frames in
+  `run/display/overlay` (`tg_popup_write_card` takes pixels already premultiplied). The worker
+  posts each new frame to the UI thread, which keeps a disabled group in the root and copies only
+  the changed part. It goes while the GUI is hidden (a lease at alpha 0), the UI is busy or a
+  popup shows, and with the lock; a lease that shows the GUI, as analog's, keeps it. A new
+  placement is a new file renamed over the old one.
   Its `double_tap` setting (`doubletap.h`) turns off DJI's double tap that opens Real View. The
   tap is no button event: the MCU sends it on the bus (UI command set `0x53`, id `0x02`, key code
   10), and `UserInputManager::handleUserInput` in `libapp_util.so` calls

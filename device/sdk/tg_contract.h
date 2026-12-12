@@ -85,6 +85,8 @@
 #define TG_FILE_SCREENCAST_LOCK "bridge.lock"
 #define TG_FILE_POPUP "display/popup"
 #define TG_FILE_POPUP_LOCK "display/popup.lock"
+#define TG_FILE_OVERLAY "display/overlay"
+#define TG_FILE_OVERLAY_LOCK "display/overlay.lock"
 #define TG_FILE_UI_SOUND_SOCKET "display/ui-sound.sock"
 #define TG_FILE_UI_STATE "ui.state"
 #define TG_FILE_UI_STATE_REQ "ui.state.req"
