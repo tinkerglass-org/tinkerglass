@@ -2,13 +2,12 @@
 
 Machine-readable API: [OpenAPI 3.1 JSON](../contract/mod-proxy.openapi.json). Set the server URL to include any deployment prefix.
 
-A pull-through cache and CORS proxy for github.com mod releases with a catalog: release identity, SHA-256, `mod.json`,
-download counts, stars and attestation bundles. No client uses it yet: neither the web app nor the CLI fetches mods or
-the catalog through it.
+A pull-through cache and CORS proxy for GitHub mod releases. The web app and CLI share its catalog,
+including repository releases, mod manifests, variant digests, download counts, stars and attestations.
 
-It is not an authority: no per-user auth, no signature verification. Whoever runs it can substitute releases, so a
-client must validate archives itself (`readModRelease`, the same code as install). Attestations are checked for
-structure and subject digest only; the proxy does not verify their signatures.
+The proxy does not authenticate catalog or archive readers and does not verify publisher signatures.
+Install clients validate archive contents and verify required GitHub Actions attestations locally;
+the proxy checks attestation structure and subject digest only.
 
 It fetches releases only from GitHub repositories with the `tinkerglass-mod` topic and serves only complete, valid mod
 releases. Before each upstream release lookup (including blob recovery), it checks the repository's topics; missing topics
@@ -24,9 +23,11 @@ node host/proxy/src/main.ts [--port=8787] [--host=127.0.0.1] [--dir=<dir>] [--co
 
 - `./tg web --local-proxy` runs one with the dev server (same `--proxy-*` options); plain `./tg web` starts none and
   passes the public proxy's URL, `public_url` in [`contract/mod-proxy.json`](../contract/mod-proxy.json), as
-  `VITE_TG_MOD_PROXY` (nothing in the app reads it yet).
+  `VITE_TG_MOD_PROXY`.
 - Prints `mod proxy at <url>/repos`. SIGINT/SIGTERM cancel outstanding upstream requests, close open
   connections (a stalled download does not delay exit), drain the refresh and exit 0.
+- `tg mod fetch` and `tg mod list` use a short-lived proxy by default. `--mod-proxy=<url>` points
+  them at a running proxy instead.
 - Default dir: `$XDG_CACHE_HOME/tinkerglass/mods` (unset or relative: `~/.cache/tinkerglass/mods`).
 - Binds loopback by default. The proxy has no client authentication. Anyone who can reach it can announce arbitrary
   repository paths, trigger metadata lookups and fetches for topic-tagged repositories using configured GitHub tokens,
@@ -47,8 +48,9 @@ seconds. Health, errors, announcements, uploads and preflight responses use `cac
 
 `<forge>` is the host. `<path>` is owner plus repository. The literal segment `-` ends it, so any repository name is
 unambiguous. Routes remain host-keyed so other adapters can be added later; only `github.com` is supported now.
-`<tag>` is a stable SemVer tag (optional `v`, at most 64 characters). `latest` is not accepted.
-Announcements require a tag in the release path; the former `POST /repos/<forge>/<path>[?tag=<tag>]` is removed.
+`<tag>` is a stable SemVer tag (optional `v`, at most 64 characters). `latest` is not accepted as a tag.
+Tagged announcements require a tag in the release path; latest announcements use the separate `/-/latest` route.
+The former `POST /repos/<forge>/<path>[?tag=<tag>]` is removed.
 
 | Route | Result |
 |---|---|
@@ -56,6 +58,7 @@ Announcements require a tag in the release path; the former `POST /repos/<forge>
 | `GET /repos/<forge>/<path>` | one `Repo`; 404 if never seen (no forge contact) |
 | `DELETE /repos/<forge>/<path>` | delete repository and its releases (needs `cache:delete`) |
 | `POST /repos/<forge>/<path>/-/releases/<tag>` | announce: fetch, verify and cache the entire release; returns the `Repo` |
+| `POST /repos/<forge>/<path>/-/latest` | resolve and announce the forge's latest stable release using proxy credentials; returns `{ tag, repo }` |
 | `DELETE /repos/<forge>/<path>/-/releases/<tag>` | delete release and descendants (needs `cache:delete`) |
 | `GET /repos/<forge>/<path>/-/stars` | `{ stars: number \| null }`; cached GitHub stars |
 | `GET /repos/<forge>/<path>/-/mods/<mod-id>/downloads` | `{ downloads: number }`; sum across releases and variants |
@@ -64,6 +67,7 @@ Announcements require a tag in the release path; the former `POST /repos/<forge>
 | `GET /repos/<forge>/<path>/-/releases/<tag>/mods/<mod-id>/downloads` | `{ downloads: number }`; sum across variants |
 | `DELETE /repos/<forge>/<path>/-/releases/<tag>/mods/<mod-id>` | delete mod and variants from release (needs `cache:delete`) |
 | `GET\|HEAD /repos/<forge>/<path>/-/releases/<tag>/mods/<mod-id>/variants` | `{ variants: Variant[] }` |
+| `GET\|HEAD /repos/<forge>/<path>/-/releases/<tag>/mods/<mod-id>/variants/<sha256>/images/<index>` | screenshot at zero-based `manifest.images` index for that variant |
 | `DELETE /repos/<forge>/<path>/-/releases/<tag>/mods/<mod-id>/variants/<sha256>` | delete variant (needs `cache:delete`) |
 | `POST /repos/<forge>/<path>/-/releases/<tag>/mods/<mod-id>/variants/<sha256>/yank` | set or update variant yank (needs `yanks:write`) |
 | `DELETE /repos/<forge>/<path>/-/releases/<tag>/mods/<mod-id>/variants/<sha256>/yank` | clear variant yank (needs `yanks:write`) |
@@ -84,7 +88,10 @@ Archive responses carry `application/zip`, `etag: "sha256-<digest>"` (`If-None-M
 tag), `x-mod-sha256`, `x-mod-release-id`, `x-mod-asset-id`,
 `cache-control: public, max-age=0, s-maxage=300, must-revalidate` and, except on 304, `content-length`.
 Every origin GET 200 counts as a download. Counts exclude CDN cache hits, GitHub downloads and downloads through other
-proxies; they are not total client downloads.
+proxies; they are not total client downloads. Screenshot image GET/HEAD requests are cache-only and use
+`.../releases/<tag>/mods/<mod-id>/variants/<sha256>/images/<index>`, where index is zero-based in that variant's
+`manifest.images`. Responses include
+the image content type, size, SHA-256 ETag and the same cache policy; matching `If-None-Match` returns 304.
 
 | Status | Cause |
 |---|---|
@@ -104,8 +111,10 @@ proxies; they are not total client downloads.
 - **Release:** `tag`, `releaseId`, `mods` (an object mapping manifest mod IDs to arrays of variants).
 - **Variant:** `assetId`, `sha256`, `size`, `manifest` (the archive's `mod.json`), `yanked?`.
   Variants are sorted by digest. Downloads and attestations are available from their separate routes.
-- **Attestation set:** `{ sha256, bundles: [...], github: { checkedAt, error? } | null }`; `github` is null until a GitHub
-  lookup ran.
+- **Images:** stored per variant and release, addressed by that variant's zero-based `manifest.images` index.
+- **Attestation set:** `{ sha256, bundles: [...], githubIds: [...], github: { checkedAt, error? } | null }`; `github` is null until a GitHub
+  lookup ran. `githubIds[i]` is GitHub's attestation id for `bundles[i]` (taken from the bundle URL, so null for uploads and
+  bundles stored before it was recorded; a later announce fills it in), the page is `https://github.com/<owner>/<repo>/attestations/<id>`.
 
 For example, one entry in `releases` can contain:
 
@@ -148,8 +157,10 @@ the proxy does not select variants or verify that the requesting device is compa
 
 ## Storage and caching
 
-- `<dir>/db.sqlite` (WAL): metadata. `<dir>/sha256/<digest>`: archives. `<dir>/bundles/<id>`: bundles (id is the SHA-256 of
+- `<dir>/db.sqlite` (WAL): metadata. `<dir>/sha256/<digest>`: archives and screenshot images. `<dir>/bundles/<id>`: bundles (id is the SHA-256 of
   the canonical JSON). Blobs are immutable, written as temp file plus rename.
+- Image metadata is keyed by repository, release tag, mod ID, variant digest and image index. Removing a variant removes
+  its image references; content-addressed blobs remain while any cached archive or release image references them.
 - Cached archives stream from disk with HTTP backpressure. Digest checks stream asynchronously and are reused while
   device, inode, size, mtime and ctime stay unchanged. A missing or corrupt blob is logged and downloaded again, and must
   match the recorded digest. New upstream archives are still buffered for release validation.
@@ -166,7 +177,7 @@ variant listings can change when releases are added or yanks change through the 
 also change. A CDN can therefore serve these values up to 60 seconds stale. Health, errors, announcements, uploads and
 preflights remain `no-store`. Metadata responses have no ETags; expiration triggers a full origin response.
 
-Configure the CDN to cache GET/HEAD archive and metadata URLs and respect origin cache headers, including `s-maxage`
+Configure the CDN to cache GET/HEAD archive, image and metadata URLs and respect origin cache headers, including `s-maxage`
 and `no-store`; do not override error TTLs or cache POSTs. Configure Cloudflare cache eligibility for these routes if
 needed: its default extension-based rules do not identify extensionless archive or JSON URLs as cacheable. Keep the
 full URL, including the query string, in the cache key. Verify actual cache hits and revalidation on the deployed CDN.
@@ -263,7 +274,8 @@ manually after its variant is cached. Use the repository catalog (`releases[].ta
 `/yank` route with the reason. Old broad rules must be resolved to their intended variants manually. Database v3
 adds a nullable yank reason to each cached variant; database v4 preserves the full upstream asset pin when cached
 variants are deleted; database v5 makes failed archive cleanup retryable; database v6 invalidates in-flight attestation
-lookups across proxy processes.
+lookups across proxy processes; database v7 tracks release-scoped images; database v8 tracks variant-scoped images.
+Migration copies each v7 release image set to every cached variant of that mod and release.
 
 ### Rate limiting and Cloudflare Tunnel
 

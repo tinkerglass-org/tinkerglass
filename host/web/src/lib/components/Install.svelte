@@ -2,11 +2,13 @@
   // Install (or change the mods): the mods to choose from, already ticked as recommended,
   // one primary action, Install. "Try" (until the goggles restart) is the secondary one; on
   // previews it is also offered over an installed version.
-  import { app } from "#web/app.svelte.ts";
+  import { app, localModIds } from "#web/app.svelte.ts";
   import { isAlpha, isCore, modMaturity, requiredIds, supportsFirmware, type Manifest } from "#core/mod/manifest.ts";
   import { device } from "#core/contract.ts";
   import { IS_DEV, PREVIEW_PR, SOURCE } from "#web/site.ts";
   import Icon, { type IconName } from "./Icon.svelte";
+  import MarketplaceInstall from "./MarketplaceInstall.svelte";
+  import ExperimentalWarning from "./ExperimentalWarning.svelte";
 
   const preview = SOURCE === "preview";
 
@@ -41,6 +43,10 @@
   const go = (ram: boolean) => app.install([...new Set([...chosen, ...required.keys()])], { ram });
 </script>
 
+{#if localModIds.length || app.status?.mods?.some((mod) => mod.kind !== "core") ||
+    (app.bundle && !app.bundle.meta.mods.some((mod) => !isCore(mod.manifest.id)))}
+  <MarketplaceInstall />
+{:else}
 <div class="stack">
   {#if app.legacy?.running}
     <div class="note warn">
@@ -57,15 +63,7 @@
   {/if}
 
   {#if !reinstall}
-    <div class="note warn" data-testid="experimental-warning">
-      <Icon name="alert" />
-      <strong>Experimental software.</strong>
-      <span>
-        tinkerglass is early and not made or supported by DJI. It has been tested with firmware 01.00.1600
-        only. Installing it can have unexpected effects on your goggles, and you use it at your own risk. Any failure
-        falls back to the stock menu, and stock system files are never changed.
-      </span>
-    </div>
+    <ExperimentalWarning />
   {/if}
 
   <div class="card main">
@@ -74,7 +72,6 @@
         <span class="eyebrow">{reinstall ? "Your mods" : "Ready to install"}</span>
         <h2>{reinstall ? "Choose your mods" : "Install tinkerglass"} <span class="ver">{app.bundle?.meta.version ?? ""}</span></h2>
       </div>
-      {#if reinstall}<button class="ghost" onclick={() => (app.screen = "overview")} disabled={!!app.busy}>Cancel</button>{/if}
     </div>
     <p class="muted">
       {#if preview}
@@ -127,6 +124,7 @@
       <button class="primary big" onclick={() => go(false)} disabled={blocked}>
         <Icon name="download" /> {reinstall ? `Install ${selected} mod${selected === 1 ? "" : "s"}` : "Install"}
       </button>
+      {#if reinstall}<button class="ghost" onclick={() => (app.screen = "overview")} disabled={!!app.busy}>Cancel</button>{/if}
       <!-- not when installed (outside previews): a try would hide the installed mods until the next restart -->
       {#if !reinstall || preview}<button class="big ghost" onclick={() => go(true)} disabled={blocked}>Just try it (until restart)</button>{/if}
     </div>
@@ -138,6 +136,7 @@
     <details class="small"><summary>Connection details</summary><pre class="log">{app.lines.join("\n")}</pre></details>
   {/if}
 </div>
+{/if}
 
 <style>
   .main { padding: 26px; gap: 18px; }

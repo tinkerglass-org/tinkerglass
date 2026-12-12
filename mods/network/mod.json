@@ -42,6 +42,5 @@
     "order": 10, "glyph": "signal", "idle": "Off", "hint": "Switch it on: the hotspot, or the network set in Mode", "card": true,
     "footer": "Network", "pills": ["signal", "person"],
     "logs": [{ "label": "Network", "file": "network.log" }]
-  },
-  "web": { "panel": "web/Panel.svelte" }
+  }
 }

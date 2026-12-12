@@ -15,6 +15,8 @@ import proxyLimits from "../../../contract/mod-proxy.json" with { type: "json" }
 import proxyOpenApi from "../../../contract/mod-proxy.openapi.json" with { type: "json" };
 import { sha256Hex } from "../../core/src/bundle.ts";
 import { validateManifest } from "../../core/src/mod/manifest.ts";
+import { announceProxiedMod, listKnownMods } from "../../core/src/mod/proxy.ts";
+import { modSource } from "../../core/src/mod/source.ts";
 import { readModRelease, writeModRelease, type ModReleaseMeta } from "../../core/src/mod/release.ts";
 import { parseConfig } from "../src/config.ts";
 import { bundleId } from "../src/attest.ts";
@@ -99,16 +101,19 @@ test("the OpenAPI Manifest schema accepts a valid schema 3 manifest", () => {
   assert.ok(validate(manifest), JSON.stringify(validate.errors));
 });
 
-async function archive(version: string, id = "alpha", platforms = { zv902: "1.0.1600" }): Promise<Uint8Array> {
+async function archive(version: string, id = "alpha", platforms = { zv902: "1.0.1600" },
+  imageFiles: { path: string; bytes: Uint8Array }[] = []): Promise<Uint8Array> {
   const data = new TextEncoder().encode(`library ${version}`);
   const path = `mods/${id}/${id}.so`;
   const meta: ModReleaseMeta = {
     schema: 1, sdk: "1.0.0",
     manifest: validateManifest({ schema: 3, id, name: id, version, summary: "test", sdk: "^1.0.0",
-      platforms, build: { preload: { src: ["main.c"] } } }),
+      platforms, build: { preload: { src: ["main.c"] } },
+      ...(imageFiles.length ? { images: imageFiles.map((image) => image.path) } : {}) }),
     files: [{ path, size: data.length, sha256: await sha256Hex(data), mode: "0644", label: "lib" }],
   };
-  return writeModRelease(meta, new Map([[path, data]]));
+  return writeModRelease(meta, new Map([[path, data]]), undefined,
+    new Map(imageFiles.map((image) => [image.path, image.bytes])));
 }
 
 interface Asset { assetId: number; name: string; zip: Uint8Array; digest?: boolean; }
@@ -122,10 +127,10 @@ function github(releases: Record<string, Release[]>, calls: { url: string; auth:
     const headers = new Headers(init?.headers);
     calls.push({ url, auth: headers.get("authorization") });
     if (state.down) return new Response("down", { status: 503 });
-    const rel = /^https:\/\/api\.github\.com\/repos\/([^/]+\/[^/]+)\/releases\/tags\/([^/]+)$/.exec(url);
+    const rel = /^https:\/\/api\.github\.com\/repos\/([^/]+\/[^/]+)\/releases\/(?:tags\/([^/]+)|(latest))$/.exec(url);
     if (rel) {
       const list = releases[rel[1]];
-      const r = list?.find((x) => x.tag === decodeURIComponent(rel[2]));
+      const r = rel[3] ? list?.[0] : list?.find((x) => x.tag === decodeURIComponent(rel[2]));
       if (!r) return new Response("{}", { status: 404 });
       const entries = r.variants ?? Array.from({ length: r.assets ?? 1 }, () =>
         ({ assetId: r.assetId, name: "tinkerglass-mod.zip", zip: r.zip, digest: r.digest }));
@@ -205,6 +210,26 @@ const attestations = (digest: string, tag = "v1.0.0", repo = REPO, id = "alpha")
   `${repo}/-/releases/${tag}/mods/${id}/variants/${digest}/attestations`;
 const yankRoute = (digest: string, tag = "v1.0.0", repo = REPO, id = "alpha") =>
   `${repo}/-/releases/${tag}/mods/${id}/variants/${digest}/yank`;
+
+test("latest announcement uses proxy credentials and caches the resolved release", async () => {
+  const zip = await archive("1.0.0");
+  const h = await harness({ "owner/any-name": [{ tag: "v1.0.0", id: 1, assetId: 11, zip }] },
+    { env: { TG_PROXY_TOKEN_GITHUB_COM: "private-token" } });
+  try {
+    const response = await h.call(`${REPO}/-/latest`, { method: "POST" });
+    assert.equal(response.status, 200);
+    const result = await response.json() as { tag: string; repo: { releases: { tag: string }[] } };
+    assert.equal(result.tag, "v1.0.0");
+    assert.equal(result.repo.releases[0].tag, "v1.0.0");
+    assert.equal(response.headers.get("cache-control"), "no-store");
+    const latest = h.gh.calls.find((call) => call.url.endsWith("/releases/latest"));
+    assert.equal(latest?.auth, "Bearer private-token");
+    assert.equal(h.gh.calls.some((call) => call.url.includes("/releases/tags/")), false);
+    h.gh.state.topics = [];
+    assert.equal((await h.call(`${REPO}/-/latest`, { method: "POST" })).status, 422);
+    assert.equal((await h.call(`${REPO}/-/latest`)).status, 405);
+  } finally { await h.done(); }
+});
 
 test("announces only explicit tagged releases at the release endpoint", async () => {
   const zip = await archive("1.0.0");
@@ -563,6 +588,69 @@ test("indexes mod IDs and digest-selected variants atomically", async () => {
   } finally { await h.done(); }
 });
 
+test("release images are stored per variant and fetched by ordered index", async () => {
+  const firstImage = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  const secondImage = new Uint8Array([0xff, 0xd8, 0xff, 0xdb]);
+  const first = await archive("1.0.0", "alpha", { zv902: "1.0.1600" }, [
+    { path: "screenshots/front.png", bytes: firstImage },
+  ]);
+  const second = await archive("1.0.0", "alpha", { other: "2.0.0" }, [
+    { path: "screenshots/rear.jpg", bytes: secondImage },
+    { path: "screenshots/common.png", bytes: firstImage },
+  ]);
+  const [firstDigest, secondDigest, firstImageDigest, secondImageDigest] =
+    await Promise.all([first, second, firstImage, secondImage].map(sha256Hex));
+  const release: Release = { tag: "v1.0.0", id: 1, assetId: 11, zip: first, variants: [
+    { name: "tinkerglass-mod.zip", assetId: 11, zip: first },
+    { name: "tinkerglass-mod-second.zip", assetId: 12, zip: second },
+  ] };
+  const h = await harness({ "owner/any-name": [release] }, {
+    env: { TG_PROXY_ADMIN_PUBLIC_KEY: ADMIN_PUBLIC_KEY },
+  });
+  const imageRoute = (digest: string, index = 0) =>
+    `${REPO}/-/releases/v1.0.0/mods/alpha/variants/${digest}/images/${index}`;
+  const dropVariant = (digest: string) =>
+    `${REPO}/-/releases/v1.0.0/mods/alpha/variants/${digest}`;
+  try {
+    assert.equal((await h.call(`${REPO}/-/releases/v1.0.0`, { method: "POST" })).status, 200);
+    assert.equal(existsSync(join(h.dir, "sha256", firstImageDigest)), true);
+    assert.equal(existsSync(join(h.dir, "sha256", secondImageDigest)), true);
+
+    const response = await h.call(imageRoute(firstDigest));
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get("content-type"), "image/png");
+    assert.equal(response.headers.get("etag"), `"sha256-${firstImageDigest}"`);
+    assert.deepEqual(new Uint8Array(await response.arrayBuffer()), firstImage);
+    const secondResponse = await h.call(imageRoute(secondDigest));
+    assert.equal(secondResponse.headers.get("content-type"), "image/jpeg");
+    assert.deepEqual(new Uint8Array(await secondResponse.arrayBuffer()), secondImage);
+    const sharedResponse = await h.call(imageRoute(secondDigest, 1));
+    assert.deepEqual(new Uint8Array(await sharedResponse.arrayBuffer()), firstImage);
+    const head = await h.call(imageRoute(firstDigest), { method: "HEAD" });
+    assert.equal(head.status, 200);
+    assert.equal(head.headers.get("content-length"), String(firstImage.length));
+    assert.equal((await h.call(imageRoute(firstDigest), {
+      headers: { "if-none-match": `"sha256-${firstImageDigest}"` },
+    })).status, 304);
+    assert.equal((await h.call(imageRoute(firstDigest, 1))).status, 404);
+    assert.equal((await h.call(imageRoute(firstDigest).replace("/images/0", "/images/01"))).status, 400);
+
+    const firstDelete = await h.call(dropVariant(firstDigest), { method: "DELETE", headers: {
+      authorization: `Bearer ${DELETE_TOKEN}`,
+    } });
+    assert.equal(firstDelete.status, 204, h.logs.join("\n"));
+    assert.equal((await h.call(imageRoute(firstDigest))).status, 404);
+    assert.equal((await h.call(imageRoute(secondDigest))).status, 200, "other variant retains its images");
+    assert.equal(existsSync(join(h.dir, "sha256", firstImageDigest)), true, "shared image blob remains referenced");
+    assert.equal((await h.call(dropVariant(secondDigest), { method: "DELETE", headers: {
+      authorization: `Bearer ${DELETE_TOKEN}`,
+    } })).status, 204);
+    assert.equal((await h.call(imageRoute(secondDigest))).status, 404);
+    assert.equal(existsSync(join(h.dir, "sha256", firstImageDigest)), false);
+    assert.equal(existsSync(join(h.dir, "sha256", secondImageDigest)), false);
+  } finally { await h.done(); }
+});
+
 test("rejects incomplete, duplicate, and excessive multi-archive releases without catalog entries", async () => {
   const good = await archive("1.0.0");
   const invalid = await archive("2.0.0", "beta");
@@ -820,8 +908,8 @@ test("JWT-protected deletes cascade and retain digest data while shared", async 
     assert.equal(clear.body, null);
     assert.equal(clear.headers.get("cache-control"), "no-store");
     assert.equal(clear.headers.get("access-control-allow-methods"), "GET, HEAD, POST, DELETE, OPTIONS");
-    const cleared = await (await h.call(attestations(digest1))).json() as { bundles: unknown[]; github: unknown };
-    assert.deepEqual(cleared, { sha256: digest1, bundles: [], github: null });
+    const cleared = await (await h.call(attestations(digest1))).json() as { bundles: unknown[]; github: unknown; githubIds: number[] };
+    assert.deepEqual(cleared, { sha256: digest1, bundles: [], githubIds: [], github: null });
     assert.ok(!existsSync(bundleFile));
 
     assert.equal((await h.call(attestations(digest1), {
@@ -847,25 +935,27 @@ test("JWT-protected deletes cascade and retain digest data while shared", async 
   } finally { await h.done(); }
 });
 
-test("failed archive cleanup remains retryable after metadata deletion", async () => {
-  const zip = await archive("1.0.0");
+test("failed variant image cleanup remains retryable after metadata deletion", async () => {
+  const image = new Uint8Array([0x89, 0x50, 0x4e, 0x47]);
+  const zip = await archive("1.0.0", "alpha", undefined, [{ path: "screenshots/front.png", bytes: image }]);
   const digest = await sha256Hex(zip);
+  const imageDigest = await sha256Hex(image);
   const h = await harness({ "owner/any-name": [{ tag: "v1.0.0", id: 1, assetId: 11, zip }] },
     { config: { adminPublicKey: ADMIN_PUBLIC_KEY } });
   const path = `${REPO}/-/releases/v1.0.0/mods/alpha/variants/${digest}`;
-  const blob = join(h.dir, "sha256", digest);
+  const imageBlob = join(h.dir, "sha256", imageDigest);
   try {
     assert.equal((await h.call(`${REPO}/-/releases/v1.0.0`, { method: "POST" })).status, 200);
-    rmSync(blob);
-    mkdirSync(blob);
+    rmSync(imageBlob);
+    mkdirSync(imageBlob);
     const failed = await h.call(path, { method: "DELETE", headers: { authorization: `Bearer ${DELETE_TOKEN}` } });
     assert.equal(failed.status, 500);
     assert.equal((await h.call(`${REPO}/-/releases/v1.0.0/mods`)).status, 404);
 
-    rmSync(blob, { recursive: true });
+    rmSync(imageBlob, { recursive: true });
     const retried = await h.call(path, { method: "DELETE", headers: { authorization: `Bearer ${DELETE_TOKEN}` } });
     assert.equal(retried.status, 204);
-    assert.ok(!existsSync(blob));
+    assert.ok(!existsSync(imageBlob));
   } finally { await h.done(); }
 });
 
@@ -975,10 +1065,52 @@ test("migrates legacy cache metadata and rolls back invalid manifests", async ()
         const columns = migrated.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[];
         assert.ok(!columns.some(({ name }) => name === "first_seen" || name === "last_seen"), table);
       }
-      assert.equal((migrated.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, 6);
+      assert.equal((migrated.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, 9);
+      assert.equal((migrated.prepare("SELECT COUNT(*) AS count FROM release_images").get() as { count: number }).count, 0);
       assert.equal((migrated.prepare("SELECT COUNT(*) AS count FROM release_pins").get() as { count: number }).count, 1);
       assert.equal((migrated.prepare("SELECT yanked FROM releases").get() as { yanked: string | null }).yanked, null);
     } finally { migrated.close(); }
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("migrates release-scoped images to each cached variant", () => {
+  const dir = mkdtempSync(join(tmpdir(), "tg-proxy-image-migration-"));
+  const db = new DatabaseSync(join(dir, "db.sqlite"));
+  const firstVariant = "a".repeat(64);
+  const secondVariant = "b".repeat(64);
+  db.exec(`CREATE TABLE mods (
+      key TEXT PRIMARY KEY, host TEXT NOT NULL, url TEXT NOT NULL, downloads INTEGER NOT NULL DEFAULT 0, stars INTEGER, latest TEXT);
+    CREATE TABLE releases (
+      mod TEXT NOT NULL, tag TEXT NOT NULL, mod_id TEXT NOT NULL, release_id INTEGER NOT NULL, asset_id INTEGER NOT NULL,
+      sha256 TEXT NOT NULL, size INTEGER NOT NULL, manifest TEXT NOT NULL, downloads INTEGER NOT NULL DEFAULT 0,
+      yanked TEXT, PRIMARY KEY (mod, tag, mod_id, sha256), UNIQUE (mod, tag, asset_id));
+    CREATE TABLE release_images (
+      mod TEXT NOT NULL, tag TEXT NOT NULL, mod_id TEXT NOT NULL, image_index INTEGER NOT NULL, path TEXT NOT NULL,
+      sha256 TEXT NOT NULL, size INTEGER NOT NULL, media_type TEXT NOT NULL,
+      PRIMARY KEY (mod, tag, mod_id, image_index), UNIQUE (mod, tag, mod_id, path));
+    INSERT INTO releases VALUES
+      ('github.com/owner/repo', 'v1.0.0', 'alpha', 1, 11, '${firstVariant}', 10, '{}', 0, NULL),
+      ('github.com/owner/repo', 'v1.0.0', 'alpha', 1, 12, '${secondVariant}', 11, '{}', 0, NULL);
+    INSERT INTO release_images VALUES
+      ('github.com/owner/repo', 'v1.0.0', 'alpha', 0, 'screenshots/front.png', '${"c".repeat(64)}', 8, 'image/png');
+    PRAGMA user_version = 7;`);
+  db.close();
+  try {
+    const store = new Store(dir);
+    try {
+      assert.equal((store.db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, 9);
+      const migratedImages = store.db.prepare(`SELECT variant_sha256, image_index, path
+        FROM release_images ORDER BY variant_sha256`).all() as {
+          variant_sha256: string; image_index: number; path: string;
+        }[];
+      assert.deepEqual(migratedImages.map(({ variant_sha256, image_index, path }) =>
+        ({ variant_sha256, image_index, path })), [
+        { variant_sha256: firstVariant, image_index: 0, path: "screenshots/front.png" },
+        { variant_sha256: secondVariant, image_index: 0, path: "screenshots/front.png" },
+      ]);
+      assert.equal(store.releaseImage("github.com/owner/repo", "v1.0.0", "alpha", firstVariant, 0)?.sha256,
+        "c".repeat(64));
+    } finally { store.close(); }
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
@@ -1029,7 +1161,7 @@ test("concurrent proxy starts recheck migration state after acquiring the lock",
     await Promise.all([first, second]);
     const migrated = new Store(dir);
     try {
-      assert.equal((migrated.db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, 6);
+      assert.equal((migrated.db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, 9);
       assert.equal((migrated.db.prepare("SELECT COUNT(*) AS count FROM releases").get() as { count: number }).count, 1000);
     } finally { migrated.close(); }
   } finally {
@@ -1067,7 +1199,7 @@ test("removes timestamps from current proxy databases without losing cached data
         const columns = store.db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[];
         assert.ok(!columns.some(({ name }) => name === "first_seen" || name === "last_seen"), table);
       }
-      assert.equal((store.db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, 6);
+      assert.equal((store.db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, 9);
       assert.equal(store.release("github.com/a/b", "v1.0.0")[0].yanked, null);
     } finally { store.close(); }
   } finally { rmSync(dir, { recursive: true, force: true }); }
@@ -1831,8 +1963,11 @@ test("attestations: fetch, dedupe, upload rules, persistence", async () => {
   try {
     h.gh.state.attestations = [bundle(sha), bundle(sha)];
     await h.call(`${REPO}/-/releases/v1.0.0/archive`);
-    const set = await (await h.call(attestations(sha))).json() as { bundles: unknown[]; github: { checkedAt: string } };
+    const set = await (await h.call(attestations(sha))).json() as {
+      bundles: unknown[]; githubIds: (number | null)[]; github: { checkedAt: string };
+    };
     assert.equal(set.bundles.length, 1);
+    assert.deepEqual(set.githubIds, [null], "inline bundles carry no GitHub attestation id");
     assert.ok(set.github.checkedAt);
     h.gh.state.attestations = [bundle("0".repeat(64))];
     await h.call(`${REPO}/-/releases/v1.0.0`, { method: "POST" });
@@ -2066,6 +2201,22 @@ test("missing and corrupt cached attestation bundles fail visibly", async () => 
   } finally { await h.done(); }
 });
 
+test("announcing a repository does not count an archive download", async () => {
+  const zip = await archive("1.0.0");
+  const h = await harness({ "owner/any-name": [{ tag: "v1.0.0", id: 1, assetId: 11, zip }] });
+  const original = globalThis.fetch;
+  try {
+    globalThis.fetch = async (input, init) => h.proxy.handle(new Request(input, init));
+    assert.equal(await announceProxiedMod(BASE, modSource("https://github.com/owner/any-name"), "v1.0.0"), "v1.0.0");
+    const [mod] = await listKnownMods(BASE);
+    assert.equal(mod.downloads, 0);
+    const response = await h.call(`${REPO}/-/releases/v1.0.0/archive`);
+    assert.equal(response.status, 200);
+    await response.arrayBuffer();
+    assert.equal((await listKnownMods(BASE))[0].downloads, 1);
+  } finally { globalThis.fetch = original; await h.done(); }
+});
+
 test("attestation API pages large cached sets independently of catalog", async () => {
   const zip = await archive("1.0.0");
   const sha = await sha256Hex(zip);
@@ -2088,6 +2239,9 @@ test("attestation API pages large cached sets independently of catalog", async (
     const first = await (await h.call(`${attestations(sha)}?after=`)).json() as { bundles: unknown[]; next: string };
     assert.equal(first.bundles.length, 1);
     assert.ok(first.next);
+    globalThis.fetch = async (input, init) => h.proxy.handle(new Request(input, init));
+    const [mod] = await listKnownMods(BASE);
+    assert.equal(mod.sha256, sha);
   } finally { globalThis.fetch = original; await h.done(); }
 });
 

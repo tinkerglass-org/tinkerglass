@@ -69,7 +69,7 @@
 <div class="card dev">
   <div class="row between">
     <h3><Icon name="terminal" size={18} /> Developer</h3>
-    <span class="small muted mono">tgd {app.status?.tgd} · {app.dev?.label}{app.status?.ram ? " · RAM try" : ""}</span>
+    <span class="small muted mono">tgd {app.status?.tgd} · {app.dev?.label}{app.status?.ram ? " · temporary install" : ""}</span>
   </div>
   <p class="small muted">Installs go to <code>/vendor/tinkerglass</code> (a try: a RAM overlay over it), settings and data to
     <code>/data/tinkerglass</code>. Sessions run in the stock UI's SELinux domain, permissive (connecting switches goggles that booted stock).</p>
@@ -77,6 +77,10 @@
   <label class="check small">
     <input type="checkbox" id="dev-scan" checked={scan} onchange={(e) => setScan(e.currentTarget.checked)} />
     When enabling ADB, also try unknown DJI command ids (only for untested firmware; their effect is unknown)
+  </label>
+  <label class="check small">
+    <input type="checkbox" bind:checked={app.allowUnattested} />
+    Show and install untrusted mods, including ZIPs and local checkouts (not recommended; this page session only)
   </label>
 
   {#if app.link}
