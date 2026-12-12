@@ -11,9 +11,15 @@ manifest's `sdk` and `requires` ([docs/mods.md](docs/mods.md)). Newest first.
 - [tg_status.h](device/sdk/tg_status.h): a mod's status file.
 - Manifest: the `home` block, and `kind` and `state` on a `menu` entry.
 - UI toolkit: console panes, icons and the mono font.
+- UI toolkit: `tg_ui_set_palette` and the shared `tg_palette` roles.
 - Removed from the UI toolkit: `tg_ui_list`, `tg_ui_note` and `TG_ITEM_LINK` (now `TG_ITEM_SUBMENU`). A
   mod that used them builds again only after porting; mods already built keep working.
 - Mod release archives built with an older SDK of the same major are accepted.
+
+### core.settings 1.4.0
+
+- Uses the Themes mod's selected palette, including live changes from the console,
+  CLI or web app and individual Custom colors; without the mod, keeps its original colors.
 
 ### core.settings 1.3.0
 
