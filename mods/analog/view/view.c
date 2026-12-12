@@ -32,6 +32,7 @@
 #include "offset.h"
 #include "pair.h"
 #include "mrc4.h"
+#include "osd.h"
 #include "iqlp.h"
 #include "gain.h"
 #include "later.h"
@@ -227,6 +228,7 @@ static void *scaler(void *arg) {
                     const int r = state == SHOW && l >= have ? PIC_H : picture_ready(&s, f, rows, l);
                     if (r > rows) {
                         picture_down(&s, f, b->y, b->uv, b->stride, rows, r);
+                        osd_draw(b->y, b->uv, b->stride, rows, r);
                         if (chase) screen_rows(b, rows, r);
                         if (follow) {
                             const double t = (double)now_us();
@@ -366,12 +368,15 @@ static void noise(const uint8_t *ph, int n) {
 static uint64_t g_jumps, g_steps;       /* since the start, as g_fields */
 static unsigned g_lines;
 
+static void osd_field(int video);
+
 /* Every field is shown, however bad: a pilot gets out from behind an obstacle with what is left in the snow. */
 static void field_end(uint64_t t_us) {
     V.fields++;
     const unsigned lines = D.hsync_count - V.hsync0;
     const int clear = lines > 200 && V.jumps * 100ull < V.steps * (uint64_t)NOISE_CLEAR;
     g_jumps += V.jumps; g_steps += V.steps; g_lines += lines;
+    osd_field(lines > 60);
     V.jumps = V.steps = 0;
     V.synced += (unsigned)clear;
     if (!clear || !K.done) K.have = 0;
@@ -401,6 +406,8 @@ static void field_end(uint64_t t_us) {
 static FILE *g_file;                    /* a recording instead of the radio */
 static unsigned g_pairs[2];             /* two-antenna frames with one antenna, with two */
 static double g_antp[4];                /* all four combined: each antenna's power, summed over frames */
+static float g_osdp[4];                 /* the same, smoothed, for the signal bars; under C.mu */
+static int g_four;                      /* atomic: the frames carry all four */
 #define BLOCKS 128u
 typedef struct { uint64_t t_us; double ideal; uint32_t lost, epoch; int n, ant; uint8_t ph[OFFSET_BLOCK]; } block_t;
 static struct {
@@ -472,7 +479,7 @@ static void clean(const radio_frame_t *r) {
             iqlp_phase(&lp, b->n, lut, b->ph);
         } else mrc4_phase(&m, (const int8_t *)src, b->n, lut, b->ph);
         pthread_mutex_lock(&C.mu);
-        for (int a = 0; a < 4; a++) g_antp[a] += m.p[a];
+        for (int a = 0; a < 4; a++) { g_antp[a] += m.p[a]; g_osdp[a] += (m.p[a] - g_osdp[a]) / 256; }
         pthread_mutex_unlock(&C.mu);
         __atomic_fetch_add(&g_pairs[1], 1u, __ATOMIC_RELAXED);
     } else if ((r->u.h.fmt & IQP_FMT_MASK) == IQP_FMT_PH8X2) {
@@ -481,6 +488,7 @@ static void clean(const radio_frame_t *r) {
         pair_phase(&pair, src, b->n, b->ant, lut, b->ph);
         __atomic_fetch_add(&g_pairs[(src[2] & IQP_PH8X2_PAIR) ? 1 : 0], 1u, __ATOMIC_RELAXED);
     } else memcpy(b->ph, src, (size_t)b->n);
+    __atomic_store_n(&g_four, (r->u.h.fmt & IQP_FMT_MASK) == IQP_FMT_IQ8X4, __ATOMIC_RELAXED);
     block_done(b, r->t_us);
 }
 
@@ -536,6 +544,22 @@ uint64_t g_lost;
 static struct { uint32_t min, max, n; uint64_t sum; } g_level;     /* the frames' peak, full scale 2047 */
 
 static int g_gain, g_auto = 1;
+
+/* The signal bars: every OSD_FIELDS fields, the noise over them and the antennas' powers now */
+#define OSD_FIELDS 6
+static void osd_field(int video) {
+    static unsigned fields, jumps, steps;
+    jumps += V.jumps; steps += V.steps;
+    if (++fields < OSD_FIELDS) return;
+    float p[4];
+    pthread_mutex_lock(&C.mu);
+    memcpy(p, g_osdp, sizeof p);
+    const int ant = g_ant, peak = g_peak[g_ant];
+    pthread_mutex_unlock(&C.mu);
+    const int dbm = (int)lrint(20 * log10((peak < 1 ? 1 : peak) / 2047.0)) - g_gain - 30;
+    osd_set(__atomic_load_n(&g_four, __ATOMIC_RELAXED) ? p : NULL, ant, dbm, steps ? (int)(jumps * 100ull / steps) : 100, video);
+    fields = jumps = steps = 0;
+}
 
 static void gain_follow(const struct iqp_frame_hdr *h) {
     static gain_t k; static int begun;
@@ -782,6 +806,7 @@ int main(int argc, char **argv) {
     picture_init();
     fm_cvbs_init(&D, RADIO_RATE, 1);
     settings_apply(&set, &D.despike, &D.steady_black, &g_calm, &g_lowpass, &D.flywheel, &g_hold_lost);
+    __atomic_store_n(&g_osd_on, set.signal_bars, __ATOMIC_RELAXED);
     if (screen_open(PIC_W, PIC_H, still_wanted) < 0) goto out;
     show_black();
     int h, v;
@@ -845,6 +870,7 @@ int main(int argc, char **argv) {
                 set = g_set_next;
                 __atomic_store_n(&g_set_read, 0, __ATOMIC_RELEASE);
                 settings_apply(&set, &D.despike, &D.steady_black, &g_calm, &g_lowpass, &D.flywheel, &g_hold_lost);
+                __atomic_store_n(&g_osd_on, set.signal_bars, __ATOMIC_RELAXED);
             }
             later_call(LATER_READ, settings_fetch);
             if (!file && !fixed_flags && set.wide != wide) { flight_log("bandwidth set to %s MHz: the picture starts again", set.wide ? "20" : "10"); rc = VIEW_RESTART; break; }
