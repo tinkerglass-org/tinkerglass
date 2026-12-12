@@ -128,6 +128,32 @@ test("proto rejects the removed bridge schema option", () => {
   assert.match(JSON.parse(result.stdout).error, /unknown proto option --from/);
 });
 
+test("Commander reports unknown command paths in JSON", () => {
+  const cli = join(REPO, "host/cli/src/main.ts");
+  for (const [path, message] of [
+    [["not-a-command"], "unknown command not-a-command"],
+    [["dev", "not-a-command"], "unknown command dev not-a-command"],
+  ] as const) {
+    const result = spawnSync(process.execPath, [cli, ...path, "--json"], { encoding: "utf8" });
+    assert.equal(result.status, 2, result.stderr);
+    assert.deepEqual(JSON.parse(result.stdout), { ok: false, error: message });
+  }
+});
+
+test("Commander help uses JSON output when requested", () => {
+  const cli = join(REPO, "host/cli/src/main.ts");
+  for (const args of [
+    ["dev", "proto", "--help", "--json"],
+    ["--json", "dev", "proto", "--help"],
+  ]) {
+    const result = spawnSync(process.execPath, [cli, ...args], { encoding: "utf8" });
+    assert.equal(result.status, 0, result.stderr);
+    const response = JSON.parse(result.stdout);
+    assert.equal(response.ok, true);
+    assert.equal(response.commands["dev proto"], "tg dev proto [--ts-only]");
+  }
+});
+
 test("standalone mod protobuf paths cannot escape the checkout", () => {
   const manifest = {
     schema: 3, id: "alpha", name: "Alpha", version: "1.0.0", summary: "test", sdk: "^1.0.0",

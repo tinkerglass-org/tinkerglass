@@ -56,9 +56,25 @@ program at a time open an interface: the browser cannot use ADB while an `adb` s
 
 ## Commands
 
-`./tg help` lists them all. Every command takes `--json`. The ones for developing tinkerglass
-itself (build this tree, try it in RAM, drive the goggles, test) are grouped under `tg dev`; their
-old top-level names (`tg build`, `tg push`, …) still work but are no longer listed.
+`./tg --help` shows top-level commands and groups; `./tg help` lists every command with its
+usage and description. Add `--help` to a command for its help page, for example
+`./tg dev proto --help` or `./tg mod proxy --help`.
+
+Commands for developing tinkerglass itself (build this tree, try it in RAM, drive the goggles,
+test) are grouped under `tg dev`; their old top-level names (`tg build`, `tg push`, …) still
+work but are no longer listed.
+
+### Invocation and output
+
+- Use `./tg <command> [arguments] [options]`. Value options use `--name=value`; switches are
+  written without values, e.g. `--json` or `--experimental` (see each command's usage).
+- Use `--` before positional arguments that begin with `-`, such as
+  `./tg dev shell -- echo --help`.
+- Every command accepts `--json` for machine-readable results. Most commands write one JSON
+  object; `logs -f` writes one object per new log line. `screencast --stdout` reserves stdout
+  for the video stream and writes diagnostics to stderr.
+- Exit code `0` means success; nonzero means command or runtime failure. Unknown commands return
+  `2`.
 
 | Command | Does |
 |---|---|

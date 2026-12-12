@@ -2,6 +2,7 @@
 // Commands live here (build, proto: build.ts, gen.ts, genproto.ts), commands.ts (device), web.ts
 // (web) and devtest.ts (tests). Those for developing tinkerglass itself are `tg dev <command>`
 // (registered as "dev <command>"); the old top-level names of the moved ones still work, unlisted.
+import { Command as CommanderCommand, CommanderError } from "commander";
 import { build } from "./build.ts";
 import "./commands.ts";
 import "./devtest.ts";
@@ -13,12 +14,11 @@ import { VALIDATORS_PATH, writeValidators } from "./genschema.ts";
 import { alias, commands, DEV, MOD, register, ROOT, type Args, type Out } from "./registry.ts";
 import "./web.ts";
 
-export function parseArgs(argv: string[]): Args {
+function parseCommandArgs(cmd: string, argv: string[], json: boolean, positionalOnlyAt = argv.length): Args {
   const flags = new Map<string, string | true>();
   const pos: string[] = [];
-  for (let i = 0; i < argv.length; i++) {
-    const a = argv[i];
-    if (a === "--") { pos.push(...argv.slice(i + 1)); break; }
+  for (const [i, a] of argv.entries()) {
+    if (i >= positionalOnlyAt) { pos.push(a); continue; }
     if (a.startsWith("--")) {
       const eq = a.indexOf("=");
       if (eq > 0) flags.set(a.slice(2, eq), a.slice(eq + 1));
@@ -26,17 +26,8 @@ export function parseArgs(argv: string[]): Args {
     } else if (a === "-f") flags.set("follow", true);
     else pos.push(a);
   }
-  let cmd = pos.shift() ?? "help";
-  if (cmd === "dev") cmd = pos.length ? `${DEV}${pos.shift()}` : "help";
-  if (cmd === "mod") {
-    cmd = pos.length ? `${MOD}${pos.shift()}` : "help";
-    if (cmd === `${MOD}proxy` && ["token", "yank", "attestation", "drop"].includes(pos[0] ?? "")) {
-      const group = pos.shift()!;
-      cmd += ` ${group}`;
-      if (group !== "token" && pos.length) cmd += ` ${pos.shift()}`;
-    }
-  }
-  return { cmd, pos, flags, json: flags.has("json") };
+  if (json) flags.set("json", true);
+  return { cmd, pos, flags, json };
 }
 
 register(`${DEV}build`, {
@@ -123,22 +114,119 @@ function help(out: Out) {
   out(lines.join("\n"), { ok: true, commands: Object.fromEntries(listed.map(([n, c]) => [n, c.usage])) });
 }
 
-export async function main(argv: string[]): Promise<number> {
-  const a = parseArgs(argv);
-  const out: Out = (human, data) => {
-    if (a.json) process.stdout.write(JSON.stringify(data ?? { ok: true, message: human }) + "\n");
+function output(json: boolean): Out {
+  return (human, data) => {
+    if (json) process.stdout.write(JSON.stringify(data ?? { ok: true, message: human }) + "\n");
     else if (human) process.stdout.write(human + "\n");
   };
-  if (a.cmd === "help" || a.flags.has("help")) { help(out); return 0; }
-  const c = commands[a.cmd];
-  if (!c) {
-    out(`unknown command: ${a.cmd} (see ./tg help)`, { ok: false, error: `unknown command ${a.cmd}` });
-    return 2;
+}
+
+function installAction(node: CommanderCommand, name: string, argv: string[], setExitCode: (code: number) => void) {
+  const c = commands[name];
+  if (!c) return;
+  node.description(c.summary);
+  node.allowExcessArguments();
+  node.action(async function (this: CommanderCommand) {
+    const json = this.optsWithGlobals().json === true;
+    const separator = argv.indexOf("--");
+    const literalCount = separator < 0 ? 0 : argv.length - separator - 1;
+    const a = parseCommandArgs(name, this.args, json, this.args.length - literalCount);
+    const out = output(json);
+    try {
+      const code = await c.run(a, out);
+      setExitCode(code);
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      out(`error: ${msg}`, { ok: false, error: msg });
+      setExitCode(1);
+    }
+  });
+}
+
+function createProgram(argv: string[], setExitCode: (code: number) => void): CommanderCommand {
+  const json = argv.some((arg) => arg === "--json" || arg.startsWith("--json="));
+  let jsonHelpWritten = false;
+  const program = new CommanderCommand()
+    .name("tg")
+    .description("tinkerglass CLI")
+    .option("--json", "write machine-readable output")
+    .configureOutput({
+      writeOut: (text) => {
+        if (json) {
+          if (!jsonHelpWritten) {
+            jsonHelpWritten = true;
+            help(output(true));
+          }
+        } else process.stdout.write(text);
+      },
+      outputError: () => {},
+    })
+    .exitOverride();
+  const paths = new Map<string, CommanderCommand>([["", program]]);
+  const getPath = (name: string): CommanderCommand => {
+    let parent = program;
+    let path = "";
+    for (const part of name.split(" ")) {
+      path = path ? `${path} ${part}` : part;
+      let node = paths.get(path);
+      if (!node) {
+        node = parent.command(part).allowUnknownOption();
+        paths.set(path, node);
+      }
+      parent = node;
+    }
+    return parent;
+  };
+
+  for (const name of Object.keys(commands)) installAction(getPath(name), name, argv, setExitCode);
+  const showHelp = function (this: CommanderCommand) {
+    help(output(this.optsWithGlobals().json === true));
+  };
+  getPath("help").description("list all commands").action(showHelp);
+  const fallback = function (this: CommanderCommand, name: string) {
+    const json = this.optsWithGlobals().json === true;
+    const unknown = this.args.find((arg) => !arg.startsWith("-"));
+    if (!unknown) {
+      help(output(json));
+      return;
+    }
+    const fullName = name ? `${name} ${unknown}` : unknown;
+    output(json)(`unknown command: ${fullName} (see ./tg help)`, {
+      ok: false, error: `unknown command ${fullName}`,
+    });
+    setExitCode(2);
+  };
+  program.allowExcessArguments().action(function (this: CommanderCommand) {
+    fallback.call(this, "");
+  });
+  for (const [name, description] of [["dev", "develop tinkerglass"], ["mod", "mod marketplace commands"]]) {
+    const group = getPath(name);
+    if (!commands[name]) {
+      group.description(description).allowExcessArguments().action(function (this: CommanderCommand) {
+        fallback.call(this, name);
+      });
+    }
   }
+
+  return program;
+}
+
+export async function main(argv: string[]): Promise<number> {
+  let exitCode = 0;
+  const program = createProgram(argv, (code) => { exitCode = code; });
   try {
-    return await c.run(a, out);
+    await program.parseAsync(argv, { from: "user" });
+    return exitCode;
   } catch (e) {
+    if (e instanceof CommanderError && e.code === "commander.helpDisplayed") return 0;
     const msg = e instanceof Error ? e.message : String(e);
+    const json = argv.some((arg) => arg === "--json" || arg.startsWith("--json="));
+    const out = output(json);
+    if (e instanceof CommanderError && e.code === "commander.unknownCommand") {
+      const unknown = msg.match(/unknown command ['"]([^'"]+)['"]/)?.[1] ?? msg;
+      out(`unknown command: ${unknown} (see ./tg help)`, { ok: false, error: `unknown command ${unknown}` });
+      return 2;
+    }
     out(`error: ${msg}`, { ok: false, error: msg });
     return 1;
   }
