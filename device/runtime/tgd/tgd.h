@@ -51,11 +51,13 @@ int tgd_tree_ensure(const idx_t *x, char *err, int n);
 /* Same, read-only. */
 int tgd_tree_check(const idx_t *x, char *err, int n);
 
-/* The core processes (cores.c): core.hub's and core.link's, started and supervised by the
+/* The core processes and supervised mod services (cores.c), started and supervised by the
  * session. */
 typedef struct tgd_core {
-    const char *name;          /* for the log: "hub", "link" */
-    char path[TGC_PATH_MAX];   /* <resolved version dir>/TG_FILE_HUB or TG_FILE_LINK */
+    char name[IDX_TOKEN];      /* for the log: "hub", "link", or mod id */
+    char mod_id[IDX_TOKEN];    /* non-empty for a mod service (sets TG_MOD_ID / TG_*_DIR) */
+    char version_dir[TGC_PATH_MAX];
+    char path[TGC_PATH_MAX];   /* <resolved version dir>/<relpath> */
     char argv0[64];
     char arg[TGC_PATH_MAX];    /* its one argument, "" for none (the link: the version dir) */
     int enabled;               /* the index lists it, and the session isn't ending */
@@ -64,15 +66,15 @@ typedef struct tgd_core {
     int64_t started, next, term_at;
     long backoff_ms;
 } tgd_core;
-#define TGD_CORES 2
-typedef struct tgd_cores { tgd_core c[TGD_CORES]; } tgd_cores;
+#define TGD_CORES (2 + IDX_MAX_SERVICES)
+typedef struct tgd_cores { tgd_core c[TGD_CORES]; int n; } tgd_cores;
 void cores_setup(tgd_cores *s, const char *version_dir, const idx_t *x);
 void cores_poll(tgd_cores *s);    /* start when due, notice a death (never blocks) */
 void cores_term(tgd_cores *s);    /* SIGTERM, no more restarts (never blocks) */
 void cores_term_link(tgd_cores *s);  /* the link only: before the menu's apps are stopped */
 void cores_finish(tgd_cores *s);  /* wait, kill what is left, run the IMU stopper if needed (bounded) */
 int cores_healthy(const tgd_cores *s, char *report, size_t n);  /* 1 when every enabled core is running */
-int cores_is_core(const char *base);  /* a core process' binary name (not an app of the menu) */
+int cores_is_core(const tgd_cores *s, const char *base);  /* a supervised process' binary name */
 
 int cmd_session(int boot, int detach);
 /* selinux.c: 0 when the kernel is permissive now, -1 (logged) otherwise */

@@ -104,6 +104,13 @@ int idx_load(idx_t *x, const char *path, char *err, int errlen) {
             snprintf(m->id, sizeof m->id, "%s", tok[1]);
             snprintf(m->version, sizeof m->version, "%s", tok[2]);
             snprintf(m->kind, sizeof m->kind, "%s", tok[3]);
+        } else if (!strcmp(t, "service") && nt == 3) {
+            if (x->nservices >= IDX_MAX_SERVICES) FAIL("too many services");
+            if (!tgc_valid_token(tok[1], IDX_TOKEN - 1) || !tgc_valid_relpath(tok[2]))
+                FAIL("line %d: bad service", lineno);
+            idx_service *sv = &x->services[x->nservices++];
+            snprintf(sv->id, sizeof sv->id, "%s", tok[1]);
+            snprintf(sv->path, sizeof sv->path, "%s", tok[2]);
         } else if (!strcmp(t, "dir") && nt == 2) {
             if (x->ndirs >= IDX_MAX_MODS || !tgc_valid_token(tok[1], IDX_TOKEN - 1) || tok[1][0] == '.')
                 FAIL("line %d: bad dir", lineno);
@@ -141,6 +148,8 @@ int idx_load(idx_t *x, const char *path, char *err, int errlen) {
     }
     for (int i = 0; i < x->npreload; i++)
         if (!idx_find(x, x->preload[i])) FAIL("preload %s not in files", x->preload[i]);
+    for (int i = 0; i < x->nservices; i++)
+        if (!idx_find(x, x->services[i].path)) FAIL("service %s not in files", x->services[i].path);
     if (!idx_find(x, TG_FILE_TGD)) FAIL("index lacks %s", TG_FILE_TGD);
     if (x->rc[0] && !idx_find(x, x->rc)) FAIL("boot_rc %s not in files", x->rc);
     return 0;

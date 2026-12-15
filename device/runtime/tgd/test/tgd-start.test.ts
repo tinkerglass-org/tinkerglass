@@ -295,4 +295,25 @@ describe("start", () => {
     await exited(b);
     assert.match(String((tgd(r, "status") as unknown as { last_boot: string | null }).last_boot), /bypassed: button at power-on/);
   });
+
+  test("headless supervised mod service receives TG_MOD_ID/TG_RUN_DIR and stops on tgd stop", async () => {
+    const r = makeRoot();
+    const svc = [
+      "#!/bin/sh",
+      "mkdir -p \"$TG_RUN_DIR\"",
+      "printf '%s %s\\n' \"$TG_MOD_ID\" \"$TG_RUN_DIR\" > \"$TG_RUN_DIR/started\"",
+      "trap 'printf stopped > \"$TG_RUN_DIR/stopped\"; exit 0' TERM",
+      "while true; do sleep 1; done",
+      "",
+    ].join("\n");
+    const c = tgd(r, "commit", stage(r, { headless: true, bypassKey: 200, services: { demo_svc: svc } }));
+    assert.equal(c.ok, true);
+    assert.equal(tgd(r, "start", "--detach").ok, true);
+    await until(() => existsSync(join(r.dir, "data/tinkerglass/run/demo_svc/started")));
+    await until(() => (tgd(r, "status") as unknown as { session: { info: string | null } }).session.info?.includes("healthy=1") ?? false);
+    const started = read(r, "data/tinkerglass/run/demo_svc/started").trim();
+    assert.match(started, /^demo_svc .*\/run\/demo_svc$/);
+    assert.equal(tgd(r, "stop").ok, true);
+    await until(() => read(r, "data/tinkerglass/run/demo_svc/stopped") === "stopped");
+  });
 });

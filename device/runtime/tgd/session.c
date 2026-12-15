@@ -272,7 +272,7 @@ static int is_zombie(pid_t pid) {
     const char *c = strrchr(st, ')');
     return c && c[1] == ' ' && (c[2] == 'Z' || c[2] == 'X');
 }
-static void stop_apps(void) {
+static void stop_apps(const tgd_cores *cores) {
     char root[TGC_PATH_MAX];
     tgc_path(root, sizeof root, TG_PATH_VENDOR_ROOT);
     size_t rl = strlen(root);
@@ -293,7 +293,7 @@ static void stop_apps(void) {
         if (strncmp(exe, root, rl) || exe[rl] != '/') continue;
         const char *base = strrchr(exe, '/') + 1;
         /* tg-usbd belongs to init and outlives sessions: restarting it unbinds USB (usb.c) */
-        if (!strncmp(base, "tgd", 3) || cores_is_core(base) || !strcmp(base, strrchr("/" TG_FILE_USBD, '/') + 1)) continue;
+        if (!strncmp(base, "tgd", 3) || cores_is_core(cores, base) || !strcmp(base, strrchr("/" TG_FILE_USBD, '/') + 1)) continue;
         tgc_log('I', "tgd", "stopping %s (pid %d), started from the menu", base, (int)pid);
         kill(pid, SIGTERM);
         pids[n++] = pid;
@@ -743,7 +743,7 @@ int cmd_session(int boot, int detach) {
             unlink(p);
             if (!g_term && !power) tgc_log('I', "tgd", "%s: stop requested", mode);
             cores_term_link(&cores);  /* no app starts from a host from here on */
-            stop_apps();       /* before the hub (they are its clients) and the UI */
+            stop_apps(&cores);       /* before the hub (they are its clients) and the UI */
             cores_term(&cores);    /* the hub stops its hardware while the UI is handed back */
             if (!headless && !g_term && !power) let_ui_settle(proc_age_ms(child), "the modded UI");
             /* A host's request before the health check is not a failed start (someone is in
@@ -789,7 +789,7 @@ int cmd_session(int boot, int detach) {
                     nheadless ? "headless" : "UI");
             if (!headless) let_ui_settle(proc_age_ms(child), "the modded UI");
             cores_term_link(&cores);
-            stop_apps();
+            stop_apps(&cores);
             cores_term(&cores);
             if (!headless) kill_child(child);
             cores_finish(&cores);
@@ -831,7 +831,7 @@ int cmd_session(int boot, int detach) {
             if (headless) {
                 tgc_log('I', "tgd", "%s: reloading headless session (settings changed)", mode);
                 cores_term_link(&cores);
-                stop_apps();
+                stop_apps(&cores);
                 cores_term(&cores);
                 cores_finish(&cores);
                 idx_t rx;
@@ -851,7 +851,7 @@ int cmd_session(int boot, int detach) {
             }
             tgc_log('I', "tgd", "%s: reloading the UI (settings changed)", mode);
             let_ui_settle(proc_age_ms(child), "the modded UI");
-            stop_apps();
+            stop_apps(&cores);
             kill_child(child);
             take_after(&after, mode);   /* the console hands its apps on before it asks for the reload */
             clear_child_files();
@@ -875,7 +875,7 @@ int cmd_session(int boot, int detach) {
             if (r == child) {
                 char why[64];
                 describe(status, why, sizeof why);
-                stop_apps();   /* the next UI (modded or stock) needs the display back */
+                stop_apps(&cores);   /* the next UI (modded or stock) needs the display back */
                 runf(p, sizeof p, TG_FILE_RESTART_REQ);
                 if (tgc_exists(p)) {
                     unlink(p);
@@ -923,7 +923,7 @@ int cmd_session(int boot, int detach) {
                 snprintf(why, sizeof why, "not healthy after %ld s (%s)", HEALTH_CHECK_MS / 1000, report);
                 record_crash(why);
                 cores_term_link(&cores);
-                stop_apps();
+                stop_apps(&cores);
                 cores_term(&cores);
                 if (!headless) {
                     kill_child(child);

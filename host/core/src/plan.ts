@@ -244,6 +244,8 @@ export async function makePlan(
   const defaultBypass = (device.keys as Record<string, { code: number }>)[device.bypass_key].code;
   if (plat.bypassKeyCode !== defaultBypass) lines.push(`bypass_key ${plat.bypassKeyCode}`);
   for (const m of mods) lines.push(`mod ${m.manifest.id} ${m.manifest.version} ${isCore(m.manifest.id) ? "core" : "mod"}`);
+  for (const m of mods)
+    if (m.manifest.service) lines.push(`service ${m.manifest.id} ${modRoot(m.manifest.id)}/bin/${m.manifest.service.run}`);
   for (const m of mods) lines.push(`dir ${dirName(m.manifest.id)}`);
   lines.push(`boot_rc ${bootRc}`);
 

@@ -202,3 +202,41 @@ test("za530 platform planning selects only za530 cores and emits headless index"
   assert.equal(fw.version, "01.00.0400");
   assert.equal(fw.status, "supported");
 });
+
+test("core and mod service declarations validate build.bins and emit service lines in index", async () => {
+  assert.throws(
+    () => mod("bad_svc", { platforms: { za530: "1.0.400" }, build: { bins: { helper: { src: ["a.c"] } } }, service: { run: "missing" } }),
+    /service runs unknown binary/,
+  );
+  const tgdBytes = new TextEncoder().encode("tgd");
+  const rcBytes = new TextEncoder().encode("rc");
+  const runtime = {
+    files: [
+      { path: "bin/tgd", sha256: "a".repeat(64), size: tgdBytes.length, mode: "0755" as const, label: "exec" as const },
+      { path: "boot.rc", sha256: "b".repeat(64), size: rcBytes.length, mode: "0644" as const, label: "file" as const },
+    ],
+  };
+  const coreModem: BundleMod = {
+    manifest: validateManifest({
+      schema: 2, id: "core.modem", name: "Modem", version: "1.0.0", summary: "modem",
+      platforms: ["za530"],
+      build: { bins: { tinkerglass_modem: { src: ["modem.c"] } } },
+      service: { run: "tinkerglass_modem" },
+    }),
+    files: [],
+  };
+  const svcMod = mod("o4_svc", {
+    default: true,
+    platforms: { za530: "1.0.400" },
+    build: { bins: { o4_svc: { src: ["main.c"] } } },
+    service: { run: "o4_svc" },
+  });
+  const b: Bundle = {
+    meta: { schema: 2, name: "tinkerglass", version: "0.4.0", sdk: "1.1.0", runtime, mods: [coreModem, svcMod] },
+    files: new Map([["bin/tgd", tgdBytes], ["boot.rc", rcBytes]]),
+    source: "local",
+  };
+  const plan = await makePlan(b, { mods: ["o4_svc"], bootStart: false }, "01.00.0400", "za530");
+  assert.match(plan.index, /^service core\.modem core\/bin\/tinkerglass_modem$/m);
+  assert.match(plan.index, /^service o4_svc mods\/o4_svc\/bin\/o4_svc$/m);
+});

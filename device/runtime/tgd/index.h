@@ -23,6 +23,7 @@
 #define IDX_MAX_FILES TG_LIMIT_MAX_FILES
 #define IDX_MAX_PRELOAD 32
 #define IDX_MAX_MODS 64
+#define IDX_MAX_SERVICES 8
 #define IDX_TOKEN 64
 
 typedef struct {
@@ -40,6 +41,11 @@ typedef struct {
 } idx_mod;
 
 typedef struct {
+    char id[IDX_TOKEN];
+    char path[TG_LIMIT_MAX_PATH + 1];
+} idx_service;
+
+typedef struct {
     char version[IDX_TOKEN];
     char id[16];
     char sdk[IDX_TOKEN];
@@ -49,6 +55,8 @@ typedef struct {
     char preload[IDX_MAX_PRELOAD][TG_LIMIT_MAX_PATH + 1];
     int nmods;
     idx_mod mods[IDX_MAX_MODS];
+    int nservices;
+    idx_service services[IDX_MAX_SERVICES];
     int ndirs;
     char dirs[IDX_MAX_MODS][IDX_TOKEN];
     char rc[TG_LIMIT_MAX_PATH + 1];   /* empty: no boot start */
