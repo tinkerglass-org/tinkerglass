@@ -358,6 +358,8 @@ esac
 if [ "$1" = shell ]; then
   case "$2" in
     "getprop ro.dji.build.version"*) printf '10.00.67.17\\n__tg_rc=0\\n'; exit 0 ;;
+    "getprop ro.product.device"*) printf 'e3t_zv902\\n__tg_rc=0\\n'; exit 0 ;;
+    "getprop dji.prop.external_version"*) printf '\\n__tg_rc=0\\n'; exit 0 ;;
     "getenforce"*) printf 'Permissive\\n__tg_rc=0\\n'; exit 0 ;;
     "if [ -x "*) printf 'TG_NO_TGD\\n__tg_rc=0\\n'; exit 0 ;;
   esac
@@ -410,6 +412,8 @@ esac
 if [ "$1" = shell ]; then
   case "$2" in
     "getprop ro.dji.build.version"*) printf '10.00.67.17\\n__tg_rc=0\\n'; exit 0 ;;
+    "getprop ro.product.device"*) printf 'e3t_zv902\\n__tg_rc=0\\n'; exit 0 ;;
+    "getprop dji.prop.external_version"*) printf '\\n__tg_rc=0\\n'; exit 0 ;;
     "getenforce"*) printf 'Permissive\\n__tg_rc=0\\n'; exit 0 ;;
     "if [ -x "*) printf 'TG_NO_TGD\\n__tg_rc=0\\n'; exit 0 ;;
   esac
@@ -515,6 +519,8 @@ esac
 if [ "$1" = shell ]; then
   case "$2" in
     "getprop ro.dji.build.version"*) printf '10.00.67.17\\n__tg_rc=0\\n'; exit 0 ;;
+    "getprop ro.product.device"*) printf 'e3t_zv902\\n__tg_rc=0\\n'; exit 0 ;;
+    "getprop dji.prop.external_version"*) printf '\\n__tg_rc=0\\n'; exit 0 ;;
     "getenforce"*) printf 'Permissive\\n__tg_rc=0\\n'; exit 0 ;;
     "if [ -x "*) cat "$FAKE_STATUS"; printf '__tg_rc=0\\n'; exit 0 ;;
     "head -c "*"/index"*) cat "$FAKE_INDEX"; printf '__tg_rc=0\\n'; exit 0 ;;

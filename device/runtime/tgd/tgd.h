@@ -71,6 +71,7 @@ void cores_poll(tgd_cores *s);    /* start when due, notice a death (never block
 void cores_term(tgd_cores *s);    /* SIGTERM, no more restarts (never blocks) */
 void cores_term_link(tgd_cores *s);  /* the link only: before the menu's apps are stopped */
 void cores_finish(tgd_cores *s);  /* wait, kill what is left, run the IMU stopper if needed (bounded) */
+int cores_healthy(const tgd_cores *s, char *report, size_t n);  /* 1 when every enabled core is running */
 int cores_is_core(const char *base);  /* a core process' binary name (not an app of the menu) */
 
 int cmd_session(int boot, int detach);

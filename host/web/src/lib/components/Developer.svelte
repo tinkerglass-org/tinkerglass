@@ -93,7 +93,9 @@
         </div>
         <div class="row">
           <button onclick={() => (confirm = "reboot")} disabled={!!app.busy}><Icon name="reboot" size={18} /> Reboot</button>
-          <button onclick={() => (confirm = "off")} disabled={!!app.busy}><Icon name="power" size={18} /> Power off</button>
+          {#if !app.headless}
+            <button onclick={() => (confirm = "off")} disabled={!!app.busy}><Icon name="power" size={18} /> Power off</button>
+          {/if}
         </div>
       </div>
       {#if confirm}
@@ -114,10 +116,12 @@
     </div>
   {/if}
 
-  <details bind:open={remoteOpen}>
-    <summary>Remote (screen + buttons)</summary>
-    {#if remoteOpen}<Remote />{/if}
-  </details>
+  {#if !app.headless}
+    <details bind:open={remoteOpen}>
+      <summary>Remote (screen + buttons)</summary>
+      {#if remoteOpen}<Remote />{/if}
+    </details>
+  {/if}
 
   <details>
     <summary>Root terminal</summary>

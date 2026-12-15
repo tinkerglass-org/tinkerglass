@@ -2,6 +2,35 @@
   "$comment": "Single source of truth for device paths, labels, keys and limits. C: generated device/sdk/tg_contract.h (written by tg dev build). TS: import this file.",
   "name": "tinkerglass",
   "platform": "zv902",
+  "platforms": {
+    "zv902": {
+      "name": "DJI Goggles 3",
+      "product": "e3t_zv902",
+      "headless": false,
+      "bypass_key": "BACK",
+      "bypass_key_code": 158,
+      "adb_method": "engpc",
+      "selinux": "permissive"
+    },
+    "za530": {
+      "name": "DJI O4 Air Unit",
+      "product": "e3t_za530",
+      "headless": true,
+      "bypass_key": "BIND",
+      "bypass_key_code": 200,
+      "adb_method": "blackbox",
+      "selinux": "domain",
+      "adb_blackbox": {
+        "$comment": "Session ADB through the stock dji_blackbox log-export command (cmd_set/cmd_id): the client string lands unquoted in a root `busybox df | grep <string>`, so `foo;<command>` runs <command> as uid 0. The staged script only retoggles sys.usb.config to usb.config_adb_air and back, is never hooked into boot, and a power cycle restores the stock composition. Recon probes (read-only `test …` predicates) gate every write. Verified live on 01.00.0400 (build 29696); a d6 (filtered) or e0 (no handler) reply aborts before anything is written.",
+        "dst": "0x1d",
+        "cmd_set": "0x19",
+        "cmd_id": "0x31",
+        "ack": "0x40",
+        "client_max": 249,
+        "script_path": "/data/dji/boot-adb.sh"
+      }
+    }
+  },
   "sdk": "1.4.0",
   "index_format": 1,
   "paths": {
@@ -196,6 +225,7 @@
     "vid": 11427,
     "pid": 32,
     "config_adb": "acm,adb",
+    "config_adb_air": "rndis,mass_storage,bulk,acm,adb",
     "config_stock": "rndis,mass_storage,bulk,acm",
     "$comment_mode": "tinkerglass USB mode (tgd usb.c, tg-usbd, boot.rc): interfaces 0-4 as in DJI's stock mode (RNDIS 0-1, mass storage 2, DJI bulk 3, DUML 4), our endpoint-less placeholders 5-7, ADB 8, control 0 at 9, control 1 at 10, video at 11 (9 IN / 8 OUT of the controller's 11 / 11 endpoints). The name must contain mass_storage: DJI's vold exports the SD card only then. Interfaces 3-7 are never ours to use: DJI Assistant's driver claims them by number on Windows. boot.rc repeats these values (an rc file cannot include); tg dev build checks that it matches.",
     "config_mode": "tinkerglass,rndis,mass_storage",

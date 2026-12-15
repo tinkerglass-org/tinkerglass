@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { makeRoot, stage, tgd, read, ctl, sleep, until, session, killUi, exited, installArmed, describe, test } from "./tgd.fixture.ts";
+import { makeRoot, stage, tgd, read, ctl, sleep, until, session, killUi, exited, installArmed, withEnv, describe, test } from "./tgd.fixture.ts";
 
 describe("start", () => {
   test("kill switch blocks manual starts", () => {
@@ -264,5 +264,35 @@ describe("start", () => {
     assert.equal(existsSync(pal), false, "clear_run unlinks stale palette on session start");
     assert.equal(tgd(r, "stop").ok, true);
     await exited(c);
+  });
+
+  test("headless session starts, becomes healthy, settles and stops without touching dji_glasses", async () => {
+    const r = makeRoot();
+    const link = "#!/bin/sh\ntrap 'exit 0' TERM\nwhile true; do sleep 1; done\n";
+    const c = tgd(r, "commit", stage(r, { headless: true, bypassKey: 200, link }));
+    assert.equal(c.ok, true);
+    const startRes = tgd(r, "start", "--detach");
+    assert.equal(startRes.ok, true);
+    await until(() => (tgd(r, "status") as unknown as { session: { info: string | null } }).session.info?.includes("healthy=1") ?? false);
+    const st = tgd(r, "status") as unknown as { headless: boolean; dir: string; session: { running: boolean; info: string; health: string } };
+    assert.equal(st.headless, true);
+    assert.equal(st.session.running, true);
+    assert.match(st.session.info, /ui=0 .*healthy=1/);
+    assert.match(st.session.health, /headless=1/);
+    assert.equal(read(r, "ui.log"), "", "never spawns dji_glasses");
+    const settle = tgd(r, "settle", st.dir, String(c.install_id), "disarm");
+    assert.equal(settle.ok, true, `headless settle should accept ui=0: ${JSON.stringify(settle)}`);
+    assert.equal(tgd(r, "stop").ok, true);
+    assert.equal(ctl(r), "", "stop never starts or stops dji_glasses in headless mode");
+  });
+
+  test("headless boot honors custom bypass_key from index", async () => {
+    const r = makeRoot();
+    const c = tgd(r, "commit", stage(r, { headless: true, bypassKey: 200 }));
+    assert.equal(c.ok, true);
+    assert.equal(tgd(r, "arm").ok, true);
+    const b = session(withEnv(r, { TG_TEST_KEY_HELD: "200" }), "boot");
+    await exited(b);
+    assert.match(String((tgd(r, "status") as unknown as { last_boot: string | null }).last_boot), /bypassed: button at power-on/);
   });
 });

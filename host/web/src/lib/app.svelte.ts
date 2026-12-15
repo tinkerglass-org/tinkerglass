@@ -10,14 +10,14 @@
 import { asset } from "$app/paths";
 import { bootStartState, type BootStartState } from "#core/bootstart.ts";
 import { readBundle, sha256Hex, type Bundle } from "#core/bundle.ts";
-import { device, firmwareFromBuild, firmwareInfo, type FirmwareInfo } from "#core/contract.ts";
+import { DEFAULT_PLATFORM, device, firmwareFromBuild, firmwareInfo, platformFromBuild, platformFromUsbProductName, platformInfo, type FirmwareInfo } from "#core/contract.ts";
 import { sleep, type Device } from "#core/device.ts";
 import type { GitHubRelease } from "#core/github-mod.ts";
 import { tgd, isHealthy, status as tgdStatus, suspect, type TgdStatus } from "#core/tgd.ts";
 import { enterUsbMode, install, maybeEnterUsbMode, reloadSession, setBootStart, setSafeMode, startSession, uninstall, type SessionOpts, type SessionResult } from "#core/install.ts";
 import { AdbGoggles, LinkGoggles, dataPath, type Goggles } from "#core/goggles.ts";
 import { Capability, Role, Topic, USB_CLASS, USB_PROTOCOL, USB_SUBCLASS, connectControl, type ControlLink, type LinkEvent } from "#core/link.ts";
-import { isCore } from "#core/mod/manifest.ts";
+import { isCore, supportsPlatform } from "#core/mod/manifest.ts";
 import { readInstalledLocalMod, readInstalledMods, readInstalledModsFrom, readInstalledPanel, type InstalledMod, type InstalledMods } from "#core/mod/installed.ts";
 import {
   localBuildRelease, localPlatformBundle, planMarketplace,
@@ -132,6 +132,8 @@ class App {
   get hostLog(): string[] { return this.lines.map((l) => l.replace(/^connected \(USB .*\)$/, "connected (goggles)")); }
 
   get healthy() { return isHealthy(this.status); }
+  get platform() { return platformInfo(this.fw?.platform); }
+  get headless() { return this.platform.headless || !!this.status?.headless; }
   /** running for display: healthy, or the early report says so */
   get running() { return isRunning(this.status); }
   get suspect() { return suspect(this.status); }
@@ -423,7 +425,10 @@ class App {
     }
     connection.connected = true;
     this.startHealth();
-    if (!this.fw?.version && this.status?.build.current) this.setFw(firmwareInfo(firmwareFromBuild(this.status.build.current)));
+    if (!this.fw?.version && this.status?.build.current) {
+      const plat = platformFromBuild(this.status.build.current) ?? platformFromUsbProductName(d.productName) ?? DEFAULT_PLATFORM;
+      this.setFw(firmwareInfo(firmwareFromBuild(this.status.build.current, plat), plat));
+    }
     await this.loadBundle();
     this.screen = this.status?.installed ? "overview" : "install";
     return true;
@@ -592,8 +597,9 @@ class App {
   /** Bytes an install of `mods` uploads (for the time estimate before the upload starts). */
   private uploadBytes(bundle: Bundle, mods: string[]): number {
     const want = new Set(mods);
+    const plat = this.platform.id;
     return bundle.meta.runtime.files.reduce((s, f) => s + f.size, 0) + bundle.meta.mods
-      .filter((m) => isCore(m.manifest.id) || want.has(m.manifest.id))
+      .filter((m) => (isCore(m.manifest.id) && supportsPlatform(m.manifest, plat)) || want.has(m.manifest.id))
       .reduce((s, m) => s + m.files.reduce((t, f) => t + f.size, 0), 0);
   }
 
@@ -790,7 +796,7 @@ class App {
       const s = this.session();
       try {
         const res = await install(this.dev!, bundle, { mods, bootStart: (confirmed?.bootStart ?? !!this.status?.armed) && !opts.ram }, {
-          firmware: fw, target: opts.ram ? "ram" : "vendor", log: this.log, replaceNatartos: true,
+          firmware: fw, target: opts.ram ? "ram" : "vendor", log: this.log, replaceNatartos: !this.platform.headless,
           preflight: async () => {
             if (confirmed?.localBuild) await this.checkLocalRevision(confirmed);
             if (JSON.stringify(snapshot) !== JSON.stringify(await readInstalledMods(this.dev!)))
@@ -1026,7 +1032,7 @@ class App {
   /** Mods to preselect: what is installed, else the bundle's defaults. */
   selection(): string[] {
     const inst = (this.status?.mods ?? []).filter((m) => m.kind !== "core").map((m) => m.id);
-    return inst.length ? inst : this.bundle ? defaultSelection(this.bundle) : [];
+    return inst.length ? inst : this.bundle ? defaultSelection(this.bundle, this.platform.id) : [];
   }
 
   /** Let go of the USB connection, nothing else: no command goes to the goggles, the mods and

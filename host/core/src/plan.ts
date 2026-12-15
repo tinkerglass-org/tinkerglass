@@ -1,8 +1,8 @@
 // Install planner: bundle + selection → the staging tree, the device index and
 // the generated menu file. Pure (no device access), shared by web and CLI.
 import { sha256Hex, type Bundle, type BundleMod, type FileEntry } from "./bundle.ts";
-import { device } from "./contract.ts";
-import { dirName, isAlpha, isCore, modMaturity, modRoot, preloadPath, supportsFirmware } from "./mod/manifest.ts";
+import { DEFAULT_PLATFORM, device, platformInfo, type PlatformId } from "./contract.ts";
+import { dirName, isAlpha, isCore, modMaturity, modRoot, preloadPath, supportsFirmware, supportsPlatform } from "./mod/manifest.ts";
 import { satisfies, valid } from "semver";
 
 /** Core modules in preload order. */
@@ -19,11 +19,18 @@ export interface Resolved {
 }
 
 /** Schema 2 adds required modules; schema 3 validates the selected set. */
-export function resolveSelection(bundle: Bundle, wanted: string[], firmware: string | null): Resolved {
+export function resolveSelection(
+  bundle: Bundle,
+  wanted: string[],
+  firmware: string | null,
+  platform: PlatformId = DEFAULT_PLATFORM,
+): Resolved {
   if (valid(bundle.meta.sdk) !== bundle.meta.sdk) throw new Error(`invalid mod SDK version ${bundle.meta.sdk}`);
   const byId = new Map(bundle.meta.mods.map((m) => [m.manifest.id, m]));
   if (byId.size !== bundle.meta.mods.length) throw new Error("duplicate mod id in bundle");
-  const chosen = new Set<string>(bundle.meta.mods.filter((m) => isCore(m.manifest.id)).map((m) => m.manifest.id));
+  const chosen = new Set<string>(
+    bundle.meta.mods.filter((m) => isCore(m.manifest.id) && supportsPlatform(m.manifest, platform)).map((m) => m.manifest.id),
+  );
   const warnings: string[] = [];
   const add = (id: string, why: string) => {
     if (chosen.has(id)) return;
@@ -62,10 +69,12 @@ export function resolveSelection(bundle: Bundle, wanted: string[], firmware: str
     if (m.manifest.schema === 3) {
       if (firmware === null)
         warnings.push(`${m.manifest.name}: platform/firmware compatibility cannot be checked without a firmware version`);
-      else if (!supportsFirmware(m.manifest, device.platform, firmware))
-        throw new Error(`${m.manifest.name} is not compatible with ${device.platform} firmware ${firmware}; supported: ${
-          Object.entries(m.manifest.platforms).map(([platform, range]) => `${platform} ${range}`).join(", ")}`);
+      else if (!supportsFirmware(m.manifest, platform, firmware))
+        throw new Error(`${m.manifest.name} is not compatible with ${platform} firmware ${firmware}; supported: ${
+          Object.entries(m.manifest.platforms).map(([p, range]) => `${p} ${range}`).join(", ")}`);
     } else {
+      if (!supportsPlatform(m.manifest, platform))
+        throw new Error(`${m.manifest.name} is not compatible with platform ${platform}`);
       const fw = m.manifest.firmware;
       if (fw && firmware && !fw.includes(firmware))
         warnings.push(`${m.manifest.name} was tested on firmware ${fw.join(", ")}, not ${firmware}`);
@@ -183,8 +192,14 @@ export function settingsText(mods: BundleMod[]): string {
   return lines.join("\n") + "\n";
 }
 
-export async function makePlan(bundle: Bundle, sel: Selection, firmware: string | null): Promise<Plan> {
-  const { mods, warnings } = resolveSelection(bundle, sel.mods, firmware);
+export async function makePlan(
+  bundle: Bundle,
+  sel: Selection,
+  firmware: string | null,
+  platform: PlatformId = DEFAULT_PLATFORM,
+): Promise<Plan> {
+  const { mods, warnings } = resolveSelection(bundle, sel.mods, firmware, platform);
+  const plat = platformInfo(platform);
   /* the boot rc is part of every version; it only runs when init parses it
    * after the trigger set ctl.loadrc, and `tgd arm` is what plants that */
   const bootRc = device.files.boot_rc;
@@ -224,7 +239,10 @@ export async function makePlan(bundle: Bundle, sel: Selection, firmware: string 
     const e = f.entry;
     lines.push(`file ${e.path} ${e.mode} ${e.label} ${e.sha256} ${e.size}`);
   }
-  lines.push(`preload ${device.files.loader}`, ...preload.map((p) => `preload ${p}`));
+  if (!plat.headless || preload.length > 0) lines.push(`preload ${device.files.loader}`, ...preload.map((p) => `preload ${p}`));
+  if (plat.headless) lines.push("session headless");
+  const defaultBypass = (device.keys as Record<string, { code: number }>)[device.bypass_key].code;
+  if (plat.bypassKeyCode !== defaultBypass) lines.push(`bypass_key ${plat.bypassKeyCode}`);
   for (const m of mods) lines.push(`mod ${m.manifest.id} ${m.manifest.version} ${isCore(m.manifest.id) ? "core" : "mod"}`);
   for (const m of mods) lines.push(`dir ${dirName(m.manifest.id)}`);
   lines.push(`boot_rc ${bootRc}`);
@@ -235,10 +253,10 @@ export async function makePlan(bundle: Bundle, sel: Selection, firmware: string 
   };
 }
 
-/** Default selection: every stable or beta mod marked default. */
-export function defaultSelection(bundle: Bundle): string[] {
+/** Default selection: every stable or beta mod marked default for this platform. */
+export function defaultSelection(bundle: Bundle, platform: PlatformId = DEFAULT_PLATFORM): string[] {
   return bundle.meta.mods
-    .filter((m) => !isCore(m.manifest.id) && m.manifest.default && !isAlpha(m.manifest) && modMaturity(m.manifest) !== "eol")
+    .filter((m) => !isCore(m.manifest.id) && m.manifest.default && !isAlpha(m.manifest) && modMaturity(m.manifest) !== "eol" && supportsPlatform(m.manifest, platform))
     .map((m) => m.manifest.id);
 }
 

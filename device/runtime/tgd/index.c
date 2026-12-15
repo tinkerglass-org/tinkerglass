@@ -46,7 +46,7 @@ int idx_load(idx_t *x, const char *path, char *err, int errlen) {
     if (!f) { snprintf(err, (size_t)errlen, "cannot open index"); idx_free(x); return -1; }
 
     char line[1024];
-    int lineno = 0, have_header = 0;
+    int lineno = 0, have_header = 0, have_session = 0, have_bypass = 0;
     while (fgets(line, sizeof line, f)) {
         lineno++;
         size_t len = strlen(line);
@@ -111,6 +111,19 @@ int idx_load(idx_t *x, const char *path, char *err, int errlen) {
         } else if ((!strcmp(t, "boot_rc") || !strcmp(t, "rc")) && nt == 2) {
             if (x->rc[0]) FAIL("line %d: duplicate boot_rc", lineno);
             snprintf(x->rc, sizeof x->rc, "%s", tok[1]);
+        } else if (!strcmp(t, "session") && nt == 2) {
+            if (have_session) FAIL("line %d: duplicate session", lineno);
+            if (!strcmp(tok[1], "headless")) x->headless = 1;
+            else if (!strcmp(tok[1], "ui")) x->headless = 0;
+            else FAIL("line %d: bad session '%s'", lineno, tok[1]);
+            have_session = 1;
+        } else if (!strcmp(t, "bypass_key") && nt == 2) {
+            if (have_bypass) FAIL("line %d: duplicate bypass_key", lineno);
+            char *end;
+            long code = strtol(tok[1], &end, 10);
+            if (*end || code <= 0 || code > 0x2ff) FAIL("line %d: bad bypass_key", lineno);
+            x->bypass_key = (int)code;
+            have_bypass = 1;
         } else {
             FAIL("line %d: unknown record '%s'", lineno, t);
         }
@@ -121,7 +134,11 @@ int idx_load(idx_t *x, const char *path, char *err, int errlen) {
     if (!x->version[0] || !x->id[0]) FAIL("missing version or id");
     if (!x->sdk[0]) FAIL("missing SDK version");
     if (strcmp(x->sdk, TG_SDK_VERSION) != 0) FAIL("index SDK %s, runtime SDK %s", x->sdk, TG_SDK_VERSION);
-    if (x->npreload < 1 || strcmp(x->preload[0], TG_FILE_LOADER)) FAIL("first preload must be the loader");
+    if (!x->headless) {
+        if (x->npreload < 1 || strcmp(x->preload[0], TG_FILE_LOADER)) FAIL("first preload must be the loader");
+    } else if (x->npreload > 0 && strcmp(x->preload[0], TG_FILE_LOADER)) {
+        FAIL("first preload must be the loader");
+    }
     for (int i = 0; i < x->npreload; i++)
         if (!idx_find(x, x->preload[i])) FAIL("preload %s not in files", x->preload[i]);
     if (!idx_find(x, TG_FILE_TGD)) FAIL("index lacks %s", TG_FILE_TGD);

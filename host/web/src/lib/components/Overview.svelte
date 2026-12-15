@@ -109,10 +109,10 @@
             {#if phase === "lost"}The page lost its connection to the goggles (the cable, the USB port,
             or another program took them over). The mods keep running on them, and this page picks
             them up again by itself once they are back.
-            {:else if phase === "running"}Find them in the goggles' menu{s?.ram ? " until the goggles restart (this is a try)" : app.bootState === "on" ? ", now and after every power-on" : " until you switch the goggles off"}.
-            {:else if phase === "starting"}The goggles' menu is restarting with the mods.
+            {:else if phase === "running"}{app.headless ? `${app.platform.name} session is running` : "Find them in the goggles' menu"}{s?.ram ? " until the device restarts (this is a try)" : app.bootState === "on" ? ", now and after every power-on" : " until you switch it off"}.
+            {:else if phase === "starting"}{app.headless ? "Starting the headless session." : "The goggles' menu is restarting with the mods."}
             {:else if phase === "paused"}Start at power-on is set to never (<code>tg boot never</code>): no mods start, here or at power-on.
-            {:else}The goggles show their normal menu. Start the mods to use them.{/if}
+            {:else}{app.headless ? "The headless session is stopped. Start it to run mods." : "The goggles show their normal menu. Start the mods to use them."}{/if}
           </p>
         </div>
       </div>
@@ -131,6 +131,9 @@
     </div>
     {#if app.finalCheck && app.progress}<Working slim />{/if}
     <div class="chips">
+      {#if app.platform.headless}
+        <span class="chip"><Icon name="chip" size={15} /> {app.platform.name}</span>
+      {/if}
       <span class="chip" class:warn={!fwOk}><Icon name={fwOk ? "check" : "alert"} size={15} /> Firmware {app.fw?.version ?? "unknown"}{fwOk ? "" : " · untested"}</span>
       <span class="chip"><Icon name="chip" size={15} /> tinkerglass {s?.version ?? ""}{s?.ram ? " · try" : ""}{#if s?.ram}
           <button class="link" onclick={app.endTry} disabled={!!app.busy}

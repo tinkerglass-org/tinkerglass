@@ -1,7 +1,10 @@
 // SELinux for host connections: goggles that booted stock are made permissive once, when the ADB
 // connection opens (docs/safety.md, I8). `setenforce 0` is not allowed there; toolya's method
 // writes the enforce byte of the kernel's selinux_state through busybox devmem.
-import { firmware, firmwareFromBuild, firmwareInfo, type FirmwareInfo } from "./contract.ts";
+import {
+  DEFAULT_PLATFORM, device, firmware, firmwareFromBuild, firmwareInfo, normalizeFormalVersion,
+  platformFromBuild, platformFromProduct, platformInfo, type FirmwareInfo,
+} from "./contract.ts";
 import type { Device } from "./device.ts";
 
 export type SelinuxMode = "Enforcing" | "Permissive" | "unknown";
@@ -27,17 +30,67 @@ export function devmemScript(fw: FirmwareInfo): string {
     `case "$V" in ${firmware.selinux_signature.join("|")}) busybox devmem $(printf 0x%X $((A+${fw.selinuxEnforceOffset}))) 8 0x00; break;; esac; done`;
 }
 
-/** The one sentence for goggles that stayed enforcing: the warning when they connect and the
- *  error of every operation that needs permissive. */
-export const stayedEnforcing = (fw: FirmwareInfo | undefined) =>
-  `SELinux stays enforcing: firmware ${fw?.version ?? "unknown"} has no known selinux_state address; ` +
-  "status, logs and the shell work, installing and starting the mods don't";
+export const RUNCON = "runcon";
 
-/** Once per ADB connection: records the firmware and makes SELinux permissive until the next
- *  reboot; `dev.permissive` is false when the switch did not take. Both are set only once it
- *  finished, so a transport can mark the mode unknown (`permissive` false, no `firmware`). */
+/** One pass over the known selinux_state words, zeroing the enforce byte where the signature
+ *  matches; no settle wait. On "domain" platforms this only opens a window for runcon: the
+ *  byte drives getenforce but not the AVC's view everywhere, and the kernel re-sets it at
+ *  random times (dirty cache-line writeback; verified on za530 build 29696). */
+export function enforceZeroOnce(fw: FirmwareInfo): string {
+  const addrs = fw.selinuxState.join(" ");
+  return `for A in ${addrs}; do V=$(busybox devmem $A 32 2>/dev/null) || continue; ` +
+    `case "$V" in ${firmware.selinux_signature.join("|")}) busybox devmem $(printf 0x%X $((A+${fw.selinuxEnforceOffset}))) 8 0x00; break;; esac; done`;
+}
+
+/** Prefix that probes the session-domain switch on "domain" platforms ("" elsewhere): flip the
+ *  enforce byte and retry when the switch is refused. Callers append the runcon'd command,
+ *  run exactly once. The domain's powers (remount /vendor, setprop, exec from /vendor) come
+ *  from the stock policy, not the byte. */
+export function domainPrefix(fw: FirmwareInfo | undefined): string {
+  if (platformInfo(fw?.platform).selinux !== "domain") return "";
+  const dom = device.init.session_domain;
+  const flip = fw ? enforceZeroOnce(fw) : ":";
+  return `for __i in 1 2 3; do ${RUNCON} ${dom} /system/bin/true 2>/dev/null && break; ${flip}; sleep 1; done && `;
+}
+
+/** The session domain answers a runcon probe (za530's "can do privileged work" check). */
+async function domainReachable(dev: Device, fw: FirmwareInfo): Promise<boolean> {
+  const dom = device.init.session_domain;
+  if ((await dev.sh(`${RUNCON} ${dom} /system/bin/true`)).code === 0) return true;
+  for (let i = 0; i < 5; i++) {
+    await dev.sh(enforceZeroOnce(fw));
+    if ((await dev.sh(`${RUNCON} ${dom} /system/bin/true`)).code === 0) return true;
+  }
+  return false;
+}
+
+/** The one sentence for devices whose privileged path failed: the warning when they connect
+ *  and the error of every operation that needs it. */
+export const stayedEnforcing = (fw: FirmwareInfo | undefined) =>
+  fw && platformInfo(fw.platform).selinux === "domain"
+    ? `cannot enter the session domain (${device.init.session_domain}): status, logs and the shell work, installing and starting the mods don't`
+    : `SELinux stays enforcing: firmware ${fw?.version ?? "unknown"} has no known selinux_state address; ` +
+      "status, logs and the shell work, installing and starting the mods don't";
+
+/** Once per ADB connection: records the firmware and secures the privileged path until the next
+ *  reboot (permissive switch, or the session domain on "domain" platforms); `dev.permissive`
+ *  is false when that did not take. Both are set only once it finished, so a transport can mark
+ *  the mode unknown (`permissive` false, no `firmware`). */
 export async function connected(dev: Device): Promise<void> {
-  const fw = firmwareInfo(firmwareFromBuild((await dev.sh("getprop ro.dji.build.version")).out.trim()));
+  const build = (await dev.sh("getprop ro.dji.build.version")).out.trim();
+  const product = (await dev.sh("getprop ro.product.device")).out.trim();
+  const platform = platformFromProduct(product) ?? platformFromBuild(build) ?? DEFAULT_PLATFORM;
+  let version = firmwareFromBuild(build, platform);
+  if (!version) {
+    const ext = (await dev.sh("getprop dji.prop.external_version")).out.trim();
+    version = normalizeFormalVersion(ext);
+  }
+  const fw = firmwareInfo(version, platform);
+  if (platformInfo(platform).selinux === "domain") {
+    dev.firmware = fw;
+    dev.permissive = await domainReachable(dev, fw);
+    return;
+  }
   let permissive = (await selinuxMode(dev)) === "Permissive";
   if (!permissive) {
     await dev.sh(devmemScript(fw));

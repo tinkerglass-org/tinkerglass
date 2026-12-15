@@ -2,8 +2,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Bundle, BundleMod } from "../src/bundle.ts";
 import { authorNames, isAlpha, isExperimental, modMaturity, supportsFirmware, validateManifest } from "../src/mod/manifest.ts";
-import { defaultSelection, resolveSelection } from "../src/plan.ts";
-import { firmwareInfo } from "../src/contract.ts";
+import { defaultSelection, makePlan, resolveSelection } from "../src/plan.ts";
+import { firmwareFromBuild, firmwareInfo, platformFromBuild, platformFromProduct, platformFromUsbProductName } from "../src/contract.ts";
 import { install } from "../src/install.ts";
 
 const mod = (id: string, extra: Record<string, unknown> = {}): BundleMod => ({
@@ -154,4 +154,51 @@ test("schema 2 retains legacy versions, authors, defaults and array conflicts", 
   assert.deepEqual(defaultSelection(b), ["alpha", "beta"]);
   assert.deepEqual(resolveSelection(b, ["alpha"], null).mods.map(({ manifest }) => manifest.id), ["alpha", "beta"]);
   assert.throws(() => resolveSelection(b, ["alpha", "gamma"], null), /alpha conflicts with gamma/);
+});
+
+test("za530 platform planning selects only za530 cores and emits headless index", async () => {
+  const mkCore = (id: string, platforms: string[]): BundleMod => ({
+    manifest: validateManifest({
+      schema: 2, id, name: id, version: "1.0.0", summary: "core", platforms,
+      build: id === "core.link" ? { bins: { tinkerglass_link: { src: ["link.c"] } } } : { preload: { src: ["a.c"] } },
+    }),
+    files: [],
+  });
+  const tgdBytes = new TextEncoder().encode("tgd");
+  const rcBytes = new TextEncoder().encode("rc");
+  const runtime = {
+    files: [
+      { path: "bin/tgd", sha256: "a".repeat(64), size: tgdBytes.length, mode: "0755" as const, label: "exec" as const },
+      { path: "boot.rc", sha256: "b".repeat(64), size: rcBytes.length, mode: "0644" as const, label: "file" as const },
+    ],
+  };
+  const b: Bundle = {
+    meta: {
+      schema: 2, name: "tinkerglass", version: "0.4.0", sdk: "1.1.0", runtime,
+      mods: [
+        mkCore("core.display", ["zv902"]),
+        mkCore("core.link", ["zv902", "za530"]),
+        mod("goggles_only", { default: true, platforms: { zv902: "1.0.1600" } }),
+        mod("air_tool", { default: true, platforms: { za530: "1.0.400" }, build: { bins: { air: { src: ["a.c"] } } } }),
+      ],
+    },
+    files: new Map([["bin/tgd", tgdBytes], ["boot.rc", rcBytes]]),
+    source: "local",
+  };
+  assert.deepEqual(defaultSelection(b, "za530"), ["air_tool"]);
+  assert.deepEqual(defaultSelection(b, "zv902"), ["goggles_only"]);
+  const plan = await makePlan(b, { mods: ["air_tool"], bootStart: false }, "01.00.0400", "za530");
+  assert.deepEqual(plan.mods.map((m) => m.manifest.id), ["core.link", "air_tool"]);
+  assert.match(plan.index, /^session headless$/m);
+  assert.match(plan.index, /^bypass_key 200$/m);
+  assert.doesNotMatch(plan.index, /^preload /m);
+  await assert.rejects(makePlan(b, { mods: ["goggles_only"], bootStart: false }, "01.00.0400", "za530"), /not compatible with za530/);
+  assert.equal(firmwareFromBuild("10.00.17.07", "za530"), "01.00.0400");
+  assert.equal(platformFromBuild("10.00.17.07|e3t_za530-userdebug"), "za530");
+  assert.equal(platformFromProduct("e3t_za530"), "za530");
+  assert.equal(platformFromUsbProductName("O4-9BTKN9K00102FC"), "za530");
+  const fw = firmwareInfo("01.00.04.00", "za530");
+  assert.equal(fw.platform, "za530");
+  assert.equal(fw.version, "01.00.0400");
+  assert.equal(fw.status, "supported");
 });

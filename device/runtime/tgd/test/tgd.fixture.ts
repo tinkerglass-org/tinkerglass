@@ -88,17 +88,22 @@ export const sha = (b: Buffer | string) => createHash("sha256").update(b).digest
 export interface StageFile { path: string; data: string | Buffer; mode?: string; label?: string }
 
 /** Write a stage dir and return its device path. */
-export function stage(r: Root, opts: { version?: string; sdk?: string; rc?: boolean; rcData?: string; extra?: string[]; files?: StageFile[]; binaries?: Record<string, Buffer>; corrupt?: string; hub?: string; link?: string } = {}) {
+export function stage(r: Root, opts: { version?: string; sdk?: string; rc?: boolean; rcData?: string; headless?: boolean; bypassKey?: number; extra?: string[]; files?: StageFile[]; binaries?: Record<string, Buffer>; corrupt?: string; hub?: string; link?: string } = {}) {
   const st = join(r.dir, "data/tinkerglass/stage");
   rmSync(st, { recursive: true, force: true });
-  const files: StageFile[] = opts.files ?? [
+  const files: StageFile[] = opts.files ?? (opts.headless ? [
+    { path: "bin/tgd", data: "tgd-binary", mode: "0755", label: "exec" },
+    { path: "boot.rc", data: opts.rcData ?? "service tinkerglass_boot /x\n", label: "file" },
+    { path: "menu", data: "", label: "file" },
+    { path: "settings", data: "tinkerglass-settings\t1\n", label: "file" },
+  ] : [
     { path: "bin/tgd", data: "tgd-binary", mode: "0755", label: "exec" },
     { path: "lib/loader.so", data: "loader", label: "lib" },
     { path: "core/display.so", data: "display", label: "lib" },
     { path: "mods/demo/demo.so", data: "demo " + (opts.version ?? "1"), label: "lib" },
     { path: "boot.rc", data: opts.rcData ?? "service tinkerglass_boot /x\n", label: "file" },
     { path: "menu", data: "", label: "file" },
-  ];
+  ]);
   if (opts.hub !== undefined) files.push({ path: "core/bin/tinkerglass_hub", data: opts.hub, mode: "0755", label: "exec" });
   if (opts.link !== undefined) files.push({ path: "core/bin/tinkerglass_link", data: opts.link, mode: "0755", label: "exec" });
   for (const f of files) f.data = opts.binaries?.[f.path] ?? f.data;
@@ -110,8 +115,13 @@ export function stage(r: Root, opts: { version?: string; sdk?: string; rc?: bool
     writeFileSync(p, f.path === opts.corrupt ? f.data + "x" : f.data);
     lines.push(`file ${f.path} ${f.mode ?? "0644"} ${f.label ?? "file"} ${sha(f.data)} ${Buffer.byteLength(f.data)}`);
   }
-  lines.push("preload lib/loader.so", "preload core/display.so", "preload mods/demo/demo.so");
-  lines.push("mod core.display 0.1.0 core", "mod demo 1.0.0 hook", "dir display", "dir demo");
+  if (!opts.headless) {
+    lines.push("preload lib/loader.so", "preload core/display.so", "preload mods/demo/demo.so");
+    lines.push("mod core.display 0.1.0 core", "mod demo 1.0.0 hook", "dir display", "dir demo");
+  } else {
+    lines.push("session headless");
+  }
+  if (opts.bypassKey !== undefined) lines.push(`bypass_key ${opts.bypassKey}`);
   if (opts.hub !== undefined) lines.push("mod core.hub 1.0.0 core", "dir hub");
   if (opts.link !== undefined) lines.push("mod core.link 1.0.0 core", "dir link");
   if (opts.rc !== false) lines.push("boot_rc boot.rc");

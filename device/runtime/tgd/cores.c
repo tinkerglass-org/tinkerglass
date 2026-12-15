@@ -156,6 +156,21 @@ void cores_finish(tgd_cores *s) {
     for (int i = TGD_CORES - 1; i >= 0; i--) core_finish(&s->c[i]);
 }
 
+int cores_healthy(const tgd_cores *s, char *report, size_t n) {
+    int enabled = 0, ok = 1;
+    size_t off = (size_t)snprintf(report, n, "headless");
+    for (int i = 0; i < TGD_CORES; i++) {
+        const tgd_core *c = &s->c[i];
+        if (!c->enabled) continue;
+        enabled++;
+        int alive = c->pid > 0 && kill(c->pid, 0) == 0;
+        if (!alive) ok = 0;
+        if (off < n) off += (size_t)snprintf(report + off, n - off, " %s=%s", c->name, alive ? "running" : "down");
+    }
+    if (!enabled && off < n) snprintf(report + off, n - off, " (no cores)");
+    return ok;
+}
+
 int cores_is_core(const char *base) {
     return !strcmp(base, strrchr("/" TG_FILE_HUB, '/') + 1) || !strcmp(base, strrchr("/" TG_FILE_LINK, '/') + 1);
 }

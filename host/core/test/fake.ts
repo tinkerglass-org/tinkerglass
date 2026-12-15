@@ -15,6 +15,10 @@ export class FakeGoggles implements Device {
   selinux: "Enforcing" | "Permissive" = "Enforcing";
   /** false: a kernel without a known selinux_state address (the devmem switch changes nothing) */
   switchable = true;
+  /** simulated device properties for platform/firmware detection */
+  product = "e3t_zv902";
+  buildVersion = "10.00.67.17";
+  externalVersion = "";
   /** the mode at each `runcon` (the switch into the boot domain is denied under enforcing) */
   readonly runconModes: string[] = [];
   constructor(readonly root: string) {}
@@ -26,6 +30,14 @@ export class FakeGoggles implements Device {
 
   async sh(cmd: string): Promise<ShellResult> {
     this.commands.push(cmd);
+    // za530's domain prefix (selinux.ts domainPrefix): the flip opens the runcon window when
+    // switchable; the switch is refused otherwise, as the real kernel re-sets the byte
+    const dp = cmd.indexOf("for __i in 1 2 3; do ");
+    if (dp >= 0) {
+      if (!this.switchable) { this.runconModes.push(this.selinux); return { out: "runcon: Permission denied\n", code: 1 }; }
+      this.selinux = "Permissive";
+      cmd = cmd.slice(0, dp) + cmd.slice(dp).replace(/for __i in 1 2 3; do .*done && /, "");
+    }
     // runcon into the boot domain: refused under enforcing; the host has no such domain, so the
     // command runs without it
     const rc = /(^|\s)runcon \S+ /.exec(cmd);
@@ -34,12 +46,17 @@ export class FakeGoggles implements Device {
       if (this.selinux === "Enforcing") return { out: "runcon: Permission denied\n", code: 1 };
       cmd = cmd.replace(rc[0], rc[1]);
     }
+    if (cmd.trim() === "/system/bin/true") return { out: "", code: 0 };
+    // domain-wrapped compounds (tgd.ts privileged): run the inner command
+    cmd = cmd.replace(/\/system\/bin\/sh -c '((?:[^']|'\\'')*)'/g, (_m, inner: string) => inner.replace(/'\\''/g, "'"));
     if (/^getenforce/.test(cmd)) return { out: `${this.selinux}\n`, code: 0 };
     if (/busybox devmem/.test(cmd)) {
       if (this.switchable) this.selinux = "Permissive";
       return { out: "", code: 0 };
     }
-    if (/^getprop ro\.dji\.build\.version/.test(cmd)) return { out: "10.00.67.17\n", code: 0 };
+    if (/^getprop ro\.dji\.build\.version/.test(cmd)) return { out: `${this.buildVersion}\n`, code: 0 };
+    if (/^getprop ro\.product\.device/.test(cmd)) return { out: `${this.product}\n`, code: 0 };
+    if (/^getprop dji\.prop\.external_version/.test(cmd)) return { out: `${this.externalVersion}\n`, code: 0 };
     if (/^setprop /.test(cmd)) return { out: "", code: 0 };
     // the running tgd is the host build: report what the goggles would, the installed tgd
     if (/^sha256sum \/proc\/\d+\/exe/.test(cmd)) {
