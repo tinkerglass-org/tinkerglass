@@ -27,7 +27,8 @@ export async function selinuxMode(dev: Device): Promise<SelinuxMode> {
 export function devmemScript(fw: FirmwareInfo): string {
   const addrs = fw.selinuxState.join(" ");
   return `for A in ${addrs}; do V=$(busybox devmem $A 32 2>/dev/null) || continue; ` +
-    `case "$V" in ${firmware.selinux_signature.join("|")}) busybox devmem $(printf 0x%X $((A+${fw.selinuxEnforceOffset}))) 8 0x00; break;; esac; done`;
+    `case "$V" in ${firmware.selinux_signature.join("|")}) ` +
+    `E=$(printf 0x%X $((A+${fw.selinuxEnforceOffset}))); busybox devmem $E 8 0x00; sleep 1; busybox devmem $E 8 0x00; break;; esac; done`;
 }
 
 export const RUNCON = "runcon";

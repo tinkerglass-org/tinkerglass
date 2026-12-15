@@ -1,0 +1,36 @@
+{
+  "$comment": "O4 Air Unit (za530, build 29696 / 01.00.0400) modem paths, GPIOs and volatile cp.img CTR-bitflip descriptors. No DJI firmware bytes or keys are stored here.",
+  "au": {
+    "fw_dir": "/vendor/modem_firmware/sparrow2",
+    "nvram_dir": "/cali/sdr/nvram",
+    "stock_dji_json": "/system/etc/dji.json",
+    "agent_bin": "/system/bin/dji_sdrs_agent",
+    "bringup_marker": "/dev/.pigeon_bringup_done",
+    "bootmode_path": "/sys/devices/platform/soc/soc:bootmode/bootmode",
+    "gpio_export": "/sys/class/gpio/export",
+    "gpio_sys": 89,
+    "gpio_fem": 2,
+    "gpio_reset": 1,
+    "cp_sha256": "c660a6e1d9eb9ed76ff7ae7b75b3298b85d63d239c2dc23a199dbe356f99afaf"
+  },
+  "door": {
+    "$comment": "LK mode-2 copy-door geometry for za530 build 29696.",
+    "imah_flags": 11599872,
+    "probe_base": 1628603968,
+    "max_chunks": 32,
+    "entry_addr": 1931476992,
+    "site_pool_addr": 1628453372,
+    "site_pool_val": 1628602368,
+    "site_ldr_addr": 1628453312,
+    "site_ldr_val": 18446,
+    "site_movw_addr": 1628453300,
+    "site_movw_614": 1662317120,
+    "site_movw_616": 1662448192
+  },
+  "patch": {
+    "$comment": "cp.img get_policy payload offset, base XOR mask (policy=0) and base 32-bit wordsum delta (policy=0).",
+    "cp_policy_off": 393996,
+    "cp_base_xor": 3745698752,
+    "cp_base_wordsum_delta": 1589455936
+  }
+}

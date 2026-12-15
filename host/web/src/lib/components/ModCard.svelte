@@ -2,7 +2,7 @@
   import { untrack, type Component } from "svelte";
   import { resolve } from "$app/paths";
   import { app } from "#web/app.svelte.ts";
-  import { needsReload, parseConfig, settingShown, type Manifest } from "#core/mod/manifest.ts";
+  import { isCore, needsReload, parseConfig, settingShown, type Manifest } from "#core/mod/manifest.ts";
   import { safeModLink } from "#web/mod-catalog.ts";
   import type { InstalledMods } from "#core/mod/installed.ts";
   import { modSource } from "#core/mod/source.ts";
@@ -105,7 +105,7 @@
 </script>
 
 <AvailableMod {id} {manifest} {version} {source} tag={installed?.release?.identity.tag}
-  detailHref={resolve("/mod/installed/[id]", { id })}
+  detailHref={isCore(id) ? undefined : resolve("/mod/installed/[id]", { id })}
   local={!!installed?.local}>
   {#if manifest?.links?.companions?.length}
     <p class="small">Works with: {#each manifest.links.companions as c, i (c.url)}{i ? ", " : ""}{#if safeModLink(c.url)}<a href={safeModLink(c.url) ?? undefined}>{c.label}</a>{:else}{c.label}{/if}{/each}</p>

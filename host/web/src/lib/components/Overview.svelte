@@ -50,14 +50,20 @@
         app.bundle?.meta.mods.find((b) => b.manifest.id === m.id)?.manifest,
     })),
   );
+  const configurableCores = $derived(
+    (s?.mods ?? []).filter((m) => m.kind === "core").map((m) => ({
+      ...m, manifest: app.bundle?.meta.mods.find((b) => b.manifest.id === m.id)?.manifest,
+    })).filter((m) => !!m.manifest?.config && Object.keys(m.manifest.config).length > 0),
+  );
+  const modItems = $derived([...configurableCores, ...installedMods]);
   let selectedId = $state<string | null>(null);
   let dirtyMods = $state<Record<string, boolean>>({});
   $effect(() => {
-    if (!installedMods.length) { selectedId = null; return; }
-    if (!selectedId || !installedMods.some((m) => m.id === selectedId)) selectedId = installedMods[0].id;
+    if (!modItems.length) { selectedId = null; return; }
+    if (!selectedId || !modItems.some((m) => m.id === selectedId)) selectedId = modItems[0].id;
   });
   const modIcon = (id: string, m?: Manifest): IconName =>
-    (m?.id ?? id) === "pcdisplay" ? "monitor" : (m?.id ?? id) === "background" ? "image" : (m?.id ?? id) === "sounds" ? "bolt" : "puzzle";
+    (m?.id ?? id) === "pcdisplay" ? "monitor" : (m?.id ?? id) === "background" ? "image" : (m?.id ?? id) === "sounds" || (m?.id ?? id) === "core.modem" ? "bolt" : (m?.id ?? id) === "core.display" ? "settings" : "puzzle";
   // #logs / #more open that tab (links, screenshots)
   const hash = typeof location !== "undefined" ? location.hash.slice(1) : "";
   let tab = $state<"mods" | "logs" | "more">(hash === "logs" || hash === "more" ? hash : "mods");
@@ -244,11 +250,11 @@
 
   {#if tab === "mods"}
     {#if marketplaceError}<p class="small" role="alert">Installed mod metadata: {marketplaceError}</p>{/if}
-    {#if installedMods.length}
+    {#if modItems.length}
       <div class="mods-layout">
         <aside class="mods-rail">
           <div class="mods-list" role="listbox" aria-label="Installed mods">
-            {#each installedMods as m (m.id)}
+            {#each modItems as m (m.id)}
               {@const active = m.id === selectedId}
               <button type="button" class="mod-item" class:active role="option" aria-selected={active}
                 onclick={() => (selectedId = m.id)}>
@@ -268,7 +274,7 @@
           </button>
         </aside>
         <div class="mods-detail">
-          {#each installedMods as m (m.id)}
+          {#each modItems as m (m.id)}
             <div class="mods-pane" class:hidden={m.id !== selectedId}>
               <ModCard id={m.id} version={m.version} manifest={m.manifest} snapshot={marketplace}
                 active={m.id === selectedId}
