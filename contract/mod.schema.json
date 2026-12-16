@@ -50,7 +50,8 @@
           "propertyNames": { "pattern": "^[a-z][a-z0-9_]{0,31}\\.bin$" },
           "additionalProperties": { "$ref": "#/$defs/imageUnit" }
         },
-        "protos": { "type": "array", "items": { "$ref": "#/$defs/buildProto" } }
+        "protos": { "type": "array", "items": { "$ref": "#/$defs/buildProto" } },
+        "generate": { "type": "string", "pattern": "^[A-Za-z0-9_][A-Za-z0-9_./-]{0,127}\\.ts$" }
       },
       "anyOf": [
         { "required": ["preload"] },

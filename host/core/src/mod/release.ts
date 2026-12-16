@@ -257,7 +257,7 @@ export async function readModRelease(zip: Uint8Array, tag?: string): Promise<Mod
     const bin = relative.startsWith("bin/") && !!manifest.build?.bins &&
       Object.hasOwn(manifest.build.bins, relative.slice(4));
     const asset = relative.startsWith("assets/") && (
-      !!manifest.assets?.length ||
+      !!manifest.assets?.length || !!manifest.build?.generate ||
       !!manifest.build?.images && Object.hasOwn(manifest.build.images, relative.slice(7))
     );
     if (!(preload || bin || asset) ||
