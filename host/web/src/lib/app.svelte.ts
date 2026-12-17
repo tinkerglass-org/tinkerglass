@@ -423,7 +423,10 @@ class App {
     }
     connection.connected = true;
     this.startHealth();
-    if (!this.fw?.version && this.status?.build.current) this.setFw(firmwareInfo(firmwareFromBuild(this.status.build.current)));
+    if (!this.fw?.version && this.status?.build.current) {
+      const f = firmwareFromBuild(this.status.build.current, this.fw?.model);
+      this.setFw(f ? firmwareInfo(f.model, f.version) : firmwareInfo(this.fw?.model ?? null, null));
+    }
     await this.loadBundle();
     this.screen = this.status?.installed ? "overview" : "install";
     return true;
@@ -748,7 +751,7 @@ class App {
   install = (mods: string[], opts: { ram: boolean; downgrade?: boolean; marketplace?: MarketplacePreview }) => {
     const update = !!this.status?.installed && !opts.ram;
     return this.guard(opts.ram ? "Trying" : opts.downgrade ? "Downgrading" : update ? "Updating" : "Installing", () => this.withAdb(async () => {
-      const fw = this.fw ?? firmwareInfo(null);
+      const fw = this.fw ?? firmwareInfo(null, null);
       if (fw.status !== "supported" && !this.fwAccepted && !(await this.askFirmware(fw, "install"))) return;
       let snapshot = await readInstalledMods(this.dev!);
       const confirmed = opts.marketplace;

@@ -68,7 +68,12 @@ export interface EnablePlan {
   ports: DumlPort[];
 }
 
-export function enablePlan(cmdId: number, scanIds: number[]): EnablePlan {
+/** iface 4 (endpoints 0x04/0x85) answers DUML on real units; iface 1 is a fallback */
+export const DUML_PORTS: DumlPort[] = [{ iface: 4, epOut: 4, epIn: 5 }, { iface: 1, epOut: 1, epIn: 1 }];
+
+/** The version queries that make the goggles name themselves (device id, formal version); they
+ *  change nothing, so they are sent before the model is known. */
+export function handshakePlan(): Pick<EnablePlan, "handshake" | "initCount" | "ports"> {
   const init = [
     [0x2a, 0x1f, 0x10, 0x27, 0x40, 0x00, 0x01],
     [0x2a, 0x5c, 0x11, 0x27, 0x40, 0x00, 0x51, 0x04],
@@ -78,14 +83,15 @@ export function enablePlan(cmdId: number, scanIds: number[]): EnablePlan {
   const handshake = init.map((b) => frame(b));
   for (let i = 0; i < 24; i++)
     handshake.push(frame([0x2a, 0xbc, 0x14 + i, 0x27, 0x40, 0x00, 0x4f, 0x01, 0x00, i, 0x00, 0x00, 0xe8, 0x03, 0x00, 0x00]));
+  return { handshake, initCount: init.length, ports: DUML_PORTS };
+}
+
+export function enablePlan(cmdId: number, scanIds: number[]): EnablePlan {
   return {
-    handshake,
-    initCount: init.length,
+    ...handshakePlan(),
     enable: makePkt(WMS, CMDSET_WMS, cmdId, [0x01], 0x40, 0x2711),
     candidates: scanIds.filter((c) => c !== cmdId).map((c, i) => makePkt(WMS, CMDSET_WMS, c, [0x01], 0x40, 0x2712 + i)),
     expect: "</dji>",
-    // iface 4 (endpoints 0x04/0x85) answers DUML on real units; iface 1 is a fallback
-    ports: [{ iface: 4, epOut: 4, epIn: 5 }, { iface: 1, epOut: 1, epIn: 1 }],
   };
 }
 

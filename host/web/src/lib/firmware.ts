@@ -11,8 +11,10 @@ export interface FirmwareWarning {
 export function firmwareWarning(fw: FirmwareInfo | null, connected: boolean, enforcing: string | null = null): FirmwareWarning | null {
   if (connected && enforcing) return { title: "SELinux stays enforcing", body: `${enforcing}.` };
   if (!connected || !fw || fw.status === "supported") return null;
+  const title = fw.version ? `Untested firmware ${fw.version}` : "Unknown firmware";
+  if (!fw.latest) return { title, body: `tinkerglass is not tested on ${fw.modelName ?? "these goggles"} yet: installing and starting mods is not possible.` };
   return {
-    title: fw.version ? `Untested firmware ${fw.version}` : "Unknown firmware",
+    title,
     body: `tinkerglass is tested on firmware ${fw.latest} only. Mods may crash the goggles' menu (it comes back by itself) ` +
       `or not work at all. Updating the goggles to ${fw.latest} with DJI Fly is the safe choice.`,
   };

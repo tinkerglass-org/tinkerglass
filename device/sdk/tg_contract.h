@@ -132,6 +132,7 @@
 #define TG_INIT_AGING_MODES { "aging_test", "aging_test_local", "aging_test_full_cam", "link" }
 #define TG_INIT_BUILD_PROPERTIES_COUNT 2
 #define TG_INIT_BUILD_PROPERTIES { "ro.dji.build.version", "ro.build.display.id" }
+#define TG_INIT_MODEL_PROPERTY "ro.product.device"
 
 #define TG_LIMIT_LOG_BYTES 262144
 #define TG_LIMIT_LOG_LINE 512
@@ -210,13 +211,18 @@
 #define TG_USB_PROTOCOLS_CONTROL1 2
 #define TG_USB_PROTOCOLS_VIDEO 3
 
-/* SELinux: physical addresses of the kernel's selinux_state (tried on any firmware), the
- * enforce byte's offset and the words that identify the struct */
-#define TG_SELINUX_STATE_COUNT 2
-#define TG_SELINUX_STATE { 0x17b6648u, 0x17e6888u }
-#define TG_SELINUX_ENFORCE_OFFSET 1
-#define TG_SELINUX_SIGNATURE_COUNT 2
-#define TG_SELINUX_SIGNATURE { 0x01000100u, 0x01000000u }
+/* Goggles models (contract/firmware.json), one row each: the model property's value, the
+ * physical addresses of the kernel's selinux_state (tried on every firmware of the model; none:
+ * nothing is written), the enforce byte's offset and the words that identify the struct */
+#define TG_MODEL_COUNT 2
+#define TG_MODEL_PRODUCT_DEVICE { "e3t_zv902", "e3t_zv300" }
+#define TG_SELINUX_STATE_MAX 2
+#define TG_SELINUX_STATE_COUNT { 2, 0 }
+#define TG_SELINUX_STATE { { 0x17b6648u, 0x17e6888u }, { 0 } }
+#define TG_SELINUX_ENFORCE_OFFSET { 1, 1 }
+#define TG_SELINUX_SIGNATURE_MAX 2
+#define TG_SELINUX_SIGNATURE_COUNT { 2, 0 }
+#define TG_SELINUX_SIGNATURE { { 0x01000100u, 0x01000000u }, { 0 } }
 
 #define TG_SCREEN_W 1920
 #define TG_SCREEN_H 1080

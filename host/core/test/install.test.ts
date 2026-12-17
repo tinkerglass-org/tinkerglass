@@ -41,7 +41,7 @@ after(() => {
 
 watchTiming.pollMs = 100;
 
-const fw = firmwareInfo("01.00.1600");
+const fw = firmwareInfo("g3", "01.00.1600");
 const quiet = () => {};
 
 async function bundle(version: string) {
@@ -510,7 +510,7 @@ test("a leftover's older tgd: never run from /vendor; dirs it leaves count as st
 test("a firmware without a boot trigger installs the rc but does not arm", async () => {
   const dev = await goggles();
   const lines: string[] = [];
-  const unknown = firmwareInfo(null);
+  const unknown = firmwareInfo(null, null);
   assert.equal(unknown.bootStart, false);
   const res = await install(dev, await bundle("0.1.0"), { mods: [], bootStart: true }, { firmware: unknown, target: "vendor", log: (s) => lines.push(s) });
   assert.equal(res.ok, true, res.error);
@@ -709,6 +709,39 @@ test("SELinux stays enforcing (no known address): the connection opens, status w
   // the kill switch is only a state file: tried, not refused (here tgd fails: nothing installed)
   await assert.rejects(setBootMode(dev, "never"), (e: Error) => !why.test(e.message));
   assert.ok(dev.commands.some((c) => /safe on/.test(c)));
+});
+
+for (const [product, model, why] of [
+  ["e3t_zv300", "n3", /SELinux stays enforcing: no selinux_state address is verified on DJI Goggles N3; status, logs and the shell work, installing and starting the mods don't$/],
+  ["e3t_zv999", null, /these goggles \(e3t_zv999\) are not a known model; status, logs and the shell work, installing and starting the mods don't$/],
+  ["", null, /these goggles \(no ro\.product\.device\) are not a known model; /],
+] as const) {
+  test(`model ${product || "(unset)"}: no kernel write at all, the connection opens enforcing, what needs permissive refuses`, async () => {
+    const dev = stock();
+    dev.product = product;
+    await connected(dev);
+    assert.equal(dev.firmware?.model, model);
+    assert.equal(dev.firmware?.version, null, "a G3 build names no firmware of another model");
+    assert.equal(dev.permissive, false);
+    assert.ok(!dev.commands.some((c) => /devmem/.test(c)), "no devmem, not even a read");
+    assert.equal(await status(dev), null, "status works: nothing installed");
+    await assert.rejects(install(dev, await bundle("0.1.0"), { mods: [], bootStart: false }, { firmware: dev.firmware!, target: "ram", log: quiet }), why);
+    await assert.rejects(startSession(dev, { log: quiet }), why);
+    await assert.rejects(setBootMode(dev, "on"), why);
+    assert.deepEqual(dev.runconModes, [], "no runcon");
+  });
+}
+
+test("goggles of no known model are refused even when they are already permissive", async () => {
+  const dev = stock();
+  dev.product = "e3t_zv999";
+  dev.selinux = "Permissive";
+  await connected(dev);
+  assert.equal(dev.permissive, true);
+  const why = /these goggles \(e3t_zv999\) are not a known model; /;
+  await assert.rejects(install(dev, await bundle("0.1.0"), { mods: [], bootStart: false }, { firmware: dev.firmware!, target: "ram", log: quiet }), why);
+  await assert.rejects(startSession(dev, { log: quiet }), why);
+  assert.ok(!dev.commands.some((c) => /devmem|tgd|runcon/.test(c)), "nothing but the reads");
 });
 
 test("a reconnect that did not finish leaves the SELinux mode unknown: refused as unknown", async () => {

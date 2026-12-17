@@ -132,7 +132,8 @@
     "build_properties": [
       "ro.dji.build.version",
       "ro.build.display.id"
-    ]
+    ],
+    "model_property": "ro.product.device"
   },
   "limits": {
     "log_bytes": 262144,

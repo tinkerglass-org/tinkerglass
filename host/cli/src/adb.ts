@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { FirmwareInfo } from "../../core/src/contract.ts";
 import { parseRc, shq, sleep, wrapRc, type Device, type ShellResult } from "../../core/src/device.ts";
-import { connected, stayedEnforcing } from "../../core/src/selinux.ts";
+import { connected, refusal } from "../../core/src/selinux.ts";
 
 const ADB = process.env.ADB ?? "adb";
 
@@ -92,6 +92,7 @@ export async function connectDevice(serial?: string): Promise<AdbDevice> {
   if (!want && devs.length > 1) throw new Error(`several ADB devices (${devs.map((d) => d.serial).join(", ")}): use --serial`);
   const dev = new AdbDevice(want ?? devs[0].serial);
   await connected(dev);
-  if (!dev.permissive) process.stderr.write(`warning: ${stayedEnforcing(dev.firmware)}\n`);
+  const why = refusal(dev);
+  if (why) process.stderr.write(`warning: ${why}\n`);
   return dev;
 }

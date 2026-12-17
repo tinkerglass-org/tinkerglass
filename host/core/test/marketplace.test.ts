@@ -111,7 +111,7 @@ test("incompatible installation is rejected before device operations", async () 
   const unexpected = () => { throw new Error("device was touched"); };
   const dev: Device = { label: "test", sh: unexpected, push: unexpected, pull: unexpected };
   await assert.rejects(install(dev, bundle([mod("alpha", { sdk: "^2.0.0" })]), { mods: ["alpha"], bootStart: false },
-    { firmware: firmwareInfo("01.00.1600"), target: "vendor", log: () => {} }), /requires mod SDK/);
+    { firmware: firmwareInfo("g3", "01.00.1600"), target: "vendor", log: () => {} }), /requires mod SDK/);
 });
 
 test("RAM install rejects oversized plans before preflight or device operations", async () => {
@@ -128,7 +128,7 @@ test("RAM install rejects oversized plans before preflight or device operations"
   b.meta.runtime.files.push(entry);
   b.files.set(path, data);
   let preflights = 0;
-  const options = { firmware: firmwareInfo("01.00.1600"), target: "ram" as const, log: () => {},
+  const options = { firmware: firmwareInfo("g3", "01.00.1600"), target: "ram" as const, log: () => {},
     preflight: async () => { preflights++; throw new Error("preflight reached"); } };
   await assert.rejects(install(dev, b, selection, options), /preflight reached/);
   const oversized = new Uint8Array(data.length + 1);

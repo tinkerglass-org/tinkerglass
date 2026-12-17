@@ -5,7 +5,7 @@ import { existsSync, readFileSync, rmSync, statSync, writeFileSync } from "node:
 import { dirname, join } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { readBundle, sha256Hex, type Bundle } from "../../core/src/bundle.ts";
-import { device, devPath, firmware, INTERACTIVE_SHELL, type FirmwareInfo } from "../../core/src/contract.ts";
+import { device, devPath, INTERACTIVE_SHELL, supportedText, type FirmwareInfo } from "../../core/src/contract.ts";
 import { shq, sleep, type Device } from "../../core/src/device.ts";
 import { tgd, tgdOk, isHealthy, log as tgdLog, status, suspect, type TgdStatus } from "../../core/src/tgd.ts";
 import { bootStartText, stateUnreadable } from "../../core/src/bootstart.ts";
@@ -36,7 +36,7 @@ import { installedNetwork, NETWORK_USAGE, networkChanges, networkJson, networkTe
 import { toConfig } from "../../../mods/network/web/settings.ts";
 import { explainUnopenable, windowsDrivers } from "./winusb.ts";
 import { modReader, modSelection } from "./mod-reader.ts";
-import { enablePlan } from "../../core/src/duml.ts";
+import { DUML_PORTS } from "../../core/src/duml.ts";
 
 /** `--serial S` (with a space) parses as a bare flag and a positional: refused, or the command would act on
  *  whichever goggles are connected */
@@ -392,7 +392,7 @@ async function installCmd(a: Args, out: Out, target: "vendor" | "ram"): Promise<
   const dev = await connectDevice(serial(a));
   const bundle = await loadBundle(a, out, hasLocalMods, localNames.length > 0);
   const fw = deviceFirmware(dev);
-  if (fw.status !== "supported") out(`warning: firmware ${fw.version ?? "unknown"} is ${fw.status}; only ${fw.latest} is supported`);
+  if (fw.status !== "supported") out(`warning: firmware ${fw.version ?? "unknown"} is ${fw.status}; ${supportedText(fw)}`);
   const installedSnapshot = await readInstalledMods(dev);
   if (target === "vendor" && installedSnapshot?.ram)
     throw new Error("end the temporary install before installing persistently; the underlying install must be previewed");
@@ -753,7 +753,7 @@ register("doctor", {
       : rt ? `${rt}: ./tg dev test runs them in host/dev/Dockerfile's container`
       : `only for ./tg dev test: ${noRuntimeReason()} (until then, what needs Linux and a C compiler is skipped)`);
     if (process.platform === "win32") {
-      const iface = enablePlan(firmware.adb_cmd_id, []).ports[0].iface;
+      const iface = DUML_PORTS[0].iface;
       const duml = windowsDrivers(device.usb.vid, device.usb.pid).find((d) => d.iface === iface);
       if (duml) add("usb driver", /^winusb$/i.test(duml.service), /^winusb$/i.test(duml.service)
         ? `DUML interface ${iface}: WinUSB`
@@ -765,7 +765,7 @@ register("doctor", {
       : (add("goggles", false, "no ADB device (./tg adb)"), null);
     if (dev) {
       const fw = deviceFirmware(dev);
-      add("firmware", fw.status === "supported", `${fw.version ?? "unknown"} (${fw.status}; latest ${fw.latest})`);
+      add("firmware", fw.status === "supported", `${fw.version ?? "unknown"} (${fw.status}; ${fw.latest ? `latest ${fw.latest}` : supportedText(fw)})`);
       add("selinux", dev.permissive, dev.permissive ? "permissive" : stayedEnforcing(fw));
       const ro = (await dev.sh("grep ' /vendor ' /proc/mounts")).out;
       add("/vendor read-only", /\sro[,\s]/.test(ro), ro.trim().split(" ").slice(3, 4).join("") || "?");
@@ -896,7 +896,7 @@ register("adb", {
       allowScan: a.flags.has("scan"),
       confirmFirmware: async (fw) => {
         if (fw.status === "supported") return true;
-        out(`firmware ${fw.version ?? "unknown"} is not supported (latest supported: ${fw.latest})`);
+        out(`firmware ${fw.version ?? "unknown"} is not supported (latest supported: ${fw.latest ?? "none"})`);
         return a.flags.has("yes");
       },
     });
@@ -925,7 +925,7 @@ function unopenedReason(usbMod: UsbModule): string {
   if (!raw) return "no DJI device on USB (check the cable and that the goggles are switched on)";
   let err = "unknown error";
   try { raw.open(); raw.close(); } catch (e) { err = (e as Error).message; }
-  const iface = enablePlan(firmware.adb_cmd_id, []).ports[0].iface;
+  const iface = DUML_PORTS[0].iface;
   return explainUnopenable(device.usb.vid, raw.deviceDescriptor.idProduct, iface, err);
 }
 
