@@ -84,12 +84,12 @@ test("formatting", () => {
 });
 
 test("firmware warning: whenever connected goggles run anything but the tested firmware, or stay enforcing", () => {
-  assert.equal(firmwareWarning(firmwareInfo("01.00.1600"), true), null);
-  assert.match(firmwareWarning(firmwareInfo("01.00.1500"), true)!.title, /Untested firmware 01\.00\.1500/);
-  assert.match(firmwareWarning(firmwareInfo(null), true)!.title, /Unknown firmware/);
-  assert.equal(firmwareWarning(firmwareInfo("01.00.1500"), false), null, "not connected: no warning");
+  assert.equal(firmwareWarning(firmwareInfo("g3", "01.00.1600"), true), null);
+  assert.match(firmwareWarning(firmwareInfo("g3", "01.00.1500"), true)!.title, /Untested firmware 01\.00\.1500/);
+  assert.match(firmwareWarning(firmwareInfo(null, null), true)!.title, /Unknown firmware/);
+  assert.equal(firmwareWarning(firmwareInfo("g3", "01.00.1500"), false), null, "not connected: no warning");
   assert.equal(firmwareWarning(null, true), null, "not read yet");
-  assert.match(firmwareWarning(firmwareInfo("01.00.1600"), true, "SELinux stays enforcing: …")!.title, /SELinux stays enforcing/);
+  assert.match(firmwareWarning(firmwareInfo("g3", "01.00.1600"), true, "SELinux stays enforcing: …")!.title, /SELinux stays enforcing/);
 });
 
 test("a restart (no steps from the core) moves on with the session's phase", () => {
@@ -102,19 +102,29 @@ test("a restart (no steps from the core) moves on with the session's phase", () 
 });
 
 test("firmware from the build: the control link's 'version|display id' resolves like the bare property", () => {
-  assert.equal(firmwareFromBuild("10.00.67.17"), "01.00.1600");
-  assert.equal(firmwareFromBuild("10.00.67.17|anything"), "01.00.1600");
+  assert.deepEqual(firmwareFromBuild("10.00.67.17"), { model: "g3", version: "01.00.1600" });
+  assert.deepEqual(firmwareFromBuild("10.00.67.17|anything"), { model: "g3", version: "01.00.1600" });
+  assert.deepEqual(firmwareFromBuild("10.00.67.17", "g3"), { model: "g3", version: "01.00.1600" });
+  assert.equal(firmwareFromBuild("10.00.67.17", "n3"), null, "a build only counts for its own model");
   assert.equal(firmwareFromBuild("10.00.67.99|anything"), null);
   assert.equal(firmwareFromBuild(""), null, "the entries without a known build match nothing");
 });
 
-test("untested and unknown firmware: the 1600 ADB and SELinux values, no boot start", () => {
+test("Goggles 3, untested and unknown firmware: the 1600 ADB and SELinux values, no boot start", () => {
   for (const [v, status] of [["01.00.0900", "untested"], ["01.00.1500", "untested"], ["01.00.9999", "unknown"]]) {
-    const fw = firmwareInfo(v);
+    const fw = firmwareInfo("g3", v);
     assert.equal(fw.status, status);
     assert.equal(fw.adbCmdId, 100);
     assert.deepEqual(fw.selinuxState, ["0x17b6648", "0x17e6888"]);
     assert.equal(fw.selinuxEnforceOffset, 1);
     assert.equal(fw.bootStart, false);
   }
+});
+
+test("firmware warning on a model without a supported firmware names the model, not a G3 version", () => {
+  const w = firmwareWarning(firmwareInfo("n3", "01.00.0900"), true)!;
+  assert.match(w.title, /Untested firmware 01\.00\.0900/);
+  assert.match(w.body, /DJI Goggles N3/);
+  assert.doesNotMatch(w.body, /01\.00\.1600|null/);
+  assert.doesNotMatch(firmwareWarning(firmwareInfo(null, "01.00.0900"), true)!.body, /01\.00\.1600|null/);
 });

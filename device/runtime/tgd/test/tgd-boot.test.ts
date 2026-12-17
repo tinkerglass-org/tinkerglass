@@ -296,6 +296,24 @@ describe("boot", () => {
     }
   });
 
+  test("another model, or none, gets no write even where a Goggles 3 address has the signature", async () => {
+    for (const [product, shown] of [["e3t_zv300", "e3t_zv300"], ["e3t_zv999", "e3t_zv999"], [null, "\\(unset\\)"]] as const) {
+      const r = makeRoot();
+      installArmed(r);
+      fakeMem(r.dir, { [MEM_A]: 0x01000100, [MEM_B]: 0x01000100 });
+      if (product) writeFileSync(join(r.dir, "props/ro.product.device"), product);
+      else rmSync(join(r.dir, "props/ro.product.device"));
+      assert.equal(await exited(session(r, "boot")), 0);
+      assert.deepEqual([memWord(r, MEM_A), memWord(r, MEM_B)], [0x01000100, 0x01000100], `${product}: nothing written`);
+      assert.equal(read(r, "ui.log"), "", "no modded UI");
+      assert.doesNotMatch(ctl(r), /ctl\.stop dji_glasses/, "the stock UI was never stopped");
+      assert.match(read(r, "data/tinkerglass/state/last_boot"), /skipped: SELinux switch failed/);
+      const log = read(r, "data/tinkerglass/log/tinkerglass.log");
+      assert.match(log, new RegExp(`boot: no selinux_state address is known for ro\\.product\\.device=${shown}`));
+      assert.doesNotMatch(log, /cannot open \/dev\/mem/, "/dev/mem not even opened");
+    }
+  });
+
   test("a bypassed, skipped or manual start never writes kernel memory", async () => {
     const r = makeRoot();
     installArmed(r);

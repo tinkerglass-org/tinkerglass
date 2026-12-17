@@ -110,8 +110,8 @@ export function fakeMem(dir: string, words: Record<number, number>) {
   closeSync(fd);
 }
 
-/** /vendor, a fake /system/bin/dji_glasses, the build properties and an enforcing kernel whose
- *  selinux_state is at a matrix address (tgd boot's switch succeeds). */
+/** /vendor, a fake /system/bin/dji_glasses, the build properties of a Goggles 3 and an enforcing
+ *  kernel whose selinux_state is at one of its matrix addresses (tgd boot's switch succeeds). */
 export function makeFakeRoot(dir: string): void {
   mkdirSync(join(dir, "vendor/etc"), { recursive: true });   // stock; tgd never creates it
   mkdirSync(join(dir, "data"), { recursive: true });  // the data partition
@@ -123,6 +123,7 @@ export function makeFakeRoot(dir: string): void {
   const bootmode = join(dir, "sys/devices/platform/soc/soc:bootmode/bootmode");
   mkdirSync(dirname(bootmode), { recursive: true });
   writeFileSync(bootmode, "0\n");
+  writeFileSync(join(dir, "props/ro.product.device"), "e3t_zv902");
   writeFileSync(join(dir, "props/ro.dji.build.version"), "10.00.67.17");
   writeFileSync(join(dir, "props/ro.build.display.id"), "test-build");
   writeFileSync(join(dir, "props/init.svc.dji_glasses"), "running");

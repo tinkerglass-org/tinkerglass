@@ -1,29 +1,55 @@
 {
-  "$comment": "Firmware support matrix. The values at the top are used on every firmware, known or not. Keys under firmware are the formal versions the goggles report in the DUML handshake; an entry holds only what was verified on that version on a live device, never from a dump. untested: reported working elsewhere (ADB root only), build unknown. A firmware without an entry gets no boot start.",
-  "latest": "01.00.1600",
-  "$comment_selinux": "Physical addresses of the kernel's selinux_state, all tried on any firmware: the enforce byte (address + selinux_enforce_offset) is written only where the 32-bit word is one of selinux_signature (initialized, enforcing or permissive), so a wrong address writes nothing and one found on a new kernel is simply added.",
-  "selinux_state": ["0x17b6648", "0x17e6888"],
-  "selinux_enforce_offset": 1,
-  "selinux_signature": ["0x01000100", "0x01000000"],
-  "$comment_adb": "adb_cmd_id: the DUML command that enables ADB; scan_cmd_ids: what the host tries next when it does not (Developer mode).",
-  "adb_cmd_id": 100,
-  "scan_cmd_ids": [100, 101, 102, 99, 103, 96, 97, 98, 104, 105, 106, 107, 108, 109, 110, 111],
-  "firmware": {
-    "01.00.1600": {
-      "status": "supported",
-      "build": "10.00.67.17",
-      "boot_start": true,
-      "boot_start_note": "init never reads an rc from writable storage, but upgrade_test's saved-command hook runs a fixed line from /cache/upgrade_test on every normal boot; that line sets ctl.loadrc, which makes init parse /vendor/tinkerglass/boot.rc in RAM. Boot start stays off until `tg boot on`."
+  "$comment": "Support matrix per goggles model. Every value holds only for its model: a model is recognized by ro.product.device over ADB and by the device id of the DUML handshake, and goggles that match no model get no kernel write, no DUML command after the handshake and no boot start. Keys under firmware are the formal versions the goggles report in the DUML handshake; an entry holds only what was verified on that version on a live device, never from a dump. untested: reported working elsewhere (ADB root only), build unknown. A firmware without an entry gets no boot start.",
+  "$comment_selinux": "selinux_state: physical addresses of the kernel's selinux_state, all tried on every firmware of the model: the enforce byte (address + selinux_enforce_offset) is written only where the 32-bit word is one of selinux_signature (initialized, enforcing or permissive), so a wrong address writes nothing and one found on a new kernel is simply added. An empty list: no address verified on the model, SELinux stays enforcing.",
+  "$comment_adb": "adb_cmd_id: the DUML command that enables ADB (null: none verified, nothing is sent); scan_cmd_ids: what the host tries next when it does not (Developer mode).",
+  "models": {
+    "g3": {
+      "name": "DJI Goggles 3",
+      "product_device": "e3t_zv902",
+      "duml_device_id": "zv902",
+      "latest": "01.00.1600",
+      "selinux_state": ["0x17b6648", "0x17e6888"],
+      "selinux_enforce_offset": 1,
+      "selinux_signature": ["0x01000100", "0x01000000"],
+      "adb_cmd_id": 100,
+      "scan_cmd_ids": [100, 101, 102, 99, 103, 96, 97, 98, 104, 105, 106, 107, 108, 109, 110, 111],
+      "firmware": {
+        "01.00.1600": {
+          "status": "supported",
+          "build": "10.00.67.17",
+          "boot_start": true,
+          "boot_start_note": "init never reads an rc from writable storage, but upgrade_test's saved-command hook runs a fixed line from /cache/upgrade_test on every normal boot; that line sets ctl.loadrc, which makes init parse /vendor/tinkerglass/boot.rc in RAM. Boot start stays off until `tg boot on`."
+        },
+        "01.00.1500": {
+          "status": "untested",
+          "boot_start": false,
+          "boot_start_note": "the boot hook is verified on 01.00.1600 only"
+        },
+        "01.00.0900": {
+          "status": "untested",
+          "boot_start": false,
+          "boot_start_note": "the boot hook is verified on 01.00.1600 only"
+        }
+      }
     },
-    "01.00.1500": {
-      "status": "untested",
-      "boot_start": false,
-      "boot_start_note": "the boot hook is verified on 01.00.1600 only"
-    },
-    "01.00.0900": {
-      "status": "untested",
-      "boot_start": false,
-      "boot_start_note": "the boot hook is verified on 01.00.1600 only"
+    "n3": {
+      "$comment": "A skeleton: nothing is verified on a live N3 yet. Root ADB is reported on 01.00.0900 only, and DJI's factory test event there uses DUML ids 96-101, so no command id is listed until one is verified.",
+      "name": "DJI Goggles N3",
+      "product_device": "e3t_zv300",
+      "duml_device_id": null,
+      "latest": null,
+      "selinux_state": [],
+      "selinux_enforce_offset": 1,
+      "selinux_signature": [],
+      "adb_cmd_id": null,
+      "scan_cmd_ids": [],
+      "firmware": {
+        "01.00.0900": {
+          "status": "untested",
+          "boot_start": false,
+          "boot_start_note": "nothing of tinkerglass is verified on DJI Goggles N3"
+        }
+      }
     }
   }
 }

@@ -50,6 +50,14 @@ Newest first.
 - Syncs `<run>/ui/palette` via `tg_ui_load_palette`, coloring the console live and restoring the
   original palette when removed.
 
+### Changed
+
+- `contract/firmware.json` holds its values per goggles model (`models`), recognized by
+  `ro.product.device` over ADB and by the DUML handshake's device id. Goggles 3 keeps every value it
+  had. Goggles of no known model get no SELinux switch, no ADB command and no install; DJI Goggles N3
+  is listed with no verified value yet (docs/safety.md, I13). In `tg_contract.h` the platform's
+  `TG_SELINUX_*` values became one row per model, read only by `tgd`.
+
 ## 0.4.0 - 2026-12-14
 
 ### Added

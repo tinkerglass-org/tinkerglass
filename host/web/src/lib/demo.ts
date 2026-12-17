@@ -45,7 +45,7 @@ function status(p: Partial<TgdStatus> = {}, running = true, healthy = true): Tgd
 
 export async function demo(name: string) {
   await app.loadBundle().catch(() => {});
-  const fw = name.includes("untested") ? firmwareInfo("01.00.1500") : firmwareInfo("01.00.1600");
+  const fw = name.includes("untested") ? firmwareInfo("g3", "01.00.1500") : firmwareInfo("g3", "01.00.1600");
   const connect = () => {
     app.dev = fakeDev;
     app.g = new AdbGoggles(fakeDev);
@@ -61,7 +61,7 @@ export async function demo(name: string) {
     case "needclick": app.needClick = true; break;
     case "install": connect(); app.status = null; app.screen = "install"; break;
     case "natartos": connect(); app.status = null; app.legacy = { present: true, running: false, version: "1.4", leftovers: true }; app.screen = "install"; break;
-    case "fwdialog": connect(); app.status = null; app.screen = "install"; app.fwQuestion = { fw: firmwareInfo("01.00.1500"), when: "install", answer: () => {} }; break;
+    case "fwdialog": connect(); app.status = null; app.screen = "install"; app.fwQuestion = { fw: firmwareInfo("g3", "01.00.1500"), when: "install", answer: () => {} }; break;
     case "upload": {
       connect(); app.screen = "working"; app.busy = "Installing"; app.op = { kind: "install", title: "Installing tinkerglass" };
       const t = timeline(["check", "prepare", "upload", "commit", "start", "health"], now - 7000, { totalHint: 420_000 });

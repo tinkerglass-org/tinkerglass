@@ -1,10 +1,10 @@
 /// <reference types="w3c-web-usb" />
-// The DUML pipe follows interface 4's own endpoints in every USB mode.
+// The DUML pipe follows interface 4's own endpoints in every USB mode; ADB is enabled only on a
+// model the contract names.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { enablePlan } from "../src/duml.ts";
-import { firmware } from "../src/contract.ts";
-import { resolvePipes } from "../src/usb.ts";
+import { DUML_PORTS, handshakePlan } from "../src/duml.ts";
+import { enableAdb, resolvePipes } from "../src/usb.ts";
 
 type If = { n: number; cls: [number, number, number]; eps: [number, "in" | "out"][] };
 function fakeDevice(ifs: If[]): USBDevice {
@@ -19,7 +19,7 @@ function fakeDevice(ifs: If[]): USBDevice {
 }
 const bulkIf = (n: number, out: number, inp: number, cls: [number, number, number] = [0xff, 0x43, 1]): If =>
   ({ n, cls, eps: [[out, "out"], [inp, "in"]] });
-const ports = enablePlan(firmware.adb_cmd_id, []).ports;
+const ports = DUML_PORTS;
 
 test("stock mode: interface 4 with endpoints 4 OUT / 5 IN", () => {
   // rndis 0-1, mass storage 2, DJI bulk 3-7 (as read from the goggles)
@@ -55,3 +55,57 @@ test("an older tinkerglass layout: interface 4 keeps DUML but its endpoints move
   ]);
   assert.deepEqual(resolvePipes(d, ports)[0], { iface: 4, epOut: 5, epIn: 5 });
 });
+
+/** Goggles in the stock mode that answer the handshake with `id` and switch to ADB when the
+ *  enable command arrives. */
+function dumlGoggles(id: string) {
+  const sent: Uint8Array[] = [];
+  const listeners = new Set<(e: { device: unknown }) => void>();
+  let answered = false;
+  const d = {
+    productName: "Goggles", configuration: null as unknown,
+    open: async () => {}, close: async () => {},
+    selectConfiguration: async () => { d.configuration = fakeDevice([bulkIf(4, 4, 5)]).configuration; },
+    claimInterface: async () => {}, releaseInterface: async () => {},
+    transferOut: async (_ep: number, data: Uint8Array) => {
+      sent.push(data);
+      if (data[9] === 0x07) for (const l of listeners) l({ device: d });   // the WMS command set: re-enumerates
+      return { status: "ok", bytesWritten: data.length };
+    },
+    transferIn: async () => {
+      if (answered) return new Promise(() => {});
+      answered = true;
+      const xml = `<dji><device id="${id}"><firmware formal="01.00.1600"/></device></dji>`;
+      return { status: "ok", data: new DataView(new TextEncoder().encode(xml).buffer) };
+    },
+  };
+  const usb = {
+    addEventListener: (_: string, l: (e: { device: unknown }) => void) => listeners.add(l),
+    removeEventListener: (_: string, l: (e: { device: unknown }) => void) => listeners.delete(l),
+  };
+  return { usb: usb as unknown as USB, pick: async () => d as unknown as USBDevice, sent };
+}
+
+const hex = (b: Uint8Array) => Buffer.from(b).toString("hex");
+const handshakeHex = new Set(handshakePlan().handshake.map(hex));
+
+test("Goggles 3 (DUML device id zv902, as read from the goggles): the known command enables ADB", async () => {
+  const g = dumlGoggles("zv902");
+  const r = await enableAdb(g.usb, { log: () => {}, pick: g.pick, confirmFirmware: async () => true });
+  assert.equal(r.firmware.model, "g3");
+  assert.equal(r.cmdId, 100);
+  const extra = g.sent.filter((p) => !handshakeHex.has(hex(p)));
+  assert.equal(extra.length, 1);
+  assert.equal(extra[0][10], 100);
+});
+
+for (const id of ["zv300", "wm170"]) {
+  test(`DUML device id ${id} (no verified model): nothing but the handshake is sent, and the error says why`, async () => {
+    const g = dumlGoggles(id);
+    let asked = false;
+    await assert.rejects(enableAdb(g.usb, { log: () => {}, pick: g.pick, allowScan: true, confirmFirmware: async () => (asked = true) }),
+      new RegExp(`^Error: these goggles \\(DUML device id ${id}\\) are not a known model: nothing was sent to enable ADB$`));
+    assert.ok(g.sent.length > 0 && g.sent.every((p) => handshakeHex.has(hex(p))), "handshake packets only");
+    assert.equal(asked, false, "not even asked about the firmware");
+  });
+}

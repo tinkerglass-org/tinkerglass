@@ -15,6 +15,8 @@ export class FakeGoggles implements Device {
   selinux: "Enforcing" | "Permissive" = "Enforcing";
   /** false: a kernel without a known selinux_state address (the devmem switch changes nothing) */
   switchable = true;
+  /** ro.product.device: a Goggles 3 unless a test says otherwise */
+  product = "e3t_zv902";
   /** the mode at each `runcon` (the switch into the boot domain is denied under enforcing) */
   readonly runconModes: string[] = [];
   constructor(readonly root: string) {}
@@ -39,6 +41,7 @@ export class FakeGoggles implements Device {
       if (this.switchable) this.selinux = "Permissive";
       return { out: "", code: 0 };
     }
+    if (/^getprop ro\.product\.device$/.test(cmd)) return { out: `${this.product}\n`, code: 0 };
     if (/^getprop ro\.dji\.build\.version/.test(cmd)) return { out: "10.00.67.17\n", code: 0 };
     if (/^setprop /.test(cmd)) return { out: "", code: 0 };
     // the running tgd is the host build: report what the goggles would, the installed tgd

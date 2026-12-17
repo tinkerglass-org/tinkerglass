@@ -1,10 +1,11 @@
 /// <reference types="w3c-web-usb" />
 // Enable root ADB over USB with DJI's own DUML command (ported from toolya's
 // WebUSB client). Works with navigator.usb in the browser and with the `usb`
-// package's WebUSB implementation in Node. Sends the firmware's known cmd_id
-// only; the 0x60–0x6F scan of unknown commands needs allowScan (Developer mode).
-import { device as contract, firmware, firmwareInfo, type FirmwareInfo } from "./contract.ts";
-import { enablePlan, parseHandshake, type DumlPort } from "./duml.ts";
+// package's WebUSB implementation in Node. Sends the model's known cmd_id only, and
+// nothing after the handshake to goggles whose model the contract does not name; the scan
+// of the model's other commands needs allowScan (Developer mode).
+import { device as contract, firmwareInfo, modelFromDuml, type FirmwareInfo } from "./contract.ts";
+import { enablePlan, handshakePlan, parseHandshake, type DumlPort } from "./duml.ts";
 import { sleep } from "./device.ts";
 
 export interface EnableResult {
@@ -127,12 +128,13 @@ export async function enableAdb(usb: USB, opts: EnableOpts): Promise<EnableResul
   if (adbInterfacePresent(d)) {
     try { await d.close(); } catch { /* ignore */ }
     log("ADB is already enabled");
-    return { alreadyEnabled: true, firmware: firmwareInfo(null), deviceName: d.productName };
+    return { alreadyEnabled: true, firmware: firmwareInfo(null, null), deviceName: d.productName };
   }
 
-  const probe = enablePlan(firmware.adb_cmd_id, []);
+  const probe = handshakePlan();
   let live: Pipe | undefined;
   let fwVersion: string | undefined;
+  let deviceId: string | undefined;
   let claimed = 0;
   let claimErr: string | undefined;
   for (const pipe of resolvePipes(d, probe.ports)) {
@@ -144,6 +146,7 @@ export async function enableAdb(usb: USB, opts: EnableOpts): Promise<EnableResul
     log("handshake…");
     const hs = parseHandshake(await handshake(d, pipe, probe.handshake, probe.initCount));
     fwVersion ??= hs.firmware;
+    deviceId ??= hs.device;
     if (hs.ok) { live = pipe; break; }
     try { await d.releaseInterface(pipe.iface); } catch { /* ignore */ }
   }
@@ -152,15 +155,21 @@ export async function enableAdb(usb: USB, opts: EnableOpts): Promise<EnableResul
     if (claimed === 0) throw new UsbClaimError(claimErr);
     throw new Error("the goggles did not answer on any DUML interface — check the cable and that they are switched on");
   }
-  const fw = firmwareInfo(fwVersion ?? null);
-  log(`firmware ${fw.version ?? "unknown"} (${fw.status})`);
+  const fw = firmwareInfo(modelFromDuml(deviceId), fwVersion ?? null, deviceId ?? null);
+  log(`${fw.modelName ?? `goggles ${deviceId ?? "without a device id"}`}, firmware ${fw.version ?? "unknown"} (${fw.status})`);
+  const adbCmdId = fw.adbCmdId;
+  if (adbCmdId === null) {
+    try { await d.close(); } catch { /* ignore */ }
+    throw new Error(`${fw.model === null ? `these goggles (DUML device id ${deviceId ?? "missing"}) are not a known model`
+      : `no ADB command is verified on ${fw.modelName}`}: nothing was sent to enable ADB`);
+  }
   if (!(await opts.confirmFirmware(fw))) {
     try { await d.close(); } catch { /* ignore */ }
     throw new Error("stopped before enabling ADB");
   }
 
-  const plan = enablePlan(fw.adbCmdId, opts.allowScan ? firmware.scan_cmd_ids : []);
-  log(`enabling ADB (cmd_id 0x${fw.adbCmdId.toString(16)})…`);
+  const plan = enablePlan(adbCmdId, opts.allowScan ? fw.scanCmdIds : []);
+  log(`enabling ADB (cmd_id 0x${adbCmdId.toString(16)})…`);
   let cmdId = await sendUntilGone(usb, d, live, [plan.enable], 5000);
   if (cmdId === null && opts.allowScan && plan.candidates.length) {
     log("no switch; scanning other cmd_ids (Developer mode)…");
