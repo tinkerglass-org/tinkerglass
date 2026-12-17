@@ -75,7 +75,7 @@ async function loadBundle(a: Args, out: Out, includeLocalMods: boolean, namedLoc
   // nothing to build from: the release of this version (local mods and `dev push` still need a checkout)
   if (INSTALLED && !includeLocalMods && !namedLocalMods) {
     out(`downloading the release v${packageVersion()}…`);
-    return releaseBundle(packageVersion(), repoName(a));
+    return releaseBundle(packageVersion(), repoName(a), { warn: (s) => out(s) });
   }
   // every built file only with --verbose; otherwise what changed in the tree and a summary
   const verbose = a.flags.has("verbose");
@@ -753,7 +753,7 @@ register("doctor", {
     add("dependencies", depsOk, depsOk ? "installed" : "pnpm install");
     add("adb", adbAvailable(), adbAvailable() ? "found" : "Android platform-tools: https://developer.android.com/tools/releases/platform-tools");
     add("ndk", !!findNdk(), findNdk() ?? ndkMissing());
-    add("gh", has("gh"), has("gh") ? "found" : "only for --pr and tg web without an NDK, in a checkout: https://cli.github.com");
+    add("gh", has("gh"), has("gh") ? "found" : "only for --pr, tg web without an NDK in a checkout, and a version with no release: https://cli.github.com");
     // the host tests: all of them natively on Linux with a C compiler, else in a container
     const native = nativeComplete(), rt = native ? null : containerRuntime();
     add("tests", native || !!rt, native ? "Linux with a C compiler: tg dev test runs every test here"

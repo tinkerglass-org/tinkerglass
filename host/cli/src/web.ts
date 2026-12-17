@@ -227,8 +227,8 @@ register("web", {
       const port = a.flags.get("port") === undefined ? 5173 : Number(a.flags.get("port"));
       if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error("--port needs a port number");
       out(`downloading the release v${version}…`);
-      const { dir, site } = await releaseSite(version, repoName(a));
-      out(`release v${version} at http://localhost:${port}/app/ ; Ctrl-C to stop`, { ok: true, url: `http://localhost:${port}/app/`, release: `v${version}` });
+      const { dir, site, from } = await releaseSite(version, repoName(a), { warn: (s) => out(s) });
+      out(`${from} at http://localhost:${port}/app/ ; Ctrl-C to stop`, { ok: true, url: `http://localhost:${port}/app/`, from });
       try { return await serveStatic(site, port); } finally { rmSync(dir, { recursive: true, force: true }); }
     }
     setProxyEnv(a, env);

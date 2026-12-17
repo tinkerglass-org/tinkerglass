@@ -7,7 +7,7 @@
 | Node ≥ 24 and pnpm | host code, web app, `tg` (`pnpm install` once) |
 | Android NDK r25+ | only to compile the code that runs on the goggles (`ANDROID_NDK_HOME`, or the newest `~/Android/Sdk/ndk/*`; Windows: `%LOCALAPPDATA%\Android\Sdk\ndk\<version>`, where the zip from developer.android.com can simply be unpacked). Without it, `tg web` and `tg dev push --pr=<n>` use the bundle CI built |
 | adb (platform-tools) | talking to the goggles from the CLI |
-| gh | `tg install --pr=<n>`, `tg dev push --pr=<n>`, `tg web --pr=<n>`, and `tg web` without an NDK in a checkout (CI artifacts need a login); not an installed `tg install` or `tg web` |
+| gh | `tg install --pr=<n>`, `tg dev push --pr=<n>`, `tg web --pr=<n>`, `tg web` without an NDK in a checkout, and the fallback of an installed `tg install` or `tg web` for a version with no release (CI artifacts need a login); not needed when the release exists |
 | a C compiler on Linux, or Docker/Podman | the host tests of the C code (`tgd`, hub, link, core modules, bridge): `tg dev test` runs them natively on Linux with a C compiler, elsewhere in a container (`host/dev/Dockerfile`); without either they are reported as skipped |
 
 `tg` is the CLI. Installed globally it works on any computer. From nothing but git: pnpm 12 is a standalone binary
@@ -21,7 +21,8 @@ release (`pnpm add -g github:tinkerglass-org/tinkerglass#v<version>`), showing b
 device commands. With no tree to build from, `tg install` and `tg web` take the GitHub release `v<version>` of their own
 `package.json` version (a public release asset of `tinkerglass-org/tinkerglass`, downloaded over HTTPS without `gh`; `--repo=owner/name` names another): `tg install`
 its `tinkerglass-<version>.zip` bundle, `tg web` the `site/` inside, served on `localhost:5173` (`--port=<n>`). A release whose
-bundle is of another version is refused, and so is a version with no release (the unreleased `main`: use a checkout, or `--pr=<n>`).
+bundle is of another version is refused. A version with no release (an unreleased `main`) falls back, with a warning, to the latest
+successful CI build of `main` (`gh run download`: this needs `gh` and a login, and the build may not match the installed `tg`).
 `tg web --build|--bundle|--base|--local-proxy`, `tg dev build|pack|panel|proto|proto-mod|schema|test|push` and installing named
 mods refuse and ask for a checkout.
 
