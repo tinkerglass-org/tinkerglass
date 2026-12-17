@@ -17,6 +17,7 @@ import { readBundle } from "../../core/src/bundle.ts";
 import proxyContract from "../../../contract/mod-proxy.json" with { type: "json" };
 import { isCore } from "../../core/src/mod/manifest.ts";
 import { build, findNdk, localBuildModDirs, selectBuildMods } from "./build.ts";
+import { headCommit } from "./git-head.ts";
 import { watchLocalMods } from "./local-watch.ts";
 import { proxyOptions } from "./proxy-options.ts";
 import { ghRepo, INSTALLED, packageVersion, repoName, requireCheckout, ROOT, register, type Args } from "./registry.ts";
@@ -255,7 +256,8 @@ register("web", {
         out("building the mods…");
         zip = join(ROOT, (await build(ROOT, { coreOnly: staticBuild, experimental: a.flags.has("experimental"), log: a.json ? undefined : (s) => out(`  ${s}`) })).zip);
       } else {
-        const sha = execFileSync("git", ["-C", ROOT, "rev-parse", "HEAD"]).toString().trim();
+        const sha = headCommit(ROOT);
+        if (!sha) throw new Error("no Android NDK, and this tree's commit is unknown (no .git?), so there is no CI bundle to take: use --bundle=<zip>");
         out(`no Android NDK: using the CI bundle of ${sha.slice(0, 8)}…`);
         zip = ciBundle(sha);
       }
