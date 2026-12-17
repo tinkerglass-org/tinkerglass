@@ -1,4 +1,4 @@
-import device from "../../contract/device.json" with { type: "json" };
+import { device } from "../../contract/platforms.ts";
 
 export interface PanelManifest {
   id: string;

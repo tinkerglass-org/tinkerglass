@@ -9,7 +9,7 @@ import { BUNDLE_SCHEMA, readBundle, sha256Hex, writeBundle, type BundleMeta, typ
 import { composeLocalMods, type LocalModRelease } from "../../core/src/mod/compose.ts";
 import { dirName, isAlpha, isCore, modRoot, preloadPath, requiredIds, validateManifest, type BuildUnit, type Manifest } from "../../core/src/mod/manifest.ts";
 import { MOD_RELEASE_ASSET, readModRelease, writeModRelease, type ModReleaseMeta, type PanelFile } from "../../core/src/mod/release.ts";
-import device from "../../../contract/device.json" with { type: "json" };
+import { device } from "../../../contract/platforms.ts";
 import { gen, genMod, MOD_CONTRACT } from "./gen.ts";
 import { checkModProtos, protoStatus } from "./genproto.ts";
 import { allSettledOrThrow, exec, ObjCache, toolchainId } from "./objcache.ts";

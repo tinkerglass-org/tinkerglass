@@ -440,7 +440,7 @@ device-native mod code runs with device privileges.
   zeros (`01.00.1600` is `1.0.1600`). Installation is blocked unless the platform is listed
   and its range matches; an unknown firmware version also blocks installation. Offline
   previews warn that compatibility is unchecked.
-  For now, platform matching uses this build's target in `contract/device.json`, not device detection.
+  For now, platform matching uses this build's target in `contract/zv902/device.json`, not device detection.
   Schema 2 retains its optional `firmware` array and warning-only behavior.
 - `maturity` is `stable` (default), `alpha`, `beta` or `eol`. Beta mods are included and shown
   by default, with a warning label; the experimental opt-in controls alpha mods only. End-of-life
@@ -449,7 +449,7 @@ device-native mod code runs with device privileges.
   `maturity: "stable"`. Schema 2 retains `experimental`.
 - `int` settings are sliders on the goggles and in the app (`min`, `max`, `step`, optional
   `unit` such as `"%"`).
-- A mod has at most 32 settings, of which at most 6 `string` ones (`contract/device.json` `limits`
+- A mod has at most 32 settings, of which at most 6 `string` ones (`contract/zv902/device.json` `limits`
   `settings_fields` and `settings_strings`: what its page on the goggles holds); validation refuses more.
 - `string` settings are text fields in the app; the goggles have no keyboard, so the mod's page lists them
   read-only under "Set in the web app", at the foot of the page (a `secret` one only as set, not set or the default); with
@@ -512,7 +512,7 @@ device-native mod code runs with device privileges.
 
 ## A mod's own contract
 
-The platform contract (`contract/device.json`, generated into `tg_contract.h`) names what tgd, the
+The platform contract (`contract/zv902/device.json`, generated into `tg_contract.h`) names what tgd, the
 loader and the core modules use. Values only your mod uses (its file names, timeouts, a stock path
 only it touches) go in `contract.json` next to `mod.json`, as blocks of named values
 ([schema](../contract/mod-contract.schema.json)):
@@ -546,7 +546,7 @@ belong on the mods' pages. The rail has a LIVE footer and Logs has a source pill
 core.display draws pills by DJI's own readouts. None of it knows a mod by name: a mod
 gets each part by declaring it in `home` and writing a status file. The limits (`cards`, `mods`,
 `devices`, `errors`, `footer`, `logs`, `sources`, `pills`, `peers`) and the glyph names are in
-`contract/device.json` `home`.
+`contract/zv902/device.json` `home`.
 
 ```json
 "home": {

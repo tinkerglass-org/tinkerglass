@@ -96,7 +96,7 @@ while [ -d "$R" ]; do sleep 0.05; done
 `;
 
 // /dev/mem as a sparse file: physical address = file offset. The matrix's addresses
-// (contract/firmware.json) are 0x17b6648 and 0x17e6888.
+// (contract/zv902/firmware.json) are 0x17b6648 and 0x17e6888.
 export const MEM_A = 0x17b6648, MEM_B = 0x17e6888;
 export function fakeMem(dir: string, words: Record<number, number>) {
   mkdirSync(join(dir, "dev"), { recursive: true });

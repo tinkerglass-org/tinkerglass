@@ -1,6 +1,5 @@
-// The device contract (contract/*.json), typed for TypeScript.
-import device from "../../../contract/device.json" with { type: "json" };
-import firmware from "../../../contract/firmware.json" with { type: "json" };
+// The device contract of this build's platform (contract/<platform>/*.json, see contract/platforms.ts), typed for TypeScript.
+import { device, firmware } from "../../../contract/platforms.ts";
 
 export { device, firmware };
 

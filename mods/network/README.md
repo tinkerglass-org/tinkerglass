@@ -133,7 +133,7 @@ another mod sets these two for the child.
 `changed=0` (a different requested mode fails: `network down` first). A caller behind another
 `up` shares its result: if that attempt fails, the caller fails rather than starting a second
 cold join. Behind a `down` it waits, then makes one attempt. Budget `network.up_ms` (90 s in
-`contract/device.json`) for that wait and one cold join (driver load, interface, association
+`contract/zv902/device.json`) for that wait and one cold join (driver load, interface, association
 and DHCP). On success the interface has an address and one process named `network` stays behind,
 the **holder**, whose pid and start time are in the state file. The holder takes the link down on
 SIGTERM (`network down`, or `tgd` stopping the session, which stops every program of the install

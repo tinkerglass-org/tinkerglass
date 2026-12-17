@@ -187,7 +187,7 @@ A weak burst can still carry reliable colour: the decoder checks whether its pha
 
 ## Files
 
-In the mod's data folder (`analog_dir` in [contract/device.json](../../contract/device.json)):
+In the mod's data folder (`analog_dir` in [contract/zv902/device.json](../../contract/zv902/device.json)):
 
 | File | Who writes | What |
 |---|---|---|

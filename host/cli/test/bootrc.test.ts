@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import device from "../../../contract/device.json" with { type: "json" };
+import { device } from "../../../contract/platforms.ts";
 import { checkBootRc } from "../src/build.ts";
 
 const rc = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "../../../device/runtime/boot/boot.rc"), "utf8");

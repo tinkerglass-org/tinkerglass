@@ -7,7 +7,7 @@ import { dirname, join, resolve } from "node:path";
 import { hostC } from "../../../../host/testing.ts";
 import { fileURLToPath } from "node:url";
 import { tmpDir } from "../../../../host/leftovers.ts";
-import device from "../../../../contract/device.json" with { type: "json" };
+import { device } from "../../../../contract/platforms.ts";
 
 const { after, before, test } = hostC;
 

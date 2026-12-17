@@ -9,11 +9,12 @@ import { dirname, join, resolve } from "node:path";
 import { linuxC } from "../../../host/testing.ts";
 import { fileURLToPath } from "node:url";
 import { tmpDir } from "../../../host/leftovers.ts";
+import { device } from "../../../contract/platforms.ts";
 
 const { after, before, test } = linuxC;
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
-const CONTRACT = JSON.parse(readFileSync(join(REPO, "contract/device.json"), "utf8"));
+const CONTRACT = device;
 const { analog_dir: DATA, log: LOG, run: RUN, config: CONFIG } = CONTRACT.paths;
 const FRESH_MIN: number = CONTRACT.limits.analog_search_fresh_min;
 const POPUP_DIR = dirname(CONTRACT.files.popup as string);

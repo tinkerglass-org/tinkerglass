@@ -2,7 +2,7 @@
   import { resolve } from "$app/paths";
   import Icon, { type IconName } from "#web/components/Icon.svelte";
   import { DISCORD_URL, REPO_URL } from "#web/site.ts";
-  import firmware from "../../../../contract/firmware.json";
+  import { firmware } from "../../../../contract/platforms.ts";
 
   const features: { icon: IconName; title: string; text: string }[] = [
     { icon: "monitor", title: "PC Display", text: "Use the goggles as a monitor for your computer, with head tracking." },

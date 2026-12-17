@@ -51,7 +51,7 @@ manifests, plans an install and transfers an extracted staging tree with a line-
   UP_INFO_BLK_UP_TEST_SAVED_CMD         the fixed command line init gets
 ```
 
-Every directory above has the mode and SELinux label that `contract/device.json` (`tree`) gives
+Every directory above has the mode and SELinux label that `contract/zv902/device.json` (`tree`) gives
 its class; `tgd` creates and repairs them at every commit and session start (umask 022), so two
 units end up identical whatever created a folder first (the ADB shell has umask 000, init 077).
 Host code creates the upload area before it has a `tgd` to run. Commit removes its own stage;
@@ -164,7 +164,7 @@ Result:
   from the right edge (ease-out over `limits.popup_slide_ms`), moved on the UI thread; frames copied
   meanwhile are invalidated in the popup's own coordinates.
   It also draws the status pills (`badge.h`): a card left of DJI's bottom readouts, as tall as
-  their icons (`contract/device.json` `status_badge`), with the pills the mods declare
+  their icons (`contract/zv902/device.json` `status_badge`), with the pills the mods declare
   (`home.pills` in mod.json, [mods.md](mods.md#home)) in Home order. Each pill is a `pill=` line
   of the mod's status file while its writer lives, else the declared glyph in grey. A grey pill is
   a muted outline, a coloured one a solid fill with dark ink. core.display's own `status_icons`
@@ -373,7 +373,7 @@ control link by itself. The mode then lasts until the goggles restart. A tempora
 Interfaces 0–4 are those of DJI's stock mode, endpoint addresses included (DUML stays OUT 0x04 /
 IN 0x85). Control 0 and control 1 are identical: same protocol, same data. The two exist so a
 browser and a PC app can be connected at the same time; each USB interface is held by one
-program. Video is the only interface with its own purpose. Values: `contract/device.json`
+program. Video is the only interface with its own purpose. Values: `contract/zv902/device.json`
 `usb.*`.
 
 - **The endpoint budget.** The controller has 11 IN and 11 OUT endpoints (a hardware limit), and
@@ -771,7 +771,7 @@ for design work ([demo.ts](../host/web/src/lib/demo.ts); not in builds).
 ## Boot start
 
 Boot start is **opt-in** (`tg boot on`, or an install with `--boot-start`) and offered per firmware
-(`contract/firmware.json`). On fw 01.00.1600 init reads no rc file from writable storage, so
+(`contract/zv902/firmware.json`). On fw 01.00.1600 init reads no rc file from writable storage, so
 the start goes through DJI's saved-command hook: `tgd` plants one fixed command line in
 `/cache/upgrade_test`, `upgrade_test` runs it once on the next boot, it makes init parse
 `/vendor/tinkerglass/boot.rc` (`ctl.loadrc`) and sets the property that starts `tgd boot` in the
