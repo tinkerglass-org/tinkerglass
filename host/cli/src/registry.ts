@@ -1,9 +1,34 @@
 // Command registry of `tg` (separate module so command files can register
 // themselves without an import cycle).
-import { dirname, resolve } from "node:path";
+import { readFileSync } from "node:fs";
+import { UPSTREAM } from "./release.ts";
+import { dirname, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 export const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
+
+/** Installed as a dependency (pnpm add github:…): no devDependencies, no git, and its files are shared with the package store. */
+export const INSTALLED = ROOT.split(sep).includes("node_modules");
+
+export function packageVersion(): string {
+  return (JSON.parse(readFileSync(resolve(ROOT, "package.json"), "utf8")) as { version: string }).version;
+}
+
+/** The repository whose releases an installed copy uses: --repo, else tinkerglass's. */
+export function repoName(a: Args): string {
+  const given = a.flags.get("repo");
+  return typeof given === "string" ? given : UPSTREAM;
+}
+
+/** `gh` resolves a repository from the working directory; an installed copy is not in one, so it names tinkerglass's. */
+export function ghRepo(a: Args): string[] {
+  return typeof a.flags.get("repo") === "string" || INSTALLED ? ["-R", repoName(a)] : [];
+}
+
+/** Commands that build or generate need a checkout; the device commands work from an install. */
+export function requireCheckout(what: string): void {
+  if (INSTALLED) throw new Error(`${what} needs a checkout: git clone https://github.com/tinkerglass-org/tinkerglass && cd tinkerglass && pnpm install, then pnpm tg …`);
+}
 
 export interface Args {
   cmd: string;

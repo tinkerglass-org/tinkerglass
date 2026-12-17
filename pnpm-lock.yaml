@@ -218,6 +218,9 @@ importers:
       semver:
         specifier: ^7.7.2
         version: 7.8.6
+      tsx:
+        specifier: ^4.23.15
+        version: 4.23.15
     devDependencies:
       '@bufbuild/buf':
         specifier: 1.75.0
@@ -249,9 +252,6 @@ importers:
       ts-proto:
         specifier: 2.23.9
         version: 2.23.9
-      tsx:
-        specifier: ^4.23.15
-        version: 4.23.15
       typescript:
         specifier: ^6.0.3
         version: 6.0.3

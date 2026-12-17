@@ -6,6 +6,18 @@ Newest first.
 
 ## Unreleased
 
+### Added
+
+- `tg` installs from GitHub without a clone (`pnpm add -g github:tinkerglass-org/tinkerglass`). Without a
+  checkout, `tg install` and `tg web` download the release of the installed version (no `gh` needed; without a release they warn and take
+  the latest CI build of `main`, which needs `gh`), and `--pr` defaults to the upstream repository.
+- `tg self-update` moves an installed `tg` to the newest GitHub release with pnpm, and does nothing
+  when it is current (`--check` only reports).
+
+### Changed
+
+- The `./tg` and `tg.cmd` launchers are gone: `pnpm tg …` in a checkout, `tg` when installed.
+
 ### SDK 1.4.0
 
 - `tg_style` in [tg_palette.h](device/sdk/tg_palette.h) and `tg_ui_set_style`: a theme can change the

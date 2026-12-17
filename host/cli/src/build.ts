@@ -10,6 +10,7 @@ import { composeLocalMods, type LocalModRelease } from "../../core/src/mod/compo
 import { dirName, isAlpha, isCore, modRoot, preloadPath, requiredIds, validateManifest, type BuildUnit, type Manifest } from "../../core/src/mod/manifest.ts";
 import { MOD_RELEASE_ASSET, readModRelease, writeModRelease, type ModReleaseMeta, type PanelFile } from "../../core/src/mod/release.ts";
 import device from "../../../contract/device.json" with { type: "json" };
+import { requireCheckout } from "./registry.ts";
 import { gen, genMod, MOD_CONTRACT } from "./gen.ts";
 import { checkModProtos, protoStatus } from "./genproto.ts";
 import { allSettledOrThrow, exec, ObjCache, toolchainId } from "./objcache.ts";
@@ -212,12 +213,13 @@ export async function build(
   root: string,
   opts: { out?: string; only?: string[]; experimental?: boolean; noCache?: boolean; externalMod?: string; coreOnly?: boolean; includeLocalReleases?: boolean; log?: (s: string) => void } = {},
 ): Promise<BuildResult> {
+  requireCheckout("building the mods (without --bundle=<zip>)");
   const log = opts.log ?? (() => {});
   const mods = selectBuildMods(root, opts);
   // Generated contract header and platform protobuf code must be current.
   for (const g of gen(root, false)) if (g.changed) log(`updated ${g.path}`);
   const proto = protoStatus(root);
-  if (!proto.current) throw new Error(`${proto.problem}: run ./tg dev proto`);
+  if (!proto.current) throw new Error(`${proto.problem}: run tg dev proto`);
   for (const mod of mods) checkModProtos(mod.dir, mod.manifest.build?.protos);
   for (const mod of mods) for (const g of genMod(mod.dir, mod.manifest.id, false)) if (g.changed) log(`updated ${g.path}`);
   const ndk = findNdk();

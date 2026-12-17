@@ -17,9 +17,11 @@ import { readBundle } from "../../core/src/bundle.ts";
 import proxyContract from "../../../contract/mod-proxy.json" with { type: "json" };
 import { isCore } from "../../core/src/mod/manifest.ts";
 import { build, findNdk, localBuildModDirs, selectBuildMods } from "./build.ts";
+import { resolveHead } from "./git-head.ts";
 import { watchLocalMods } from "./local-watch.ts";
 import { proxyOptions } from "./proxy-options.ts";
-import { ROOT, register, type Args } from "./registry.ts";
+import { ghRepo, INSTALLED, packageVersion, repoName, requireCheckout, ROOT, register, type Args } from "./registry.ts";
+import { releaseSite, UPSTREAM } from "./release.ts";
 
 const WEB = join(ROOT, "host/web");
 
@@ -70,7 +72,7 @@ async function serveLocalMods(dirs: string[], env: NodeJS.ProcessEnv, out: (s: s
         out("local mod changed; rebuilding…");
         try {
           const { stdout } = await promisify(execFile)(process.execPath, [
-            ...process.execArgv, join(ROOT, "host/cli/src/main.ts"), "dev", "build", "--json", `--out=${tmp}`,
+            join(ROOT, "bin/tg.js"), "dev", "build", "--json", `--out=${tmp}`,
             ...(experimental ? ["--experimental"] : []),
           ], { cwd: ROOT, env, signal: controller.signal, maxBuffer: 2 * 1024 * 1024 });
           const result = JSON.parse(stdout.trim().split("\n").at(-1) ?? "") as { ok?: boolean; zip?: string; error?: string };
@@ -176,7 +178,9 @@ const TYPES: Record<string, string> = {
 export function staticServer(dir: string) {
   const root = normalize(dir + sep);
   return createServer((req, res) => {
-    const url = decodeURIComponent((req.url ?? "/").split("?")[0]);
+    let url: string;
+    try { url = decodeURIComponent((req.url ?? "/").split("?")[0]); }
+    catch { res.writeHead(400).end("bad request"); return; }
     let p = normalize(join(root, url));
     if (!p.startsWith(root)) { res.writeHead(403).end(); return; }
     if (existsSync(p) && statSync(p).isDirectory()) p = join(p, "index.html");
@@ -188,12 +192,20 @@ export function staticServer(dir: string) {
   });
 }
 
-function serveStatic(dir: string, port: number): Promise<number> {
+/** Serves `dir` until Ctrl-C; `ready` runs once the port is bound, and a failure to bind (port taken) rejects. */
+export function serveStatic(dir: string, port: number, ready: () => void): Promise<number> {
   const server = staticServer(dir);
-  return new Promise((resolve) => {
-    server.listen(port, "127.0.0.1");
+  return new Promise((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(port, "127.0.0.1", ready);
     process.on("SIGINT", () => { server.close(); resolve(0); });
   });
+}
+
+/** Each publisher of an installed release gets an origin of its own: WebUSB grants and the ADB key are per origin.
+ *  tinkerglass-org's is 5199, the port of the release zip's own server. */
+export function releasePort(repo: string): number {
+  return repo === UPSTREAM ? 5199 : 20000 + ([...repo].reduce((h, c) => (h * 31 + c.charCodeAt(0)) >>> 0, 7) % 10000);
 }
 
 /** Point the app at the public mod proxy (or VITE_TG_MOD_PROXY), or with --local-proxy at one the dev server starts. */
@@ -214,10 +226,21 @@ export function setProxyEnv(a: Args, env: NodeJS.ProcessEnv) {
 }
 
 register("web", {
-  summary: "start the web app with this tree's mods (--build: static site; --pr=<n>: a pull request's CI site, local); the app uses the public mod proxy, or with --local-proxy one the dev server runs",
-  usage: "tg web [--bundle=zip] [--build] [--base=/path] [--experimental] [--pr=<n> [--repo=owner/name]] [--local-proxy [--proxy-port=8787] [--proxy-dir=<dir>] [--proxy-config=<file>]]",
+  summary: "start the web app with this tree's mods (an installed copy, without a checkout: the site of its own version's GitHub release; --build: static site; --pr=<n>: a pull request's CI site, local); the app uses the public mod proxy, or with --local-proxy one the dev server runs",
+  usage: "tg web [--bundle=zip] [--build] [--base=/path] [--experimental] [--pr=<n> [--repo=owner/name]] [--port=<n>] [--local-proxy [--proxy-port=8787] [--proxy-dir=<dir>] [--proxy-config=<file>]]",
   run: async (a, out) => {
     let env = { ...process.env };
+    if (INSTALLED && !a.flags.has("pr")) {
+      const needs = ["build", "bundle", "base", "experimental", "local-proxy"].find((k) => a.flags.has(k));
+      if (needs) requireCheckout(`tg web --${needs}`);
+      const version = packageVersion();
+      const port = a.flags.get("port") === undefined ? releasePort(repoName(a)) : Number(a.flags.get("port"));
+      if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error("--port needs a port number");
+      out(`downloading the release v${version}…`);
+      const { dir, site, from } = await releaseSite(version, repoName(a), { warn: (s) => out(s) });
+      const ready = () => out(`${from} at http://localhost:${port}/app/ ; Ctrl-C to stop`, { ok: true, url: `http://localhost:${port}/app/`, from });
+      try { return await serveStatic(site, port, ready); } finally { rmSync(dir, { recursive: true, force: true }); }
+    }
     setProxyEnv(a, env);
     const staticBuild = a.flags.has("build");
     const modsRoot = join(ROOT, "mods-external");
@@ -229,13 +252,13 @@ register("web", {
     const pr = typeof a.flags.get("pr") === "string" ? String(a.flags.get("pr")) : "";
     if (pr) {
       if (!/^\d+$/.test(pr)) throw new Error("usage: tg web --pr=<number>");
-      const repo = typeof a.flags.get("repo") === "string" ? ["-R", String(a.flags.get("repo"))] : [];
+      const repo = ghRepo(a);
       out(`downloading the site CI built for PR #${pr}…`);
       const { dir, sha } = prArtifact(pr, "site", repo);
       const port = 20000 + (Number(pr) % 10000);
-      out(`PR #${pr} (${sha.slice(0, 8)}) at http://localhost:${port}/app/ — its own origin; Ctrl-C to stop`,
+      const ready = () => out(`PR #${pr} (${sha.slice(0, 8)}) at http://localhost:${port}/app/ — its own origin; Ctrl-C to stop`,
         { ok: true, url: `http://localhost:${port}/app/`, sha });
-      try { return await serveStatic(dir, port); } finally { rmSync(dir, { recursive: true, force: true }); }
+      try { return await serveStatic(dir, port, ready); } finally { rmSync(dir, { recursive: true, force: true }); }
     }
     let zip = typeof a.flags.get("bundle") === "string" ? String(a.flags.get("bundle")) : "";
     if (!zip) {
@@ -243,7 +266,8 @@ register("web", {
         out("building the mods…");
         zip = join(ROOT, (await build(ROOT, { coreOnly: staticBuild, experimental: a.flags.has("experimental"), log: a.json ? undefined : (s) => out(`  ${s}`) })).zip);
       } else {
-        const sha = execFileSync("git", ["-C", ROOT, "rev-parse", "HEAD"]).toString().trim();
+        const sha = resolveHead(ROOT);
+        if (!sha) throw new Error("no Android NDK, and this tree's commit is unknown (no .git?), so there is no CI bundle to take: use --bundle=<zip>");
         out(`no Android NDK: using the CI bundle of ${sha.slice(0, 8)}…`);
         zip = ciBundle(sha);
       }
@@ -251,7 +275,7 @@ register("web", {
     if (staticBuild) {
       const bundle = await readBundle(new Uint8Array(readFileSync(zip)), "local");
       if (bundle.meta.mods.some(({ manifest }) => !isCore(manifest.id)))
-        throw new Error("static sites require a core-only bundle; build one with ./tg dev build --core-only");
+        throw new Error("static sites require a core-only bundle; build one with tg dev build --core-only");
     }
     mkdirSync(join(WEB, "static/bundle"), { recursive: true });
     copyFileSync(zip, join(WEB, "static/bundle/tinkerglass.zip"));
