@@ -1,8 +1,8 @@
 {
-  "$comment": "DRAFT for the DJI Goggles N3 (platform zv300), same shape as ../zv902/firmware.json. Empty or null means unknown: the kernel's selinux_state addresses and the DUML command that enables ADB are not recorded for this platform, so the app cannot enable ADB or make SELinux permissive by itself here. An entry holds only what was verified on that version on a live device, never from a dump.",
+  "$comment": "DRAFT for the DJI Goggles N3 (platform zv300), same shape as ../zv902/firmware.json. A skeleton: nothing is verified on a live N3 by tinkerglass yet. Empty or null means unknown: no selinux_state address and no DUML command that enables ADB are recorded, so nothing is written or sent and the app cannot enable ADB or make SELinux permissive by itself here. scan_cmd_ids stays empty on purpose: on 01.00.0900 DJI's factory test event uses the DUML ids 96-101, which Developer mode's scan would send. Root ADB is reported on 01.00.0900 only. The skeleton (offset, empty lists, the 01.00.0900 entry) follows MacieGx's draft in tinkerglass-org/tinkerglass#216. An entry holds only what was verified on that version on a live device, never from a dump.",
   "latest": "01.00.0900",
   "selinux_state": [],
-  "selinux_enforce_offset": null,
+  "selinux_enforce_offset": 1,
   "selinux_signature": [],
   "adb_cmd_id": null,
   "scan_cmd_ids": [],
@@ -10,7 +10,7 @@
     "01.00.0900": {
       "status": "untested",
       "boot_start": false,
-      "boot_start_note": "the boot hook is not checked on this platform"
+      "boot_start_note": "nothing of tinkerglass is verified on DJI Goggles N3"
     }
   }
 }

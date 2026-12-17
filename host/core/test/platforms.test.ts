@@ -11,6 +11,7 @@ test("each platform's contract folder names its own platform and has the same sh
   for (const [id, p] of Object.entries(platforms)) {
     assert.equal(p.device.platform, id, `contract/${id}/device.json platform`);
     assert.equal(read(`${id}/device.json`).platform, id);
+    assert.equal(p.device.product_device, `e3t_${id}`, `${id}: ro.product.device is e3t_<platform>`);
     assert.deepEqual(keys(p.device), keys(device), `${id}: device.json top-level keys`);
     for (const k of ["paths", "files", "labels", "init", "usb", "keys", "tree"] as const)
       assert.deepEqual(keys(p.device[k]), keys(device[k]), `${id}: device.json ${k}`);

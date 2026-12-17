@@ -2,6 +2,7 @@
   "$comment": "Single source of truth for this platform's device paths, labels, keys and limits (contract/<platform>/, chosen in contract/platforms.ts). C: generated device/sdk/tg_contract.h (written by tg dev build). TS: import it through contract/platforms.ts.",
   "name": "tinkerglass",
   "platform": "zv902",
+  "product_device": "e3t_zv902",
   "sdk": "1.4.0",
   "index_format": 1,
   "paths": {
@@ -132,7 +133,8 @@
     "build_properties": [
       "ro.dji.build.version",
       "ro.build.display.id"
-    ]
+    ],
+    "model_property": "ro.product.device"
   },
   "limits": {
     "log_bytes": 262144,

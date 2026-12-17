@@ -2,6 +2,7 @@
   "$comment": "DRAFT for the DJI Goggles N3 (platform zv300); no tinkerglass build has run on one yet. A full copy of zv902/device.json: tinkerglass's own layout, file names and limits are carried over unchanged; a value that names something on DJI's side (path, property, label, input node, service) is kept only where research on an N3 on firmware 01.00.0900 saw it, and is empty where it is not known. Empty means unknown, not absent. Fill in only what was read from a unit. `diff` against ../zv902/device.json lists what differs.",
   "name": "tinkerglass",
   "platform": "zv300",
+  "product_device": "e3t_zv300",
   "sdk": "1.4.0",
   "index_format": 1,
   "paths": {
@@ -132,7 +133,8 @@
     "build_properties": [
       "ro.dji.version",
       "ro.build.display.id"
-    ]
+    ],
+    "model_property": "ro.product.device"
   },
   "limits": {
     "log_bytes": 262144,
