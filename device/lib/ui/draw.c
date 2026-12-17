@@ -566,9 +566,12 @@ static void draw_head(tg_ui *ui, const tg_ui_screen *s, pb c, int px, int pw) {
     }
     if (s->head.status && *s->head.status) {
         int sw = tg_ui_text_width(ui, TG_FONT_SMALL, s->head.status);
-        if (sw > pw / 2) sw = pw / 2;
-        text_fit(ui, TG_FONT_SMALL, tend - sw, y + 54, s->head.status, sw, C_MUTED);
-        tend -= sw + 22;
+        const int room = tend - px - tg_ui_text_width(ui, TG_FONT_TITLE, s->head.title) - 22;   /* what title and note leave */
+        if (sw > room) sw = room;
+        if (sw > 0) {
+            text_fit(ui, TG_FONT_SMALL, tend - sw, y + 54, s->head.status, sw, C_MUTED);
+            tend -= sw + 22;
+        }
     }
     uint32_t tc = title_band(ui, px, y + 30, tend - px, 80, C_TEXT);
     int inset = STYLE(title_from) >> 24 ? 16 : 0;
