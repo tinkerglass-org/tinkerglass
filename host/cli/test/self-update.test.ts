@@ -41,6 +41,21 @@ test("a failing pnpm is an error, not an update", async () => {
   await assert.rejects(run("0.5.0", "0.6.0", {}, 1).done, /pnpm could not install tinkerglass 0\.6\.0/);
 });
 
+test("GITHUB_TOKEN (or GH_TOKEN) is sent to the API; without one a rate limit says what helps", async () => {
+  const seen: (string | undefined)[] = [];
+  const get = (async (_url: string, init?: RequestInit) => {
+    seen.push((init?.headers as Record<string, string>).authorization);
+    return Response.json({ tag_name: "v0.6.0" });
+  }) as unknown as typeof fetch;
+  await latestRelease("a/b", get, { GITHUB_TOKEN: "t1", GH_TOKEN: "t2" });
+  await latestRelease("a/b", get, { GH_TOKEN: "t2" });
+  await latestRelease("a/b", get, {});
+  assert.deepEqual(seen, ["Bearer t1", "Bearer t2", undefined]);
+  const limited = (async () => new Response("", { status: 403 })) as unknown as typeof fetch;
+  await assert.rejects(latestRelease("a/b", limited, {}), /HTTP 403 \(rate limited\? set GITHUB_TOKEN\)/);
+  await assert.rejects(latestRelease("a/b", limited, { GITHUB_TOKEN: "t" }), /^((?!rate limited).)*$/s);
+});
+
 test("the latest release is read from the GitHub API", async () => {
   const seen: string[] = [];
   const get = (async (url: string) => { seen.push(url); return Response.json({ tag_name: "v0.6.0" }); }) as unknown as typeof fetch;

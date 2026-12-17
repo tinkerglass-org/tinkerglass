@@ -12,13 +12,17 @@ export interface SelfUpdateDeps {
   install: (spec: string, quiet: boolean) => number;
 }
 
-/** The version of the newest release of `repo` (its tag without the `v`). */
-export async function latestRelease(repo: string, get: typeof fetch = fetch): Promise<string> {
+/** The version of the newest release of `repo` (its tag without the `v`). A GITHUB_TOKEN (or GH_TOKEN) lifts the API's rate limit for anonymous callers. */
+export async function latestRelease(repo: string, get: typeof fetch = fetch, env: NodeJS.ProcessEnv = process.env): Promise<string> {
+  const token = env.GITHUB_TOKEN || env.GH_TOKEN;
   const r = await get(`https://api.github.com/repos/${repo}/releases/latest`, {
-    headers: { accept: "application/vnd.github+json", "user-agent": "tinkerglass-cli" },
+    headers: { accept: "application/vnd.github+json", "user-agent": "tinkerglass-cli", ...(token ? { authorization: `Bearer ${token}` } : {}) },
     signal: AbortSignal.timeout(15000),
   });
-  if (!r.ok) throw new Error(`cannot read the latest release of ${repo}: HTTP ${r.status}`);
+  if (!r.ok) {
+    const limited = !token && (r.status === 403 || r.status === 429) ? " (rate limited? set GITHUB_TOKEN)" : "";
+    throw new Error(`cannot read the latest release of ${repo}: HTTP ${r.status}${limited}`);
+  }
   const tag = ((await r.json()) as { tag_name?: string }).tag_name ?? "";
   const version = valid(tag.replace(/^v/, ""));
   if (!version) throw new Error(`the latest release of ${repo} has a tag that is no version: ${JSON.stringify(tag)}`);
@@ -53,6 +57,6 @@ register("self-update", {
   usage: "tg self-update [--check] [--repo=owner/name]",
   run: (a, out) => {
     if (!INSTALLED) throw new Error("tg self-update is for an installed tg (pnpm add -g github:tinkerglass-org/tinkerglass); a checkout updates with git pull");
-    return selfUpdate(a, out, { current: packageVersion(), latest: latestRelease, install: pnpmAdd });
+    return selfUpdate(a, out, { current: packageVersion(), latest: (repo) => latestRelease(repo), install: pnpmAdd });
   },
 });
