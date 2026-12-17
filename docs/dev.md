@@ -16,7 +16,8 @@ new terminal `pnpm runtime set node 24 -g` and
 `pnpm add -g github:tinkerglass-org/tinkerglass` (pnpm fetches the repository with git;
 the release download needs `gh`, the goggles `adb`). pnpm lists `usb` and `esbuild` as "awaiting approval" for their build scripts and goes on: `usb` ships prebuilt binaries for
 the common platforms and `esbuild`'s script is only an optimisation. Tried on macOS from a shell without Node; the Windows installer is untested.
-In a checkout, `pnpm tg <command>` runs this tree's copy (both go through `bin/tg.js`, which runs the TypeScript with `tsx`). The docs write `tg` for both. An installed copy has no devDependencies and no git history: it runs the
+In a checkout, `pnpm tg <command>` runs this tree's copy (both go through `bin/tg.js`, which runs the TypeScript with `tsx`). The docs write `tg` for both. `tg self-update` moves an installed copy to the newest GitHub
+release (`pnpm add -g github:tinkerglass-org/tinkerglass#v<version>`), showing both versions, and does nothing when it is current. An installed copy has no devDependencies and no git history: it runs the
 device commands. With no tree to build from, `tg install` and `tg web` take the GitHub release `v<version>` of their own
 `package.json` version (`gh release download` from `tinkerglass-org/tinkerglass`; `--repo=owner/name` names another): `tg install`
 its `tinkerglass-<version>.zip` bundle, `tg web` the `site/` inside, served on `localhost:5173` (`--port=<n>`). A release whose

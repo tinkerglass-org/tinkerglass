@@ -82,6 +82,8 @@ tg doctor
 tg install            # The release of the installed version
 
 pnpm dlx github:tinkerglass-org/tinkerglass doctor   # One-off, nothing installed
+
+tg self-update        # Later: shows the current and the newest release, installs it with pnpm if newer
 ```
 
 On Windows, the goggles' *BULK Interface (Interface 4)* needs the WinUSB driver once ([Zadig](https://zadig.akeo.ie)).
