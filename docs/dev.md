@@ -10,9 +10,13 @@
 | gh | `tg dev push --pr=<n>`, `tg web` without an NDK |
 | a C compiler on Linux, or Docker/Podman | the host tests of the C code (`tgd`, hub, link, core modules, bridge): `tg dev test` runs them natively on Linux with a C compiler, elsewhere in a container (`host/dev/Dockerfile`); without either they are reported as skipped |
 
-`tg` is the CLI. Installed globally (`pnpm add -g --allow-build=usb --allow-build=esbuild github:tinkerglass-org/tinkerglass`) it
-works on any computer; in a checkout, `pnpm tg <command>` runs this tree's copy (both go through `bin/tg.js`, which runs the
-TypeScript with `tsx`). The docs write `tg` for both. An installed copy has no devDependencies and no git history: it runs the
+`tg` is the CLI. Installed globally it works on any computer. From nothing but git: pnpm 12 is a standalone binary
+(`curl -fsSL https://get.pnpm.io/install.sh | sh -`; Windows PowerShell: `iwr https://get.pnpm.io/install.ps1 -useb | iex`), then in a
+new terminal `pnpm runtime set node 24 -g` and
+`pnpm add -g github:tinkerglass-org/tinkerglass` (pnpm fetches the repository with git;
+the release download needs `gh`, the goggles `adb`). pnpm lists `usb` and `esbuild` as "awaiting approval" for their build scripts and goes on: `usb` ships prebuilt binaries for
+the common platforms and `esbuild`'s script is only an optimisation. Tried on macOS from a shell without Node; the Windows installer is untested.
+In a checkout, `pnpm tg <command>` runs this tree's copy (both go through `bin/tg.js`, which runs the TypeScript with `tsx`). The docs write `tg` for both. An installed copy has no devDependencies and no git history: it runs the
 device commands. With no tree to build from, `tg install` and `tg web` take the GitHub release `v<version>` of their own
 `package.json` version (`gh release download` from `tinkerglass-org/tinkerglass`; `--repo=owner/name` names another): `tg install`
 its `tinkerglass-<version>.zip` bundle, `tg web` the `site/` inside, served on `localhost:5173` (`--port=<n>`). A release whose

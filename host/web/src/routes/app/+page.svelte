@@ -65,9 +65,13 @@
       <h2>No such browser? Install with the command line</h2>
       <p class="muted">The same install is available as a command, <code>tg</code>, from the
         <a href="https://github.com/tinkerglass-org/tinkerglass">source repository</a>. You need
-        <a href="https://nodejs.org">Node.js</a> 24 or newer, <a href="https://pnpm.io">pnpm</a>, git and Android's
-        <code>adb</code> on a computer:</p>
-      <pre class="cmd">pnpm add -g --allow-build=usb --allow-build=esbuild github:tinkerglass-org/tinkerglass
+        <a href="https://git-scm.com">git</a>, Android's <code>adb</code> and
+        the <a href="https://cli.github.com">GitHub CLI</a> (<code>gh</code>) on a computer; the first two lines get
+        <a href="https://pnpm.io">pnpm</a> and <a href="https://nodejs.org">Node.js</a> 24 if you have neither
+        (on Windows, in PowerShell: <code>iwr https://get.pnpm.io/install.ps1 -useb | iex</code> instead of the first):</p>
+      <pre class="cmd">curl -fsSL https://get.pnpm.io/install.sh | sh -   # then open a new terminal
+pnpm runtime set node 24 -g
+pnpm add -g github:tinkerglass-org/tinkerglass
 tg doctor     # checks this computer's tools and the goggles
 tg adb        # turns on ADB over USB (the goggles on, plugged in)
 tg install    # installs the release of this version with its default mods (needs gh)</pre>

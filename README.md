@@ -67,17 +67,25 @@ See [Writing a mod](docs/mods.md).
 2. Open the [web app](https://tinkerglass.org/app/) (or run `tg web` locally, see below).
 3. Click **Connect**, preview desired releases, then **Install** (or **Try** for a RAM-only session). The web app uses a configured mod proxy.
 
-The `tg` CLI installs from GitHub without cloning (Node >= 24, [pnpm](https://pnpm.io); `usb` needs its build script allowed):
+The `tg` CLI installs from GitHub without cloning. Needs [git](https://git-scm.com) (pnpm fetches the repository with it), `adb`
+and [`gh`](https://cli.github.com); Node.js and pnpm come with it, so a fresh computer needs nothing else:
 
 ```sh
-pnpm add -g --allow-build=usb --allow-build=esbuild github:tinkerglass-org/tinkerglass   # puts `tg` on PATH
+# pnpm 12 is a standalone binary (macOS, Linux); Windows (PowerShell): iwr https://get.pnpm.io/install.ps1 -useb | iex
+curl -fsSL https://get.pnpm.io/install.sh | sh -
+
+# Open a new terminal, then:
+pnpm runtime --global set node 24      # Node.js 24; skip with Node >= 24 already installed
+pnpm add --global github:tinkerglass-org/tinkerglass   # Puts `tg` on PATH
+
 tg doctor
-tg install            # the release of the installed version
-pnpm dlx --allow-build=usb --allow-build=esbuild github:tinkerglass-org/tinkerglass doctor   # one-off, nothing installed
+tg install            # The release of the installed version
+
+pnpm dlx github:tinkerglass-org/tinkerglass doctor   # One-off, nothing installed
 ```
 
 On Windows, the goggles' *BULK Interface (Interface 4)* needs the WinUSB driver once ([Zadig](https://zadig.akeo.ie)).
-iPhone and iPad can't connect: iOS has no WebUSB.
+iPhone and iPad can't connect: iOS has no WebUSB support.
 
 ## Community and support
 
