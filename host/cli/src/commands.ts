@@ -27,7 +27,7 @@ import { requirePermissive, stayedEnforcing } from "../../core/src/selinux.ts";
 import { sessionView } from "../../core/src/session.ts";
 import { adbAvailable, adbDevices, connectDevice, type AdbDevice } from "./adb.ts";
 import { build, discoverMods, findNdk, localBuildModDirs, ndkMissing, trackedBuildModDirs } from "./build.ts";
-import { DEV, ghRepo, INSTALLED, MOD, packageVersion, ROOT, register, type Args, type Out } from "./registry.ts";
+import { DEV, ghRepo, INSTALLED, MOD, packageVersion, repoName, ROOT, register, type Args, type Out } from "./registry.ts";
 import { containerRuntime, nativeComplete, noRuntimeReason } from "./devtest.ts";
 import { releaseBundle } from "./release.ts";
 import { ciBundle } from "./web.ts";
@@ -75,7 +75,7 @@ async function loadBundle(a: Args, out: Out, includeLocalMods: boolean, namedLoc
   // nothing to build from: the release of this version (local mods and `dev push` still need a checkout)
   if (INSTALLED && !includeLocalMods && !namedLocalMods) {
     out(`downloading the release v${packageVersion()}…`);
-    return releaseBundle(packageVersion(), ghRepo(a));
+    return releaseBundle(packageVersion(), repoName(a));
   }
   // every built file only with --verbose; otherwise what changed in the tree and a summary
   const verbose = a.flags.has("verbose");
@@ -753,7 +753,7 @@ register("doctor", {
     add("dependencies", depsOk, depsOk ? "installed" : "pnpm install");
     add("adb", adbAvailable(), adbAvailable() ? "found" : "Android platform-tools: https://developer.android.com/tools/releases/platform-tools");
     add("ndk", !!findNdk(), findNdk() ?? ndkMissing());
-    add("gh", has("gh"), has("gh") ? "found" : "only for --pr and tg web without an NDK: https://cli.github.com");
+    add("gh", has("gh"), has("gh") ? "found" : "only for --pr and tg web without an NDK, in a checkout: https://cli.github.com");
     // the host tests: all of them natively on Linux with a C compiler, else in a container
     const native = nativeComplete(), rt = native ? null : containerRuntime();
     add("tests", native || !!rt, native ? "Linux with a C compiler: tg dev test runs every test here"

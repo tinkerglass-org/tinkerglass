@@ -1,8 +1,7 @@
 // What an installed copy (no checkout to build from) uses instead: its own version's GitHub release.
 // release.yml attaches tinkerglass-<version>.zip to the tag v<version>: the device bundle plus the built
 // site (host/release/pack-release.mjs).
-import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, normalize, sep } from "node:path";
 import { unzipSync } from "fflate";
@@ -10,35 +9,31 @@ import { readBundle, type Bundle } from "../../core/src/bundle.ts";
 
 export const UPSTREAM = "tinkerglass-org/tinkerglass";
 
-/** Downloads the release's zip (`gh`, for `repo` as `["-R", "owner/name"]`) into a fresh temp dir. */
-function download(version: string, repo: string[]): { dir: string; zip: string } {
+/** Downloads the release's zip (a public asset: no `gh`, no login) into a fresh temp dir. */
+async function download(version: string, repo: string, get: typeof fetch): Promise<{ dir: string; zip: string }> {
+  const name = `tinkerglass-${version}.zip`;
+  const url = `https://github.com/${repo}/releases/download/v${version}/${name}`;
+  const r = await get(url, { signal: AbortSignal.timeout(120000) });
+  if (!r.ok) throw new Error(`no release v${version} with ${name} in ${repo} (HTTP ${r.status}: ${url})`);
   const dir = mkdtempSync(join(tmpdir(), "tg-release-"));
-  try {
-    execFileSync("gh", ["release", "download", `v${version}`, ...repo, "-p", `tinkerglass-${version}.zip`, "-D", dir],
-      { stdio: ["ignore", "pipe", "pipe"] });
-  } catch (e) {
-    rmSync(dir, { recursive: true, force: true });
-    const why = (e as { stderr?: Buffer }).stderr?.toString().trim() || (e as Error).message;
-    throw new Error(`no release v${version} with tinkerglass-${version}.zip in ${repo[1] ?? "this repository"}: ${why}`);
-  }
-  const file = readdirSync(dir).find((f) => f.endsWith(".zip"));
-  if (!file) { rmSync(dir, { recursive: true, force: true }); throw new Error(`release v${version} has no tinkerglass-${version}.zip`); }
-  return { dir, zip: join(dir, file) };
+  const zip = join(dir, name);
+  writeFileSync(zip, new Uint8Array(await r.arrayBuffer()));
+  return { dir, zip };
 }
 
 /** The release's bundle, which must be of exactly this version. */
-export async function releaseBundle(version: string, repo: string[]): Promise<Bundle> {
-  const { dir, zip } = download(version, repo);
+export async function releaseBundle(version: string, repo: string, get: typeof fetch = fetch): Promise<Bundle> {
+  const { dir, zip } = await download(version, repo, get);
   try {
-    const bundle = await readBundle(new Uint8Array(readFileSync(zip)), repo[1] === undefined || repo[1] === UPSTREAM ? "official" : "local");
+    const bundle = await readBundle(new Uint8Array(readFileSync(zip)), repo === UPSTREAM ? "official" : "local");
     if (bundle.meta.version !== version) throw new Error(`release v${version} holds a bundle of ${bundle.meta.version}`);
     return bundle;
   } finally { rmSync(dir, { recursive: true, force: true }); }
 }
 
 /** The release's site, unpacked; `dir` is a temp dir for the caller to remove. */
-export async function releaseSite(version: string, repo: string[]): Promise<{ dir: string; site: string }> {
-  const { dir, zip } = download(version, repo);
+export async function releaseSite(version: string, repo: string, get: typeof fetch = fetch): Promise<{ dir: string; site: string }> {
+  const { dir, zip } = await download(version, repo, get);
   const site = join(dir, "site");
   try {
     const raw = unzipSync(new Uint8Array(readFileSync(zip)));

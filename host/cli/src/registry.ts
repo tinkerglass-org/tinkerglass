@@ -14,11 +14,15 @@ export function packageVersion(): string {
   return (JSON.parse(readFileSync(resolve(ROOT, "package.json"), "utf8")) as { version: string }).version;
 }
 
+/** The repository whose releases an installed copy uses: --repo, else tinkerglass's. */
+export function repoName(a: Args): string {
+  const given = a.flags.get("repo");
+  return typeof given === "string" ? given : UPSTREAM;
+}
+
 /** `gh` resolves a repository from the working directory; an installed copy is not in one, so it names tinkerglass's. */
 export function ghRepo(a: Args): string[] {
-  const given = a.flags.get("repo");
-  if (typeof given === "string") return ["-R", given];
-  return INSTALLED ? ["-R", UPSTREAM] : [];
+  return typeof a.flags.get("repo") === "string" || INSTALLED ? ["-R", repoName(a)] : [];
 }
 
 /** Commands that build or generate need a checkout; the device commands work from an install. */

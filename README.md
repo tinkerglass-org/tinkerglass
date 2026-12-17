@@ -67,8 +67,8 @@ See [Writing a mod](docs/mods.md).
 2. Open the [web app](https://tinkerglass.org/app/) (or run `tg web` locally, see below).
 3. Click **Connect**, preview desired releases, then **Install** (or **Try** for a RAM-only session). The web app uses a configured mod proxy.
 
-The `tg` CLI installs from GitHub without cloning. Needs [git](https://git-scm.com) (pnpm fetches the repository with it), `adb`
-and [`gh`](https://cli.github.com); Node.js and pnpm come with it, so a fresh computer needs nothing else:
+The `tg` CLI installs from GitHub without cloning. Needs [git](https://git-scm.com) (pnpm fetches the repository with it) and `adb`;
+Node.js and pnpm come with it, so a fresh computer needs nothing else (the [GitHub CLI](https://cli.github.com) only for `--pr`):
 
 ```sh
 # pnpm 12 is a standalone binary (macOS, Linux); Windows (PowerShell): iwr https://get.pnpm.io/install.ps1 -useb | iex
