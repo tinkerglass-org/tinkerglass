@@ -1,5 +1,5 @@
 {
-  "$comment": "DRAFT for the DJI Goggles N3 (platform zv300); no tinkerglass build has run on one yet. A full copy of zv902/device.json: tinkerglass's own layout, file names and limits are carried over unchanged; a value that names something on DJI's side (path, property, label, input node, service) is kept only where research on an N3 on firmware 01.00.0900 saw it, and is empty where it is not known. Empty means unknown, not absent. Fill in only what was read from a unit. `diff` against ../zv902/device.json lists what differs.",
+  "$comment": "DRAFT for the DJI Goggles N3 (platform zv300); no tinkerglass build has run on one yet. A full copy of zv902/device.json: tinkerglass's own layout, file names and limits are carried over unchanged; a value that names something on DJI's side (path, property, label, input node, service) is kept only where research on an N3 on firmware 01.00.0900 saw it, and is empty where it is not known. Empty means unknown, not absent. Fill in only what was read from a unit; the read-only report of an N3 (build 29024, 01.00.0900) is the source of every value filled in here beyond the research notes: bootmode, radio_calibration, trigger_property, payload_marker, config_adb (the state with ADB on), the key nodes and build_properties. `diff` against ../zv902/device.json lists what differs.",
   "name": "tinkerglass",
   "platform": "zv300",
   "product_device": "e3t_zv300",
@@ -11,7 +11,7 @@
     "current": "/vendor/tinkerglass/current",
     "boot_rc": "/vendor/tinkerglass/boot.rc",
     "cache_dir": "/cache/upgrade_test",
-    "bootmode": "",
+    "bootmode": "/sys/devices/platform/soc/soc:bootmode/bootmode",
     "aging_state": "",
     "blackbox_log": "/blackbox/system/system.log",
     "data_root": "/data/tinkerglass",
@@ -38,7 +38,7 @@
     "radio_console": "/dev/ttyS1",
     "radio_firmware": "/vendor/modem_firmware/sparrow2",
     "radio_firmware_set": "",
-    "radio_calibration": "",
+    "radio_calibration": "/cali/sdr/nvram",
     "usb_sysfs": "/sys/bus/usb/devices",
     "usb_nodes": "/dev/bus/usb"
   },
@@ -124,14 +124,14 @@
     "service": "tinkerglass",
     "ui_service": "dji_glasses",
     "session_domain": "u:r:dji_services:s0",
-    "trigger_property": "",
+    "trigger_property": "dji.glasses_service",
     "boot_trigger_property": "dji.tinkerglass.boot",
     "cache_tag_key": "",
-    "payload_marker": "",
+    "payload_marker": "upgrade_test",
     "bootmode_normal": "",
     "aging_modes": [],
     "build_properties": [
-      "ro.dji.version",
+      "ro.dji.build.version",
       "ro.build.display.id"
     ],
     "model_property": "ro.product.device"
@@ -183,21 +183,21 @@
     "popup_slide_ms": 220,
     "analog_search_fresh_min": 10
   },
-  "keys_note": "Key codes as research found them in DJI's input mapping on the N3 (the same as zv902's); the event node of each is not known yet (empty). Joystick mirroring and the hold time are zv902's, not checked here.",
+  "keys_note": "Key codes as research found them in DJI's input mapping on the N3 (the same as zv902's). The event nodes are read from the key bitmaps in /proc/bus/input/devices on an N3 (BACK and OK are on event0, gpio_keys; the joystick is event3, omc_keys; event2, ext_key, reports them too). Joystick mirroring and the hold time are zv902's, not checked here.",
   "keys": {
-    "BACK": { "dev": "", "type": 1, "code": 158 },
-    "OK": { "dev": "", "type": 1, "code": 28 },
-    "UP": { "dev": "", "type": 1, "code": 108 },
-    "DOWN": { "dev": "", "type": 1, "code": 103 },
-    "LEFT": { "dev": "", "type": 1, "code": 106 },
-    "RIGHT": { "dev": "", "type": 1, "code": 105 }
+    "BACK": { "dev": "event0", "type": 1, "code": 158 },
+    "OK": { "dev": "event0", "type": 1, "code": 28 },
+    "UP": { "dev": "event3", "type": 1, "code": 108 },
+    "DOWN": { "dev": "event3", "type": 1, "code": 103 },
+    "LEFT": { "dev": "event3", "type": 1, "code": 106 },
+    "RIGHT": { "dev": "event3", "type": 1, "code": 105 }
   },
   "key_hold_ms": 100,
   "bypass_key": "BACK",
   "usb": {
     "vid": 11427,
     "pid": 32,
-    "config_adb": "",
+    "config_adb": "rndis,mass_storage,bulk,acm,adb",
     "config_stock": "",
     "$comment_mode": "tinkerglass USB mode (tgd usb.c, tg-usbd, boot.rc): interfaces 0-4 as in DJI's stock mode (RNDIS 0-1, mass storage 2, DJI bulk 3, DUML 4), our endpoint-less placeholders 5-7, ADB 8, control 0 at 9, control 1 at 10, video at 11 (9 IN / 8 OUT of the controller's 11 / 11 endpoints). The name must contain mass_storage: DJI's vold exports the SD card only then. Interfaces 3-7 are never ours to use: DJI Assistant's driver claims them by number on Windows. boot.rc repeats these values (an rc file cannot include); tg dev build checks that it matches.",
     "config_mode": "tinkerglass,rndis,mass_storage",
