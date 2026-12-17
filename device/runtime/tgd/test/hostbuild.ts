@@ -7,7 +7,7 @@ import { dirname, join } from "node:path";
 import { gen } from "../../../../host/cli/src/gen.ts";
 
 export function buildHostTgd(repo: string, out: string): void {
-  gen(repo, false);   // the contract header, as ./tg dev build writes it
+  gen(repo, false);   // the contract header, as tg dev build writes it
   execFileSync("cc", [
     "-DTG_HOST", '-DTG_BUILD_VERSION="test"', "-O1", "-g", "-Wall", "-Wextra", "-Wno-unused-parameter",
     "-Wno-format-truncation", "-std=gnu11", "-I", join(repo, "device/sdk"), "-I", join(repo, "device/runtime/common"),

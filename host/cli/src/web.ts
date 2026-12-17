@@ -19,7 +19,8 @@ import { isCore } from "../../core/src/mod/manifest.ts";
 import { build, findNdk, localBuildModDirs, selectBuildMods } from "./build.ts";
 import { watchLocalMods } from "./local-watch.ts";
 import { proxyOptions } from "./proxy-options.ts";
-import { ROOT, register, type Args } from "./registry.ts";
+import { ghRepo, INSTALLED, packageVersion, requireCheckout, ROOT, register, type Args } from "./registry.ts";
+import { releaseSite } from "./release.ts";
 
 const WEB = join(ROOT, "host/web");
 
@@ -70,7 +71,7 @@ async function serveLocalMods(dirs: string[], env: NodeJS.ProcessEnv, out: (s: s
         out("local mod changed; rebuilding…");
         try {
           const { stdout } = await promisify(execFile)(process.execPath, [
-            ...process.execArgv, join(ROOT, "host/cli/src/main.ts"), "dev", "build", "--json", `--out=${tmp}`,
+            join(ROOT, "bin/tg.js"), "dev", "build", "--json", `--out=${tmp}`,
             ...(experimental ? ["--experimental"] : []),
           ], { cwd: ROOT, env, signal: controller.signal, maxBuffer: 2 * 1024 * 1024 });
           const result = JSON.parse(stdout.trim().split("\n").at(-1) ?? "") as { ok?: boolean; zip?: string; error?: string };
@@ -214,10 +215,21 @@ export function setProxyEnv(a: Args, env: NodeJS.ProcessEnv) {
 }
 
 register("web", {
-  summary: "start the web app with this tree's mods (--build: static site; --pr=<n>: a pull request's CI site, local); the app uses the public mod proxy, or with --local-proxy one the dev server runs",
-  usage: "tg web [--bundle=zip] [--build] [--base=/path] [--experimental] [--pr=<n> [--repo=owner/name]] [--local-proxy [--proxy-port=8787] [--proxy-dir=<dir>] [--proxy-config=<file>]]",
+  summary: "start the web app with this tree's mods (an installed copy, without a checkout: the site of its own version's GitHub release; --build: static site; --pr=<n>: a pull request's CI site, local); the app uses the public mod proxy, or with --local-proxy one the dev server runs",
+  usage: "tg web [--bundle=zip] [--build] [--base=/path] [--experimental] [--pr=<n> [--repo=owner/name]] [--port=<n>] [--local-proxy [--proxy-port=8787] [--proxy-dir=<dir>] [--proxy-config=<file>]]",
   run: async (a, out) => {
     let env = { ...process.env };
+    if (INSTALLED && !a.flags.has("pr")) {
+      const needs = ["build", "bundle", "base", "experimental", "local-proxy"].find((k) => a.flags.has(k));
+      if (needs) requireCheckout(`tg web --${needs}`);
+      const version = packageVersion();
+      const port = a.flags.get("port") === undefined ? 5173 : Number(a.flags.get("port"));
+      if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error("--port needs a port number");
+      out(`downloading the release v${version}…`);
+      const { dir, site } = await releaseSite(version, ghRepo(a));
+      out(`release v${version} at http://localhost:${port}/app/ ; Ctrl-C to stop`, { ok: true, url: `http://localhost:${port}/app/`, release: `v${version}` });
+      try { return await serveStatic(site, port); } finally { rmSync(dir, { recursive: true, force: true }); }
+    }
     setProxyEnv(a, env);
     const staticBuild = a.flags.has("build");
     const modsRoot = join(ROOT, "mods-external");
@@ -229,7 +241,7 @@ register("web", {
     const pr = typeof a.flags.get("pr") === "string" ? String(a.flags.get("pr")) : "";
     if (pr) {
       if (!/^\d+$/.test(pr)) throw new Error("usage: tg web --pr=<number>");
-      const repo = typeof a.flags.get("repo") === "string" ? ["-R", String(a.flags.get("repo"))] : [];
+      const repo = ghRepo(a);
       out(`downloading the site CI built for PR #${pr}…`);
       const { dir, sha } = prArtifact(pr, "site", repo);
       const port = 20000 + (Number(pr) % 10000);
@@ -251,7 +263,7 @@ register("web", {
     if (staticBuild) {
       const bundle = await readBundle(new Uint8Array(readFileSync(zip)), "local");
       if (bundle.meta.mods.some(({ manifest }) => !isCore(manifest.id)))
-        throw new Error("static sites require a core-only bundle; build one with ./tg dev build --core-only");
+        throw new Error("static sites require a core-only bundle; build one with tg dev build --core-only");
     }
     mkdirSync(join(WEB, "static/bundle"), { recursive: true });
     copyFileSync(zip, join(WEB, "static/bundle/tinkerglass.zip"));

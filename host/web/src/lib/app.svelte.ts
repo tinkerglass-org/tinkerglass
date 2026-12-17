@@ -175,7 +175,7 @@ class App {
     else if (!on && this.dev && this.link) void this.releaseAdb();
   }
 
-  /** Sessions run as at boot, exactly as from ./tg (same core code). */
+  /** Sessions run as at boot, exactly as from tg (same core code). */
   private session(): SessionOpts {
     return {
       log: this.log,
@@ -209,9 +209,9 @@ class App {
 
   async loadBundle(): Promise<Bundle> {
     if (this.bundle) return this.bundle;
-    // the bundle is copied into static/ at build time (./tg web, CI), so it is not a typed asset
+    // the bundle is copied into static/ at build time (tg web, CI), so it is not a typed asset
     const r = await fetch((asset as (p: string) => string)(BUNDLE_PATH));
-    if (!r.ok) throw new Error("this site has no mod bundle (run ./tg web, or the release build)");
+    if (!r.ok) throw new Error("this site has no mod bundle (run tg web, or the release build)");
     const zip = new Uint8Array(await r.arrayBuffer());
     // app and bundle are one pair: never install a bundle of another deploy with this code
     if (BUNDLE_SHA256 && (await sha256Hex(zip)) !== BUNDLE_SHA256)
@@ -1030,7 +1030,7 @@ class App {
   }
 
   /** Let go of the USB connection, nothing else: no command goes to the goggles, the mods and
-   *  every setting stay as they are. Other programs (adb, ./tg, eyepiece-pc) can use the goggles
+   *  every setting stay as they are. Other programs (adb, tg, eyepiece-pc) can use the goggles
    *  afterwards. A PC Display stream from this page ends with the connection. */
   disconnect = async () => {
     this.disconnected = true;

@@ -4,7 +4,7 @@
 // for any byte pipe; `openInterface` gives one over the WebUSB API (navigator.usb in the browser),
 // which also opens the video interface for PC Display.
 //
-// The messages, their types and the enums are ts-proto's code (./gen, `./tg dev proto`), exported
+// The messages, their types and the enums are ts-proto's code (./gen, `tg dev proto`), exported
 // from here; the host tests run them against core.link's nanopb code (device/core/link/test).
 import { device as contract } from "./contract.ts";
 import {
