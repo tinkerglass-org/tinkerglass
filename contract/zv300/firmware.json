@@ -9,6 +9,7 @@
   "firmware": {
     "01.00.0900": {
       "status": "untested",
+      "build": "10.00.59.41",
       "boot_start": false,
       "boot_start_note": "nothing of tinkerglass is verified on DJI Goggles N3"
     }
