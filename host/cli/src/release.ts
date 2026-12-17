@@ -25,7 +25,12 @@ async function download(version: string, repo: string, get: typeof fetch): Promi
   const name = `tinkerglass-${version}.zip`;
   const url = `https://github.com/${repo}/releases/download/v${version}/${name}`;
   const r = await get(url, { signal: AbortSignal.timeout(120000) });
-  if (r.status === 404) throw new ReleaseMissing(`no release v${version} with ${name} in ${repo} (HTTP 404: ${url})`);
+  if (r.status === 404) {
+    // a published release that lacks the asset is broken, not unreleased: no switch to another channel then
+    const tag = await get(`https://github.com/${repo}/releases/tag/v${version}`, { method: "HEAD", signal: AbortSignal.timeout(30000) }).catch(() => undefined);
+    if (tag?.ok) throw new Error(`release v${version} of ${repo} exists but has no ${name} (HTTP 404: ${url})`);
+    throw new ReleaseMissing(`no release v${version} with ${name} in ${repo} (HTTP 404: ${url})`);
+  }
   if (!r.ok) throw new Error(`cannot download ${name} from ${repo}: HTTP ${r.status}: ${url}`);
   const dir = mkdtempSync(join(tmpdir(), "tg-release-"));
   const zip = join(dir, name);

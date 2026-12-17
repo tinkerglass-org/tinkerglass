@@ -31,7 +31,7 @@ Instructions for coding agents (Claude Code, Copilot, others). Human overview: [
 
 ## Commands
 
-Everything goes through `tg`; add `--json` for machine-readable output (one JSON object, or
+Everything goes through `tg` (in this checkout `pnpm tg …`, which is what the examples mean by `tg`); add `--json` for machine-readable output (one JSON object, or
 one per line for `logs -f`). Exit code 0 = success.
 
 ```sh

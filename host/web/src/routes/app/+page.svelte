@@ -75,6 +75,9 @@ pnpm add -g github:tinkerglass-org/tinkerglass
 tg doctor     # checks this computer's tools and the goggles
 tg adb        # turns on ADB over USB (the goggles on, plugged in)
 tg install    # installs the release of this version with its default mods</pre>
+      <p class="small muted">A release exists once a version is tagged. For a version still unreleased (an untagged
+        <code>main</code>), <code>tg install</code> warns and takes the latest CI build of <code>main</code> instead, which needs
+        the GitHub CLI (<code>gh</code>, logged in) and may not match; or use a checkout (docs/dev.md).</p>
       <p class="small muted"><code>tg status</code> shows what is
         installed, and <code>tg logs -f</code> follows the goggles' log. The CLI installs, updates and removes tinkerglass,
         starts and stops the mods and sets their options (<code>tg config</code>); the app in the browser stays the nicer way to

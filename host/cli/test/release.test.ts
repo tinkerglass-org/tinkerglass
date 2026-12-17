@@ -55,6 +55,12 @@ test("a version without a release, and no usable CI build, says so with both rea
     /no release v0\.9\.9 with tinkerglass-0\.9\.9\.zip in tinkerglass-org\/tinkerglass \(HTTP 404: https:\/\/github\.com\/.*v0\.9\.9\/tinkerglass-0\.9\.9\.zip\); nor could the latest CI build of main be used: gh not found/);
 });
 
+test("a published release without the asset is an error, not a reason to switch to a CI build", async () => {
+  const get = (async (url: string) => new Response("", { status: url.includes("/releases/tag/") ? 200 : 404 })) as unknown as typeof fetch;
+  await assert.rejects(releaseBundle("0.5.0", REPO, { get, gh: () => assert.fail("no fallback") }), /release v0\.5\.0 of tinkerglass-org\/tinkerglass exists but has no tinkerglass-0\.5\.0\.zip/);
+  await assert.rejects(releaseSite("0.5.0", REPO, { get, gh: () => assert.fail("no fallback") }), /exists but has no/);
+});
+
 test("another failure than a missing release is not papered over with a CI build", async () => {
   const get = (async () => new Response("", { status: 500 })) as unknown as typeof fetch;
   await assert.rejects(releaseBundle("0.5.0", REPO, { get, gh: () => assert.fail("no fallback") }), /HTTP 500/);

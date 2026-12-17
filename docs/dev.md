@@ -16,15 +16,17 @@ new terminal `pnpm runtime set node 24 -g` and
 `pnpm add -g github:tinkerglass-org/tinkerglass` (pnpm fetches the repository with git;
 the goggles need `adb`). pnpm lists `usb` and `esbuild` as "awaiting approval" for their build scripts and goes on: `usb` ships prebuilt binaries for
 the common platforms and `esbuild`'s script is only an optimisation. Tried on macOS from a shell without Node; the Windows installer is untested.
-In a checkout, `pnpm tg <command>` runs this tree's copy (both go through `bin/tg.js`, which runs the TypeScript with `tsx`). The docs write `tg` for both. `tg self-update` moves an installed copy to the newest GitHub
+In a checkout, `pnpm tg <command>` runs this tree's copy (both go through `bin/tg.js`, which runs the TypeScript with `tsx`). The docs write `tg`, and `pnpm tg` where an example only works in a checkout. `tg self-update` moves an installed copy to the newest GitHub
 release (`pnpm add -g github:tinkerglass-org/tinkerglass#v<version>`), showing both versions, and does nothing when it is current (it asks the GitHub API, so a `GH_TOKEN` in the environment lifts the rate limit for anonymous callers). An installed copy has no devDependencies and no git history: it runs the
 device commands. With no tree to build from, `tg install` and `tg web` take the GitHub release `v<version>` of their own
 `package.json` version (a public release asset of `tinkerglass-org/tinkerglass`, downloaded over HTTPS without `gh`; `--repo=owner/name` names another): `tg install`
-its `tinkerglass-<version>.zip` bundle, `tg web` the `site/` inside, served on `localhost:5173` (`--port=<n>`). A release whose
-bundle is of another version is refused. A version with no release (an unreleased `main`) falls back, with a warning, to the latest
+its `tinkerglass-<version>.zip` bundle, `tg web` the `site/` inside, served on `localhost:5199` (`--port=<n>`; another `--repo` gets a port of its own, since
+WebUSB grants and the ADB key are per origin). A release whose bundle is of another version is refused, and so is a published
+release that lacks its zip. A version with no release (an unreleased `main`) falls back, with a warning, to the latest
 successful CI build of `main` (`gh run download`: this needs `gh` and a login, and the build may not match the installed `tg`).
-`tg web --build|--bundle|--base|--local-proxy`, `tg dev build|pack|panel|proto|proto-mod|schema|test|push` and installing named
-mods refuse and ask for a checkout.
+`tg web --build|--bundle|--base|--local-proxy`, `tg dev build|pack|panel|proto|proto-mod|schema|test`, `tg dev push` that builds
+this tree (without `--bundle` or `--pr`; `tg dev push --bundle=<zip>|--pr=<n>|--undo` work) and installing named mods refuse
+and ask for a checkout.
 
 `tg doctor` says what is missing (and checks the goggles when connected). Without the NDK you can still work on the web app: `tg web`
 downloads the bundle CI built for the current commit.
@@ -123,9 +125,9 @@ alpha and beta mods.
 
 ```sh
 git clone https://github.com/example/tinkerglass-mod-sounds ./mods-external/sounds
-tg dev build
-tg dev push sounds
-tg web
+pnpm tg dev build
+pnpm tg dev push sounds
+pnpm tg web
 ```
 
 The web development server watches mod checkouts under `mods-external/`, rebuilds and
@@ -172,7 +174,7 @@ both a local directory and a repository with the same mod ID is an error.
 For example:
 
 ```sh
-tg dev push sounds https://github.com/example/tinkerglass-mod-other \
+pnpm tg dev push sounds https://github.com/example/tinkerglass-mod-other \
   --mod-proxy=http://localhost:8787 --preview
 # Repeat with --confirm=<hash> instead of --preview.
 ```
@@ -293,7 +295,7 @@ follow `--base`; the PNGs are drawn from the tinkerglass mark with the PNG encod
 Trying it locally (Chrome):
 
 ```sh
-tg web --build
+pnpm tg web --build
 python3 -m http.server -d host/web/build 4173     # any static server on localhost
 ```
 

@@ -344,7 +344,7 @@ metadata is an error, not a legacy classification.
 Preview a complete marketplace selection without changing the goggles:
 
 ```sh
-tg dev build --core-only
+pnpm tg dev build --core-only
 tg mod plan --bundle=out/tinkerglass-0.1.1.zip https://github.com/owner/tinkerglass-mod-my_mod
 tg mod plan --bundle=out/tinkerglass-0.1.1.zip --remove=old_mod
 tg mod plan --bundle=out/tinkerglass-0.1.1.zip --updates
@@ -685,7 +685,7 @@ New providers (screen grant, buttons) come through this repository as part of
 ## Test
 
 ```sh
-tg dev build --only=my_mod      # compile, ELF dependency check, size budget
-tg dev push my_mod              # RAM install (ask before running on someone's goggles)
+pnpm tg dev build --only=my_mod      # compile, ELF dependency check, size budget
+pnpm tg dev push my_mod              # RAM install (ask before running on someone's goggles)
 tg logs -f --mod=my_mod
 ```

@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
-import { headCommit } from "../src/git-head.ts";
+import { headCommit, resolveHead } from "../src/git-head.ts";
 
 const work = mkdtempSync(join(tmpdir(), "tg-git-head-"));
 after(() => rmSync(work, { recursive: true, force: true }));
@@ -25,6 +25,16 @@ test("a branch's loose ref, a detached HEAD and a packed ref", () => {
   writeFileSync(join(packed, ".git/HEAD"), "ref: refs/heads/users/x/feature\n");
   writeFileSync(join(packed, ".git/packed-refs"), `# pack-refs\n${B} refs/heads/other\n${A} refs/heads/users/x/feature\n^${B}\n`);
   assert.equal(headCommit(packed), A);
+});
+
+test("a ref that points at another ref is followed", () => {
+  const chain = tree("chain");
+  writeFileSync(join(chain, ".git/HEAD"), "ref: refs/heads/alias\n");
+  writeFileSync(join(chain, ".git/refs/heads/alias"), "ref: refs/heads/main\n");
+  writeFileSync(join(chain, ".git/refs/heads/main"), `${A}\n`);
+  assert.equal(headCommit(chain), A);
+  writeFileSync(join(chain, ".git/refs/heads/main"), "ref: refs/heads/alias\n");   // a loop
+  assert.equal(headCommit(chain), undefined);
 });
 
 test("a linked worktree reads its HEAD from its own git dir and the branch from the main one", () => {
@@ -63,4 +73,15 @@ test("it agrees with git on a real repository", { skip: spawnSync("git", ["--ver
   assert.equal(headCommit(repo), git("rev-parse", "HEAD"));
   git("worktree", "add", "-q", "-b", "topic", join(work, "real-wt"));
   assert.equal(headCommit(join(work, "real-wt")), git("rev-parse", "topic"));
+});
+
+test("a layout it cannot read (reftable) falls back to git", { skip: spawnSync("git", ["init", "--ref-format=reftable", join(work, "probe")]).status !== 0 }, () => {
+  const repo = join(work, "reftable");
+  execFileSync("git", ["init", "-q", "--ref-format=reftable", "-b", "main", repo]);
+  writeFileSync(join(repo, "f"), "x");
+  const git = (...a: string[]) => execFileSync("git", ["-C", repo, "-c", "user.email=a@b", "-c", "user.name=a", ...a], { encoding: "utf8" }).trim();
+  git("add", "f");
+  git("commit", "-q", "-m", "one");
+  assert.equal(headCommit(repo), undefined);
+  assert.equal(resolveHead(repo), git("rev-parse", "HEAD"));
 });

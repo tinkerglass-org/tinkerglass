@@ -108,8 +108,8 @@ pnpm tg dev test        # Run host test suite (tgd safety, install flow, planner
 
 In a checkout, `pnpm tg <command>` is `tg <command>` on this tree; the docs write `tg`. An installed `tg` talks to the goggles
 (`tg status`, `install --bundle=<zip>|--pr=<n>`, `config`, `logs`, …). Without a checkout, `tg install` and `tg web` use the GitHub release `v<version>` of the installed version (downloaded with `gh`):
-`tg install` its device bundle, `tg web` its site (`--port=<n>`, default 5173). `tg dev build|pack|panel|proto|schema|test`,
-`tg dev push`, `tg web --build|--bundle|--base|--local-proxy` and installing named mods build from source and need a checkout.
+`tg install` its device bundle, `tg web` its site (`--port=<n>`, default 5199). `tg dev build|pack|panel|proto|schema|test`, `tg dev push` without
+`--bundle` or `--pr`, `tg web --build|--bundle|--base|--local-proxy` and installing named mods build from source and need a checkout.
 
 Documentation: [Development & releases](docs/dev.md) · [Writing a mod](docs/mods.md) · [Architecture](docs/architecture.md) · [Safety & hardware status](docs/safety.md) · [Agent instructions](AGENTS.md)
 
