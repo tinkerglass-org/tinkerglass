@@ -40,6 +40,11 @@ struct tg_ui {
     int key_fd[2];
     int64_t opened_ms, back_down_ms;
     int key_sounds, sound_fd, sound_warned;
+    int chords;
+    unsigned dir_down;
+    int pending_dir;
+    int64_t pending_until;
+    int chord_latch;
     /* GUI-hide lease */
     int lease_fd;
     /* popup mode: shared frame file and its lock (core.display shows it) */
@@ -70,6 +75,7 @@ struct tg_ui {
 
 void ui_log(tg_ui *ui, char level, const char *fmt, ...) __attribute__((format(printf, 3, 4)));
 void ui_state_pane(tg_ui *ui, const tg_ui_screen *s);
+void ui_state_wheel(tg_ui *ui, const tg_ui_wheel_screen *w);
 void ui_state_message(tg_ui *ui, const char *title, const char *text);
 void ui_state_dropdown(tg_ui *ui, const char *title, const char *const *options, int n, int current, int sel);
 void ui_state_dialog(tg_ui *ui, const char *title, const char *text, const char *ok, const char *alt, int danger, int focus);

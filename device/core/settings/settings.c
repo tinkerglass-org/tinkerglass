@@ -476,7 +476,7 @@ static void change(field_t *f, int dir) {
 }
 
 /* ACT_STOP_ONLY: Turn off stopped the mods but could not keep them off at power-on */
-enum { ACT_NONE = -1, ACT_REBOOT, ACT_POWER_OFF, ACT_STOP, ACT_OFF, ACT_STOP_ONLY };
+enum { ACT_NONE = -1, ACT_CUSTOM_WHEEL, ACT_REBOOT, ACT_POWER_OFF, ACT_STOP, ACT_OFF, ACT_STOP_ONLY };
 
 static int request(const char *dir, const char *file, const char *what) {
     char p[TGC_PATH_MAX];
@@ -622,6 +622,12 @@ static void build_home(frame_t *f) {
 /* A switch's state, while a press waits for it too: the list row and the switch on the page agree */
 static int app_shows_on(const app_t *a) { return a->want >= 0 ? a->want : a->on; }
 
+static char g_r1[3][64], g_r2[4][64];
+static uint32_t mod_dot(const modset_t *m);
+static int mod_icon(const modset_t *m);
+static int mod_level(const modset_t *m);
+static const char *mod_wheel_tag(const modset_t *m);
+
 /* The list: a row per mod that has a page. Its switch, if it has one, says on or off; entering is the only
  * way to change anything. */
 static void build_mods(frame_t *f) {
@@ -633,6 +639,7 @@ static void build_mods(frame_t *f) {
         const char *detail = mod_preview(m);
         if (!detail && m->napp && *g_apps[m->app[0]].subtitle) detail = g_apps[m->app[0]].subtitle;
         add(f, (tg_ui_item){ .label = m->name, .detail = detail, .kind = TG_ITEM_SUBMENU,
+                             .icon = mod_icon(m), .level = mod_level(m), .dot = mod_dot(m), .tag = mod_wheel_tag(m),
                              .value = sw ? (app_shows_on(sw) ? "On" : "Off") : NULL });
     }
 }
@@ -641,14 +648,166 @@ static const struct { int action, icon, danger; const char *label, *question, *c
     { ACT_REBOOT, TG_ICON_REBOOT, 1, "Reboot", "Reboot the goggles?", "The mods start again after the reboot.", "Reboot now" },
     { ACT_POWER_OFF, TG_ICON_SYSTEM, 1, "Power off", "Power off the goggles?", "The goggles turn off until you press the power button.", "Power off now" },
     { ACT_NONE, TG_ICON_NONE, 0, "TINKERGLASS", NULL, NULL, NULL },
+    { ACT_CUSTOM_WHEEL, TG_ICON_SETTINGS, 0, "Customize wheel", NULL, NULL, NULL },
     { ACT_STOP, TG_ICON_DISABLE, 0, "Stop until reboot", "Stop tinkerglass?", "The mods stop now and start again after the next reboot. Settings stay.", "Stop" },
     { ACT_OFF, TG_ICON_UNINSTALL, 1, "Turn off permanently", "Turn off tinkerglass?", "It stays off after reboots, until you turn it on from the PC.", "Turn off" },
 };
 
-/* What a page row is, for its keys */
-enum { ROW_INFO, ROW_APP, ROW_FIELD, ROW_BAR };
+/* What a page or customize-wheel row is, for its keys */
+enum { ROW_INFO, ROW_APP, ROW_FIELD, ROW_BAR, ROW_WHEEL_SLOT, ROW_WC_R1, ROW_WC_R2, ROW_WC_RESET };
 typedef struct { int what, i; } page_row;
 static page_row g_rows[MAX_ROWS];
+
+static int find_mod_idx(const char *id) {
+    if (!id || !*id) return -1;
+    for (int i = 0; i < g_nmods; i++) if (!strcmp(g_mods[i].id, id)) return i;
+    return -1;
+}
+
+static int wheel_has_stage2(void) {
+    for (int i = 0; i < 3; i++) if (!strcmp(g_r1[i], "wheel:2")) return 1;
+    return 0;
+}
+
+static void wheel_default_cfg(void) {
+    snprintf(g_r1[0], sizeof g_r1[0], "tab:mods");
+    snprintf(g_r1[1], sizeof g_r1[1], "tab:system");
+    snprintf(g_r1[2], sizeof g_r1[2], "tab:logs");
+    snprintf(g_r2[0], sizeof g_r2[0], "tab:mods");
+    if (find_mod_idx("analog") >= 0) snprintf(g_r2[1], sizeof g_r2[1], "mod:analog");
+    else if (g_nmods > 0) snprintf(g_r2[1], sizeof g_r2[1], "mod:%s", g_mods[0].id);
+    else snprintf(g_r2[1], sizeof g_r2[1], "tab:home");
+    snprintf(g_r2[2], sizeof g_r2[2], "tab:system");
+    snprintf(g_r2[3], sizeof g_r2[3], "tab:logs");
+}
+
+static int valid_wheel_entry(const char *s, int allow_stage2) {
+    if (!s || !*s) return 0;
+    if (!strcmp(s, "tab:home") || !strcmp(s, "tab:mods") ||
+        !strcmp(s, "tab:system") || !strcmp(s, "tab:logs")) return 1;
+    if (allow_stage2 && !strcmp(s, "wheel:2")) return 1;
+    if (!strncmp(s, "mod:", 4) && find_mod_idx(s + 4) >= 0) return 1;
+    return 0;
+}
+
+static void resolve_wheel_cfg_edit(int protect_r1, int protect_idx) {
+    static const char *const r1_def[3] = { "tab:mods", "tab:system", "tab:logs" };
+    int seen_stage2 = 0;
+    for (int i = 0; i < 3; i++) {
+        if (!valid_wheel_entry(g_r1[i], !seen_stage2))
+            snprintf(g_r1[i], sizeof g_r1[i], "%s", r1_def[i]);
+        if (!strcmp(g_r1[i], "wheel:2")) seen_stage2 = 1;
+    }
+    for (int i = 0; i < 4; i++) {
+        if (!valid_wheel_entry(g_r2[i], 0)) {
+            if (i == 0) snprintf(g_r2[i], sizeof g_r2[i], "tab:mods");
+            else if (i == 1) snprintf(g_r2[i], sizeof g_r2[i],
+                                      find_mod_idx("analog") >= 0 ? "mod:analog" : "tab:home");
+            else if (i == 2) snprintf(g_r2[i], sizeof g_r2[i], "tab:system");
+            else snprintf(g_r2[i], sizeof g_r2[i], "tab:logs");
+        }
+    }
+    /* Zero-lockout: Mods must always stay reachable directly on Ring 1 or via More -> Ring 2 */
+    int has_mods_r1 = 0, has_s2_r1 = 0, has_mods_r2 = 0;
+    for (int i = 0; i < 3; i++) {
+        if (!strcmp(g_r1[i], "tab:mods")) has_mods_r1 = 1;
+        if (!strcmp(g_r1[i], "wheel:2")) has_s2_r1 = 1;
+    }
+    if (!has_mods_r1 && !has_s2_r1) {
+        int s2_idx = (protect_r1 == 1 && protect_idx == 2) ? 1 : 2;
+        snprintf(g_r1[s2_idx], sizeof g_r1[s2_idx], "wheel:2");
+        has_s2_r1 = 1;
+    }
+    if (has_s2_r1 && !has_mods_r1) {
+        for (int i = 0; i < 4; i++) if (!strcmp(g_r2[i], "tab:mods")) has_mods_r2 = 1;
+        if (!has_mods_r2) {
+            int m2_idx = (protect_r1 == 0 && protect_idx == 0) ? 3 : 0;
+            snprintf(g_r2[m2_idx], sizeof g_r2[m2_idx], "tab:mods");
+        }
+    }
+}
+
+static void resolve_wheel_cfg(void) { resolve_wheel_cfg_edit(-1, -1); }
+
+static void load_wheel_cfg(void) {
+    wheel_default_cfg();
+    char p[TGC_PATH_MAX], b[512];
+    tgc_join(p, sizeof p, TG_PATH_DATA, "core.settings/wheel");
+    if (tgc_read(p, b, sizeof b) <= 0) { resolve_wheel_cfg(); return; }
+    char *save = NULL;
+    for (char *line = strtok_r(b, "\n", &save); line; line = strtok_r(NULL, "\n", &save)) {
+        size_t len = strlen(line);
+        if (len && line[len - 1] == '\r') line[--len] = 0;
+        if (!strncmp(line, "r1_0=", 5)) snprintf(g_r1[0], sizeof g_r1[0], "%s", line + 5);
+        else if (!strncmp(line, "r1_1=", 5)) snprintf(g_r1[1], sizeof g_r1[1], "%s", line + 5);
+        else if (!strncmp(line, "r1_2=", 5)) snprintf(g_r1[2], sizeof g_r1[2], "%s", line + 5);
+        else if (!strncmp(line, "r2_0=", 5)) snprintf(g_r2[0], sizeof g_r2[0], "%s", line + 5);
+        else if (!strncmp(line, "r2_1=", 5)) snprintf(g_r2[1], sizeof g_r2[1], "%s", line + 5);
+        else if (!strncmp(line, "r2_2=", 5)) snprintf(g_r2[2], sizeof g_r2[2], "%s", line + 5);
+        else if (!strncmp(line, "r2_3=", 5)) snprintf(g_r2[3], sizeof g_r2[3], "%s", line + 5);
+    }
+    resolve_wheel_cfg();
+}
+
+static void save_wheel_cfg(void) {
+    char dir[TGC_PATH_MAX], p[TGC_PATH_MAX], b[512];
+    tgc_join(dir, sizeof dir, TG_PATH_DATA, "core.settings");
+    tgc_mkdirs(dir, TG_TREE_DATA_MODE);
+    tgc_join(p, sizeof p, TG_PATH_DATA, "core.settings/wheel");
+    snprintf(b, sizeof b,
+             "r1_0=%s\nr1_1=%s\nr1_2=%s\nr2_0=%s\nr2_1=%s\nr2_2=%s\nr2_3=%s\n",
+             g_r1[0], g_r1[1], g_r1[2], g_r2[0], g_r2[1], g_r2[2], g_r2[3]);
+    tgc_write_str(p, b);
+}
+
+static const char *mod_wheel_tag(const modset_t *m) {
+    char target[72];
+    snprintf(target, sizeof target, "mod:%s", m->id);
+    for (int i = 0; i < 3; i++) if (!strcmp(g_r1[i], target)) return "Main";
+    if (wheel_has_stage2())
+        for (int i = 0; i < 4; i++) if (!strcmp(g_r2[i], target)) return "Ring 2";
+    return NULL;
+}
+
+static const char *const WHEEL_SLOT_NAMES[] = {
+    "None", "Main Right", "Main Down", "Main Left",
+    "Ring 2 Up", "Ring 2 Right", "Ring 2 Down", "Ring 2 Left"
+};
+
+static int mod_wheel_slot(const modset_t *m) {
+    char target[72];
+    snprintf(target, sizeof target, "mod:%s", m->id);
+    for (int i = 0; i < 3; i++) if (!strcmp(g_r1[i], target)) return 1 + i;
+    if (wheel_has_stage2())
+        for (int i = 0; i < 4; i++) if (!strcmp(g_r2[i], target)) return 4 + i;
+    return 0;
+}
+
+static void assign_mod_wheel_slot(const modset_t *m, int slot) {
+    static const char *const r1_def[3] = { "tab:mods", "tab:system", "tab:logs" };
+    static const char *const r2_def[4] = { "tab:mods", "tab:home", "tab:system", "tab:logs" };
+    char target[72];
+    snprintf(target, sizeof target, "mod:%s", m->id);
+    for (int i = 0; i < 3; i++) if (!strcmp(g_r1[i], target)) snprintf(g_r1[i], sizeof g_r1[i], "%s", r1_def[i]);
+    for (int i = 0; i < 4; i++) if (!strcmp(g_r2[i], target)) snprintf(g_r2[i], sizeof g_r2[i], "%s", r2_def[i]);
+    if (slot >= 1 && slot <= 3) {
+        snprintf(g_r1[slot - 1], sizeof g_r1[slot - 1], "%s", target);
+        resolve_wheel_cfg_edit(1, slot - 1);
+    } else if (slot >= 4 && slot <= 7) {
+        snprintf(g_r2[slot - 4], sizeof g_r2[slot - 4], "%s", target);
+        if (!wheel_has_stage2()) {
+            int s2 = -1;
+            for (int i = 2; i >= 0 && s2 < 0; i--)
+                if (strncmp(g_r1[i], "mod:", 4) != 0 && strcmp(g_r1[i], "tab:mods") != 0) s2 = i;
+            if (s2 < 0) s2 = 2;
+            snprintf(g_r1[s2], sizeof g_r1[s2], "wheel:2");
+        }
+        resolve_wheel_cfg_edit(0, slot - 4);
+    } else {
+        resolve_wheel_cfg();
+    }
+    save_wheel_cfg();
+}
 
 static void page_add(frame_t *f, tg_ui_item it, int what, int i) {
     if (f->n < MAX_ROWS) g_rows[f->n] = (page_row){ what, i };
@@ -688,6 +847,13 @@ static void build_page(frame_t *f, modset_t *m) {
                                   .pos = fd->kind == TG_ITEM_SLIDER ? integer(fd->value) : 0, .min = fd->min, .max = fd->max },
                  ROW_FIELD, i);
     }
+    page_add(f, (tg_ui_item){ .label = "SHORTCUTS", .kind = TG_ITEM_HEADER }, ROW_INFO, 0);
+    int wslot = mod_wheel_slot(m);
+    page_add(f, (tg_ui_item){ .label = "Wheel shortcut", .kind = TG_ITEM_PICKER, .icon = TG_ICON_STAR,
+                              .value = WHEEL_SLOT_NAMES[wslot],
+                              .dot = wslot ? TG_UI_DOT_GREEN : 0,
+                              .tag = wslot >= 4 ? "ring 2" : wslot ? "main" : NULL },
+             ROW_WHEEL_SLOT, 0);
     if (strings) {   /* held at the pane's foot, above the bar */
         page_add(f, (tg_ui_item){ .label = "SET IN THE WEB APP", .kind = TG_ITEM_HEADER }, ROW_INFO, 0);
         f->pinned = strings + 1;
@@ -860,6 +1026,8 @@ static void build_tabs(tg_ui_tab *tabs) {
 #define MAX_AFTER 8
 
 typedef struct {
+    int wheel, wheel_stage, wheel_sel, wheel_direct;
+    int custom_wheel, custom_sel;
     int tab, content, sel[NTABS], page, field, pill;   /* pill: the Logs filter the lines' Up returns to */
     int follow;                                        /* a page's field the focus stays on as rows come and go, or -1 */
     line_id anchor[NTABS];
@@ -903,18 +1071,24 @@ static void remember_load(console_t *c) {
     char p[TGC_PATH_MAX], b[128];
     tgc_join(p, sizeof p, TG_PATH_RUN, TG_FILE_SETTINGS_REMEMBER);
     if (tgc_read(p, b, sizeof b) <= 0) return;
-    /* the second number is the layout: 1 is Home, Mods, Logs, System (0 had Apps and Settings) */
-    int tab, layout, sel[NTABS];
-    if (sscanf(b, "%d %d %d %d %d %d", &tab, &layout, &sel[0], &sel[1], &sel[2], &sel[3]) != NTABS + 2 ||
-        layout != 1 || tab < 0 || tab >= NTABS) return;
+    /* layout 3: wheel, wheel_stage, wheel_sel, tab, 3, sel[0..3] */
+    int wheel, wstage, wsel, tab, layout, sel[NTABS];
+    if (sscanf(b, "%d %d %d %d %d %d %d %d %d",
+               &wheel, &wstage, &wsel, &tab, &layout, &sel[0], &sel[1], &sel[2], &sel[3]) != NTABS + 5 ||
+        layout != 3 || tab < 0 || tab >= NTABS || wsel < 0 || wsel >= 4 || wstage < 0 || wstage > 1) return;
+    c->wheel = wheel ? 1 : 0;
+    c->wheel_stage = (wstage && wheel_has_stage2()) ? 1 : 0;
+    c->wheel_sel = wsel;
     c->tab = tab;
+    if (!c->wheel) c->content = 1;
     memcpy(c->sel, sel, sizeof sel);
 }
 
 static void remember_save(const console_t *c) {
     char p[TGC_PATH_MAX], b[128];
     tgc_join(p, sizeof p, TG_PATH_RUN, TG_FILE_SETTINGS_REMEMBER);
-    snprintf(b, sizeof b, "%d 1 %d %d %d %d\n", c->tab, c->sel[0], c->sel[1], c->sel[2], c->sel[3]);
+    snprintf(b, sizeof b, "%d %d %d %d 3 %d %d %d %d\n",
+             c->wheel, c->wheel_stage, c->wheel_sel, c->tab, c->sel[0], c->sel[1], c->sel[2], c->sel[3]);
     tgc_write_str(p, b);
 }
 
@@ -960,7 +1134,10 @@ static int refresh(tg_ui *ui, console_t *c) {
     return changed;
 }
 
-static int *selection(console_t *c) { return c->page >= 0 ? &c->field : &c->sel[c->tab]; }
+static int *selection(console_t *c) {
+    if (c->custom_wheel) return &c->custom_sel;
+    return c->page >= 0 ? &c->field : &c->sel[c->tab];
+}
 
 static const log_line *lines_on_tab(int tab, int *n) {
     if (tab == TAB_HOME) { *n = g_nerr; return g_errors; }
@@ -1018,12 +1195,175 @@ static uint64_t screen_hash(const tg_ui_screen *s) {
     return h ? h : 1;
 }
 
-static void render(tg_ui *ui, console_t *c, frame_t *f) {
-    g_strn = 0;
+enum { W_TAB, W_MOD, W_STAGE2 };
+
+static const char *mod_short_sub(modset_t *m) {
+    const app_t *sw = NULL;
+    for (int k = 0; k < m->napp && !sw; k++) if (g_apps[m->app[k]].kind == APP_TOGGLE) sw = &g_apps[m->app[k]];
+    const home_t *h = home_of(m);
+    if (sw) {
+        if (h && h->live && *h->st.shortv) return h->st.shortv;
+        return app_shows_on(sw) ? "On" : "Off";
+    }
+    if (h && h->live && *h->st.value) return h->st.value;
+    for (int i = 0; i < m->nf; i++)
+        if (m->f[i].kind != TG_ITEM_ROW && shown(m, &m->f[i])) return field_value(&m->f[i]);
+    if (h && *h->idle) return h->idle;
+    return "Ready";
+}
+
+static uint32_t mod_dot(const modset_t *m) {
+    const app_t *sw = NULL;
+    for (int k = 0; k < m->napp && !sw; k++) if (g_apps[m->app[k]].kind == APP_TOGGLE) sw = &g_apps[m->app[k]];
+    if (sw) return app_shows_on(sw) ? TG_UI_DOT_GREEN : TG_UI_DOT_GREY;
+    const home_t *h = home_of(m);
+    if (h) return h->live ? TONE_DOT[h->st.tone] : TG_UI_DOT_GREY;
+    return 0;
+}
+
+static int mod_icon(const modset_t *m) {
+    if (!strcmp(m->id, "analog")) return TG_ICON_WAVE;
+    const home_t *h = home_of(m);
+    if (h) return home_icon(h);
+    if (!strcmp(m->id, "background")) return TG_ICON_PICTURE;
+    if (!strcmp(m->id, "pcdisplay") || !strcmp(m->id, "core.display") || !strcmp(m->id, "display")) return TG_ICON_DISPLAY;
+    return TG_ICON_SETTINGS;
+}
+
+static int mod_level(const modset_t *m) {
+    const home_t *h = home_of(m);
+    return (h && h->live) ? h->st.level : 4;
+}
+
+static void set_wheel_tab(tg_ui_wheel_node *nd, int *kind_of, int *target_of, const console_t *c, int tab) {
+    if (tab == TAB_HOME) {
+        *nd = (tg_ui_wheel_node){ .label = "Home", .sub = *c->uptime ? c->uptime : "Overview", .icon = TG_ICON_HOME };
+    } else if (tab == TAB_MODS) {
+        *nd = (tg_ui_wheel_node){ .label = "Mods", .sub = strf("%d mod%s", g_nmods, g_nmods == 1 ? "" : "s"), .icon = TG_ICON_APPS };
+    } else if (tab == TAB_SYSTEM) {
+        *nd = (tg_ui_wheel_node){ .label = "System", .sub = *c->uptime ? c->uptime : "Power", .icon = TG_ICON_SYSTEM };
+    } else {
+        *nd = (tg_ui_wheel_node){ .label = "Logs",
+                                  .sub = g_error_total ? strf("%d error%s", g_error_total, g_error_total == 1 ? "" : "s") : "Clean",
+                                  .icon = TG_ICON_LOGS, .badge = g_error_total };
+    }
+    *kind_of = W_TAB;
+    *target_of = tab;
+}
+
+static void set_wheel_mod(tg_ui_wheel_node *nd, int *kind_of, int *target_of, int mi) {
+    modset_t *m = &g_mods[mi];
+    *nd = (tg_ui_wheel_node){ .label = m->name, .sub = mod_short_sub(m), .icon = mod_icon(m),
+                              .level = mod_level(m), .dot = mod_dot(m), .favorite = 1 };
+    *kind_of = W_MOD;
+    *target_of = mi;
+}
+
+static void set_wheel_entry(tg_ui_wheel_node *nd, int *kind_of, int *target_of, const console_t *c, const char *entry) {
+    if (!strcmp(entry, "wheel:2")) {
+        *nd = (tg_ui_wheel_node){ .label = "More", .sub = "Ring 2 · 4 slots", .icon = TG_ICON_MORE };
+        *kind_of = W_STAGE2;
+        *target_of = 1;
+    } else if (!strncmp(entry, "mod:", 4)) {
+        int mi = find_mod_idx(entry + 4);
+        if (mi >= 0) { set_wheel_mod(nd, kind_of, target_of, mi); return; }
+        set_wheel_tab(nd, kind_of, target_of, c, TAB_MODS);
+    } else if (!strcmp(entry, "tab:mods")) {
+        set_wheel_tab(nd, kind_of, target_of, c, TAB_MODS);
+    } else if (!strcmp(entry, "tab:system")) {
+        set_wheel_tab(nd, kind_of, target_of, c, TAB_SYSTEM);
+    } else if (!strcmp(entry, "tab:logs")) {
+        set_wheel_tab(nd, kind_of, target_of, c, TAB_LOGS);
+    } else {
+        set_wheel_tab(nd, kind_of, target_of, c, TAB_HOME);
+    }
+}
+
+static const char *wheel_entry_label(const char *entry) {
+    if (!strcmp(entry, "wheel:2")) return "More (Ring 2)";
+    if (!strcmp(entry, "tab:home")) return "Home";
+    if (!strcmp(entry, "tab:mods")) return "Mods";
+    if (!strcmp(entry, "tab:system")) return "System";
+    if (!strcmp(entry, "tab:logs")) return "Logs";
+    if (!strncmp(entry, "mod:", 4)) {
+        int mi = find_mod_idx(entry + 4);
+        if (mi >= 0) return g_mods[mi].name;
+    }
+    return "Home";
+}
+
+static uint32_t wheel_entry_dot(const char *entry) {
+    if (!strcmp(entry, "wheel:2")) return TG_UI_DOT_BLUE;
+    if (!strcmp(entry, "tab:logs") && g_error_total) return TG_UI_DOT_RED;
+    if (!strncmp(entry, "mod:", 4)) {
+        int mi = find_mod_idx(entry + 4);
+        if (mi >= 0) return mod_dot(&g_mods[mi]);
+    }
+    return 0;
+}
+
+static void build_wheel_stage(const console_t *c, int stage,
+                              tg_ui_wheel_node nodes[4], int kind_of[4], int target_of[4],
+                              tg_ui_wheel_screen *ws, int sel) {
+    resolve_wheel_cfg();
+    int nst = wheel_has_stage2() ? 2 : 1;
+    int st = (stage > 0 && nst > 1) ? 1 : 0;
+    if (st == 0) {
+        set_wheel_tab(&nodes[0], &kind_of[0], &target_of[0], c, TAB_HOME);
+        for (int i = 0; i < 3; i++)
+            set_wheel_entry(&nodes[i + 1], &kind_of[i + 1], &target_of[i + 1], c, g_r1[i]);
+    } else {
+        for (int i = 0; i < 4; i++)
+            set_wheel_entry(&nodes[i], &kind_of[i], &target_of[i], c, g_r2[i]);
+    }
+    if (sel < 0 || sel >= 4) sel = 0;
+    *ws = (tg_ui_wheel_screen){
+        .nodes = nodes, .nnodes = 4, .sel = sel,
+        .stage = st, .nstages = nst,
+        .status = *c->uptime && *c->storage ? strf("%s  ·  %s", c->uptime, c->storage) : *c->uptime ? c->uptime : c->storage,
+        .cta = "OK  Open", .note = c->note, .note_failed = c->failed,
+        .hint = st ? "UP DOWN LEFT RIGHT  choose   ·   OK  open   ·   BACK  Ring 1"
+                   : "UP DOWN LEFT RIGHT  choose   ·   OK  open   ·   BACK  close",
+    };
+}
+
+static void build_wheel(console_t *c, tg_ui_wheel_node nodes[4], int kind_of[4], int target_of[4], tg_ui_wheel_screen *ws) {
+    if (!wheel_has_stage2()) c->wheel_stage = 0;
+    if (c->wheel_sel < 0 || c->wheel_sel >= 4) c->wheel_sel = 0;
+    build_wheel_stage(c, c->wheel_stage, nodes, kind_of, target_of, ws, c->wheel_sel);
+}
+
+static void build_custom_wheel(frame_t *f) {
+    static const char *const r1_labels[3] = { "Right (3:00)", "Down (6:00)", "Left (9:00)" };
+    static const char *const r2_labels[4] = { "Up (12:00)", "Right (3:00)", "Down (6:00)", "Left (9:00)" };
+    resolve_wheel_cfg();
+    page_add(f, (tg_ui_item){ .label = "MAIN WHEEL (RING 1)", .kind = TG_ITEM_HEADER }, ROW_INFO, 0);
+    page_add(f, (tg_ui_item){ .label = "Up (12:00)", .kind = TG_ITEM_ROW, .icon = TG_ICON_HOME,
+                              .value = "Home", .detail = "Fixed overview slot" }, ROW_INFO, 0);
+    for (int i = 0; i < 3; i++) {
+        page_add(f, (tg_ui_item){ .label = r1_labels[i], .kind = TG_ITEM_PICKER,
+                                  .value = wheel_entry_label(g_r1[i]),
+                                  .dot = wheel_entry_dot(g_r1[i]),
+                                  .tag = !strcmp(g_r1[i], "wheel:2") ? "ring 2" : NULL },
+                 ROW_WC_R1, i);
+    }
+    page_add(f, (tg_ui_item){ .label = "STAGE 2 (MORE)", .kind = TG_ITEM_HEADER }, ROW_INFO, 0);
+    const char *s2_tag = wheel_has_stage2() ? NULL : "off";
+    for (int i = 0; i < 4; i++) {
+        page_add(f, (tg_ui_item){ .label = r2_labels[i], .kind = TG_ITEM_PICKER,
+                                  .value = wheel_entry_label(g_r2[i]),
+                                  .dot = wheel_entry_dot(g_r2[i]),
+                                  .tag = s2_tag },
+                 ROW_WC_R2, i);
+    }
+    page_add(f, (tg_ui_item){ .label = "Reset wheel to defaults", .kind = TG_ITEM_ACTION,
+                              .icon = TG_ICON_REBOOT, .detail = "Restore 4 default slots" },
+             ROW_WC_RESET, 0);
+}
+
+static void prepare_pane_screen(console_t *c, frame_t *f, tg_ui_tab tabs[NTABS], tg_ui_line footer[TG_HOME_FOOTER], tg_ui_screen *sc) {
     f->n = f->first_line = f->pinned = 0;
-    tg_ui_tab tabs[NTABS];
     build_tabs(tabs);
-    tg_ui_line footer[TG_HOME_FOOTER];
     int nfooter = 0;
     for (int i = 0; i < g_nhome && nfooter < TG_HOME_FOOTER; i++) {
         const home_t *h = &g_home[i];
@@ -1031,15 +1371,19 @@ static void render(tg_ui *ui, console_t *c, frame_t *f) {
                                                          .dot = TONE_DOT[h->live ? h->st.tone : TG_TONE_GREY] };
     }
     tg_ui_head head = { .title = tabs[c->tab].label, .note = c->note, .note_failed = c->failed };
-    const char *hint = "BACK  categories";
-    if (c->page >= 0) {
+    const char *hint = "BACK  wheel";
+    if (c->custom_wheel) {
+        build_custom_wheel(f);
+        head.title = "Customize wheel";
+        hint = "BACK  system";
+    } else if (c->page >= 0) {
         modset_t *m = &g_mods[c->page];
         build_page(f, m);
         for (int i = 0; i < f->n && c->follow >= 0; i++)
             if (g_rows[i].what == ROW_FIELD && g_rows[i].i == c->follow) c->field = i;
         c->follow = -1;
         head.title = m->name;
-        hint = mod_changes(m) ? "BACK  apply & leave" : "BACK  mods";
+        hint = mod_changes(m) ? "BACK  apply & leave" : c->wheel_direct ? "BACK  wheel" : "BACK  mods";
     } else switch (c->tab) {
     case TAB_HOME:
         build_home(f);
@@ -1049,15 +1393,53 @@ static void render(tg_ui *ui, console_t *c, frame_t *f) {
     case TAB_MODS: build_mods(f); break;
     case TAB_LOGS: build_logs(f); break;
     case TAB_SYSTEM:
-        for (size_t i = 0; i < sizeof actions / sizeof actions[0]; i++)
-            add(f, (tg_ui_item){ .label = actions[i].label,
-                                 .kind = actions[i].action == ACT_NONE ? TG_ITEM_HEADER : TG_ITEM_ACTION,
-                                 .icon = actions[i].icon, .danger = actions[i].action != ACT_NONE });
+        for (size_t i = 0; i < sizeof actions / sizeof actions[0]; i++) {
+            int act = actions[i].action;
+            const char *det = act == ACT_CUSTOM_WHEEL ? (wheel_has_stage2() ? "2 rings active" : "4 main slots") : NULL;
+            add(f, (tg_ui_item){ .label = actions[i].label, .detail = det,
+                                 .kind = act == ACT_NONE ? TG_ITEM_HEADER : act == ACT_CUSTOM_WHEEL ? TG_ITEM_SUBMENU : TG_ITEM_ACTION,
+                                 .icon = actions[i].icon, .danger = actions[i].danger });
+        }
         break;
     }
     restore_selection(c, f);
-    tg_ui_screen sc = { .tabs = tabs, .ntabs = NTABS, .tab = c->tab, .focus = c->content, .dim_rail = c->page >= 0,
-                        .head = head, .live = footer, .nlive = nfooter, .items = f->it, .n = f->n, .sel = *selection(c), .pinned = f->pinned, .hint = hint };
+    *sc = (tg_ui_screen){
+        .tabs = c->content ? NULL : tabs,
+        .ntabs = c->content ? 0 : NTABS,
+        .tab = c->tab,
+        .focus = c->content,
+        .dim_rail = c->content ? (c->page >= 0 && !c->wheel_direct) : (c->page >= 0),
+        .head = head, .live = footer, .nlive = nfooter, .items = f->it, .n = f->n, .sel = *selection(c),
+        .pinned = f->pinned, .hint = hint
+    };
+}
+
+static void render(tg_ui *ui, console_t *c, frame_t *f) {
+    g_strn = 0;
+    if (c->wheel) {
+        tg_ui_wheel_node nodes[4];
+        int kind_of[4], target_of[4];
+        tg_ui_wheel_screen ws;
+        build_wheel(c, nodes, kind_of, target_of, &ws);
+        uint64_t h = 0xcbf29ce484222325ull;
+        for (int i = 0; i < ws.nnodes; i++) {
+            hash_str(&h, nodes[i].label); hash_str(&h, nodes[i].sub);
+            hash_int(&h, nodes[i].icon); hash_int(&h, nodes[i].dot);
+            hash_int(&h, nodes[i].favorite); hash_int(&h, nodes[i].badge);
+        }
+        hash_int(&h, ws.sel); hash_int(&h, ws.stage); hash_int(&h, ws.nstages);
+        hash_str(&h, ws.status); hash_str(&h, ws.note); hash_int(&h, ws.note_failed);
+        if (!h) h = 1;
+        if (h == g_drawn) return;
+        g_drawn = h;
+        tg_ui_wheel(ui, &ws);
+        tg_ui_present(ui);
+        return;
+    }
+    tg_ui_tab tabs[NTABS];
+    tg_ui_line footer[TG_HOME_FOOTER];
+    tg_ui_screen sc;
+    prepare_pane_screen(c, f, tabs, footer, &sc);
     /* a log or status change often shows nowhere (an info line on Home): a full redraw costs ~0.1 s of CPU */
     uint64_t h = screen_hash(&sc);
     if (h == g_drawn) return;
@@ -1091,12 +1473,29 @@ static int page_field_key(tg_ui *ui, console_t *c, modset_t *m, int i, int key) 
     return 0;
 }
 
-static int page_key(tg_ui *ui, console_t *c, int key) {
+static int page_key(tg_ui *ui, console_t *c, int key, int *back_to_wheel) {
     modset_t *m = &g_mods[c->page];
     page_row r = c->field >= 0 && c->field < MAX_ROWS ? g_rows[c->field] : (page_row){ ROW_INFO, 0 };
     if (key == TG_UI_BACK || (key == TG_UI_OK && r.what == ROW_BAR)) {
         if (apply_page(c, m) < 0) return 0;
-        if (key == TG_UI_BACK) c->page = -1;
+        if (key == TG_UI_BACK) {
+            c->page = -1;
+            if (c->wheel_direct) { c->wheel_direct = 0; *back_to_wheel = 1; }
+        }
+        return 0;
+    }
+    if (r.what == ROW_WHEEL_SLOT) {
+        int cur = mod_wheel_slot(m), nopts = (int)(sizeof WHEEL_SLOT_NAMES / sizeof WHEEL_SLOT_NAMES[0]);
+        if (key == TG_UI_OK) {
+            int to = tg_ui_dropdown(ui, "Wheel shortcut", WHEEL_SLOT_NAMES, nopts, cur);
+            if (to < 0) return to == -2;
+            assign_mod_wheel_slot(m, to);
+            c->note = to ? WHEEL_SLOT_NAMES[to] : "Removed from wheel";
+        } else if (key == TG_UI_LEFT || key == TG_UI_RIGHT) {
+            int to = (cur + (key == TG_UI_RIGHT ? 1 : nopts - 1)) % nopts;
+            assign_mod_wheel_slot(m, to);
+            c->note = to ? WHEEL_SLOT_NAMES[to] : "Removed from wheel";
+        }
         return 0;
     }
     if (r.what == ROW_FIELD) return page_field_key(ui, c, m, r.i, key);
@@ -1149,7 +1548,7 @@ static int log_detail(tg_ui *ui, const frame_t *f, int row) {
  * Down goes to the first line, Up wraps to the last line, and leaving the lines returns to the pill last used. */
 static int pills_key(console_t *c, const frame_t *f, int key) {
     int *sel = &c->sel[TAB_LOGS], n = log_pills();
-    if (key == TG_UI_LEFT && *sel == 0) { c->content = 0; return 1; }
+    if (key == TG_UI_LEFT && *sel == 0) return 0;
     if (key == TG_UI_LEFT) *sel -= 1;
     else if (key == TG_UI_RIGHT && *sel + 1 < n) *sel += 1;
     else if (key == TG_UI_DOWN || key == TG_UI_UP) {
@@ -1159,8 +1558,69 @@ static int pills_key(console_t *c, const frame_t *f, int key) {
     return 1;
 }
 
+static int custom_wheel_key(tg_ui *ui, console_t *c, int key) {
+    if (key == TG_UI_BACK) { c->custom_wheel = 0; return 0; }
+    page_row r = c->custom_sel >= 0 && c->custom_sel < MAX_ROWS ? g_rows[c->custom_sel] : (page_row){ ROW_INFO, 0 };
+    if (r.what == ROW_WC_RESET) {
+        if (key == TG_UI_OK || key == TG_UI_RIGHT) {
+            wheel_default_cfg();
+            resolve_wheel_cfg();
+            save_wheel_cfg();
+            c->wheel_stage = 0;
+            c->note = "Wheel reset";
+        }
+        return 0;
+    }
+    if (r.what != ROW_WC_R1 && r.what != ROW_WC_R2) return 0;
+    if (key != TG_UI_OK && key != TG_UI_LEFT && key != TG_UI_RIGHT) return 0;
+    int is_r1 = r.what == ROW_WC_R1;
+    char ids[MAX_MODS + 6][72];
+    const char *labels[MAX_MODS + 6];
+    int nopts = 0;
+    static const char *const base_ids[4] = { "tab:mods", "tab:system", "tab:logs", "tab:home" };
+    static const char *const base_names[4] = { "Mods", "System", "Logs", "Home" };
+    for (int k = 0; k < 4; k++) {
+        snprintf(ids[nopts], sizeof ids[nopts], "%s", base_ids[k]);
+        labels[nopts] = base_names[k];
+        nopts++;
+    }
+    if (is_r1) {
+        snprintf(ids[nopts], sizeof ids[nopts], "wheel:2");
+        labels[nopts] = "More (Ring 2)";
+        nopts++;
+    }
+    for (int k = 0; k < g_nmods && nopts < (int)(sizeof ids / sizeof ids[0]); k++) {
+        snprintf(ids[nopts], sizeof ids[nopts], "mod:%s", g_mods[k].id);
+        labels[nopts] = g_mods[k].name;
+        nopts++;
+    }
+    char *target = is_r1 ? g_r1[r.i] : g_r2[r.i];
+    int cur = 0;
+    for (int k = 0; k < nopts; k++) if (!strcmp(ids[k], target)) { cur = k; break; }
+    int to = cur;
+    if (key == TG_UI_OK) {
+        static const char *const r1_titles[3] = { "Main Right (3:00)", "Main Down (6:00)", "Main Left (9:00)" };
+        static const char *const r2_titles[4] = { "Ring 2 Up (12:00)", "Ring 2 Right (3:00)", "Ring 2 Down (6:00)", "Ring 2 Left (9:00)" };
+        to = tg_ui_dropdown(ui, is_r1 ? r1_titles[r.i] : r2_titles[r.i], labels, nopts, cur);
+        if (to < 0) return to == -2;
+    } else {
+        to = (cur + (key == TG_UI_RIGHT ? 1 : nopts - 1)) % nopts;
+    }
+    snprintf(target, 64, "%s", ids[to]);
+    resolve_wheel_cfg_edit(is_r1 ? 1 : 0, r.i);
+    if (!wheel_has_stage2()) c->wheel_stage = 0;
+    save_wheel_cfg();
+    c->note = "Wheel updated";
+    return 0;
+}
+
 static int system_key(tg_ui *ui, console_t *c, int i) {
     if (actions[i].action == ACT_NONE) return 0;
+    if (actions[i].action == ACT_CUSTOM_WHEEL) {
+        c->custom_wheel = 1;
+        c->custom_sel = 2;
+        return 0;
+    }
     int action = actions[i].action;
     int a = tg_ui_dialog(ui, actions[i].question, actions[i].consequence, actions[i].ok, "Cancel", actions[i].danger);
     if (a != 1) return a < 0;
@@ -1179,8 +1639,84 @@ static int system_key(tg_ui *ui, console_t *c, int i) {
     return c->action != ACT_NONE;
 }
 
+static void morph_between(tg_ui *ui, console_t *c, int to_pane) {
+    g_strn = 0;
+    tg_ui_wheel_node nodes[4];
+    int kind_of[4], target_of[4];
+    tg_ui_wheel_screen ws;
+    build_wheel(c, nodes, kind_of, target_of, &ws);
+    frame_t tmp_f;
+    tg_ui_tab tabs[NTABS];
+    tg_ui_line footer[TG_HOME_FOOTER];
+    tg_ui_screen sc;
+    prepare_pane_screen(c, &tmp_f, tabs, footer, &sc);
+    tg_ui_morph(ui, &ws, &sc, to_pane);
+}
+
+static void morph_wheel_stage(tg_ui *ui, console_t *c, int from_stage, int to_stage) {
+    g_strn = 0;
+    tg_ui_wheel_node fn[4], tn[4];
+    int fk[4], ft[4], tk[4], tt[4];
+    tg_ui_wheel_screen fs, ts;
+    int from_sel = from_stage == c->wheel_stage ? c->wheel_sel : 0;
+    int to_sel = 0;
+    build_wheel_stage(c, from_stage, fn, fk, ft, &fs, from_sel);
+    if (to_stage == 0) {
+        for (int i = 0; i < 3; i++) if (!strcmp(g_r1[i], "wheel:2")) { to_sel = i + 1; break; }
+    }
+    build_wheel_stage(c, to_stage, tn, tk, tt, &ts, to_sel);
+    tg_ui_morph_wheel(ui, &fs, &ts, to_stage > from_stage);
+}
+
 static int handle_key(tg_ui *ui, console_t *c, const frame_t *f, int key) {
     if (key == TG_UI_EXIT) return 1;
+    if (c->wheel) {
+        if (key == TG_UI_BACK) {
+            if (c->wheel_stage > 0) {
+                morph_wheel_stage(ui, c, 1, 0);
+                c->wheel_stage = 0;
+                c->wheel_sel = 0;
+                for (int i = 0; i < 3; i++) if (!strcmp(g_r1[i], "wheel:2")) { c->wheel_sel = i + 1; break; }
+                return 0;
+            }
+            return 1;
+        }
+        if (key == TG_UI_UP) c->wheel_sel = 0;
+        else if (key == TG_UI_RIGHT) c->wheel_sel = 1;
+        else if (key == TG_UI_DOWN) c->wheel_sel = 2;
+        else if (key == TG_UI_LEFT) c->wheel_sel = 3;
+        if (key == TG_UI_OK) {
+            g_strn = 0;
+            tg_ui_wheel_node nodes[4];
+            int kind_of[4], target_of[4];
+            tg_ui_wheel_screen ws;
+            build_wheel(c, nodes, kind_of, target_of, &ws);
+            if (kind_of[c->wheel_sel] == W_STAGE2) {
+                morph_wheel_stage(ui, c, 0, 1);
+                c->wheel_stage = 1;
+                c->wheel_sel = 0;
+                return 0;
+            }
+            if (kind_of[c->wheel_sel] == W_MOD) {
+                int mi = target_of[c->wheel_sel];
+                c->tab = TAB_MODS;
+                c->content = 1;
+                c->page = mi;
+                c->field = 0;
+                c->follow = -1;
+                c->wheel_direct = 1;
+                load_values(&g_mods[mi]);
+            } else {
+                c->tab = target_of[c->wheel_sel];
+                c->content = 1;
+                c->page = -1;
+                c->wheel_direct = 0;
+            }
+            morph_between(ui, c, 1);
+            c->wheel = 0;
+        }
+        return 0;
+    }
     if (!c->content) {
         int was = c->tab;
         if (key == TG_UI_UP) c->tab = (c->tab - 1 + NTABS) % NTABS;
@@ -1189,7 +1725,11 @@ static int handle_key(tg_ui *ui, console_t *c, const frame_t *f, int key) {
         if ((key == TG_UI_RIGHT || key == TG_UI_OK) && tg_ui_move(f->it, f->n, 0, 0) >= 0) {
             c->content = 1;
         }
-        return key == TG_UI_BACK;
+        if (key == TG_UI_BACK) {
+            morph_between(ui, c, 0);
+            c->wheel = 1;
+        }
+        return 0;
     }
     int *sel = selection(c);
     int on_lines = c->tab == TAB_LOGS && c->page < 0;
@@ -1204,8 +1744,21 @@ static int handle_key(tg_ui *ui, console_t *c, const frame_t *f, int key) {
         anchor_selection(c, f);
         return 0;
     }
-    if (c->page >= 0) return page_key(ui, c, key);
-    if (key == TG_UI_LEFT || key == TG_UI_BACK) { c->content = 0; return 0; }
+    if (c->custom_wheel) return custom_wheel_key(ui, c, key);
+    if (c->page >= 0) {
+        int back_to_wheel = 0;
+        int rc = page_key(ui, c, key, &back_to_wheel);
+        if (!rc && back_to_wheel) {
+            morph_between(ui, c, 0);
+            c->wheel = 1;
+        }
+        return rc;
+    }
+    if (key == TG_UI_BACK) {
+        morph_between(ui, c, 0);
+        c->wheel = 1;
+        return 0;
+    }
     if (*sel < 0 || (key != TG_UI_OK && key != TG_UI_RIGHT)) return 0;
     if (c->tab == TAB_LOGS && key != TG_UI_OK) return 0;
     if (c->tab == TAB_LOGS) return *sel < log_pills() ? logs_key(ui, *sel) : log_detail(ui, f, *sel);
@@ -1277,9 +1830,10 @@ int main(int argc, char **argv) {
     link_apps();
     sort_mods();
     sort_home();
+    load_wheel_cfg();
     tg_ui *ui = tg_ui_open_popup("settings");
     if (!ui) return 1;
-    console_t c = { .page = -1, .follow = -1, .action = ACT_NONE };
+    console_t c = { .wheel = 1, .page = -1, .follow = -1, .action = ACT_NONE };
     tg_ui_key_sounds(ui);
     if (argc == 2 && !strcmp(argv[1], "--console-key")) tg_ui_key_sound(ui, TG_UI_OK);
     remember_load(&c);
@@ -1292,6 +1846,7 @@ int main(int argc, char **argv) {
         int interval = refresh_interval();
         int64_t elapsed = tgc_mono_ms() - polled;
         int timeout = c.note ? NOTE_MS : elapsed < interval ? interval - (int)elapsed : 0;
+        tg_ui_chords(ui, 0);
         int key = tg_ui_key(ui, timeout);
         draw = c.note != NULL;
         c.note = NULL; c.failed = 0;

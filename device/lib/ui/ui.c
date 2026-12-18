@@ -241,6 +241,21 @@ void ui_state_pane(tg_ui *ui, const tg_ui_screen *s) {
     }
 }
 
+void ui_state_wheel(tg_ui *ui, const tg_ui_wheel_screen *w) {
+    if (!st_ready(ui)) return;
+    char a[ST_FIELD + 1], b[ST_FIELD + 1], c[ST_FIELD + 1], d[ST_FIELD + 1];
+    char *o = ui->st_view;
+    size_t *n = &ui->st_view_n;
+    *n = 0;
+    ui->st_modal_n = 0;
+    st_add(o, n, ST_CAP, "view\tpane\nfocus\trail\npage\t0\ntab\t%d\n", w->sel);
+    for (int i = 0; i < w->nnodes; i++)
+        st_add(o, n, ST_CAP, "rail\t%d\t%s\t%s\n", i, st_field(a, w->nodes[i].label), st_field(b, w->nodes[i].sub));
+    const char *title = w->sel >= 0 && w->sel < w->nnodes ? w->nodes[w->sel].label : "tinkerglass";
+    st_add(o, n, ST_CAP, "title\t%s\nnote\t%s\t%d\nstatus\t%s\nhint\t%s\nsel\t-1\n",
+           st_field(a, title), st_field(b, w->note), w->note_failed, st_field(c, w->status), st_field(d, w->hint));
+}
+
 void ui_state_message(tg_ui *ui, const char *title, const char *text) {
     if (!st_ready(ui)) return;
     char a[ST_FIELD + 1], b[ST_FIELD + 1];
@@ -398,10 +413,32 @@ __attribute__((unused)) static int popup_shown(void) {
     return access(p, F_OK) == 0;
 }
 
-enum { UI_KEY_BACK_HELD = TG_UI_EXIT + 1 };
+enum { UI_KEY_BACK_HELD = TG_UI_UP_LEFT + 1 };
+
+#define CHORD_WINDOW_MS 65
+
+void tg_ui_chords(tg_ui *ui, int enable) {
+    if (!ui) return;
+    ui->chords = enable ? 1 : 0;
+    ui->pending_dir = 0;
+    ui->pending_until = 0;
+    ui->chord_latch = 0;
+}
 
 #ifndef TG_HOST
 /* ---- device: DJI display HAL ------------------------------------------- */
+
+static unsigned dir_bit(int k) {
+    return (k >= TG_UI_UP && k <= TG_UI_RIGHT) ? (1u << (k - TG_UI_UP)) : 0u;
+}
+
+static int chord_of(unsigned m) {
+    if ((m & (1u | 8u)) == (1u | 8u)) return TG_UI_UP_RIGHT;
+    if ((m & (2u | 8u)) == (2u | 8u)) return TG_UI_DOWN_RIGHT;
+    if ((m & (2u | 4u)) == (2u | 4u)) return TG_UI_DOWN_LEFT;
+    if ((m & (1u | 4u)) == (1u | 4u)) return TG_UI_UP_LEFT;
+    return 0;
+}
 
 typedef struct { const char *name; void *attach, *detach, *rsv; } hal_dev_t;
 typedef int (*pop_cb_t)(void *inst, int8_t plane, void *fb, void *user);
@@ -648,9 +685,20 @@ static int key_next(tg_ui *ui, int timeout_ms) {
         ui_state_poll(ui);
         int64_t now = tgc_mono_ms();
         if (ui->back_down_ms && now - ui->back_down_ms >= 1500) { ui->back_down_ms = 0; return UI_KEY_BACK_HELD; }
-        if (end >= 0 && now >= end) return TG_UI_NONE;
+        if (ui->chords && ui->pending_dir && now >= ui->pending_until) {
+            int k = ui->pending_dir;
+            ui->pending_dir = 0;
+            ui->pending_until = 0;
+            return k;
+        }
+        if (end >= 0 && now >= end && !ui->pending_dir) return TG_UI_NONE;
         struct pollfd pf[2] = { { ui->key_fd[0], POLLIN, 0 }, { ui->key_fd[1], POLLIN, 0 } };
         int wait = end >= 0 && end - now < 100 ? (int)(end - now) : 100;
+        if (ui->chords && ui->pending_dir) {
+            int cw = (int)(ui->pending_until - now);
+            if (cw < 0) cw = 0;
+            if (cw < wait) wait = cw;
+        }
         int r = poll(pf, 2, wait);
         if (r < 0 && errno != EINTR) return TG_UI_EXIT;
         if (r <= 0) continue;
@@ -667,11 +715,35 @@ static int key_next(tg_ui *ui, int timeout_ms) {
                 }
                 for (size_t k = 0; k < sizeof KEYMAP / sizeof KEYMAP[0]; k++) {
                     if (strcmp(KEYMAP[k].dev, devs[i]) || KEYMAP[k].code != ev.code) continue;
-                    if (KEYMAP[k].key == TG_UI_BACK) {
-                        if (ev.value == 1) ui->back_down_ms = tgc_mono_ms();
+                    int key = KEYMAP[k].key;
+                    if (key == TG_UI_BACK) {
+                        if (ev.value == 1) { ui->pending_dir = 0; ui->back_down_ms = tgc_mono_ms(); }
                         else if (ev.value == 0 && ui->back_down_ms) { ui->back_down_ms = 0; return TG_UI_BACK; }
-                    } else if (ev.value == 1 || (ev.value == 2 && KEYMAP[k].key != TG_UI_OK)) {
-                        return KEYMAP[k].key;
+                    } else if (key == TG_UI_OK) {
+                        if (ev.value == 1) { ui->pending_dir = 0; return TG_UI_OK; }
+                    } else {
+                        unsigned bit = dir_bit(key);
+                        if (ev.value == 0) {
+                            ui->dir_down &= ~bit;
+                            if (!ui->dir_down) ui->chord_latch = 0;
+                        } else if (ui->chords) {
+                            if (ev.value == 1) {
+                                ui->dir_down |= bit;
+                                int ch = chord_of(ui->dir_down);
+                                if (ch) {
+                                    ui->pending_dir = 0;
+                                    ui->pending_until = 0;
+                                    ui->chord_latch = 1;
+                                    return ch;
+                                }
+                                ui->pending_dir = key;
+                                ui->pending_until = tgc_mono_ms() + CHORD_WINDOW_MS;
+                            } else if (ev.value == 2 && !ui->chord_latch && !ui->pending_dir) {
+                                return key;
+                            }
+                        } else if (ev.value == 1 || ev.value == 2) {
+                            return key;
+                        }
                     }
                 }
             }
@@ -713,7 +785,8 @@ int tg_ui_present(tg_ui *ui) {
 /* TIMEOUT in $TG_UI_KEYS is a wait that ran out: TG_UI_NONE when the app waits with a timeout,
  * skipped when it waits forever (such a wait never runs out). */
 static int key_next(tg_ui *ui, int timeout_ms) {
-    static const char *names[] = { "", "UP", "DOWN", "LEFT", "RIGHT", "OK", "BACK", "EXIT" };
+    static const char *names[] = { "", "UP", "DOWN", "LEFT", "RIGHT", "OK", "BACK", "EXIT",
+                                   "UP_RIGHT", "DOWN_RIGHT", "DOWN_LEFT", "UP_LEFT" };
     static char *keys, *pos;
     answer_screencap(ui);
     if (!keys) { const char *k = getenv("TG_UI_KEYS"); keys = strdup(k ? k : ""); pos = keys; }
@@ -732,7 +805,7 @@ static int key_next(tg_ui *ui, int timeout_ms) {
             if (ch != '\n') { if (len < sizeof line - 1) line[len++] = ch; continue; }
             line[len] = 0;
             len = 0;
-            for (int i = 1; i < 8; i++) if (!strcmp(line, names[i])) return i == TG_UI_EXIT ? UI_KEY_BACK_HELD : i;
+            for (int i = 1; i < 12; i++) if (!strcmp(line, names[i])) return i == TG_UI_EXIT ? UI_KEY_BACK_HELD : i;
         }
         return TG_UI_EXIT;
     }
@@ -741,7 +814,7 @@ static int key_next(tg_ui *ui, int timeout_ms) {
         pos = strchr(pos, ',');
         if (pos) *pos++ = 0;
         if (!strcmp(tok, "TIMEOUT") && timeout_ms >= 0) return TG_UI_NONE;
-        for (int i = 1; i < 8; i++) if (!strcmp(tok, names[i])) return i == TG_UI_EXIT ? UI_KEY_BACK_HELD : i;
+        for (int i = 1; i < 12; i++) if (!strcmp(tok, names[i])) return i == TG_UI_EXIT ? UI_KEY_BACK_HELD : i;
     }
     return TG_UI_EXIT;
 }
@@ -761,7 +834,7 @@ int tg_ui_key(tg_ui *ui, int timeout_ms) {
 }
 
 void tg_ui_key_sound(tg_ui *ui, int k) {
-    if (ui->key_sounds && k >= TG_UI_UP && k <= TG_UI_BACK) {
+    if (ui->key_sounds && ((k >= TG_UI_UP && k <= TG_UI_BACK) || (k >= TG_UI_UP_RIGHT && k <= TG_UI_UP_LEFT))) {
         struct sockaddr_un a = { .sun_family = AF_UNIX };
         char path[TGC_PATH_MAX];
         tgc_join(path, sizeof path, TG_PATH_RUN, TG_FILE_UI_SOUND_SOCKET);

@@ -8,7 +8,7 @@ enum tg_ui_icon {
     TG_ICON_NONE, TG_ICON_HOME, TG_ICON_APPS, TG_ICON_SETTINGS, TG_ICON_SYSTEM, TG_ICON_WIFI,
     TG_ICON_CAST, TG_ICON_SIGNAL, TG_ICON_ROUTER, TG_ICON_DEVICES, TG_ICON_LOGS, TG_ICON_FAULT,
     TG_ICON_PERSON, TG_ICON_DISPLAY, TG_ICON_PICTURE, TG_ICON_REBOOT, TG_ICON_DISABLE,
-    TG_ICON_UNINSTALL,
+    TG_ICON_UNINSTALL, TG_ICON_STAR, TG_ICON_WAVE, TG_ICON_MORE,
 };
 
 static inline int tg_ui_icon_named(const char *name) {
@@ -113,6 +113,22 @@ static inline unsigned icon_sample(int icon, int level, float x, float y) {
         on = LINE(4, 5, 20, 5) || LINE(8, 5, 9, 3) || LINE(9, 3, 15, 3) || LINE(15, 3, 16, 5) ||
              LINE(6, 8, 7, 21) || LINE(7, 21, 17, 21) || LINE(17, 21, 18, 8) ||
              LINE(10, 9, 10, 18) || LINE(14, 9, 14, 18);
+        break;
+    case TG_ICON_STAR:
+        on = LINE(12.0f, 3.3f, 14.29f, 9.34f) || LINE(14.29f, 9.34f, 20.75f, 9.66f) ||
+             LINE(20.75f, 9.66f, 15.71f, 13.71f) || LINE(15.71f, 13.71f, 17.41f, 19.94f) ||
+             LINE(17.41f, 19.94f, 12.0f, 16.4f) || LINE(12.0f, 16.4f, 6.59f, 19.94f) ||
+             LINE(6.59f, 19.94f, 8.29f, 13.71f) || LINE(8.29f, 13.71f, 3.25f, 9.66f) ||
+             LINE(3.25f, 9.66f, 9.71f, 9.34f) || LINE(9.71f, 9.34f, 12.0f, 3.3f);
+        break;
+    case TG_ICON_WAVE:
+        on = LINE(2.0f, 12.0f, 5.5f, 12.0f) || LINE(5.5f, 12.0f, 8.0f, 5.0f) ||
+             LINE(8.0f, 5.0f, 11.0f, 19.0f) || LINE(11.0f, 19.0f, 14.5f, 7.0f) ||
+             LINE(14.5f, 7.0f, 17.5f, 15.0f) || LINE(17.5f, 15.0f, 19.5f, 12.0f) ||
+             LINE(19.5f, 12.0f, 22.0f, 12.0f);
+        break;
+    case TG_ICON_MORE:
+        on = DISC(5.5f, 12.0f, 2.2f) || DISC(12.0f, 12.0f, 2.2f) || DISC(18.5f, 12.0f, 2.2f);
         break;
     default: break;
     }

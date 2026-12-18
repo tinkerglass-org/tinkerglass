@@ -34,6 +34,7 @@ enum tg_ui_key {
     TG_UI_OK,         /* joystick press */
     TG_UI_BACK,       /* back button click */
     TG_UI_EXIT,       /* back held 1.5 s, or a stop signal: leave the app */
+    TG_UI_UP_RIGHT, TG_UI_DOWN_RIGHT, TG_UI_DOWN_LEFT, TG_UI_UP_LEFT,
 };
 
 enum tg_ui_font { TG_FONT_BODY, TG_FONT_STRONG, TG_FONT_SMALL, TG_FONT_TITLE, TG_FONT_MONO, TG_FONT_COUNT };
@@ -75,6 +76,8 @@ uint32_t *tg_ui_pixels(tg_ui *ui);                /* canvas, TG_UI_W x TG_UI_H *
 int tg_ui_present(tg_ui *ui);                     /* 0 ok */
 /* Next key, waiting up to timeout_ms (-1 = forever). TG_UI_NONE on timeout. */
 int tg_ui_key(tg_ui *ui, int timeout_ms);
+/* Enable 65 ms diagonal chord detection (UP_RIGHT, DOWN_RIGHT, DOWN_LEFT, UP_LEFT). */
+void tg_ui_chords(tg_ui *ui, int enable);
 /* Enable key sounds through the stock UI, including any installed sounds mod. */
 void tg_ui_key_sounds(tg_ui *ui);
 /* Play the opening key sound when the key was handled before opening the UI. */
@@ -175,5 +178,30 @@ int tg_ui_dropdown(tg_ui *ui, const char *title, const char *const *options, int
 int tg_ui_detail(tg_ui *ui, const char *title, const char *text, int level);
 /* A modal over the last screen: 1 for `ok`, 0 for `alt` (or Back), -1 on exit. */
 int tg_ui_dialog(tg_ui *ui, const char *title, const char *text, const char *ok, const char *alt, int danger);
+
+/* ---- the radial lens wheel -------------------------------------------- */
+typedef struct {
+    const char *label;      /* e.g. "Analog FPV", "Network", "Logs" */
+    const char *sub;        /* live short status, e.g. "Ch R4", "192.168.4.1", "Clean" */
+    int icon, level;
+    uint32_t dot;           /* live status LED color or 0 */
+    int favorite;           /* 1 = draw subtle gold star accent */
+    int badge;              /* >0 draws red count pill (e.g. log errors) */
+} tg_ui_wheel_node;
+
+typedef struct {
+    const tg_ui_wheel_node *nodes;
+    int nnodes, sel;
+    int stage, nstages;     /* 0-based active ring and total rings (1 or 2) */
+    const char *status;     /* top-right whisper, e.g. "Up 1h 14m  ·  Data 28%" */
+    const char *cta;        /* center lens action pill, e.g. "OK  Open" */
+    const char *note;       /* transient status pill or NULL */
+    int note_failed;
+    const char *hint;       /* bottom hint bar or NULL for default */
+} tg_ui_wheel_screen;
+
+void tg_ui_wheel(tg_ui *ui, const tg_ui_wheel_screen *w);
+void tg_ui_morph(tg_ui *ui, const tg_ui_wheel_screen *w, const tg_ui_screen *s, int to_pane);
+void tg_ui_morph_wheel(tg_ui *ui, const tg_ui_wheel_screen *from, const tg_ui_wheel_screen *to, int forward);
 
 #endif
