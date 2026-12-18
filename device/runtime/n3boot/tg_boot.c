@@ -77,7 +77,9 @@ static void tg_boot_ctor(void)
     if (!eq_prefix(comm, "dji_sys")) return;
     if (comm[7] != '\0' && comm[7] != '\n') return;
 
-    if (sc6(SYS_faccessat, AT_FDCWD, (long)"/data/local/tmp/tg/DISABLED", F_OK, 0, 0, 0) == 0) return;
+    /* Fail closed unless both stop markers are confirmed absent (-ENOENT). */
+    if (sc6(SYS_faccessat, AT_FDCWD, (long)"/data/local/tmp/tg/DISABLED", F_OK, 0, 0, 0) != -2) return;
+    if (sc6(SYS_faccessat, AT_FDCWD, (long)"/data/local/tmp/tg/BOOT_OFF", F_OK, 0, 0, 0) != -2) return;
 
     const char *script = "/vendor/tg_boot.sh";
     if (sc6(SYS_faccessat, AT_FDCWD, (long)script, F_OK, 0, 0, 0) != 0) return;

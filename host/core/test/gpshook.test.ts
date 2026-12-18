@@ -79,3 +79,9 @@ test("contract carries the N3 stock gps.default.so patch checksums", () => {
   assert.equal(fw.flat.gps_needed, "/vendor/b.so");
   assert.equal(fw.flat.boot_so, fw.flat.gps_needed);
 });
+
+test("reverse patch preserves the next string after the SONAME slot", () => {
+  const stock = syntheticElf();
+  stock[0x110] = 65;
+  assert.deepEqual(swapGpsHook(swapGpsHook(stock, cfg), cfg), stock);
+});

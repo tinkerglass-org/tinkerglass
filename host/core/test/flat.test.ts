@@ -4,7 +4,7 @@ import { test } from "node:test";
 import { readBundle, sha256Hex, writeBundle, type BundleMeta, type FileEntry } from "../src/bundle.ts";
 import { device, firmwareInfo } from "../src/contract.ts";
 import type { Device } from "../src/device.ts";
-import { makeFlatPlan } from "../src/flat.ts";
+import { flatBinName, makeFlatPlan } from "../src/flat.ts";
 import { validateManifest, type Manifest } from "../src/mod/manifest.ts";
 import { makePlan } from "../src/plan.ts";
 import { installsEnforcing, requireInstallable } from "../src/selinux.ts";
@@ -103,4 +103,14 @@ test("flat plan maps the boot starter and launcher to /vendor", async () => {
     "/vendor/tg_loader.so", "/vendor/tg_tgd"]);
   assert.equal(flat.vendor.find((f) => f.dest === "/vendor/tg_boot.sh")!.mode, "0755");
   assert.ok(flat.index.includes("file vendor /vendor/tg_boot.sh 0755"));
+});
+
+test("mod executable names preserve component boundaries and stay bounded", () => {
+  const name = (path: string) => flatBinName(path, { vendor_prefix: "/vendor/tg_" })!;
+  assert.notEqual(name("mods/a_b/bin/c"), name("mods/a/bin/b_c"));
+  assert.ok(name("mods/a/bin/" + "x".repeat(200)).length <= 30);
+});
+
+test("bundle rejects untrusted modes at ingress", async () => {
+  await assert.rejects(fixture([{ path: "extra", data: "x", label: "file", mode: "0777" as FileEntry["mode"] }]), /invalid file mode/);
 });

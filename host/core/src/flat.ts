@@ -1,6 +1,7 @@
 // Flat /vendor install plan for firmware whose selinux policy stays enforcing (Goggles N3, zv300):
 // preload libraries and the boot launcher live as flat files in /vendor (existing files only, no new
 // dirs), everything else under /data/tinkerglass/current. Pure (no device access). See docs/t1-enforcing.md.
+import { md5Hex } from "./gpshook.ts";
 import { sha256Hex } from "./bundle.ts";
 import { device, type FlatInstallConfig, type FirmwareInfo } from "./contract.ts";
 import type { Plan } from "./plan.ts";
@@ -71,7 +72,8 @@ export function flatBinName(path: string, cfg: Pick<FlatInstallConfig, "vendor_p
   const rt = /^bin\/([A-Za-z0-9_.-]+)$/.exec(path);
   if (rt) return `${cfg.vendor_prefix}${safe(rt[1])}`;
   const mod = /^mods\/([A-Za-z0-9_.-]+)\/bin\/([A-Za-z0-9_.-]+)$/.exec(path);
-  if (mod) return `${cfg.vendor_prefix}${safe(mod[1])}_${safe(mod[2])}`;
+  // Hash the full, slash-delimited path so underscores cannot shift the boundary.
+  if (mod) return `${cfg.vendor_prefix}m${md5Hex(new TextEncoder().encode(path)).slice(0, 16)}`;
   return null;
 }
 

@@ -70,6 +70,7 @@ export function uniqueStagePaths(stageDir: string, dest: string, existing = fals
 /** The dji_services shell line that installs the staged bytes as `dest` (cp -> sync -> mv -> chmod -> sync -> rm stage). */
 export function serviceInstallCommand(stage: string, dest: string, mode: string, existing = false, tmp = VENDOR_TMP): string {
   if (existing) vendorExistingPath(dest); else flatVendorPath(dest);
+  if (mode !== "0644" && mode !== "0755") throw new Error("invalid vendor file mode");
   return `cp ${shq(stage)} ${shq(tmp)} && sync && mv ${shq(tmp)} ${shq(dest)} && chmod ${mode} ${shq(dest)} && sync && rm -f ${shq(stage)}`;
 }
 
@@ -120,6 +121,16 @@ async function remount(dev: Device, how: "rw" | "ro"): Promise<void> {
     throw new Error(`/vendor did not remount ${how}: ${m.out.split("\n").find((l) => / \/vendor /.test(l)) ?? "not mounted"}`);
 }
 
+export function checkVendorFiles(fw: FirmwareInfo, files: VendorFile[], existing = false): void {
+  if (!fw.flat || !fw.n3Adb) throw new Error("missing vendor service configuration");
+  for (const f of files) {
+    const { stage, tmp } = uniqueStagePaths(fw.flat.stage_dir, f.dest, existing);
+    const cmd = serviceInstallCommand(stage, f.dest, f.mode ?? "0644", existing, tmp);
+    if (!serviceCommandFits(cmd, fw.n3Adb))
+      throw new Error(`service command for ${f.dest} exceeds the ${fw.n3Adb.max_client_bytes}-byte blackbox limit`);
+  }
+}
+
 /**
  * Push flat files into /vendor. `runService` executes one command in dji_services. Always tries to
  * remount /vendor ro again, on success and on failure. Each file is read back through su and compared
@@ -137,7 +148,7 @@ export async function pushVendorFiles(
   if (fw.installLayout !== "vendor_flat" || !cfg) throw new Error(`${fw.platform} does not use the flat /vendor layout`);
   if (!fw.n3Adb) throw new Error(`${fw.platform} has no dji_services command channel configured (n3_adb)`);
   const existing = opts.existing === true;
-  for (const f of files) { if (existing) vendorExistingPath(f.dest); else flatVendorPath(f.dest); }
+  checkVendorFiles(fw, files, existing);
   if (!files.length) return;
 
   log("remounting /vendor read-write…");
@@ -148,17 +159,18 @@ export async function pushVendorFiles(
       const { stage, tmp } = uniqueStagePaths(cfg.stage_dir, f.dest, existing);
       const mode = f.mode ?? "0644";
       log(`staging ${f.dest} (${f.data.length} B) at ${stage}`);
-      await dev.push(stage, f.data, 0o644);
-      log(`dji_services: installing ${f.dest}`);
       const scmd = serviceInstallCommand(stage, f.dest, mode, existing, tmp);
-      if (!serviceCommandFits(scmd, fw.n3Adb))
-        throw new Error(`service command for ${f.dest} exceeds the ${fw.n3Adb.max_client_bytes}-byte blackbox limit (${serviceCommandBytes(scmd, fw.n3Adb)} B)`);
       try {
+        await dev.push(stage, f.data, 0o644);
+        log(`dji_services: installing ${f.dest}`);
         await runService(scmd);
       } finally {
         await dev.sh(`rm -f ${shq(stage)}`).catch(() => undefined);
       }
       const got = await dev.pull(f.dest);
+      const installed = await dev.sh(`stat -c %a ${shq(f.dest)}`);
+      if (installed.code !== 0 || installed.out.trim() !== mode.slice(1))
+        throw new Error(`mode verification failed for ${f.dest}`);
       if (!sameBytes(got, f.data))
         throw new Error(`verification failed for ${f.dest}: device has ${got.length} B, host ${f.data.length} B`);
     }

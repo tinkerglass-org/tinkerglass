@@ -10,7 +10,7 @@ import { fitsRamInstall, makePlan, type Plan, type Selection } from "./plan.ts";
 import { requireInstallable, requirePermissive } from "./selinux.ts";
 import { installFlat, uninstallFlat } from "./flatinstall.ts";
 import type { ServiceRunner } from "./vendorpush.ts";
-import { setFlatBootDisabled, startFlatSession, stopFlatSession } from "./flatsession.ts";
+import { FLAT_STATE_DIR, flatSessionStatus, setFlatBootDisabled, startFlatSession, stopFlatSession } from "./flatsession.ts";
 import { kv, sessionView, waitHealthy, type SessionProgress } from "./session.ts";
 
 export type Step = "check" | "prepare" | "upload" | "commit" | "start" | "health" | "finish";
@@ -93,7 +93,8 @@ async function installVendorFlat(dev: Device, bundle: Bundle, sel: Selection, op
   opts.step?.("prepare");
   opts.step?.("upload");
   log("installing flat into /vendor and /data (enforcing backend)…");
-  const res = await installFlat(dev, bundle, { mods: sel.mods, bootStart: false }, opts.firmware, opts.runService, { log });
+  const bootStart = opts.firmware.bootStart && sel.bootStart && (opts.bootStartWanted?.() ?? true);
+  const res = await installFlat(dev, bundle, { mods: sel.mods, bootStart }, opts.firmware, opts.runService, { log, bootHook: bootStart });
   opts.step?.("commit");
   opts.step?.("start");
   if (opts.flatStart) {
@@ -379,9 +380,8 @@ export async function uninstall(dev: Device, purge: boolean, log: (s: string) =>
     requireInstallable(dev);
     if (!runService) throw new Error("flat /vendor uninstall needs the dji_services command runner");
     log(purge ? "removing the flat /vendor files, the boot hook and data…" : "removing the flat /vendor files and the boot hook (data is kept)…");
-    const r = await uninstallFlat(dev, dev.firmware, runService, { log });
-    if (purge && dev.firmware.flat) await dev.sh(`rm -rf ${shq(dev.firmware.flat.data_current)}`);
-    log(`removed ${r.removed.length} flat file(s)${r.gpsRestored ? ", gps.default.so restored" : ""}; the stock UI is running`);
+    const r = await uninstallFlat(dev, dev.firmware, runService, { log, purge });
+    log(`removed ${r.removed.length} flat file(s)${r.gpsRestored ? ", gps.default.so restored" : ""}`);
     return { left: null };
   }
   requirePermissive(dev);
@@ -417,7 +417,7 @@ export async function uninstall(dev: Device, purge: boolean, log: (s: string) =>
     }
     left = (await versionDirs(dev)).length;   // older tgds report no `left`
   }
-  log(`removed${r.ram ? " (including the RAM try)" : ""}; the stock UI is running`);
+  log(`removed${r.ram ? " (including the RAM try)" : ""}`);
   if (left) log(`${left} old version(s) were still in use and stay on /vendor. They no longer run and are never started again; the next install deletes them.`);
   return { left };
 }
@@ -442,12 +442,14 @@ export interface ConfigResult {
 
 /** A mod's settings over ADB (`tgd config get`; the control link has GetConfig). */
 export async function getConfig(dev: Device, mod: string): Promise<Record<string, string>> {
+  if (dev.firmware?.installLayout === "vendor_flat") throw new Error("configuration is unavailable on flat installs");
   return (await tgdOk(dev, `config get ${shq(mod)}`)).config as Record<string, string>;
 }
 
 /** Change some settings of a mod over ADB, through the goggles' one writer (`tgd config set`:
  *  checked against the installed schema, merged with the others, written atomically). */
 export async function setConfig(dev: Device, mod: string, values: Record<string, string>): Promise<ConfigResult> {
+  if (dev.firmware?.installLayout === "vendor_flat") throw new Error("configuration is unavailable on flat installs");
   const args = Object.entries(values).map(([k, v]) => shq(`${k}=${v}`)).join(" ");
   const r = await tgdOk(dev, `config set ${shq(mod)} ${args}`);
   return { config: r.config as Record<string, string>, reload: !!r.reload };
@@ -466,20 +468,35 @@ export async function writeData(dev: Device, mod: string, file: string, data: Ui
 export async function setBootStart(dev: Device, on: boolean) {
   if (dev.firmware?.installLayout === "vendor_flat") {
     requireInstallable(dev);
-    await setFlatBootDisabled(dev, !on);
+    if (on && !dev.firmware.bootStart) throw new Error("boot start disabled by firmware policy");
+    const marker = shq(FLAT_STATE_DIR + "/BOOT_OFF");
+    if (on) await shOk(dev, `rm -f ${marker}`);
+    else await shOk(dev, `mkdir -p ${shq(FLAT_STATE_DIR)} && touch ${marker}`);
+    await setFlatBootDisabled(dev, false);
     return { ok: true, boot: on ? "armed" : "off" };
   }
   requirePermissive(dev);
   return tgdOk(dev, on ? "arm" : "disarm");
 }
 
-/** Kill switch: on stops the session first; off plants the trigger again if armed. "on" is only
+/** Kill switch: flat firmware blocks new launches before waiting for shutdown. "on" is only
  *  our state file, so it is tried also under enforcing. */
 export async function setSafeMode(dev: Device, on: boolean) {
   if (dev.firmware?.installLayout === "vendor_flat") {
     requireInstallable(dev);
-    if (on) await stopFlatSession(dev, { log: () => {} });
+    if (!on && !dev.firmware.bootStart) return setBootStart(dev, false);
     await setFlatBootDisabled(dev, on);
+    if (on) {
+      await shOk(dev, `test -f ${shq(FLAT_STATE_DIR + "/DISABLED")}`);
+      const deadline = Date.now() + 70000;
+      do {
+        await stopFlatSession(dev);
+        if ((await dev.sh(`test ! -e ${shq(FLAT_STATE_DIR + "/launch.lock")}`)).code === 0 &&
+            !(await flatSessionStatus(dev)).running) break;
+        if (Date.now() >= deadline) throw new Error("could not confirm launcher shutdown");
+        await sleep(250);
+      } while (true);
+    }
     return { ok: true, boot: on ? "off" : "armed" };
   }
   if (!on) requirePermissive(dev);
@@ -499,9 +516,7 @@ export const BOOT_MODES: readonly BootMode[] = ["on", "off", "never"];
 export async function setBootMode(dev: Device, mode: BootMode) {
   if (mode === "never") return setSafeMode(dev, true);
   if (dev.firmware?.installLayout === "vendor_flat") {
-    requireInstallable(dev);
-    await setFlatBootDisabled(dev, mode !== "on");
-    return { ok: true, boot: mode === "on" ? "armed" : "off" };
+    return setBootStart(dev, mode === "on");
   }
   requirePermissive(dev);
   const s = await status(dev).catch(() => null);

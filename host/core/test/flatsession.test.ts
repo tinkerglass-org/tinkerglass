@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { firmwareInfo } from "../src/contract.ts";
+import { AdbGoggles } from "../src/goggles.ts";
 import type { Device, ShellResult } from "../src/device.ts";
 import { blackboxServiceFrame, frame } from "../src/duml.ts";
 import { flatSessionStatus, setFlatBootDisabled, startFlatSession, stopFlatSession } from "../src/flatsession.ts";
@@ -165,7 +166,10 @@ test("flat boot/session control functions use the flat backend", async () => {
   const r = await startSession(dev, { log: () => {}, runService, healthTimeoutMs: 200 });
   assert.equal(r.ok, true);
   assert.deepEqual(await setBootStart(dev, false), { ok: true, boot: "off" });
-  assert.equal(dev.files.has("/data/local/tmp/tg/DISABLED"), true);
+  assert.equal(dev.files.has("/data/local/tmp/tg/DISABLED"), false);
+  assert.equal(dev.files.has("/data/local/tmp/tg/BOOT_OFF"), true);
+  await assert.rejects(setBootMode(dev, "on"), /firmware policy/);
+  dev.firmware = { ...fw, bootStart: true };
   assert.deepEqual(await setBootStart(dev, true), { ok: true, boot: "armed" });
   assert.equal(dev.files.has("/data/local/tmp/tg/DISABLED"), false);
   assert.deepEqual(await setBootMode(dev, "off"), { ok: true, boot: "off" });
@@ -173,7 +177,8 @@ test("flat boot/session control functions use the flat backend", async () => {
   const safe = await setSafeMode(dev, true);
   assert.equal(safe.ok, true);
   assert.equal(dev.files.has("/data/local/tmp/tg/DISABLED"), true);
-  await assert.rejects(() => setBootMode(dev, "on"), /x/).catch(() => undefined);
+  assert.deepEqual(await setBootMode(dev, "on"), { ok: true, boot: "armed" });
+  assert.equal(dev.files.has("/data/local/tmp/tg/DISABLED"), false);
 });
 
 test("enterUsbMode/maybeEnterUsbMode keep ADB on flat firmware and reloadSession restarts the flat UI", async () => {
@@ -203,4 +208,51 @@ test("flat status cannot distinguish stale PID and health files from a hidden li
   // Characterize the current false positive until a fresh liveness signal exists.
   assert.equal(status.running, true);
   assert.equal(status.healthy, true);
+});
+
+test("failed stop polling still cleans up and retains both transport errors", async () => {
+  const { dev, runService } = fakeDevice();
+  await runService("tg_boot.sh");
+  const sh = dev.sh;
+  let submitted = false;
+  dev.sh = async (cmd) => {
+    if (cmd.startsWith("touch")) submitted = true;
+    else if (submitted) throw new Error(cmd.startsWith("rm") ? "cleanup offline" : "poll offline");
+    return sh(cmd);
+  };
+  await assert.rejects(stopFlatSession(dev, { pollMs: 1 }), /poll offline.*cleanup offline/);
+});
+
+test("both kill switch operations propagate shell failure", async () => {
+  const { dev } = fakeDevice();
+  dev.sh = async () => ({ code: 1, out: "denied" });
+  for (const disabled of [true, false]) await assert.rejects(setFlatBootDisabled(dev, disabled), /denied/);
+});
+
+test("flat configuration fails before contacting the versioned daemon", async () => {
+  const { dev } = fakeDevice();
+  dev.firmware = firmwareInfo("01.00.0900", "zv300");
+  const goggles = new AdbGoggles(dev);
+  await assert.rejects(goggles.getConfig("analog"), /unavailable/);
+  await assert.rejects(goggles.setConfig("analog", {}), /unavailable/);
+  assert.deepEqual(dev.commands, []);
+});
+
+test("safe mode waits for a pending launcher and stops a late UI", async () => {
+  const { dev, runService } = fakeDevice();
+  dev.firmware = firmwareInfo("01.00.0900", "zv300");
+  let pending = true;
+  const sh = dev.sh;
+  dev.sh = async (cmd) => {
+    if (pending && cmd.includes("launch.lock")) {
+      assert.ok(dev.files.has("/data/local/tmp/tg/DISABLED"));
+      pending = false;
+      await runService("tg_boot.sh");
+      return { code: 1, out: "" };
+    }
+    return sh(cmd);
+  };
+  await setSafeMode(dev, true);
+  assert.equal(pending, false);
+  assert.equal((await flatSessionStatus(dev)).running, false);
 });

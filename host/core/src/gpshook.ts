@@ -80,8 +80,7 @@ export function swapGpsHook(buf: Uint8Array, cfg: Pick<GpsPatchConfig, "gps_sona
     w64(out, e.at, DT_NEEDED);
     return out;
   }
-  const newTag = dyn.filter((e) => e.tag === DT_NEEDED && needed.every((c, i) => out[strOff + e.val + i] === c)
-    && (strOff + e.val + needed.length >= out.length || out[strOff + e.val + needed.length] === 0));
+  const newTag = dyn.filter((e) => e.tag === DT_NEEDED && needed.every((c, i) => out[strOff + e.val + i] === c));
   if (oldTag.length === 0 && newTag.length === 1) {
     const e = newTag[0];
     out.set(soname, strOff + e.val);

@@ -4,6 +4,7 @@ import { test } from "node:test";
 import { readBundle, sha256Hex, writeBundle, type BundleMeta, type FileEntry } from "../src/bundle.ts";
 import { device, firmwareInfo, type FirmwareInfo } from "../src/contract.ts";
 import type { Device, ShellResult } from "../src/device.ts";
+import { flatTgdStatus } from "../src/flatsession.ts";
 import { installFlat, uninstallFlat } from "../src/flatinstall.ts";
 import { install, uninstall } from "../src/install.ts";
 import { md5Hex, swapGpsHook, type GpsPatchConfig } from "../src/gpshook.ts";
@@ -65,8 +66,16 @@ function fakeDevice(stockGps: Uint8Array) {
       if (cmd === "mount -o remount,rw /vendor") { rw = true; return { out: "", code: 0 }; }
       if (cmd === "mount -o remount,ro /vendor") { rw = false; return { out: "", code: 0 }; }
       if (cmd === "mount") return { out: `/dev/block/x /vendor ext4 ${rw ? "rw" : "ro"},seclabel 0 0\n`, code: 0 };
+      const mv = /^mv -f '([^']+)' '([^']+)'$/.exec(cmd);
+      if (mv) { files.set(mv[2], files.get(mv[1])!); files.delete(mv[1]); return { out: "", code: 0 }; }
+      const stat = /^stat -c %a '([^']+)'$/.exec(cmd);
+      if (stat) return { out: files.get(stat[1])?.mode.slice(1) ?? "", code: 0 };
       const rm = /^rm -f '([^']+)'$/.exec(cmd);
       if (rm) { files.delete(rm[1]); return { out: "", code: 0 }; }
+      const exists = /^test -e '([^']+)'$/.exec(cmd);
+      if (exists) return { out: "", code: files.has(exists[1]) ? 0 : 1 };
+      const absent = /&& test ! -e '([^']+)'$/.exec(cmd);
+      if (absent) return { out: "", code: files.has(absent[1]) ? 1 : 0 };
       const gone = /^test ! -e '([^']+)'$/.exec(cmd);
       if (gone) return { out: "", code: files.has(gone[1]) ? 1 : 0 };
       return { out: "", code: 0 };
@@ -110,14 +119,13 @@ test("installFlat writes data files, pushes flat /vendor libs and installs the g
   const fw = n3WithSyntheticGps(stock, patched);
   const { dev, svc } = fakeDevice(stock);
   const logs: string[] = [];
-  const res = await installFlat(dev, bundle, { mods: ["analog"], bootStart: false }, fw, svc, { log: (s) => logs.push(s) });
+  const res = await installFlat(dev, bundle, { mods: ["analog"], bootStart: true }, { ...fw, bootStart: true }, svc, { bootHook: true, log: (s) => logs.push(s) });
   assert.equal(res.gpsPatched, true);
   assert.deepEqual([...dev.files.keys()].filter((k) => k.startsWith("/vendor/")).sort(),
     ["/vendor/b.so", "/vendor/lib64/gps.default.so", "/vendor/tg_analog.so", "/vendor/tg_boot.sh",
      "/vendor/tg_core_display.so", "/vendor/tg_core_menu.so", "/vendor/tg_loader.so", "/vendor/tg_tgd"]);
   assert.equal(dev.files.get("/vendor/tg_loader.so")!.mode, "0644");
   assert.equal(dev.files.get("/vendor/tg_tgd")!.mode, "0755");
-  assert.ok(dev.files.has("/data/tinkerglass/current/flat.index"));
   assert.ok(dev.files.has("/data/tinkerglass/current/flat.index"));
   assert.deepEqual(dev.files.get("/vendor/lib64/gps.default.so")!.data, patched);
   assert.deepEqual(dev.files.get("/data/tinkerglass/orig/gps.default.so")!.data, stock);
@@ -134,7 +142,7 @@ test("installFlat skips the gps hook when already patched or bootHook false", as
   const fw = n3WithSyntheticGps(stock, patched);
   {
     const { dev, svc } = fakeDevice(patched);
-    const res = await installFlat(dev, bundle, { mods: [], bootStart: false }, fw, svc);
+    const res = await installFlat(dev, bundle, { mods: [], bootStart: true }, { ...fw, bootStart: true }, svc, { bootHook: true });
     assert.equal(res.gpsPatched, true);
     assert.equal(dev.files.has("/data/tinkerglass/orig/gps.default.so"), false);
   }
@@ -146,7 +154,7 @@ test("installFlat skips the gps hook when already patched or bootHook false", as
   }
   {
     const { dev, svc } = fakeDevice(enc("not a stock gps file"));
-    await assert.rejects(() => installFlat(dev, bundle, { mods: [], bootStart: false }, fw, svc), /is not the expected .* for add/);
+    await assert.rejects(() => installFlat(dev, bundle, { mods: [], bootStart: false }, fw, svc), /requires stock GPS/);
   }
 });
 
@@ -156,7 +164,7 @@ test("uninstallFlat removes the flat vendor files and restores stock gps.default
   const patched = swapGpsHook(stock, { gps_soname: "gps.default.so", gps_needed: "/vendor/b.so" });
   const fw = n3WithSyntheticGps(stock, patched);
   const { dev, svc } = fakeDevice(stock);
-  await installFlat(dev, bundle, { mods: ["analog"], bootStart: false }, fw, svc, { bootHook: true });
+  await installFlat(dev, bundle, { mods: ["analog"], bootStart: true }, { ...fw, bootStart: true }, svc, { bootHook: true });
   const res = await uninstallFlat(dev, fw, svc);
   assert.equal(res.gpsRestored, true);
   assert.deepEqual(res.removed.sort(), ["/vendor/b.so", "/vendor/tg_analog.so", "/vendor/tg_boot.sh", "/vendor/tg_core_display.so",
@@ -185,7 +193,7 @@ test("install()/uninstall() route vendor_flat firmware through the flat pipeline
   assert.equal(started, true);
   assert.deepEqual(steps, ["check", "prepare", "upload", "commit", "start", "finish"]);
   assert.ok(dev.files.has("/vendor/tg_loader.so"));
-  assert.deepEqual(dev.files.get("/vendor/lib64/gps.default.so")!.data, patched);
+  assert.deepEqual(dev.files.get("/vendor/lib64/gps.default.so")!.data, stock);
 
   await assert.rejects(() => install(dev, bundle, { mods: [], bootStart: false }, {
     firmware: fw, target: "ram", log: () => {}, runService: svc,
@@ -196,7 +204,83 @@ test("install()/uninstall() route vendor_flat firmware through the flat pipeline
 
   const un = await uninstall(dev, true, () => {}, svc);
   assert.deepEqual(un, { left: null });
-  assert.ok(dev.commands.some((c) => c.includes("rm -rf '/data/tinkerglass/current'")));
+  assert.ok(dev.commands.some((c) => c.includes("rm -rf '/data/tinkerglass'")));
   assert.deepEqual(dev.files.get("/vendor/lib64/gps.default.so")!.data, stock);
   assert.equal([...dev.files.keys()].filter((k) => k.startsWith("/vendor/tg_")).length, 0);
+});
+
+const indexPath = "/data/tinkerglass/current/flat.index";
+const pendingPath = "/data/tinkerglass/current/flat.pending";
+const manual = { mods: ["analog"], bootStart: false };
+
+test("interrupted replacement retains both inventories and does not publish an install", async () => {
+  const bundle = await fixture();
+  const stock = syntheticElf();
+  const fw = n3WithSyntheticGps(stock, enc("patched"));
+  const { dev, svc } = fakeDevice(stock);
+  await installFlat(dev, bundle, manual, fw, svc);
+  await assert.rejects(installFlat(dev, bundle, { ...manual, mods: [] }, fw, async () => {
+    throw new Error("write interrupted");
+  }), /write interrupted/);
+  assert.equal(dev.files.has(indexPath), false);
+  assert.equal(dev.files.has(pendingPath), true);
+  await assert.rejects(flatTgdStatus(dev, fw), /incomplete flat update/);
+  assert.ok(dev.files.has("/vendor/tg_analog.so"));
+  await installFlat(dev, bundle, { ...manual, mods: [] }, fw, svc);
+  assert.equal(dev.files.has("/vendor/tg_analog.so"), false);
+  assert.equal(dev.files.has(pendingPath), false);
+  assert.ok(dev.files.has(indexPath));
+  await assert.rejects(uninstallFlat(dev, fw, async () => { throw new Error("remove failed"); }), /remove failed/);
+  assert.ok(dev.files.has(indexPath));
+  const config = "/data/tinkerglass/config/analog";
+  dev.files.set(config, { data: enc("settings"), mode: "0644" });
+  await uninstallFlat(dev, fw, svc);
+  assert.equal(dev.files.has(indexPath), false);
+  assert.ok(dev.files.has(config));
+});
+
+test("unreadable index and missing GPS backup prevent destructive cleanup", async () => {
+  const stock = syntheticElf();
+  const patched = enc("patched");
+  const fw = n3WithSyntheticGps(stock, patched);
+  const { dev, svc } = fakeDevice(stock);
+  await installFlat(dev, await fixture(), manual, fw, svc);
+  const pull = dev.pull;
+  dev.pull = async (path) => {
+    if (path === indexPath) throw new Error("index read failed");
+    return pull(path);
+  };
+  await assert.rejects(uninstallFlat(dev, fw, svc, { purge: true }), /index read failed/);
+  dev.pull = pull;
+  dev.files.set(fw.flat!.gps_lib, { data: patched, mode: "0644" });
+  await assert.rejects(uninstallFlat(dev, fw, svc, { purge: true }), /no file/);
+  assert.ok(dev.files.has(indexPath));
+  assert.ok(dev.files.has("/vendor/b.so"));
+  assert.equal(dev.commands.some((cmd) => cmd.startsWith("rm -rf")), false);
+  await uninstallFlat(dev, fw, svc, { keepGps: true });
+  assert.ok(dev.files.has("/vendor/b.so"));
+});
+
+test("oversized commands and pending launchers block installation before upload", async () => {
+  const stock = syntheticElf();
+  const fw = n3WithSyntheticGps(stock, enc("patched"));
+  const { dev, svc } = fakeDevice(stock);
+  const bundle = await fixture();
+  await assert.rejects(installFlat(dev, bundle, manual, {
+    ...fw, n3Adb: { ...fw.n3Adb!, max_client_bytes: 1 },
+  }, svc), /exceeds/);
+  assert.deepEqual(dev.commands, []);
+  dev.files.set("/data/local/tmp/tg/launch.lock", { data: enc(""), mode: "0755" });
+  await assert.rejects(installFlat(dev, bundle, manual, fw, svc), /launch.lock/);
+  assert.equal(dev.files.has(pendingPath), false);
+  assert.equal(dev.files.has(indexPath), false);
+});
+
+test("failed purge cannot report success", async () => {
+  const stock = syntheticElf();
+  const fw = n3WithSyntheticGps(stock, enc("patched"));
+  const { dev, svc } = fakeDevice(stock);
+  const sh = dev.sh;
+  dev.sh = async (cmd) => cmd.startsWith("rm -rf") ? { code: 1, out: "denied" } : sh(cmd);
+  await assert.rejects(uninstallFlat(dev, fw, svc, { purge: true }), /denied/);
 });

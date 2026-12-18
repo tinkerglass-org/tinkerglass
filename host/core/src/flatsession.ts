@@ -4,7 +4,7 @@
 import type { FirmwareInfo } from "./contract.ts";
 import { md5Hex } from "./gpshook.ts";
 import type { TgdStatus } from "./tgd.ts";
-import { shq, type Device } from "./device.ts";
+import { shOk, shq, type Device } from "./device.ts";
 import type { ServiceRunner } from "./vendorpush.ts";
 
 export const FLAT_STATE_DIR = "/data/local/tmp/tg";
@@ -95,22 +95,33 @@ export async function stopFlatSession(dev: Device, opts: FlatSessionOpts = {}): 
   const pollMs = opts.pollMs ?? 250;
   if (!(await flatSessionStatus(dev)).running) return false;
   log("stopping the modded UI…");
-  await dev.sh(`touch ${shq(`${FLAT_STATE_DIR}/stop`)}`);
-  const deadline = Date.now() + timeoutMs;
-  let gone = false;
-  while (Date.now() <= deadline) {
-    await defaultSleep(pollMs);
-    if (!(await flatSessionStatus(dev)).running) { gone = true; break; }
+  const stop = shq(`${FLAT_STATE_DIR}/stop`);
+  let failure: unknown;
+  try {
+    await shOk(dev, `touch ${stop}`);
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() <= deadline) {
+      await defaultSleep(pollMs);
+      if (!(await flatSessionStatus(dev)).running) return true;
+    }
+    throw new Error(`the modded UI did not stop within ${timeoutMs} ms`);
+  } catch (error) {
+    failure = error;
+    throw error;
+  } finally {
+    try { await shOk(dev, `rm -f ${stop}`); }
+    catch (cleanup) {
+      const message = `could not confirm stop file cleanup: ${cleanup}`;
+      if (failure) throw new AggregateError([failure, cleanup], `${failure}; ${message}`, { cause: failure });
+      throw new Error(message, { cause: cleanup });
+    }
   }
-  await dev.sh(`rm -f ${shq(`${FLAT_STATE_DIR}/stop`)}`).catch(() => undefined);
-  if (!gone) throw new Error(`the modded UI did not stop within ${timeoutMs} ms`);
-  return true;
 }
 
 /** Boot kill switch (/data/local/tmp/tg/DISABLED): true disables the boot launcher, false clears it. */
 export async function setFlatBootDisabled(dev: Device, disabled: boolean): Promise<void> {
-  if (disabled) await dev.sh(`mkdir -p ${shq(FLAT_STATE_DIR)} && touch ${shq(`${FLAT_STATE_DIR}/DISABLED`)}`);
-  else await dev.sh(`rm -f ${shq(`${FLAT_STATE_DIR}/DISABLED`)}`);
+  if (disabled) await shOk(dev, `mkdir -p ${shq(FLAT_STATE_DIR)} && touch ${shq(`${FLAT_STATE_DIR}/DISABLED`)}`);
+  else await shOk(dev, `rm -f ${shq(`${FLAT_STATE_DIR}/DISABLED`)}`);
 }
 
 export interface FlatIndexInfo {
@@ -144,6 +155,8 @@ export function parseFlatIndex(text: string): FlatIndexInfo | null {
 export async function flatTgdStatus(dev: Device, fw: FirmwareInfo): Promise<TgdStatus | null> {
   const cfg = fw.flat;
   if (fw.installLayout !== "vendor_flat" || !cfg) return null;
+  if ((await dev.sh(`test -e ${shq(cfg.data_current + "/flat.pending")}`)).code === 0)
+    throw new Error("incomplete flat update; retry installation or uninstall");
   let indexText: string;
   try { indexText = new TextDecoder().decode(await dev.pull(`${cfg.data_current}/flat.index`)); }
   catch { return null; }
@@ -154,6 +167,7 @@ export async function flatTgdStatus(dev: Device, fw: FirmwareInfo): Promise<TgdS
   try { gpsPatched = md5Hex(await dev.pull(cfg.gps_lib)) === cfg.gps_md5_patched.toLowerCase(); }
   catch { gpsPatched = false; }
   const disabled = (await dev.sh(`test -e ${shq(`${FLAT_STATE_DIR}/DISABLED`)}`)).code === 0;
+  const bootOff = (await dev.sh(`test -e ${shq(FLAT_STATE_DIR + "/BOOT_OFF")}`)).code === 0;
   const crash = await dev.sh(`cat ${shq("/data/tinkerglass/run/crash")} 2>/dev/null`).catch(() => ({ out: "", code: 1 }));
   const lastCrash = crash.code === 0 && crash.out.trim() ? crash.out.trim().split("\n")[0] : null;
   return {
@@ -166,7 +180,7 @@ export async function flatTgdStatus(dev: Device, fw: FirmwareInfo): Promise<TgdS
     other_versions: [],
     boot_start_installed: gpsPatched,
     boot_trigger: gpsPatched,
-    armed: gpsPatched && !disabled,
+    armed: gpsPatched && !disabled && !bootOff,
     disabled,
     attempts: 0,
     attempts_max: 0,

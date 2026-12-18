@@ -27,6 +27,18 @@ unit's original in the configured backup directory and verify its stock
 digest before restoration. Never include either copy in a bundle or commit.
 Do not remove libraries while processes can still map them.
 
+A flat update records both file lists in `flat.pending` before replacing
+payloads. The launcher stays stock during maintenance or an incomplete
+update. The host publishes `flat.index` after verification and removes
+the pending inventory last. A failed removal retains the inventory for
+retry. Purge removes the application data root only after GPS verification
+and vendor cleanup. A disconnected host can leave a maintenance lock.
+
+Manual installation requires stock GPS on this firmware. The updated
+starter checks `BOOT_OFF` for automatic starts. The shared `DISABLED`
+marker blocks both manual and automatic starts. Older starters do not
+recognize the new marker.
+
 ## Session status
 
 The launcher records the UI process ID and removes the marker on normal

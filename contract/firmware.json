@@ -50,7 +50,7 @@
         "gps_soname": "gps.default.so",
         "gps_needed": "/vendor/b.so"
       },
-      "$comment_selinux": "No physical selinux_state address is known for zv300 yet, so SELinux stays enforcing and requirePermissive refuses installs and starts.",
+      "$comment_selinux": "No physical selinux_state address is known for zv300 yet, so SELinux stays enforcing and requirePermissive still rejects enforcing devices. requireInstallable permits flat installs and starts under enforcing SELinux.",
       "selinux_state": [],
       "$comment_adb": "DUML 0x07/0x64 does not enable ADB on zv300; null refuses rather than sending Goggles 3 commands. ADB is enabled through the dji_blackbox command below instead.",
       "adb_cmd_id": null,

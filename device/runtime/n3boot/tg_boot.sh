@@ -29,7 +29,9 @@ take_lock() {
 take_lock || { log "another launcher holds $LOCK, exit"; exit 0; }
 trap 'rm -rf "$LOCK" 2>/dev/null' 0
 
+[ -d "$S/mutation.lock" ] && { log "maintenance in progress, stay stock"; exit 0; }
 INDEX=/data/tinkerglass/current/flat.index
+[ -e /data/tinkerglass/current/flat.pending ] && { log "incomplete update, stay stock"; exit 0; }
 [ -f "$INDEX" ] || { log "no flat.index, stay stock"; exit 0; }
 if [ -f $S/ui.pid ] && kill -0 "$(cat $S/ui.pid 2>/dev/null)" 2>/dev/null; then
     log "modded UI already running (pid $(cat $S/ui.pid))"

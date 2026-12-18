@@ -23,6 +23,8 @@ function fakeDevice(corrupt?: string) {
       if (cmd === "mount -o remount,rw /vendor") { rw = true; return { out: "", code: 0 }; }
       if (cmd === "mount -o remount,ro /vendor") { rw = false; return { out: "", code: 0 }; }
       if (cmd === "mount") return { out: `/dev/block/by-name/vendor /vendor ext4 ${rw ? "rw" : "ro"},seclabel 0 0\n`, code: 0 };
+      const stat = /^stat -c %a '([^']+)'$/.exec(cmd);
+      if (stat) return { out: files.get(stat[1])?.mode.slice(1) ?? "", code: 0 };
       const rm = /^rm -f '([^']+)'$/.exec(cmd);
       if (rm) { files.delete(rm[1]); return { out: "", code: 0 }; }
       return { out: "", code: 0 };
@@ -87,7 +89,7 @@ test("pushVendorFiles pushes, verifies and remounts ro", async () => {
   assert.equal(dev.isRw(), false);
   assert.deepEqual(dev.files.get("/vendor/tg_loader.so"), { data: a, mode: "0755" });
   assert.deepEqual(dev.files.get("/vendor/tg_analog.so"), { data: b, mode: "0644" });
-  assert.equal([...dev.files.keys()].filter((k) => k.endsWith(".tg_p") || k.includes(".tg_tmp")).length, 0);
+  assert.equal([...dev.files.keys()].filter((k) => k.startsWith("/data/dji/.tg_") || k.startsWith("/vendor/.tg_")).length, 0);
   assert.equal(svc.cmds.length, 2);
   const rwIdx = dev.commands.indexOf("mount -o remount,rw /vendor");
   const roIdx = dev.commands.lastIndexOf("mount -o remount,ro /vendor");
@@ -159,4 +161,29 @@ for (const operation of ["install", "remove"]) {
 test("missing mount information cannot confirm read-only mode", () => {
   assert.equal(vendorIsRo(""), false);
   assert.equal(vendorIsRo("/dev/x /data ext4 ro 0 0"), false);
+});
+
+test("invalid modes fail before staging or remount", async () => {
+  const dev = fakeDevice();
+  const fw = firmwareInfo("01.00.0900", "zv300");
+  assert.throws(() => serviceInstallCommand("stage", "/vendor/tg_a", "0777"), /mode/);
+  await assert.rejects(pushVendorFiles(dev, fw, [
+    { dest: "/vendor/tg_a", data: new Uint8Array(), mode: "0777" },
+  ], async () => {}), /mode/);
+  assert.deepEqual(dev.commands, []);
+});
+
+test("a partial push leaves no stage and a bad installed mode fails verification", async () => {
+  const dev = fakeDevice();
+  const fw = firmwareInfo("01.00.0900", "zv300");
+  const files = [{ dest: "/vendor/tg_a", data: new Uint8Array(), mode: "0755" }];
+  const push = dev.push;
+  dev.push = async (...args) => { await push(...args); throw new Error("partial"); };
+  await assert.rejects(pushVendorFiles(dev, fw, files, serviceRunner(dev).run), /partial/);
+  assert.equal(dev.files.size, 0);
+  dev.push = push;
+  await assert.rejects(pushVendorFiles(dev, fw, files, async (cmd) => {
+    await serviceRunner(dev).run(cmd);
+    dev.files.get(files[0].dest)!.mode = "0644";
+  }), /mode verification failed/);
 });
