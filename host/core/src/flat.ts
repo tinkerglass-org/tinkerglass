@@ -5,7 +5,7 @@ import { sha256Hex } from "./bundle.ts";
 import { device, type FlatInstallConfig, type FirmwareInfo } from "./contract.ts";
 import type { Plan } from "./plan.ts";
 import { dirName } from "./mod/manifest.ts";
-import { flatVendorPath } from "./vendorpush.ts";
+import { flatVendorPath, shortHash } from "./vendorpush.ts";
 
 const VENDOR_ROOT = "/vendor/";
 
@@ -62,6 +62,8 @@ export function flatLibName(path: string, cfg: Pick<FlatInstallConfig, "vendor_p
   return `${cfg.vendor_prefix}${stem}.so`;
 }
 
+const MOD_BIN = /^mods\/([A-Za-z0-9_.-]+)\/bin\/([A-Za-z0-9_.-]+)$/;
+
 /** Flat name in /vendor for an executable under core/bin or mods/<id>/bin. Enforcing N3:
  *  dji_services may only execute vendor_file files, not binaries under /data (system_data_file). */
 export function flatBinName(path: string, cfg: Pick<FlatInstallConfig, "vendor_prefix">): string | null {
@@ -70,8 +72,14 @@ export function flatBinName(path: string, cfg: Pick<FlatInstallConfig, "vendor_p
   if (core) return `${cfg.vendor_prefix}${safe(core[1])}`;
   const rt = /^bin\/([A-Za-z0-9_.-]+)$/.exec(path);
   if (rt) return `${cfg.vendor_prefix}${safe(rt[1])}`;
-  const mod = /^mods\/([A-Za-z0-9_.-]+)\/bin\/([A-Za-z0-9_.-]+)$/.exec(path);
-  if (mod) return `${cfg.vendor_prefix}${safe(mod[1])}_${safe(mod[2])}`;
+  const mod = MOD_BIN.exec(path);
+  if (mod) {
+    // Preserve short, unambiguous names. Otherwise use two fixed-width fields
+    // within the service command budget. The planner still rejects duplicates.
+    const name = `${mod[1]}_${mod[2]}`;
+    return cfg.vendor_prefix + (/^[A-Za-z0-9]+_[A-Za-z0-9]+$/.test(name) && name.length <= 18
+      ? name : `m${shortHash(mod[1])}${shortHash(mod[2])}`);
+  }
   return null;
 }
 
@@ -100,7 +108,14 @@ export function flatIndexFiles(text: string, cfg: FlatInstallConfig): { files: M
     if (path !== undefined) files.set(path, entry);
     else vendor.set(dest, entry);
   }
-  return { files, all: [...files.values(), ...vendor.values()], find: (path) => files.get(path) ?? vendor.get(flatBinName(path, cfg) ?? "") };
+  function find(path: string) {
+    const current = files.get(path) ?? vendor.get(flatBinName(path, cfg) ?? "");
+    if (current) return current;
+    // Older indexes stored only the flattened destination, without the source path.
+    const mod = MOD_BIN.exec(path);
+    if (mod) return vendor.get(cfg.vendor_prefix + `${mod[1]}_${mod[2]}`.replace(/[.-]/g, "_"));
+  }
+  return { files, all: [...files.values(), ...vendor.values()], find };
 }
 
 /** menu file runs whose program moved to flat /vendor become absolute /vendor/... paths. */
