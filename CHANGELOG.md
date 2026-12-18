@@ -6,10 +6,19 @@ Newest first.
 
 ## Unreleased
 
-### Fixed
+### SDK 1.5.0
 
-- `tg_ui_open`, `tg_ui_open_popup` and `tg_ui_open_popup_at` load the shared palette when they open,
-  so the OSD of the analog and Doom mods follows the theme, not only the console.
+- `TG_HUB_TOPIC_USB_HOST`, `TG_HUB_KEEPALIVE`, `TG_HUB_E_BUSY`, `tg_hub_usb` and client lease
+  helpers (`tg_hub_usb_acquire`, `tg_hub_usb_keepalive`, `tg_hub_usb_release`) in
+  [tg_hub.h](device/sdk/tg_hub.h) for coordinated, fail-safe external USB-C host/OTG access.
+
+### core.hub 1.1.0
+
+- Exclusive external USB-C host/OTG provider (`TG_HUB_TOPIC_USB_HOST`) supporting both hardware
+  M7 DRP host mode and software-forced `idle → host` switching, with conflict checks
+  (`video.lock`, active PC `android0=CONFIGURED`, second subscriber), keepalive watchdog,
+  `run/hub/usb_host` crash-recovery marker, and `--usb-restore [-f]` recovery (also invoked by
+  `tgd` at session end).
 
 ### SDK 1.4.0
 
