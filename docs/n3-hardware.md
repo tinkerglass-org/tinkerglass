@@ -16,9 +16,11 @@ validated on the N3.
   `GPL-3.0-or-later` (or `MIT` / `Apache-2.0` as listed in OpenN3Display's
   `THIRD_PARTY_NOTICES.md`). Never copy files from `v0.4.0` or `v0.4.1`, where first-party code
   used PolyForm Strict 1.0.0.
-- Note that OpenN3Display's GPL-3.0 section 7 linking permission covers only its own four
-  programs (`n3_analog_disp`, `mod_n3_menu.so`, `n3_video0_rx`, `n3_dxgi_nvenc.exe`), not
-  AnalG3N- or analog-n3-descended receiver/radio hook files.
+- OpenN3Display's [GPLv3 section 7 linking permission](https://github.com/nitinbngowda/OpenN3Display/blob/v0.4.2/THIRD_PARTY_NOTICES.md#11-linking-permission-gpl-30-section-7)
+  applies to the first-party files listed under “our own code”. Section 1.1 permits
+  conveying a covered work modified by linking or combining it with DJI's preinstalled
+  goggles software, the NVIDIA display driver, or modified versions of either.
+  It excludes receiver and radio hook files descended from AnalG3N or analog-n3.
 - Check per-file `SPDX-License-Identifier` headers before porting any code (GPL-3.0-or-later
   may be combined with AGPL-3.0-or-later under section 13).
 
