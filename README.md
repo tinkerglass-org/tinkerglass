@@ -52,13 +52,13 @@ See [Writing a mod](docs/mods.md).
 
 | Mod | Description |
 |---|---|
-| [PC Display](mods/pcdisplay) | Stream a PC monitor to the goggles over USB with hardware decoding and head tracking (pairs with [eyepiece-pc](https://github.com/tinkerglass-org/eyepiece-pc)). |
-| [Background](mods/background) | Replace the home screen background with bundled presets (`tinkerglass`, `Aurora`, `Stars`, `Contours`) or a custom image. |
-| [OSD Fonts](mods/osd_fonts) | Choose the typeface and the symbols of a Betaflight or INAV OSD overlay, and the typeface of the goggles' own readouts (voltage, battery, timer, bitrate; spacing and icons stay DJI's): INAV's and Betaflight's own sets, Atkinson Hyperlegible, or your own font converted in the app. |
-| [Sounds](mods/sounds) | Customize the button clicks (soft clicks, chimes, bubbles, wood, tick, or off) and the buzzer volume, for the clicks only or for every sound including warnings *(experimental)*. |
-| [Aircraft List](mods/aircraft_list) | Hide aircraft you don't fly from the goggles' Select Aircraft list; pairing and switching stay as they are. |
-| [Analog FPV](mods/analog) | Analog 5.8 GHz video, received by the goggles' own radio: no receiver module, no PC *(experimental)*. |
-| [template](mods/template) | Minimal starter template for authoring new mods. |
+| [PC Display](https://github.com/tinkerglass-org/tinkerglass-mod-pcdisplay) | Stream a PC monitor to the goggles over USB with hardware decoding and head tracking (pairs with [eyepiece-pc](https://github.com/tinkerglass-org/eyepiece-pc)). |
+| [Background](https://github.com/tinkerglass-org/tinkerglass-mod-background) | Replace the home screen background with bundled presets (`tinkerglass`, `Aurora`, `Stars`, `Contours`) or a custom image. |
+| [OSD Fonts](https://github.com/tinkerglass-org/tinkerglass-mod-osd-fonts) | Choose the typeface and the symbols of a Betaflight or INAV OSD overlay, and the typeface of the goggles' own readouts (voltage, battery, timer, bitrate; spacing and icons stay DJI's): INAV's and Betaflight's own sets, Atkinson Hyperlegible, or your own font converted in the app. |
+| [Sounds](https://github.com/tinkerglass-org/tinkerglass-mod-sounds) | Customize the button clicks (soft clicks, chimes, bubbles, wood, tick, or off) and the buzzer volume, for the clicks only or for every sound including warnings *(experimental)*. |
+| [Aircraft List](https://github.com/tinkerglass-org/tinkerglass-mod-aircraft-list) | Hide aircraft you don't fly from the goggles' Select Aircraft list; pairing and switching stay as they are. |
+| [Analog FPV](https://github.com/tinkerglass-org/tinkerglass-mod-analog) | Analog 5.8 GHz video, received by the goggles' own radio: no receiver module, no PC *(experimental)*. |
+| [template](https://github.com/tinkerglass-org/tinkerglass-mod-template) | Minimal starter template for authoring new mods. |
 | Core ([display](device/core/display), [menu](device/core/menu)) | Always installed: *More* menu integration, the console on joystick left from the home screen, UI-hide lease, and health monitoring. |
 
 ## Quick start

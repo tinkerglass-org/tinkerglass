@@ -80,7 +80,7 @@ cd host/web && npx svelte-kit sync && npx svelte-check --tsconfig ./tsconfig.jso
 | A mod interposing `open`/`openat` etc. | build it with `"cflags": ["-U_FORTIFY_SOURCE"]` (bionic's fortify overloads clash) |
 | `EP_VERSION` | is the PC Display wire protocol version; the build version is `TG_BUILD_VERSION` |
 | Control protocol (`contract/tinkerglass-control.proto`) | change the schema, then `./tg dev proto`: regenerates nanopb (`device/core/link/gen`) and ts-proto (`host/core/src/gen`, via buf from `node_modules`, no protoc); never edit `gen/` |
-| PC Display bridge protocol | the schema is eyepiece-pc's `contract/eyepiece-rpc.proto`: change it there, copy it to the external PC Display checkout, then run `./tg dev proto-mod --dir=<pcdisplay checkout>` (needs `pip install nanopb==0.4.9.1 grpcio-tools`); never edit `bridge/gen`. Bridge host tests: `bash <pcdisplay checkout>/bridge/tests/run.sh` (Linux, gcc) |
+| A mod's protobuf (`build.protos` in its `mod.json`) | change the `.proto` in the mod's repository, then run `./tg dev proto-mod --dir=<mod checkout>` (needs `pip install nanopb==0.4.9.1 grpcio-tools`); never edit the generated `gen/`. PC Display's schema is eyepiece-pc's: change it there first |
 | Mods in `dji_glasses` | no constructors (init in `tg_mod_init`), no blocking on UI threads, children must not inherit `LD_PRELOAD` |
 | `dji_glasses`' children inherit `LD_PRELOAD` | exported hooks must resolve the real function lazily (see `core.display`) |
 | Stopping the UI may re-enumerate USB | host code goes through `retrying()` / `reconnect()` |
@@ -96,7 +96,7 @@ cd host/web && npx svelte-kit sync && npx svelte-check --tsconfig ./tsconfig.jso
 ## Definition of done
 
 - `pnpm typecheck`, `pnpm test`, `./tg dev build --experimental`, `svelte-check` and the service
-  worker's `tsc` pass, and `device/sdk/tg_contract.h` and each `mods/<id>/gen/tg_<id>_contract.h` are committed as the build regenerated them (CI runs the same).
+  worker's `tsc` pass, and `device/sdk/tg_contract.h` is committed as the build regenerated it (CI runs the same).
 - New device paths, labels or limits are in `contract/` (platform) or the mod's `contract.json` (one mod's), not in code.
 - Behaviour that changes safety (boot, supervisor, install) has a host test in
   `device/runtime/tgd/test` or `host/core/test`.

@@ -26,7 +26,7 @@ import { panelShot, screenshot, type Shot } from "../../core/src/screen.ts";
 import { requirePermissive, stayedEnforcing } from "../../core/src/selinux.ts";
 import { sessionView } from "../../core/src/session.ts";
 import { adbAvailable, adbDevices, connectDevice, type AdbDevice } from "./adb.ts";
-import { build, discoverMods, findNdk, localBuildModDirs, ndkMissing, trackedBuildModDirs } from "./build.ts";
+import { build, discoverMods, findNdk, localBuildModDirs, ndkMissing } from "./build.ts";
 import { DEV, MOD, ROOT, register, type Args, type Out } from "./registry.ts";
 import { containerRuntime, nativeComplete, noRuntimeReason } from "./devtest.ts";
 import { ciBundle } from "./web.ts";
@@ -383,7 +383,7 @@ async function usbIfWanted(dev: Device, a: Args, out: Out): Promise<Device> {
 
 async function installCmd(a: Args, out: Out, target: "vendor" | "ram"): Promise<number> {
   const localMods = target === "ram" && !a.flags.has("bundle") && !a.flags.has("pr")
-    ? [...trackedBuildModDirs(ROOT), ...localBuildModDirs(ROOT)] : [];
+    ? localBuildModDirs(ROOT) : [];
   const hasLocalMods = localMods.length > 0;
   const sources = hasLocalMods ? a.pos.filter((arg) => /^https?:\/\//i.test(arg)).map(modSource) : [];
   const localNames = hasLocalMods ? a.pos.filter((arg) => !/^https?:\/\//i.test(arg)) : a.pos;
@@ -397,7 +397,7 @@ async function installCmd(a: Args, out: Out, target: "vendor" | "ram"): Promise<
   if (target === "vendor" && installedSnapshot?.ram)
     throw new Error("end the temporary install before installing persistently; the underlying install must be previewed");
   if ((a.flags.has("preview") || a.flags.has("confirm")) && !hasLocalMods)
-    throw new Error("--preview and --confirm require development mods in ./mods or ./mods-external and a temporary install");
+    throw new Error("--preview and --confirm require development mods in ./mods-external and a temporary install");
   if (hasLocalMods && (sources.length || installedSnapshot?.mods.length || a.flags.has("preview") || a.flags.has("confirm"))) {
     if (["boot-start", "no-boot-start", "replace-natartos"].some((flag) => a.flags.has(flag)))
       throw new Error("boot-start and natartos options cannot be combined with a local temporary install preview");

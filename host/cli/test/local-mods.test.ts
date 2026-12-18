@@ -200,22 +200,14 @@ test("local mods are discovered from ./mods-external and reject duplicate IDs", 
   } finally { rmSync(tmp, { recursive: true, force: true }); }
 });
 
-test("build selection gates tracked alpha mods but includes local checkouts", () => {
+test("build selection includes local checkouts regardless of maturity", () => {
   const project = makeProjectRoot();
   try {
-    writeFileSync(join(project, "device/core/menu/mod.json"), JSON.stringify({
-      schema: 2, id: "core.menu", name: "Menu", version: "1.0.0", summary: "core", experimental: true,
-      build: { preload: { src: ["main.c"] } },
-    }));
-    writeMod(join(project, "mods", "alpha"), "alpha", "alpha");
-    writeMod(join(project, "mods", "beta"), "beta", "beta");
-    writeMod(join(project, "mods-external", "local"), "local", "alpha");
-    assert.deepEqual(selectBuildMods(project, {}).map(({ manifest }) => manifest.id), ["core.menu", "beta", "local"]);
-    assert.deepEqual(selectBuildMods(project, { experimental: true }).map(({ manifest }) => manifest.id), ["core.menu", "alpha", "beta", "local"]);
-    assert.deepEqual(selectBuildMods(project, { only: ["alpha"] }).map(({ manifest }) => manifest.id), ["core.menu", "alpha"]);
+    writeMod(join(project, "mods-external", "alpha"), "alpha", "alpha");
+    writeMod(join(project, "mods-external", "beta"), "beta", "beta");
+    assert.deepEqual(selectBuildMods(project, {}).map(({ manifest }) => manifest.id), ["core.menu", "alpha", "beta"]);
+    assert.deepEqual(selectBuildMods(project, { only: ["beta"] }).map(({ manifest }) => manifest.id), ["core.menu", "beta"]);
     assert.deepEqual(selectBuildMods(project, { coreOnly: true }).map(({ manifest }) => manifest.id), ["core.menu"]);
-    writeMod(join(project, "mods-external", "local"), "local", "alpha", { alpha: "^1.0.0" });
-    assert.deepEqual(selectBuildMods(project, {}).map(({ manifest }) => manifest.id), ["core.menu", "alpha", "beta", "local"]);
   } finally { rmSync(project, { recursive: true, force: true }); }
 });
 
@@ -249,30 +241,12 @@ test("external mods can be a checkout or contain immediate child checkouts", () 
   } finally { rmSync(tmp, { recursive: true, force: true }); }
 });
 
-test("external checkouts override tracked mods only in development builds", () => {
-  const project = makeProjectRoot();
-  try {
-    const tracked = join(project, "mods", "sounds");
-    const local = join(project, "mods-external", "custom");
-    writeMod(tracked, "sounds");
-    writeMod(local, "sounds", "beta");
-    assert.equal(selectBuildMods(project, {}).find(({ manifest }) => manifest.id === "sounds")?.dir, local);
-    assert.deepEqual(selectedLocalMods(project).map(({ directory }) => directory), ["custom"]);
-    assert.deepEqual(selectBuildMods(project, { coreOnly: true }).map(({ manifest }) => manifest.id), ["core.menu"]);
-    assert.equal(selectBuildMods(project, { externalMod: tracked }).find(({ manifest }) => manifest.id === "sounds")?.dir, tracked);
-    writeMod(join(project, "mods", "duplicate"), "sounds");
-    assert.throws(() => selectBuildMods(project, {}), /duplicate tracked mod id sounds/);
-  } finally { rmSync(project, { recursive: true, force: true }); }
-});
-
 test("default builds include local mods and core-only builds exclude them", () => {
   const project = makeProjectRoot();
   try {
     const selected = selectBuildMods(project, { coreOnly: true });
     assert.deepEqual(selectBuildMods(project, {}), selected);
-    mkdirSync(join(project, "mods"));
-    assert.deepEqual(selectBuildMods(project, {}), selected);
-    writeMod(join(project, "mods", "sounds"), "sounds");
+    writeMod(join(project, "mods-external", "sounds"), "sounds");
     const defaultMods = selectBuildMods(project, {});
     assert.ok(selected.length > 0);
     assert.ok(selected.every(({ manifest }) => manifest.id.startsWith("core.")));
@@ -300,21 +274,6 @@ test("static site builds reject bundles containing local mods", () => {
     ], { cwd: root, encoding: "utf8" });
     assert.equal(result.status, 1);
     assert.match(JSON.parse(result.stdout).error, /static sites require a core-only bundle/);
-  } finally { rmSync(tmp, { recursive: true, force: true }); }
-});
-
-test("platform builds do not read in-tree mod manifests", () => {
-  const tmp = mkdtempSync(join(tmpdir(), "tg-core-only-test-"));
-  try {
-    mkdirSync(join(tmp, "device/core/menu"), { recursive: true });
-    mkdirSync(join(tmp, "mods/broken"), { recursive: true });
-    writeFileSync(join(tmp, "device/core/menu/mod.json"), JSON.stringify({
-      schema: 2, id: "core.menu", name: "Menu", version: "1.0.0", summary: "core",
-      build: { preload: { src: ["main.c"] } },
-    }));
-    writeFileSync(join(tmp, "mods/broken/mod.json"), "not json");
-    assert.throws(() => selectBuildMods(tmp, {}), SyntaxError);
-    assert.deepEqual(selectBuildMods(tmp, { coreOnly: true }).map(({ manifest }) => manifest.id), ["core.menu"]);
   } finally { rmSync(tmp, { recursive: true, force: true }); }
 });
 
@@ -432,7 +391,7 @@ test("watching a mod group ignores unrelated build outputs and detects new mods"
 
 test("watching a mod directory follows newly added symlinked mods", async () => {
   const tmp = mkdtempSync(join(tmpdir(), "tg-local-link-watch-test-"));
-  const project = join(tmp, "project"), group = join(project, "mods");
+  const project = join(tmp, "project"), group = join(project, "mods-external");
   const linked = join(tmp, "linked"), replacement = join(tmp, "replacement"), link = join(group, "link");
   writeMod(join(group, "first"), "first");
   writeMod(linked, "linked");
