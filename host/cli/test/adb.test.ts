@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
 import { test } from "node:test";
 import { device } from "../../core/src/contract.ts";
-import "../src/commands.ts";
+import { matchingDevice } from "../src/commands.ts";
 import { commands } from "../src/registry.ts";
 
 test("tg adb --serial opens only the matching DJI USB device, never a fallback", async () => {
@@ -25,4 +25,11 @@ test("tg adb --serial opens only the matching DJI USB device, never a fallback",
   } finally {
     hook.deregister();
   }
+});
+
+test("flat commands require one exact match for the resolved device", () => {
+  const first = { serialNumber: "first" }, second = { serialNumber: "second" };
+  assert.equal(matchingDevice([first, second], "second"), second);
+  for (const id of ["missing", "", undefined]) assert.throws(() => matchingDevice([first], id), /exactly one/);
+  assert.throws(() => matchingDevice([first, first], "first"), /exactly one/);
 });

@@ -71,16 +71,24 @@ const progress = (a: Args, out: Out) =>
 /** Read once when the connection opened (connectDevice). */
 const deviceFirmware = (dev: Device): FirmwareInfo => (dev as AdbDevice).firmware;
 
-async function loadBundle(a: Args, out: Out, includeLocalMods: boolean, namedLocalMods: boolean): Promise<Bundle> {
+async function loadBundle(a: Args, out: Out, includeLocalMods: boolean, namedLocalMods: boolean, platform?: string): Promise<Bundle> {
   const file = flagStr(a, "bundle");
   if (file) return readBundle(new Uint8Array(readFileSync(file)), "local");
   // every built file only with --verbose; otherwise what changed in the tree and a summary
   const verbose = a.flags.has("verbose");
-  const r = await build(ROOT, {
-    coreOnly: !includeLocalMods,
-    experimental: a.flags.has("experimental") || namedLocalMods,
-    log: a.json ? undefined : (s) => { if (verbose || s.startsWith("updated ")) out(s); },
-  });
+  const previous = process.env.TG_PLATFORM;
+  if (platform) process.env.TG_PLATFORM = platform;
+  let r;
+  try {
+    r = await build(ROOT, {
+      coreOnly: !includeLocalMods,
+      experimental: a.flags.has("experimental") || namedLocalMods,
+      log: a.json ? undefined : (s) => { if (verbose || s.startsWith("updated ")) out(s); },
+    });
+  } finally {
+    if (previous === undefined) delete process.env.TG_PLATFORM;
+    else process.env.TG_PLATFORM = previous;
+  }
   for (const w of r.warnings) out(`warning: ${w}`);
   progress(a, out)(`built ${r.version}: ${r.mods.join(", ")} (${r.files.length} files, ${Math.round(r.bytes / 1024)} KB)`);
   return readBundle(new Uint8Array(readFileSync(join(ROOT, r.zip))), "local");
@@ -240,7 +248,7 @@ async function marketplaceCmd(a: Args, out: Out, apply: boolean): Promise<number
       } else if (!a.json) out(lines.join("\n"));
       if (JSON.stringify(snapshot) !== JSON.stringify(await readInstalledMods(dev)))
         throw new Error("installed set changed before installation");
-      const flat = await openFlatRunner(firmware, progress(a, out), serial(a));
+      const flat = await openFlatRunner(firmware, progress(a, out), dev.serial);
       let result;
       try {
         result = await install(dev, prepared.bundle, {
@@ -390,6 +398,12 @@ async function usbIfWanted(dev: Device, a: Args, out: Out): Promise<Device> {
   return maybeEnterUsbMode(dev, { log: progress(a, out), reconnect: () => connectDevice(serial(a)) });
 }
 
+export function matchingDevice<T extends { serialNumber: string | null }>(devices: T[], serial: string | undefined): T {
+  const matches = devices.filter((x) => serial && x.serialNumber === serial);
+  if (matches.length !== 1) throw new Error("expected exactly one USB device matching the connected ADB serial");
+  return matches[0];
+}
+
 /** Open the dji_services blackbox link for the flat /vendor backend (N3 enforcing). Returns empty
  *  for versioned firmware (zv902) so callers pass undefined runService. */
 async function openFlatRunner(fw: FirmwareInfo, log: (s: string) => void, ser?: string): Promise<{ runService?: ServiceRunner; close: () => Promise<void> }> {
@@ -402,10 +416,7 @@ async function openFlatRunner(fw: FirmwareInfo, log: (s: string) => void, ser?: 
   const { makeBlackboxServiceRunner } = await import("../../core/src/n3service.ts");
   const usb = new usbMod.WebUSB({ allowAllDevices: true });
   const devs = (await usb.getDevices()).filter((x) => x.vendorId === device.usb.vid);
-  const matches = ser ? devs.filter((x) => x.serialNumber === ser) : devs;
-  const pool = matches.length ? matches : devs;
-  const d = pool.find((x) => /goggle/i.test(x.productName ?? "")) ?? pool[0];
-  if (!d) throw new Error("flat /vendor install needs the goggles' USB device for the dji_services service channel");
+  const d = matchingDevice(devs, ser);
   const h = await openBlackboxLink(usb, { pick: async () => d, log });
   return { runService: makeBlackboxServiceRunner(fw.n3Adb, h.link), close: h.close };
 }
@@ -419,8 +430,8 @@ async function installCmd(a: Args, out: Out, target: "vendor" | "ram"): Promise<
   const pr = flagStr(a, "pr");
   if (pr !== undefined) return withPrBundle(a, out, pr, () => installCmd(a, out, target));
   const dev = await connectDevice(serial(a));
-  const bundle = await loadBundle(a, out, hasLocalMods, localNames.length > 0);
   const fw = deviceFirmware(dev);
+  const bundle = await loadBundle(a, out, hasLocalMods, localNames.length > 0, fw.platform);
   if (fw.status !== "supported") out(`warning: firmware ${fw.version ?? "unknown"} is ${fw.status}${fw.latest ? `; only ${fw.latest} is supported` : ` on ${fw.platform}`}`);
   const installedSnapshot = await readInstalledMods(dev);
   if (target === "vendor" && installedSnapshot?.ram)
@@ -499,7 +510,7 @@ async function installCmd(a: Args, out: Out, target: "vendor" | "ram"): Promise<
   const keep = !!cur?.armed && target === "vendor" && !a.flags.has("no-boot-start");
   if (a.flags.has("no-boot-start") && cur?.armed) out("boot start will be off after this install");
   let live: Device = dev;   // the USB switch replaces the ADB connection
-  const flat = await openFlatRunner(fw, progress(a, out), serial(a));
+  const flat = await openFlatRunner(fw, progress(a, out), dev.serial);
   let res;
   try {
     res = await install(dev, bundle, { mods, bootStart: a.flags.has("boot-start") || keep }, {
@@ -552,7 +563,7 @@ register("uninstall", {
   run: async (a, out) => {
     const dev = await connectDevice(serial(a));
     const fw = deviceFirmware(dev);
-    const flat = await openFlatRunner(fw, progress(a, out), serial(a));
+    const flat = await openFlatRunner(fw, progress(a, out), dev.serial);
     let left: number | null;
     try { ({ left } = await uninstall(dev, a.flags.has("purge"), progress(a, out), flat.runService)); }
     finally { await flat.close(); }
@@ -654,9 +665,10 @@ register("start", {
   summary: "start the mods exactly as at boot (stock UI's SELinux domain, permissive), wait until healthy; a running session reloads its UI instead (no stock UI in between, no settle wait); --full: stop it and start anew",
   usage: "tg start [--full]",
   run: async (a, out) => {
-    const dev = await usbIfWanted(await connectDevice(serial(a)), a, out);
+    const connected = await connectDevice(serial(a));
+    const dev = await usbIfWanted(connected, a, out);
     const fw = deviceFirmware(dev);
-    const flat = await openFlatRunner(fw, progress(a, out), serial(a));
+    const flat = await openFlatRunner(fw, progress(a, out), connected.serial);
     const o = { log: progress(a, out), runService: flat.runService };
     let r;
     try { r = a.flags.has("full") ? await startSession(dev, o) : await reloadSession(dev, o); }
@@ -676,7 +688,7 @@ async function config(a: Args, out: Out, mod: string, values: Record<string, str
   if (!Object.keys(values).length) return { config: await getConfig(dev, mod), reload: false };
   const r = await setConfig(dev, mod, values);
   if (r.reload) {
-    const flat = await openFlatRunner(deviceFirmware(dev), progress(a, out), serial(a));
+    const flat = await openFlatRunner(deviceFirmware(dev), progress(a, out), dev.serial);
     let s;
     try { s = await reloadSession(dev, { log: progress(a, out), runService: flat.runService }); }
     finally { await flat.close(); }

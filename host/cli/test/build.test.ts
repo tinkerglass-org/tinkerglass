@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import type { Manifest } from "#core/mod/manifest.ts";
-import { buildVersion, modsForBuild } from "../src/build.ts";
+import { compiledManifest, buildVersion, modsForBuild } from "../src/build.ts";
 
 const mod = (id: string, experimental = false) =>
   ({ dir: id, manifest: { id, experimental } as Manifest });
@@ -64,4 +64,14 @@ test("a build is <version>-dev-<commit> unless TG_VERSION_SUFFIX says otherwise"
   assert.equal(buildVersion(root), "0.3.0");
   process.env.TG_VERSION_SUFFIX = "pr-7-abcdef1";
   assert.equal(buildVersion(root), "0.3.0-pr-7-abcdef1");
+});
+
+test("compiled mod metadata keeps only the selected firmware range", () => {
+  const manifest = { schema: 3, platforms: { zv300: "1.0.900", zv902: "1.0.1600" } } as Manifest;
+  for (const platform of ["zv300", "zv902"]) {
+    const built = compiledManifest(manifest, platform);
+    assert.ok(built.schema === 3 && manifest.schema === 3);
+    assert.deepEqual(built.platforms, { [platform]: manifest.platforms[platform] });
+  }
+  assert.throws(() => compiledManifest(manifest, "missing"), /does not support/);
 });

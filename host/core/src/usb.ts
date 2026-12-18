@@ -221,8 +221,8 @@ export async function blackboxLinkOn(d: USBDevice, log: (s: string) => void = ()
 export async function openBlackboxLink(usb: USB, opts: { pick?: () => Promise<USBDevice>; log?: (s: string) => void } = {}): Promise<DumlLinkHandle> {
   const d = opts.pick ? await opts.pick() : await usb.requestDevice({ filters: [{ vendorId: contract.usb.vid }] });
   await d.open();
-  if (d.configuration === null) await d.selectConfiguration(1);
   try {
+    if (d.configuration === null) await d.selectConfiguration(1);
     const h = await blackboxLinkOn(d, opts.log);
     return { link: h.link, close: async () => { await h.close(); try { await d.close(); } catch { /* ignore */ } } };
   } catch (e) {

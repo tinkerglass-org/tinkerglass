@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { blackboxCommandFrame, DUML_PORTS, frame, makePkt } from "../src/duml.ts";
 import { firmware } from "../src/contract.ts";
-import { enableAdb, resolvePipes } from "../src/usb.ts";
+import { openBlackboxLink, enableAdb, resolvePipes } from "../src/usb.ts";
 
 type If = { n: number; cls: [number, number, number]; eps: [number, "in" | "out"][] };
 function fakeDevice(ifs: If[]): USBDevice {
@@ -145,4 +145,14 @@ test("enableAdb honors the injectable isN3 override", async () => {
   const enablePkts = sent.filter((p) => p[9] !== 0x00);
   assert.equal(enablePkts.length, 1);
   assert.equal(hex(enablePkts[0]), hex(blackboxCommandFrame()));
+});
+
+test("configuration failure closes an opened handle", async () => {
+  let closed = false;
+  const device = {
+    configuration: null, async open() {}, async close() { closed = true; },
+    async selectConfiguration() { throw new Error("configuration rejected"); },
+  } as unknown as USBDevice;
+  await assert.rejects(openBlackboxLink({} as USB, { pick: async () => device }), /configuration rejected/);
+  assert.equal(closed, true);
 });

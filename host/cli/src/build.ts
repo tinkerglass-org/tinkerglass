@@ -209,6 +209,12 @@ export function buildVersion(root: string): string {
   return `${base}-${suffix}`;
 }
 
+export function compiledManifest(manifest: Manifest, platform: string): Manifest {
+  if (manifest.schema !== 3) return manifest;
+  if (!Object.hasOwn(manifest.platforms, platform)) throw new Error(`${manifest.id} does not support ${platform}`);
+  return { ...manifest, platforms: { [platform]: manifest.platforms[platform] } };
+}
+
 export async function build(
   root: string,
   opts: { out?: string; only?: string[]; experimental?: boolean; noCache?: boolean; externalMod?: string; coreOnly?: boolean; includeLocalReleases?: boolean; log?: (s: string) => void } = {},
@@ -387,7 +393,8 @@ export async function build(
     mods: [],
   };
   for (const { manifest } of mods) {
-    const bm: BundleMod = { manifest, files: await Promise.all((modFiles.get(manifest.id) ?? []).map(entry)) };
+    const compiled = compiledManifest(manifest, targetPlatform());
+    const bm: BundleMod = { manifest: compiled, files: await Promise.all((modFiles.get(manifest.id) ?? []).map(entry)) };
     meta.mods.push(bm);
   }
   const total = [...data.values()].reduce((s, b) => s + b.length, 0);
@@ -408,7 +415,7 @@ export async function build(
           panel.set("index.html", html);
           panelMeta = { entry: "index.html", files: [{ path: "index.html", size: html.length, sha256: await sha256Hex(html) }] };
         }
-        const releaseMeta: ModReleaseMeta = { schema: 1, sdk: device.sdk, manifest, files: built.files,
+        const releaseMeta: ModReleaseMeta = { schema: 1, sdk: device.sdk, manifest: built.manifest, files: built.files,
           ...(panelMeta ? { panel: panelMeta } : {}) };
         const native = new Map(built.files.map((file) => [file.path, data.get(file.path)!]));
         const archive = writeModRelease(releaseMeta, native, panel, readModImages(dir, manifest));
@@ -477,7 +484,7 @@ export async function packMod(root: string, dir: string, panelDir?: string, log?
     await collect();
   }
   const meta: ModReleaseMeta = {
-    schema: 1, sdk: device.sdk, manifest, files: built.files,
+    schema: 1, sdk: device.sdk, manifest: built.manifest, files: built.files,
     ...(panelDir ? { panel: { entry: "index.html", files: panelFiles } } : {}),
   };
   const archive = writeModRelease(meta, files, panel, readModImages(modDir, manifest));
