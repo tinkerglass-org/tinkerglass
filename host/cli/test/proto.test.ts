@@ -128,6 +128,59 @@ test("proto rejects the removed bridge schema option", () => {
   assert.match(JSON.parse(result.stdout).error, /unknown proto option --from/);
 });
 
+test("Commander reports unknown command paths in JSON", () => {
+  const cli = join(REPO, "host/cli/src/main.ts");
+  for (const [path, message] of [
+    [["not-a-command"], "unknown command not-a-command"],
+    [["dev", "not-a-command"], "unknown command dev not-a-command"],
+  ] as const) {
+    const result = spawnSync(process.execPath, [cli, ...path, "--json"], { encoding: "utf8" });
+    assert.equal(result.status, 2, result.stderr);
+    assert.deepEqual(JSON.parse(result.stdout), { ok: false, error: message });
+  }
+});
+
+test("Commander routes options before the command and keeps usage and aliases in help", () => {
+  const cli = join(REPO, "host/cli/src/main.ts");
+  const run = (...args: string[]) => spawnSync(process.execPath, [cli, ...args], { encoding: "utf8" });
+  const nested = run("mod", "proxy", "yank", "nonsense", "--json");
+  assert.equal(nested.status, 2, nested.stderr);
+  assert.deepEqual(JSON.parse(nested.stdout), { ok: false, error: "unknown command mod proxy yank nonsense" });
+  const grouped = run("mod", "proxy", "yank", "--repo=o/r", "nonsense", "--json");
+  assert.equal(grouped.status, 2, grouped.stderr);
+  assert.deepEqual(JSON.parse(grouped.stdout), { ok: false, error: "unknown command mod proxy yank nonsense" });
+  const rooted = run("--serial=S", "nonsense", "--json");
+  assert.equal(rooted.status, 2, rooted.stderr);
+  assert.deepEqual(JSON.parse(rooted.stdout), { ok: false, error: "unknown command nonsense" });
+  const topic = run("dev", "help", "nonsense", "--json");
+  assert.equal(topic.status, 2, topic.stderr);
+  assert.deepEqual(JSON.parse(topic.stdout), { ok: false, error: "unknown command dev nonsense" });
+  const separated = run("dev", "--", "proto", "--ts-only");
+  assert.equal(separated.status, 0, separated.stderr);
+  const early = run("--serial=S", "help", "--json");
+  assert.equal(early.status, 0, early.stderr);
+  assert.equal(JSON.parse(early.stdout).ok, true);
+  const implicit = run("mod", "proxy", "yank", "help", "add");
+  assert.equal(implicit.status, 0, implicit.stderr);
+  assert.match(run("config", "--help").stdout, /Usage: tg config <mod> \[key=value \.\.\.\]/);
+  assert.doesNotMatch(run("--help").stdout, /^ {2}build /m);
+  assert.equal(run("build", "--help").status, 0);
+});
+
+test("Commander help uses JSON output when requested", () => {
+  const cli = join(REPO, "host/cli/src/main.ts");
+  for (const args of [
+    ["dev", "proto", "--help", "--json"],
+    ["--json", "dev", "proto", "--help"],
+  ]) {
+    const result = spawnSync(process.execPath, [cli, ...args], { encoding: "utf8" });
+    assert.equal(result.status, 0, result.stderr);
+    const response = JSON.parse(result.stdout);
+    assert.equal(response.ok, true);
+    assert.equal(response.commands["dev proto"], "tg dev proto [--ts-only]");
+  }
+});
+
 test("standalone mod protobuf paths cannot escape the checkout", () => {
   const manifest = {
     schema: 3, id: "alpha", name: "Alpha", version: "1.0.0", summary: "test", sdk: "^1.0.0",
