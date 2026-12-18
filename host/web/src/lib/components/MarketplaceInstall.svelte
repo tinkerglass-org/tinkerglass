@@ -365,6 +365,7 @@
             adding ||
             !!app.busy ||
             !!app.legacy?.running ||
+            app.fw?.installLayout === "vendor_flat" ||
             !fitsRamInstall(preview.prepared.plan)}
         >
           Try until restart

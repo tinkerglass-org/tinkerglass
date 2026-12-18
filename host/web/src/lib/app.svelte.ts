@@ -794,8 +794,8 @@ class App {
       this.bootOffRequested = false;
       this.screen = "working";
       const s = this.session();
-      const flat = await this.flatRunner();
       try {
+        const flat = await this.flatRunner();
         let res;
         try {
         res = await install(this.dev!, bundle, { mods, bootStart: (confirmed?.bootStart ?? !!this.status?.armed) && !opts.ram }, {
@@ -889,6 +889,7 @@ class App {
   stop = () => this.guard("Stopping", () => this.withAdb(async (dev) => {
     if (this.fw?.installLayout === "vendor_flat") {
       await stopFlatSession(dev, { log: this.log });
+      this.status = await new AdbGoggles(dev).status();
       return;
     }
     const r = await tgd(dev, "stop");
