@@ -4,9 +4,9 @@
 
 #define TG_NAME "tinkerglass"
 #define TG_SDK_MAJOR 1
-#define TG_SDK_MINOR 4
+#define TG_SDK_MINOR 5
 #define TG_SDK_PATCH 0
-#define TG_SDK_VERSION "1.4.0"
+#define TG_SDK_VERSION "1.5.0"
 #define TG_INDEX_FORMAT 1
 
 #define TG_PATH_VENDOR_MOUNT "/vendor"
@@ -85,6 +85,7 @@
 #define TG_FILE_LAUNCH "menu/launch-"
 #define TG_FILE_LAUNCH_AFTER "launch.after-"
 #define TG_FILE_SETTINGS_REMEMBER "settings.remember"
+#define TG_FILE_SETTINGS_WHEEL "core.settings/wheel"
 #define TG_FILE_VIDEO_LOCK "video.lock"
 #define TG_FILE_BRIDGE_LOG "bridge.log"
 #define TG_FILE_SCREENCAST_LOCK "bridge.lock"

@@ -40,11 +40,6 @@ struct tg_ui {
     int key_fd[2];
     int64_t opened_ms, back_down_ms;
     int key_sounds, sound_fd, sound_warned;
-    int chords;
-    unsigned dir_down;
-    int pending_dir;
-    int64_t pending_until;
-    int chord_latch;
     /* GUI-hide lease */
     int lease_fd;
     /* popup mode: shared frame file and its lock (core.display shows it) */

@@ -350,8 +350,8 @@ With a session running (`./tg dev push`):
   `go` and `tab` return to the rail first; leaving a page with Back applies its staged edits.
 - **Predicates** (`expect`, `wait [--timeout=ms]`): terms that must all hold: `open`, `closed`,
   `modal`, `nomodal`, `key=value`, `key~part`, `key!=value` with the keys `path`, `title`,
-  `note`, `focus` (rail or content), `sel` (the selected row's label), `modal` (its kind),
-  `option`, `rail`, `app`, `view` and `row:<label>` (that row's value; `40` matches `40%`, `on`
+  `note`, `focus` (`rail`, `wheel` or `content`), `sel` (the selected row's label), `modal` (its kind),
+  `option`, `rail`, `app`, `view` (`pane`, `wheel` or `message`) and `row:<label>` (that row's value; `40` matches `40%`, `on`
   matches `1`). Terms are separate arguments, or one argument with quoted values inside
   (`'path="Mods/Button sounds" row:Volume=30'`). A failure prints what is on screen.
 - **Guard rails**: no key goes out unless one of our apps has the screen (else it would reach
@@ -366,8 +366,8 @@ With a session running (`./tg dev push`):
 
 The state file, one tab-separated line per fact: a header (`tgui 1`, `seq`, `req` (the
 request's token: a host trusts only its own), `pid`, `app`,
-`open`, `keys`, `dropped`); for a pane `view pane`, `focus`, `page` (a page over the rail),
-`tab`, `rail <i> <label> <value>`, `title`, `note <text> <failed>`, `status`, `hint`, `sel`
+`open`, `keys`, `dropped`); for a pane or wheel `view pane|wheel`, `focus`, `page` (a page over the rail),
+`stage` / `nstages` (on a wheel), `tab`, `rail <i> <label> <value>`, `title`, `note <text> <failed>`, `status`, `hint`, `sel`
 and `item <i> <kind> <flags> <label> <value> <detail> <tag>` (flags: `s` selectable, `d`
 dangerous); for a message `view message`, `title`, `text`; an open dropdown, dialog or detail
 adds `modal <kind>`, `mtitle`, `mtext`, `msel`, `mcurrent`, `mdanger`, `mlines` and

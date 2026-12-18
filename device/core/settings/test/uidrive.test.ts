@@ -19,26 +19,50 @@ after(() => rmSync(TMP, { recursive: true, force: true }));
 
 const withRig = (fn: (rig: Rig, d: UiDriver) => Promise<void>, allow: string[] = []) => withRigIn(TMP, BIN, fn, allow);
 
-test("the console reports what it shows: rail, rows, selection, a dialog, closed", async () => {
+test("the console reports what it shows: wheel, rows, selection, a dialog, closed", async () => {
   await withRig(async (rig, d) => {
     const s = await d.open();
     assert.equal(s.app, "settings");
-    assert.equal(s.focus, "rail");
+    assert.equal(s.view, "wheel");
+    assert.equal(s.focus, "wheel");
     assert.deepEqual(s.path, ["Home"]);
-    assert.deepEqual(s.rail.map((r) => r.label), ["Home", "Mods", "Logs", "System"]);
+    assert.deepEqual(s.rail.map((r) => r.label), ["Home", "Mods", "System", "Logs"]);
     const text = readFileSync(rig.run(device.files.ui_state), "utf8");
     assert.match(text, /^tgui\t1\nseq\t\d+\nreq\thost-\S+\npid\t\d+\napp\tsettings\nopen\t1\nkeys\t0\n/);
-    await d.tab("System");
+    await d.go("System");
     await d.select("Stop until reboot");
     const sys = d.state!;
     assert.equal(sys.focus, "content");
     assert.equal(sys.items.find((i) => i.index === sys.sel)?.label, "Stop until reboot");
     assert.deepEqual(sys.items.map((i) => i.label),
-      ["Reboot", "Power off", "TINKERGLASS", "Stop until reboot", "Turn off permanently"]);
-    assert.ok(sys.items.filter((i) => i.selectable).every((i) => i.danger));
+      ["Reboot", "Power off", "TINKERGLASS", "Customize wheel", "Stop until reboot", "Turn off permanently"]);
+    assert.deepEqual(sys.items.filter((i) => i.danger).map((i) => i.label),
+      ["Reboot", "Power off", "Stop until reboot", "Turn off permanently"]);
+    assert.equal(sys.items.find((i) => i.label === "Customize wheel")?.danger, false);
     assert.equal(sys.items.find((i) => i.label === "TINKERGLASS")?.selectable, false);
     await d.close();
     assert.equal(d.state?.open, false);
+  });
+});
+
+test("wheel Ring 2 navigation and Customize wheel work through UiDriver", async () => {
+  await withRig(async (_rig, d) => {
+    await d.go("System/Customize wheel");
+    assert.deepEqual(d.state!.path, ["System", "Customize wheel"]);
+    await d.set("Left (9:00)", "More (Ring 2)");
+    await d.set("#7", "Background");
+    await d.toRail();
+    assert.equal(d.state!.view, "wheel");
+    assert.equal(d.state!.nstages, 2);
+    await d.press(["LEFT", "OK"]);
+    assert.equal(d.state!.view, "wheel");
+    assert.equal(d.state!.stage, 1);
+    assert.deepEqual(d.state!.rail.map((r) => r.label), ["Mods", "Background", "System", "Logs"]);
+    await d.back();
+    assert.equal(d.state!.stage, 0);
+    await d.go("Logs");
+    assert.deepEqual(d.state!.path, ["Logs"]);
+    await d.close();
   });
 });
 
@@ -54,7 +78,7 @@ test("a command in a new process (a new driver) reads the state before its first
 test("every key is acknowledged: a key that changes nothing on screen still moves the count", async () => {
   await withRig(async (_rig, d) => {
     const s = await d.open();
-    await d.press(["LEFT", "LEFT", "LEFT"]);   // already on the rail: nothing changes but the count
+    await d.press(["UP", "UP", "UP"]);   // already at 12:00 (Home): nothing changes but the count
     assert.equal(d.state!.keys, s.keys + 3);
     assert.equal(d.state!.tab, 0);
   });
@@ -149,7 +173,7 @@ test("a field cut at 240 bytes ends on a whole character", async () => {
     const text = `error ${"a".repeat(233)}`;   // 239 bytes, then a two-byte character across the cut
     writeFileSync(join(rig.root, "data/tinkerglass/log", device.files.log), `${text}\u00e9 and more\n`);
     await d.open();
-    const s = await d.tab("Logs");
+    const s = await d.go("Logs");
     assert.deepEqual(s.items.filter((i) => i.kind === "log").map((i) => i.label), [text]);
   });
 });
@@ -199,7 +223,7 @@ test("the request: no state before it, none written after it is withdrawn, an ol
     await new Promise((r) => setTimeout(r, 300));
     assert.ok(!existsSync(rig.run(device.files.ui_state)), "nothing written without a request");
     const other = new UiDriver(rig.transport);
-    assert.equal((await other.read())?.tab, 1, "a new request gets the state at once, without a key");
+    assert.equal((await other.read())?.tab, 2, "a new request gets the state at once, without a key");
     const stale = new UiDriver({ ...deviceTransport(rig.dev, "another-host") , launch: rig.transport.launch });
     writeFileSync(rig.run(device.files.ui_state_req), "older-host\n");
     assert.equal((await stale.read())?.req, "another-host", "each host waits for an answer to its own request");
@@ -210,11 +234,11 @@ test("a connection lost during a press or a read: reconnect, read the key count 
   await withRig(async (rig, d) => {
     const s = await d.open();
     rig.lose = { match: /done=0/ };
-    await d.press(["DOWN", "DOWN"]);
+    await d.press(["RIGHT", "DOWN"]);
     assert.ok(rig.reconnects >= 1);
     assert.equal(d.state!.keys, s.keys + 2);
     assert.equal(d.state!.tab, 2);
-    assert.deepEqual(rig.keys().slice(-2), ["DOWN", "DOWN"], "the lost answer did not send the keys again");
+    assert.deepEqual(rig.keys().slice(-2), ["RIGHT", "DOWN"], "the lost answer did not send the keys again");
     rig.lose = { match: /@@state/, before: true };
     assert.equal((await d.read())?.tab, 2);
     assert.ok(rig.reconnects >= 2);

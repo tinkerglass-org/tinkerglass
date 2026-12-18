@@ -6,6 +6,17 @@ Newest first.
 
 ## Unreleased
 
+### SDK 1.5.0
+
+- `tg_ui_wheel`, `tg_ui_morph` and `tg_ui_morph_wheel` in [tg_ui.h](device/lib/ui/tg_ui.h), with `tg_ui_wheel_node` and `tg_ui_wheel_screen` for four-segment radial wheels and animated wheel↔sheet / ring transitions.
+- `tg_ui_screen.sheet` renders full-width sheets without the category rail while keeping `tabs` for breadcrumb labels.
+- Added `TG_ICON_STAR`, `TG_ICON_WAVE` and `TG_ICON_MORE` in [icons.h](device/lib/ui/icons.h).
+
+### core.settings 1.7.0
+
+- Opens on a customizable four-segment radial lens wheel (`Home` fixed at Up; Right/Down/Left customizable) with optional Stage 2 (`More` / Ring 2) and full-width sheets when entering a category or mod shortcut.
+- Added `System → Customize wheel` and per-mod `Wheel shortcut` pickers persisted in `<data>/core.settings/wheel` with a zero-lockout guard keeping `Mods` reachable, plus `settings.remember` layout `3`.
+
 ### SDK 1.4.0
 
 - `tg_style` in [tg_palette.h](device/sdk/tg_palette.h) and `tg_ui_set_style`: a theme can change the

@@ -736,7 +736,7 @@ static void draw_sheet_head(tg_ui *ui, const tg_ui_screen *s, pb c, int px, int 
         tg_ui_rect(ui, nx, ny, nw, nh, nh / 2, s->head.note_failed ? C_FAIL : C_ACCENT);
         tg_ui_text(ui, TG_FONT_STRONG, nx + 20, ny + (nh - strong_lh) / 2 + 2,
                    s->head.note, s->head.note_failed ? ORIGINAL.color[TG_PAL_ACCENT_INK] : C_ACCENT_INK);
-        tend = nx - 16;
+        tend = nx - 20;
     } else if (s->head.status && *s->head.status) {
         int sw = tg_ui_text_width(ui, TG_FONT_SMALL, s->head.status);
         if (sw > pw / 3) sw = pw / 3;
@@ -761,7 +761,8 @@ static void draw_sheet_head(tg_ui *ui, const tg_ui_screen *s, pb c, int px, int 
         tend = cx - 10;
     }
 
-    const char *back_lbl = s->dim_rail ? "Mods" : "Wheel";
+    const char *back_lbl = (s->dim_rail && s->tabs && s->tab >= 0 && s->tab < s->ntabs)
+                         ? s->tabs[s->tab].label : "Wheel";
     int aw = 16 + 37 + 8 + tg_ui_text_width(ui, TG_FONT_SMALL, back_lbl) + 18;
     tg_ui_rect(ui, px, cy, aw, ah, ah / 2, C_SHEET_BACK);
     tg_ui_outline(ui, px, cy, aw, ah, ah / 2, 1, (C_ACCENT & 0xffffffu) | 0x38000000u);
@@ -771,7 +772,8 @@ static void draw_sheet_head(tg_ui *ui, const tg_ui_screen *s, pb c, int px, int 
     int x = px + aw + 14;
     int cw = tg_ui_text(ui, TG_FONT_STRONG, x, cy + (ah - strong_lh) / 2, "›", C_MUTED);
     x += cw + 14;
-    int tw = text_fit(ui, TG_FONT_TITLE, x, c.y + 27, s->head.title, tend - x, C_TEXT);
+    uint32_t tc = title_band(ui, x - 6, c.y + 23, tend - x + 6, 72, C_TEXT);
+    int tw = text_fit(ui, TG_FONT_TITLE, x, c.y + 27, s->head.title, tend - x, tc);
     int uw = tw < 64 ? 64 : tw > 240 ? 240 : tw;
     tg_ui_rect(ui, px, c.y + 108, pw, 1, 0, 0x20ffffffu);
     tg_ui_rect(ui, x, c.y + 107, uw, 2, 1, C_ACCENT);
@@ -1194,7 +1196,7 @@ void tg_ui_pane(tg_ui *ui, const tg_ui_screen *s) {
 #endif
     memset(ui->px, 0, (size_t)TG_UI_W * TG_UI_H * 4);
     card_shell(ui, c.x, c.y, c.w, c.h, 40);
-    int sheet = (s->ntabs == 0);
+    int sheet = (s->sheet || s->ntabs == 0);
     int px, pw, top;
     int hints_y = c.y + c.h - PAD - 37;
     if (sheet) {
@@ -1346,8 +1348,10 @@ void tg_ui_wheel(tg_ui *ui, const tg_ui_wheel_screen *w) {
 
     /* Top header inside card */
     int hx = c.x + 34, hy = c.y + 24, tend = c.x + c.w - 34;
+    uint32_t htc = title_band(ui, hx - 8, c.y + 16,
+                              64 + tg_ui_text_width(ui, TG_FONT_STRONG, "tinkerglass") + 24, 56, C_TEXT);
     brand_mark(ui, hx, hy + 2, 34);
-    tg_ui_text(ui, TG_FONT_STRONG, hx + 64, hy - 1, "tinkerglass", C_TEXT);
+    tg_ui_text(ui, TG_FONT_STRONG, hx + 64, hy - 1, "tinkerglass", htc);
     if (w->nstages > 1) {
         char st_buf[16];
         snprintf(st_buf, sizeof st_buf, "Ring %d", w->stage + 1);

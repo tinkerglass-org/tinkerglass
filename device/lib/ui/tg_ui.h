@@ -34,7 +34,6 @@ enum tg_ui_key {
     TG_UI_OK,         /* joystick press */
     TG_UI_BACK,       /* back button click */
     TG_UI_EXIT,       /* back held 1.5 s, or a stop signal: leave the app */
-    TG_UI_UP_RIGHT, TG_UI_DOWN_RIGHT, TG_UI_DOWN_LEFT, TG_UI_UP_LEFT,
 };
 
 enum tg_ui_font { TG_FONT_BODY, TG_FONT_STRONG, TG_FONT_SMALL, TG_FONT_TITLE, TG_FONT_MONO, TG_FONT_COUNT };
@@ -76,8 +75,6 @@ uint32_t *tg_ui_pixels(tg_ui *ui);                /* canvas, TG_UI_W x TG_UI_H *
 int tg_ui_present(tg_ui *ui);                     /* 0 ok */
 /* Next key, waiting up to timeout_ms (-1 = forever). TG_UI_NONE on timeout. */
 int tg_ui_key(tg_ui *ui, int timeout_ms);
-/* Enable 65 ms diagonal chord detection (UP_RIGHT, DOWN_RIGHT, DOWN_LEFT, UP_LEFT). */
-void tg_ui_chords(tg_ui *ui, int enable);
 /* Enable key sounds through the stock UI, including any installed sounds mod. */
 void tg_ui_key_sounds(tg_ui *ui);
 /* Play the opening key sound when the key was handled before opening the UI. */
@@ -158,6 +155,7 @@ typedef struct {
     int ntabs, tab;
     int focus;            /* 0 the rail takes the keys, 1 the content */
     int dim_rail;         /* a page over the rail: it is shown but not reachable */
+    int sheet;            /* 1: full-width sheet without left rail (tabs still carry category names) */
     tg_ui_head head;
     const tg_ui_line *live;  /* up to two live lines at the rail's foot */
     int nlive;

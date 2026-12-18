@@ -2,7 +2,7 @@
   "$comment": "Single source of truth for device paths, labels, keys and limits. C: generated device/sdk/tg_contract.h (written by tg dev build). TS: import this file.",
   "name": "tinkerglass",
   "platform": "zv902",
-  "sdk": "1.4.0",
+  "sdk": "1.5.0",
   "index_format": 1,
   "paths": {
     "vendor_mount": "/vendor",
@@ -83,6 +83,7 @@
     "launch": "menu/launch-",
     "launch_after": "launch.after-",
     "settings_remember": "settings.remember",
+    "settings_wheel": "core.settings/wheel",
     "video_lock": "video.lock",
     "bridge_log": "bridge.log",
     "screencast_lock": "bridge.lock",

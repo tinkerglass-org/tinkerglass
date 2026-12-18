@@ -732,7 +732,7 @@ static void resolve_wheel_cfg(void) { resolve_wheel_cfg_edit(-1, -1); }
 static void load_wheel_cfg(void) {
     wheel_default_cfg();
     char p[TGC_PATH_MAX], b[512];
-    tgc_join(p, sizeof p, TG_PATH_DATA, "core.settings/wheel");
+    tgc_join(p, sizeof p, TG_PATH_DATA, TG_FILE_SETTINGS_WHEEL);
     if (tgc_read(p, b, sizeof b) <= 0) { resolve_wheel_cfg(); return; }
     char *save = NULL;
     for (char *line = strtok_r(b, "\n", &save); line; line = strtok_r(NULL, "\n", &save)) {
@@ -751,9 +751,10 @@ static void load_wheel_cfg(void) {
 
 static void save_wheel_cfg(void) {
     char dir[TGC_PATH_MAX], p[TGC_PATH_MAX], b[512];
-    tgc_join(dir, sizeof dir, TG_PATH_DATA, "core.settings");
-    tgc_mkdirs(dir, TG_TREE_DATA_MODE);
-    tgc_join(p, sizeof p, TG_PATH_DATA, "core.settings/wheel");
+    tgc_join(p, sizeof p, TG_PATH_DATA, TG_FILE_SETTINGS_WHEEL);
+    snprintf(dir, sizeof dir, "%s", p);
+    char *slash = strrchr(dir, '/');
+    if (slash) { *slash = 0; tgc_mkdirs(dir, TG_TREE_DATA_MODE); }
     snprintf(b, sizeof b,
              "r1_0=%s\nr1_1=%s\nr1_2=%s\nr2_0=%s\nr2_1=%s\nr2_2=%s\nr2_3=%s\n",
              g_r1[0], g_r1[1], g_r1[2], g_r2[0], g_r2[1], g_r2[2], g_r2[3]);
@@ -1181,7 +1182,7 @@ static uint64_t screen_hash(const tg_ui_screen *s) {
         hash_str(&h, s->tabs[i].label); hash_str(&h, s->tabs[i].value);
         hash_int(&h, s->tabs[i].icon); hash_int(&h, s->tabs[i].dot);
     }
-    hash_int(&h, s->tab); hash_int(&h, s->focus); hash_int(&h, s->dim_rail);
+    hash_int(&h, s->tab); hash_int(&h, s->focus); hash_int(&h, s->dim_rail); hash_int(&h, s->sheet);
     hash_str(&h, s->head.title); hash_str(&h, s->head.note); hash_int(&h, s->head.note_failed); hash_str(&h, s->head.status);
     for (int i = 0; i < s->nlive; i++) { hash_str(&h, s->live[i].label); hash_str(&h, s->live[i].value); hash_int(&h, s->live[i].dot); }
     hash_int(&h, s->nlive);
@@ -1398,17 +1399,18 @@ static void prepare_pane_screen(console_t *c, frame_t *f, tg_ui_tab tabs[NTABS],
             const char *det = act == ACT_CUSTOM_WHEEL ? (wheel_has_stage2() ? "2 rings active" : "4 main slots") : NULL;
             add(f, (tg_ui_item){ .label = actions[i].label, .detail = det,
                                  .kind = act == ACT_NONE ? TG_ITEM_HEADER : act == ACT_CUSTOM_WHEEL ? TG_ITEM_SUBMENU : TG_ITEM_ACTION,
-                                 .icon = actions[i].icon, .danger = actions[i].danger });
+                                 .icon = actions[i].icon, .danger = act != ACT_NONE && act != ACT_CUSTOM_WHEEL });
         }
         break;
     }
     restore_selection(c, f);
     *sc = (tg_ui_screen){
-        .tabs = c->content ? NULL : tabs,
-        .ntabs = c->content ? 0 : NTABS,
+        .tabs = tabs,
+        .ntabs = NTABS,
         .tab = c->tab,
         .focus = c->content,
-        .dim_rail = c->content ? (c->page >= 0 && !c->wheel_direct) : (c->page >= 0),
+        .dim_rail = c->content ? ((c->page >= 0 && !c->wheel_direct) || c->custom_wheel) : (c->page >= 0),
+        .sheet = c->content,
         .head = head, .live = footer, .nlive = nfooter, .items = f->it, .n = f->n, .sel = *selection(c),
         .pinned = f->pinned, .hint = hint
     };
@@ -1707,6 +1709,7 @@ static int handle_key(tg_ui *ui, console_t *c, const frame_t *f, int key) {
                 c->wheel_direct = 1;
                 load_values(&g_mods[mi]);
             } else {
+                if (g_jump.ino) { g_jump.ino = 0; g_view_dirty = 1; }
                 c->tab = target_of[c->wheel_sel];
                 c->content = 1;
                 c->page = -1;
@@ -1846,7 +1849,6 @@ int main(int argc, char **argv) {
         int interval = refresh_interval();
         int64_t elapsed = tgc_mono_ms() - polled;
         int timeout = c.note ? NOTE_MS : elapsed < interval ? interval - (int)elapsed : 0;
-        tg_ui_chords(ui, 0);
         int key = tg_ui_key(ui, timeout);
         draw = c.note != NULL;
         c.note = NULL; c.failed = 0;

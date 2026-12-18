@@ -39,9 +39,11 @@ export interface UiState {
   alive: boolean;
   keys: number;
   dropped: number;
-  view: "pane" | "message" | "none";
-  focus: "rail" | "content";
+  view: "pane" | "wheel" | "message" | "none";
+  focus: "rail" | "content" | "wheel";
   page: boolean;
+  stage: number;
+  nstages: number;
   tab: number;
   rail: { label: string; value: string }[];
   title: string;
@@ -60,7 +62,8 @@ export interface UiState {
 
 export function parseUiState(text: string, alive = true): UiState | null {
   const s: UiState = {
-    req: "", seq: 0, pid: 0, app: "", open: false, alive, keys: 0, dropped: 0, view: "none", focus: "rail", page: false, tab: 0,
+    req: "", seq: 0, pid: 0, app: "", open: false, alive, keys: 0, dropped: 0, view: "none", focus: "rail",
+    page: false, stage: 0, nstages: 1, tab: 0,
     rail: [], title: "", text: "", note: "", noteFailed: false, status: "", hint: "", sel: -1, items: [], modal: null, path: [],
   };
   let seen = false;
@@ -76,9 +79,11 @@ export function parseUiState(text: string, alive = true): UiState | null {
       case "open": s.open = f[1] === "1"; break;
       case "keys": s.keys = n(1); break;
       case "dropped": s.dropped = n(1); break;
-      case "view": s.view = f[1] === "pane" || f[1] === "message" ? f[1] : "none"; break;
-      case "focus": s.focus = f[1] === "content" ? "content" : "rail"; break;
+      case "view": s.view = f[1] === "pane" || f[1] === "wheel" || f[1] === "message" ? f[1] : "none"; break;
+      case "focus": s.focus = f[1] === "content" || f[1] === "wheel" ? f[1] : "rail"; break;
       case "page": s.page = f[1] === "1"; break;
+      case "stage": s.stage = n(1); break;
+      case "nstages": s.nstages = n(1) || 1; break;
       case "tab": s.tab = n(1); break;
       case "rail": s.rail[n(1)] = { label: f[2] ?? "", value: f[3] ?? "" }; break;
       case "title": s.title = f[1] ?? ""; break;
@@ -104,7 +109,8 @@ export function parseUiState(text: string, alive = true): UiState | null {
     }
   }
   if (!seen) return null;
-  if (s.view === "pane") s.path = [s.rail[s.tab]?.label ?? "", ...(s.page ? [s.title] : [])];
+  if (s.view === "wheel") s.path = [s.rail[s.tab]?.label ?? ""];
+  else if (s.view === "pane") s.path = [s.rail[s.tab]?.label ?? s.title, ...(s.page ? [s.title] : [])];
   else if (s.view === "message") s.path = [s.title];
   return s;
 }
@@ -114,8 +120,9 @@ export function describeUi(s: UiState | null): string {
   if (!s) return "no app has the screen (no UI state: is the session running a build with tg ui support?)";
   if (!s.open || !s.alive) return `${s.app || "the app"} is closed`;
   if (s.view === "message") return `${s.app}: message "${s.title}"${s.text ? `: ${s.text}` : ""}`;
-  const L = [`${s.app}: ${s.path.join(" / ")}  (focus ${s.focus}${s.note ? `, note "${s.note}"${s.noteFailed ? " failed" : ""}` : ""})`];
-  if (s.focus === "rail") L.push(...s.rail.map((r, i) => `${i === s.tab ? ">" : " "} [${r.label}]${r.value ? ` ${r.value}` : ""}`));
+  const stage = s.view === "wheel" && s.nstages > 1 ? `, Ring ${s.stage + 1}/${s.nstages}` : "";
+  const L = [`${s.app}: ${s.path.join(" / ")}  (focus ${s.focus}${stage}${s.note ? `, note "${s.note}"${s.noteFailed ? " failed" : ""}` : ""})`];
+  if (s.focus === "rail" || s.focus === "wheel") L.push(...s.rail.map((r, i) => `${i === s.tab ? ">" : " "} [${r.label}]${r.value ? ` ${r.value}` : ""}`));
   for (const it of s.items) {
     const mark = s.focus === "content" && it.index === s.sel ? ">" : " ";
     const val = it.value ? ` = ${it.value}` : "";
@@ -396,7 +403,7 @@ export class UiDriver {
     while (Date.now() < end) {
       await sleep(60);
       const n = await this.read();
-      if (n && this.isOpen(n) && `${n.pid}:${n.seq}` !== before && n.view === "pane") return n;
+      if (n && this.isOpen(n) && `${n.pid}:${n.seq}` !== before && (n.view === "pane" || n.view === "wheel")) return n;
     }
     this.fail(`${this.opt.app ?? CONSOLE} did not open within ${timeoutMs} ms`);
   }
@@ -454,12 +461,13 @@ export class UiDriver {
     return this.state;
   }
 
-  /** Close whatever modal is open, leave a page (applying its edits, as Back does) and return to the rail. */
+  /** Close whatever modal is open, leave a page (applying its edits, as Back does) and return to the rail or Ring 1 wheel. */
   async toRail(): Promise<UiState> {
     for (let i = 0; i < 6; i++) {
       const s = this.need();
+      if (s.view === "wheel" && s.stage === 0 && !s.modal) return s;
       if (s.view === "pane" && s.focus === "rail" && !s.modal && !s.page) return s;
-      if (s.view !== "pane") this.fail("the app shows a message, not a pane");
+      if (s.view !== "pane" && s.view !== "wheel") this.fail("the app shows a message, not a pane");
       await this.press(["BACK"], { guard: false });
     }
     this.fail("could not get back to the rail");
@@ -467,7 +475,10 @@ export class UiDriver {
 
   async back(): Promise<UiState | null> {
     const s = this.need();
-    if (s.view === "pane" && s.focus === "rail" && !s.modal && !s.page) this.fail("on the rail Back closes the console: use close");
+    if ((s.view === "wheel" && s.stage === 0 && !s.modal) ||
+        (s.view === "pane" && s.focus === "rail" && !s.modal && !s.page)) {
+      this.fail("on the rail Back closes the console: use close");
+    }
     return this.press(["BACK"], { guard: false });
   }
 
@@ -481,9 +492,27 @@ export class UiDriver {
     return this.state;
   }
 
-  /** Move the rail to `name` (label or #index). */
+  /** Move the rail or radial wheel to `name` (label or #index). */
   async tab(name: string): Promise<UiState> {
     let s = await this.toRail();
+    if (s.view === "wheel") {
+      const wheelKeys: KeyName[] = ["UP", "RIGHT", "DOWN", "LEFT"];
+      let to = findIndex(s.rail.map((r) => r.label), name);
+      if (to < 0 && s.nstages > 1) {
+        const more = s.rail.findIndex((r) => norm(r.label) === "more");
+        if (more >= 0) {
+          if (more !== s.tab) await this.press([wheelKeys[more]], { guard: false });
+          await this.press(["OK"], { guard: false });
+          s = this.need();
+          to = findIndex(s.rail.map((r) => r.label), name);
+        }
+      }
+      if (to < 0) this.fail(`no tab "${name}" (tabs: ${s.rail.map((r) => r.label).join(", ")})`);
+      if (to !== s.tab) await this.press([wheelKeys[to]], { guard: false });
+      s = this.need();
+      if (s.tab !== to) this.fail(`the wheel did not reach "${s.rail[to].label}"`);
+      return s;
+    }
     const to = findIndex(s.rail.map((r) => r.label), name);
     if (to < 0) this.fail(`no tab "${name}" (tabs: ${s.rail.map((r) => r.label).join(", ")})`);
     if (to !== s.tab) await this.press(Array(Math.abs(to - s.tab)).fill(to > s.tab ? "DOWN" : "UP"), { guard: false });
@@ -505,6 +534,10 @@ export class UiDriver {
       s = this.need();
       if (s.modal?.sel !== to) this.fail(`option "${m.options[to]}" not selected`);
       return s;
+    }
+    if (s.view === "wheel") {
+      await this.press(["OK"], { guard: false });
+      s = this.need();
     }
     const target = findRow(s, name);
     if (!target) this.fail(`no selectable row "${name}"`);
@@ -536,7 +569,13 @@ export class UiDriver {
     const here = s.view === "pane" && !s.modal ? s.path : [];
     const prefix = here.length <= segs.length && here.every((h, i) => norm(h) === norm(segs[i]));
     if (prefix && here.length === segs.length) return s;
-    if (!prefix || !here.length) s = await this.tab(segs[0]);
+    if (!prefix || !here.length) {
+      s = await this.tab(segs[0]);
+      if (s.view === "wheel") {
+        await this.press(["OK"], { guard: false });
+        s = this.need();
+      }
+    }
     for (let i = this.need().path.length; i < segs.length; i++) {
       s = await this.select(segs[i]);
       const before = s.path.join("/");
