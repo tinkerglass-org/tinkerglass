@@ -1,12 +1,11 @@
 # DJI Goggles N3 (`e3t_zv300`) hardware reference
 
-Read-only hardware facts for **DJI Goggles N3 (`e3t_zv300`, fw `01.00.0900`)** gathered from
-OpenN3Display `v0.4.2` (`38f6c0d`, GPL-3.0-or-later) to guide tinkerglass platform and mod work
-without duplicating effort with open N3 ports.
-
-> **Status:** Nothing in this document claims tinkerglass hardware validation on Goggles N3.
-> Each hardware claim below cites OpenN3Display's live read-only verification on `e3t_zv300`
-> fw `01.00.0900`; re-verify on your target unit and firmware before relying on it in code.
+This reference covers firmware **01.00.0900**. The hardware observations come from
+[OpenN3Display’s hardware census](https://github.com/nitinbngowda/OpenN3Display/blob/v0.4.2/docs/HARDWARE_AND_HEADTRACKING.md)
+and [display tests](https://github.com/nitinbngowda/OpenN3Display/blob/v0.4.2/docs/RESEARCH.md#L95)
+at v0.4.2 (`38f6c0d`). A separate read-only probe on a second unit is identified
+in the M7 section. These observations do not establish that tinkerglass has been
+validated on the N3.
 
 ## Safety and licensing constraints
 
@@ -23,7 +22,7 @@ without duplicating effort with open N3 ports.
 - Check per-file `SPDX-License-Identifier` headers before porting any code (GPL-3.0-or-later
   may be combined with AGPL-3.0-or-later under section 13).
 
-## Hardware census (absent subsystems)
+## Hardware capabilities
 
 | Subsystem | Observed on `e3t_zv300` fw `01.00.0900` | Implication for tinkerglass |
 |---|---|---|
@@ -46,14 +45,11 @@ Constraints for mods rendering directly via `libduml_hal.so` / `libduml_vcodec.s
 
 - **256-byte row stride alignment is mandatory** on VOP planes:
   - NV12 `VIDEO0`: width `1920` requires stride `2048` (already matches `device/lib/ui/ui.c`).
-  - ARGB8888 `gfx0`: width must also align to 256 bytes (e.g. `384 px` -> `1536 B` stride);
-    unaligned widths shear diagonally.
-- **`debug_hub_init` interposition (`u:r:su:s0` only):** `libcodec_debug_hub.so` calls
-  `inotify_add_watch("/data/codec_debug_hub/")` inside `vdec_open`, which asserts under
-  `u:r:su:s0`. Standalone `vdec0` clients running as `su` can interpose
-  `int debug_hub_init(void **out, void *cfg)` (exported with `-Wl,--export-dynamic`, writing a
-  non-NULL dummy handle to `*out` and returning `0`) to avoid device modifications. Processes
-  running inside `dji_services` do not need this workaround.
+  - ARGB8888 `gfx0`: align the row stride in bytes. At 384 pixels, a 1536-byte row is
+    aligned. At 336 pixels, an unpadded 1344-byte row produced diagonal shear.
+- Standalone `vdec0` clients running as `su` can encounter an assertion during
+  `debug_hub_init` in `libcodec_debug_hub.so`. See the hardware census for the
+  observed process context and decoder initialization behavior.
 
 ## M7 IMU and head tracking
 
@@ -70,28 +66,10 @@ Constraints for mods rendering directly via `libduml_hal.so` / `libduml_vcodec.s
   differing bytes is unverified. Do not require a fixed suffix when identifying the M7.
 - Standalone N3 head-tracking support in `core.hub` is **not yet implemented or tested**.
 
-## Relationship to open N3 ports
+## Related work
 
-Two upstream PRs carry the main N3 port work (do not duplicate them):
-
-- **`tinkerglass` PR #228** (`TamairNV/tinkerglass` branch `n3/core-port`): per-platform
-  contract/build (`zv300`), SDK `tg_sym.h`, enforcing `vendor_flat` backend with two-domain
-  `/vendor` push (`vendorpush.ts`), MD5-gated `gps.default.so` boot hook, and `dji_blackbox`
-  root ADB/service transport.
-  - Known review items to follow up on after or alongside PR #228: the referenced
-    `docs/t1-enforcing.md` file is not present on the branch; `vendorpush.ts` introduces a
-    second `/vendor` writer alongside `tgd` (should be reflected in `AGENTS.md` and
-    `docs/safety.md`); `contract/firmware.json` still marks `zv300` `01.00.0900` as
-    `untested` / `boot_start: false`; and uninstall, other units/firmware, and web install are
-    not yet tested on hardware.
-- **`tinkerglass-mod-analog` PR #28** (`TamairNV/tinkerglass-mod-analog` branch `n3/port`):
-  per-platform contract tables, N3 zero-seize stub, 2-chain CP FM8 offload, DC tracker, gain
-  runtime, and DVR.
-  - Follow-up candidates from OpenN3Display `v0.4.2` (GPL-3.0-or-later, after PR #28 lands):
-    - `sdr/n3_gain_map.h`: fills the `0x08 -> 0x0e` (15–17 dB) gain step gap with `0x0a`/`0x0c`
-      (4–6 dB steps) and preserves template restore records.
-    - `sdr/n3_agc_step.h`: faster unlocked step-down rule for overloaded near-VTX links.
-    - `sdr/s2_dcf.h`: shorter 5/8-sample chord-fit DC tracker with shrunk-circle sync weighting.
-    - `n3_lk_load.h`: CP idle signature check with AP-only fallback (note: the top comment of
-      OpenN3Display's `s2_cp_hook_n3.c` still cites Goggles 3's `0x00004118`; use `n3_lk_load.h`
-      and the mod contract addresses for N3).
+[Core PR #228](https://github.com/tinkerglass-org/tinkerglass/pull/228) covers
+the `zv300` build and platform contract.
+[Analog PR #28](https://github.com/tinkerglass-org/tinkerglass-mod-analog/pull/28)
+covers the N3 receiver and DVR. Check the firmware contract and test status in
+each project before relying on support for a particular build.
