@@ -65,6 +65,9 @@ Constraints for mods rendering directly via `libduml_hal.so` / `libduml_vcodec.s
     (`GlassesImuStatus` OK).
   - Querying `dji_arhome` (`0x1c06`) with `cmd_set=0x15, cmd_id=0x51, payload=01 0b` from
     `dji_services` returns `03` when no drone/AR session is linked.
+- On a second unit running the same firmware, the same read-only M7 ping returned
+  `bsp001`, but the IMU status request returned `0a 00 05 05`. The meaning of the
+  differing bytes is unverified. Do not require a fixed suffix when identifying the M7.
 - Standalone N3 head-tracking support in `core.hub` is **not yet implemented or tested**.
 
 ## Relationship to open N3 ports
