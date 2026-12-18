@@ -36,9 +36,9 @@ async function platformBundle(): Promise<Bundle> {
 }
 
 /** A mod with every kind of file: preload, executable, asset and panel. */
-async function localMod(): Promise<LocalModRelease> {
+async function localMod(bin = "view"): Promise<LocalModRelease> {
   const native: [string, FileEntry["label"], FileEntry["mode"]][] = [
-    ["mods/alpha/alpha.so", "lib", "0644"], ["mods/alpha/bin/view", "exec", "0755"], ["mods/alpha/assets/a.jpg", "file", "0644"],
+    ["mods/alpha/alpha.so", "lib", "0644"], [`mods/alpha/bin/${bin}`, "exec", "0755"], ["mods/alpha/assets/a.jpg", "file", "0644"],
   ];
   const html = "<!doctype html><title>alpha</title>";
   const { sha256, size } = await entry("index.html", html, "file");
@@ -47,7 +47,7 @@ async function localMod(): Promise<LocalModRelease> {
     manifest: validateManifest({
       schema: 3, id: "alpha", name: "Alpha", version: "1.0.0", summary: "test", sdk: "^1.0.0", platforms: { zv300: "1.0.900" },
       assets: ["assets/*.jpg"], web: { panel: "web/Panel.svelte" },
-      build: { preload: { src: ["main.c"] }, bins: { view: { src: ["view.c"] } } },
+      build: { preload: { src: ["main.c"] }, bins: { [bin]: { src: ["view.c"] } } },
       config: { picture: { type: "enum", label: "Picture", default: "one", options: ["one", "two"], live: true } },
     }),
     files: await Promise.all(native.map(([path, label, mode]) => entry(path, path, label, mode))),
@@ -55,8 +55,8 @@ async function localMod(): Promise<LocalModRelease> {
   }, new Map(native.map(([path]) => [path, enc(path)])), new Map([["index.html", enc(html)]])));
 }
 
-async function installed(): Promise<{ platform: Bundle; mod: LocalModRelease; flat: FlatPlan; files: Map<string, Uint8Array>; dev: Device }> {
-  const platform = await platformBundle(), mod = await localMod();
+async function installed(bin = "view"): Promise<{ platform: Bundle; mod: LocalModRelease; flat: FlatPlan; files: Map<string, Uint8Array>; dev: Device }> {
+  const platform = await platformBundle(), mod = await localMod(bin);
   const bundle = await composeLocalMods(platform, [mod]);
   const flat = await makeFlatPlan(await makePlan(bundle, { mods: ["alpha"], bootStart: false }, fw.version, fw.platform), fw);
   const files = new Map(flat.files.map((f) => [f.dest, f.data]));
@@ -87,6 +87,21 @@ test("the installed mods, a panel and a whole local mod are read back from the f
   const panel = await readInstalledPanel(snapshot, snapshot.mods[0], read);
   assert.match(new TextDecoder().decode(panel.files.get(panel.entry)), /<title>alpha/);
   assert.equal((await readInstalledLocalMod(snapshot, snapshot.mods[0], read)).sha256, mod.sha256);
+});
+
+test("the index format tracks the naming rule for installed release executables", async () => {
+  for (const [bin, format] of [["view_alt", 1], ["view_recording", 2]] as const) {
+    const { flat, dev, mod, files } = await installed(bin);
+    assert.ok(flat.index.startsWith(`tinkerglass-flat ${format}\n`));
+    const snapshot = await readInstalledMods(dev);
+    assert.ok(snapshot);
+    const path = `mods/alpha/bin/${bin}`;
+    const dest = installedPath(snapshot, path);
+    if (format === 1) assert.equal(dest, "/vendor/tg_alpha_view_alt");
+    assert.deepEqual(files.get(dest), enc(path));
+    const restored = await readInstalledLocalMod(snapshot, snapshot.mods[0], async (p) => files.get(p) ?? null);
+    assert.equal(restored.sha256, mod.sha256);
+  }
 });
 
 test("an update on the flat layout keeps the installed mods, and a removal is announced", async () => {

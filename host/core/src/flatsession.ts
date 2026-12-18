@@ -2,6 +2,7 @@
 // /vendor/tg_boot.sh starts the modded UI; the host triggers it through dji_services, reads the
 // pid from /data/local/tmp/tg/ui.pid and stops it with /data/local/tmp/tg/stop.
 import { BUILD_ID_SH, device, devPath, type FirmwareInfo, type FlatInstallConfig } from "./contract.ts";
+import { flatIndexFormat } from "./flat.ts";
 import type { TgdStatus } from "./tgd.ts";
 import { shOk, shq, type Device } from "./device.ts";
 import { vendorIsRo, type ServiceRunner } from "./vendorpush.ts";
@@ -231,7 +232,7 @@ export interface FlatIndexInfo {
 /** Parse flat.index (written by makeFlatPlan): version, id, file/preload/mod lines. */
 export function parseFlatIndex(text: string): FlatIndexInfo | null {
   const lines = text.split("\n").map((l) => l.trim()).filter(Boolean);
-  if (!lines.includes("tinkerglass-flat 1")) return null;
+  if (!flatIndexFormat(text)) return null;
   let version = "", id = "";
   const mods: FlatIndexInfo["mods"] = [], vendor: string[] = [], preload: string[] = [];
   for (const line of lines) {

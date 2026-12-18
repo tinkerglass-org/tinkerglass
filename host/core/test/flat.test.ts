@@ -4,6 +4,7 @@ import { test } from "node:test";
 import { readBundle, sha256Hex, writeBundle, type BundleMeta, type FileEntry } from "../src/bundle.ts";
 import { device, firmwareInfo } from "../src/contract.ts";
 import type { Device } from "../src/device.ts";
+import { parseFlatIndex } from "../src/flatsession.ts";
 import { flatBinName, flatIndexFiles, makeFlatPlan } from "../src/flat.ts";
 import { validateManifest, type Manifest } from "../src/mod/manifest.ts";
 import { makePlan } from "../src/plan.ts";
@@ -57,9 +58,11 @@ test("flat mod executables keep component boundaries in the menu and installed i
   const menu = plan.files.find((f) => f.path === device.files.menu)!;
   menu.data = enc(paths.map((path) => ["id", "0", "label", "", "", path, ""].join("\t")).join("\n"));
   const flat = await makeFlatPlan(plan, fw);
+  assert.ok(flat.index.startsWith("tinkerglass-flat 2\n"));
+  assert.equal(parseFlatIndex(flat.index)?.id, plan.id);
   const index = flatIndexFiles(flat.index, cfg);
   const rows = new TextDecoder().decode(flat.data.find((f) => f.path === device.files.menu)!.data).split("\n");
-  const old = `file vendor ${cfg.vendor_prefix}a_b_c 0755 ${"0".repeat(64)} 42`;
+  const old = `tinkerglass-flat 1\nfile vendor ${cfg.vendor_prefix}a_b_c 0755 ${"0".repeat(64)} 42`;
   assert.equal(flatIndexFiles(old, cfg).find(paths[0])?.size, 42);
   const names = paths.map((path) => flatBinName(path, cfg)!);
   assert.equal(new Set(names).size, paths.length);
@@ -130,4 +133,20 @@ test("flat plan maps the boot starter, launcher and rc to /vendor", async () => 
   assert.ok(flat.index.includes("file vendor /vendor/tg_boot.sh 0755"));
   assert.ok(flat.index.includes("file vendor /vendor/tg_boot.rc 0644"));
   assert.ok(flat.index.includes("boot_rc /vendor/tg_boot.rc"));
+});
+
+test("a legacy mod path takes priority over an unrelated runtime file at its compact name", async () => {
+  const fw = firmwareInfo("01.00.0900", "zv300"), cfg = fw.flat!;
+  const path = "mods/a_b/bin/c", compact = flatBinName(path, cfg)!;
+  const legacy = cfg.vendor_prefix + "a_b_c";
+  const old = ["tinkerglass-flat 1", `file vendor ${legacy} 0755 ${"0".repeat(64)} 42`,
+    `file vendor ${compact} 0755 ${"1".repeat(64)} 99`].join("\n");
+  assert.equal(flatIndexFiles(old, cfg).find(path)?.dest, legacy);
+  const bundle = await fixture([path, "bin/" + compact.slice(cfg.vendor_prefix.length)]
+    .map((path) => ({ path, data: path, label: "exec", mode: "0755" })));
+  const plan = await makePlan(bundle, { mods: [], bootStart: false }, fw.version, fw.platform);
+  const flat = await makeFlatPlan(plan, fw);
+  assert.ok(flat.index.startsWith("tinkerglass-flat 1\n"));
+  assert.equal(flat.vendor.find((f) => f.path === path)?.dest, legacy);
+  assert.equal(flatIndexFiles(flat.index, cfg).find(path)?.dest, legacy);
 });
