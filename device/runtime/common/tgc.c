@@ -177,6 +177,29 @@ int tgc_copy_file(const char *src, const char *dst, mode_t mode) {
     return rc;
 }
 
+int tgc_copy_tree(const char *src, const char *dst) {
+    struct stat st;
+    if (lstat(src, &st) < 0) return -1;
+    mode_t mode = st.st_mode & 07777;
+    if (S_ISREG(st.st_mode)) return tgc_copy_file(src, dst, mode);
+    if (!S_ISDIR(st.st_mode)) return 0;
+    if (mkdir(dst, 0700) < 0) return -1;
+    DIR *d = opendir(src);
+    if (!d) return -1;
+    struct dirent *e;
+    int rc = 0;
+    while (rc == 0 && (e = readdir(d))) {
+        if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
+        char s[TGC_PATH_MAX], t[TGC_PATH_MAX];
+        if ((size_t)snprintf(s, sizeof s, "%s/%s", src, e->d_name) >= sizeof s ||
+            (size_t)snprintf(t, sizeof t, "%s/%s", dst, e->d_name) >= sizeof t) { errno = ENAMETOOLONG; rc = -1; break; }
+        rc = tgc_copy_tree(s, t);
+    }
+    closedir(d);
+    if (rc == 0 && chmod(dst, mode) < 0) rc = -1;
+    return rc;
+}
+
 int tgc_session_running(void) {
     char p[TGC_PATH_MAX];
     tgc_join(p, sizeof p, TG_PATH_RUN, "session.lock");
