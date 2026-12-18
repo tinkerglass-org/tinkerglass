@@ -5,8 +5,10 @@ Instructions for coding agents (Claude Code, Copilot, others). Human overview: [
 ## Rules
 
 1. **Never write `/system`** on the goggles (dm-verity, `restart_on_corruption`, no recovery).
-   Only `tgd` writes `/vendor`, and only in commit, cleanup (`finalize`/`settle`),
+   `tgd` alone handles versioned writes to `/vendor`, and only in commit, cleanup (`finalize`/`settle`),
    rollback (`rollback`/`revert`) and uninstall.
+   The N3 `vendor_flat` backend uses a separate host writer, `host/core/src/vendorpush.ts`.
+   See [the enforcing backend](docs/t1-enforcing.md) before reviewing changes to either writer.
    Never unlink a version's files while a process may still execute or map them.
 2. Never run DJI's self-test scripts (`test_fan*.sh`, `temperature_get_soc.sh`, `sis_test*.sh`,
    `dji_production_check_*`, `get_temperature.sh`); they write PWM/OMC/sensor registers.

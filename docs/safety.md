@@ -9,6 +9,11 @@ menu.
 
 ## Invariants
 
+The table and hardware validation below describe the versioned installer. On N3,
+`vendor_flat` replaces the path and stock-file guarantees in I1 and the remount
+policy in I5. See [N3 safety boundaries](t1-enforcing.md) for the second writer,
+backup requirements and unverified failure cases.
+
 | # | Invariant | Enforced by |
 |---|---|---|
 | I1 | We write only `/vendor/tinkerglass/**` (including the fixed `boot.rc`), `/data/tinkerglass/**` (and the removal of `/data/vendor/tinkerglass/**`, where versions up to 0.3.0 kept it), and exactly the two boot-trigger files in `/cache/upgrade_test/`. No stock file is changed, so there is nothing to back up or restore. One bounded exception: the network mod creates `/data/misc/wifi/wifi_board_config.ini`, the file the Wi-Fi driver reads at load, only when it is missing (DJI's `dji_network` has not created it yet), as a copy of the stock `/vendor/firmware/wifi_board_ww.ini` (what `dji_network` copies there itself); an existing file is never replaced or changed. | `tgd commit` writes only below the version dir plus `boot.rc`; index paths are validated; `boot.c` writes only the trigger pair; `mods/network` `board_ini()` (create-if-missing with `link()`, never over an existing file, never the directory); tests |

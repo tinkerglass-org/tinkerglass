@@ -194,3 +194,13 @@ test("enterUsbMode/maybeEnterUsbMode keep ADB on flat firmware and reloadSession
   assert.equal(r.ok, true);
   assert.ok(dev.commands.some((c) => c.startsWith("SVC ") && c.includes("tg_boot.sh")));
 });
+
+test("flat status cannot distinguish stale PID and health files from a hidden live UI", async () => {
+  const { dev, runService } = fakeDevice();
+  await runService("tg_boot.sh");
+  dev.pids.clear(); // simulate abrupt exit without launcher cleanup
+  const status = await flatSessionStatus(dev);
+  // Characterize the current false positive until a fresh liveness signal exists.
+  assert.equal(status.running, true);
+  assert.equal(status.healthy, true);
+});
