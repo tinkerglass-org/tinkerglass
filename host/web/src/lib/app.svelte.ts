@@ -30,6 +30,7 @@ import { stayedEnforcing } from "#core/selinux.ts";
 import { isRunning } from "#core/session.ts";
 import { enableAdb, UsbClaimError } from "#core/usb.ts";
 import { connection } from "./connection.svelte.ts";
+import { marketplaceDraft } from "./marketplace-draft.svelte.ts";
 import { timeline, type Timeline } from "./progress.ts";
 import { BUNDLE_PATH, BUNDLE_SHA256, PREVIEW_PR, SOURCE } from "./site.ts";
 import { BUSY_LOCK } from "./update.svelte.ts";
@@ -81,6 +82,8 @@ class App {
   status = $state<TgdStatus | null>(null);
   legacy = $state<LegacyInstall | null>(null);
   bundle = $state<Bundle | null>(null);
+  /** The dev server's checkouts: kept apart from `bundle`, which is the build paired with this page. */
+  localBundle = $state<Bundle | null>(null);
   lines = $state<string[]>([]);
   error = $state<string | null>(null);
   /** set when WebUSB cannot claim the DUML interface (Connect shows the combined driver/udev help box) */
@@ -218,6 +221,18 @@ class App {
       throw new Error("this page and the mod bundle on the server are from different versions of the site (it was just updated): reload the page");
     this.bundle = await readBundle(zip, SOURCE);
     return this.bundle;
+  }
+
+  async loadLiveBundle(): Promise<Bundle | null> {
+    if (!import.meta.env.DEV || !import.meta.env.VITE_TG_LIVE_BUNDLE) return null;
+    try {
+      const response = await this.liveBundle();
+      this.localBundle = await readBundle(new Uint8Array(await response.arrayBuffer()), SOURCE);
+    } catch (e) {
+      this.localBundle = null;
+      throw e;
+    }
+    return this.localBundle;
   }
 
   /** Run one operation: `busy` names it (an update waits for it, see UpdateNotice), errors
@@ -683,6 +698,7 @@ class App {
       bundleRevision = response.headers.get("x-tg-revision") ?? undefined;
       if (!bundleRevision) throw new Error("local bundle has no revision");
       bundle = await readBundle(new Uint8Array(await response.arrayBuffer()), SOURCE);
+      this.localBundle = bundle;
     } else {
       bundle = await this.loadBundle();
     }
@@ -758,7 +774,7 @@ class App {
         throw new Error("preview the plan first: installing persistently ends the temporary install");
       if (confirmed?.downgrade && (!this.devMode || !opts.downgrade))
         throw new Error("platform downgrades require Developer mode and an explicit downgrade confirmation");
-      if (confirmed?.localBuild && (!opts.ram || !localModIds.length)) throw new Error("local previews are only valid for temporary installs");
+      if (confirmed?.localBuild && !localModIds.length) throw new Error("local mods are only available from the local development server");
       if (confirmed?.localBuild) await this.checkLocalRevision(confirmed);
       if (confirmed) {
         if (JSON.stringify(snapshot) !== JSON.stringify(confirmed.snapshot))
@@ -775,6 +791,8 @@ class App {
         this.log("ending the temporary install");
         const left = await tgd(this.dev!, "leave-ram");
         if (!left.ok) throw new Error(left.error);
+        // the previewed snapshot included the try: whatever fails next, the plan must be prepared again
+        marketplaceDraft.invalidate();
         snapshot = await readInstalledMods(this.dev!);
       }
       this.op = {
@@ -824,6 +842,8 @@ class App {
           const rate = (u.done - u.firstDone) / Math.max(0.001, (Date.now() - u.firstAt) / 1000);
           if (rate > 0) store("tg.rate", String(Math.round(rate)));
         }
+        if (res.ok) marketplaceDraft.reset();
+        else marketplaceDraft.invalidate();
         if (!res.ok)
           this.error = this.finalCheck && res.suspect !== undefined
             ? `The mods started, but stopped before their final check${res.suspect ? ` (most likely ${res.suspect})` : ""}.${res.rolledBack ? " The previous version is back." : ""}${res.rollbackError ? ` ${res.rollbackError}.` : ""}`
@@ -874,6 +894,7 @@ class App {
   endTry = () => this.guard("Ending the try", () => this.withAdb(async (dev) => {
     const r = await tgd(dev, "leave-ram");
     if (!r.ok) throw new Error(r.error);
+    marketplaceDraft.reset();
     this.status = await new AdbGoggles(dev).status();
   }));
 
@@ -1014,6 +1035,7 @@ class App {
 
   remove = (purge: boolean) => this.guard("Uninstalling", () => this.withAdb(async (dev) => {
     await uninstall(dev, purge, this.log);
+    marketplaceDraft.reset();
     this.status = await new AdbGoggles(dev).status();
     this.screen = "install";
   }));
@@ -1053,6 +1075,7 @@ class App {
     connection.connected = false;
     connection.enforcing = null;
     this.setFw(null);
+    marketplaceDraft.reset();
     this.screen = "start";
   };
 }

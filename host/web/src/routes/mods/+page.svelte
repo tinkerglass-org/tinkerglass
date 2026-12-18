@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import { app, localModIds, localMods } from "#web/app.svelte.ts";
+  import { modsCatalogDraft } from "#web/marketplace-draft.svelte.ts";
   import ModCatalog from "#web/components/ModCatalog.svelte";
 
   let localError = $state("");
@@ -8,7 +9,7 @@
     localMods.map(({ id, directory }) => ({
       id,
       directory,
-      manifest: app.bundle?.meta.mods.find((mod) => mod.manifest.id === id)
+      manifest: app.localBundle?.meta.mods.find((mod) => mod.manifest.id === id)
         ?.manifest,
     })),
   );
@@ -16,7 +17,7 @@
   async function loadLocalMods() {
     localError = "";
     try {
-      await app.loadBundle();
+      await app.loadLiveBundle();
     } catch (e) {
       localError = e instanceof Error ? e.message : String(e);
     }
@@ -34,7 +35,7 @@
       <p role="alert">Local mod details: {localError}</p>
       <button onclick={loadLocalMods}>Retry</button>
     </div>{/if}
-  <ModCatalog {locals} browseAllWhenDisconnected />
+  <ModCatalog {locals} browseAllWhenDisconnected draft={modsCatalogDraft} />
 </section>
 
 <style>
