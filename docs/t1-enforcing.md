@@ -16,10 +16,10 @@ directory. See [the firmware contract](../contract/firmware.json) and
 mount checks and readback with a service that replaces or removes files.
 It operates independently of tgd. Per-file verification cannot prevent a
 partial update across files. Both operations attempt a verified read-only
-remount after the file loop, including on failure. The initial writable
-remount and its verification precede the protected block. If verification
-fails after the mount changes, cleanup may never run. Cover that case with
-a fake device before relying on recovery.
+remount after the file loop, including on failure. Cleanup also runs when the initial writable
+remount or its verification fails. An absent mount entry cannot confirm
+read-only mode. Fake-device tests cover these checks. A lost connection
+can still prevent restoration.
 
 [Flat install](../host/core/src/flatinstall.ts) can replace a stock GPS
 library. The firmware digest identifies the expected input. Preserve the
