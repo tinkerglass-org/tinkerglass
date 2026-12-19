@@ -1,8 +1,8 @@
 // Windows per-interface WinUSB transport using koffi (no libusb, no build toolchain).
-// Opens only the single interface matching the requested tinkerglass USB protocol by its MS OS
-// DeviceInterfaceGUID, leaving other interfaces (control 1, video, ADB, DJI bulk) untouched.
+// Opens the lowest free tinkerglass link interface, found by its MS OS DeviceInterfaceGUID, leaving
+// other interfaces (the other link interface, ADB, DJI bulk) untouched.
 import { device } from "../../core/src/contract.ts";
-import { LinkError, RECV_MAX, USB_CLASS, USB_SUBCLASS, type Pipe } from "../../core/src/link.ts";
+import { LinkError, RECV_MAX, USB_CLASS, USB_LINK_PROTOCOL, USB_SUBCLASS, type Pipe } from "../../core/src/link.ts";
 
 const DIGCF_PRESENT = 0x02;
 const DIGCF_DEVICEINTERFACE = 0x10;
@@ -50,18 +50,22 @@ export interface WinUsbHandle {
   close(): void;
 }
 
-/** Find and open the single WinUSB interface matching VID/PID and tinkerglass `protocol`.
- *  Returns null when no matching interface is present or available (e.g. held by another app). */
+/** The interface number in a device path (`mi_NN`, hex), for the lowest-first order. */
+const interfaceOf = (path: string) => parseInt(/mi_([0-9a-f]{2})/i.exec(path)?.[1] ?? "ff", 16);
+
+/** Find and open the lowest free tinkerglass link interface of VID/PID. Returns null when none is
+ *  present or available (both held by other programs). */
 export function openWinUsbInterface(
   backend: WinUsbBackend,
-  opts: { guid: string; vid: number; pid: number; protocol: number },
+  opts: { guid: string; vid: number; pid: number },
 ): Pipe | null {
-  const paths = backend.enumerate(parseGuid(opts.guid)).filter((p) => matchesVidPid(p, opts.vid, opts.pid));
+  const paths = backend.enumerate(parseGuid(opts.guid)).filter((p) => matchesVidPid(p, opts.vid, opts.pid))
+    .sort((a, b) => interfaceOf(a) - interfaceOf(b));
   for (const path of paths) {
     const h = backend.open(path);
     if (!h) continue;
     const desc = h.descriptor();
-    if (!desc || desc.bInterfaceClass !== USB_CLASS || desc.bInterfaceSubClass !== USB_SUBCLASS || desc.bInterfaceProtocol !== opts.protocol) {
+    if (!desc || desc.bInterfaceClass !== USB_CLASS || desc.bInterfaceSubClass !== USB_SUBCLASS || desc.bInterfaceProtocol !== USB_LINK_PROTOCOL) {
       h.close();
       continue;
     }
@@ -244,8 +248,8 @@ async function loadKoffiBackend(): Promise<WinUsbBackend | null> {
   };
 }
 
-/** Open the goggles' tinkerglass USB interface for `protocol` on Windows (null on other OSes or if absent/busy). */
-export async function openWindowsControlPipe(protocol: number): Promise<Pipe | null> {
+/** Open the goggles' lowest free link interface on Windows (null on other OSes or if absent/busy). */
+export async function openWindowsLinkPipe(): Promise<Pipe | null> {
   cachedBackend ??= loadKoffiBackend();
   const backend = await cachedBackend;
   if (!backend) return null;
@@ -253,6 +257,5 @@ export async function openWindowsControlPipe(protocol: number): Promise<Pipe | n
     guid: device.usb.mode_guid,
     vid: device.usb.vid,
     pid: device.usb.pid,
-    protocol,
   });
 }

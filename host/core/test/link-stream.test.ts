@@ -25,7 +25,7 @@ function fakeServer() {
         sent.push(entry);
         if (f.channel) continue;
         const m = ClientMessage.decode(f.payload).body;
-        if (m?.$case === "hello") answer({ body: { $case: "welcome", value: { protocol: PROTOCOL, version: "test", interface: 0 } } });
+        if (m?.$case === "hello") answer({ body: { $case: "welcome", value: { protocol: PROTOCOL, version: "test" } } });
         if (m?.$case !== "request") continue;
         const id = m.value.id, body = m.value.body;
         if (body?.$case === "streamOpen")

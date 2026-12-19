@@ -653,7 +653,7 @@ describe("commit", () => {
     const r = makeRoot();
     mkdirSync(join(r.dir, "data/tinkerglass/state"), { recursive: true });
     const ffs = join(r.dir, "dev/usb-ffs");
-    mkdirSync(join(ffs, device.usb.functions.control0), { recursive: true });
+    mkdirSync(join(ffs, device.usb.functions.link0), { recursive: true });
     assert.equal(tgd(r, "usb").restart, true);
     assert.match(String(tgd(r, "status").usb), /older boot\.rc is loaded/);
     const old = tgd(r, "usb", "switch");

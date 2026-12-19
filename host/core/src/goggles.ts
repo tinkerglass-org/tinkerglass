@@ -1,5 +1,5 @@
 // What the web app and `tg` ask of the goggles (status, settings, files, logs, memory, storage,
-// changes and developer tools), always through the control protocol: on control 0 of the
+// changes and developer tools), always through the control protocol: on a link interface of the
 // tinkerglass USB mode, or over ADB from the host's own server (adblink.ts).
 import { device as contract, devPath } from "./contract.ts";
 import type { Device, ShellResult } from "./device.ts";
@@ -16,7 +16,7 @@ export interface SetResult {
 }
 
 export interface Goggles {
-  /** the transport: control 0 of the USB mode, or the host's server over ADB */
+  /** the transport: a link interface of the USB mode, or the host's server over ADB */
   readonly via: "usb" | "adb";
   /** tgd's status; null when tinkerglass is not installed (nothing, not even a broken index) */
   status(): Promise<TgdStatus | null>;
@@ -111,7 +111,7 @@ export class LinkGoggles implements Goggles {
   }
 
   /** A `Device` view backed by this link (ShellExec + ReadFile + WriteFile), so screenshots, keys,
-   *  UI automation and file pulls run identically over USB control 0 and ADB. */
+   *  UI automation and file pulls run identically over the USB link and ADB. */
   device(reconnect?: () => Promise<LinkGoggles>): LinkDevice {
     return new LinkDevice(this, reconnect);
   }
@@ -124,7 +124,7 @@ export class LinkDevice implements Device {
     this.g = g;
     this.relink = reconnect;
   }
-  get label() { return this.g.via === "usb" ? "USB control 0" : "ADB control link"; }
+  get label() { return this.g.via === "usb" ? "USB link" : "ADB control link"; }
   get goggles() { return this.g; }
   sh(cmd: string): Promise<ShellResult> { return this.g.link.shellExec(cmd); }
   push(path: string, data: Uint8Array): Promise<void> { return this.g.writeFile(path, data); }

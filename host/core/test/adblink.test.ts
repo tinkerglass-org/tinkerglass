@@ -47,7 +47,7 @@ class Goggles implements Device {
       async send(d) {
         for (const f of reader.push(d))
           if (ClientMessage.decode(f.payload).body?.$case === "hello")
-            out.push(frame(ServerMessage.encode({ body: { $case: "welcome", value: { protocol: PROTOCOL, version: "test", interface: 0 } } }).finish()));
+            out.push(frame(ServerMessage.encode({ body: { $case: "welcome", value: { protocol: PROTOCOL, version: "test" } } }).finish()));
       },
       async recv() { return out.shift() ?? new Promise<Uint8Array>(() => {}); },
       async close() {},

@@ -83,7 +83,6 @@
 #define TG_FILE_LAUNCH "menu/launch-"
 #define TG_FILE_LAUNCH_AFTER "launch.after-"
 #define TG_FILE_SETTINGS_REMEMBER "settings.remember"
-#define TG_FILE_VIDEO_LOCK "video.lock"
 #define TG_FILE_BRIDGE_LOG "bridge.log"
 #define TG_FILE_SCREENCAST_LOCK "bridge.lock"
 #define TG_FILE_POPUP "display/popup"
@@ -203,17 +202,14 @@
 #define TG_USB_CONFIG_ADB "acm,adb"
 #define TG_USB_CONFIG_STOCK "rndis,mass_storage,bulk,acm"
 #define TG_USB_CONFIG_MODE "tinkerglass,rndis,mass_storage"
-#define TG_USB_MODE_BCD "0x0541"
+#define TG_USB_MODE_BCD "0x0542"
 #define TG_USB_MODE_GUID "{FB3E79DB-1002-4C4B-8308-ED6AE1D27E4A}"
-#define TG_USB_FUNCTIONS_CONTROL0 "tgc0"
-#define TG_USB_FUNCTIONS_CONTROL1 "tgc1"
-#define TG_USB_FUNCTIONS_VIDEO "tgv"
+#define TG_USB_FUNCTIONS_LINK0 "tgc0"
+#define TG_USB_FUNCTIONS_LINK1 "tgc1"
 #define TG_USB_PLACEHOLDERS_IF5 "tgp5"
 #define TG_USB_PLACEHOLDERS_IF6 "tgp6"
 #define TG_USB_PLACEHOLDERS_IF7 "tgp7"
-#define TG_USB_PROTOCOLS_CONTROL0 1
-#define TG_USB_PROTOCOLS_CONTROL1 2
-#define TG_USB_PROTOCOLS_VIDEO 3
+#define TG_USB_LINK_PROTOCOL 1
 
 /* SELinux: physical addresses of the kernel's selinux_state (tried on any firmware), the
  * enforce byte's offset and the words that identify the struct */

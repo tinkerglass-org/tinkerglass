@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 /*
  * core.link — serves the control protocol of contract/tinkerglass-control.proto
- * (docs/architecture.md, "Control link"): on the two control interfaces of the tinkerglass USB mode
- * ("control 0" and "control 1"), or to one client on an abstract Unix socket.
+ * (docs/architecture.md, "Control link"): on the two identical link interfaces of the tinkerglass
+ * USB mode ("link 0" and "link 1", the session's connections), or to one client on an abstract
+ * Unix socket (the host's own server, over ADB).
  *
  *   tinkerglass_link <version dir>     started by tgd with every session (like the hub)
  *   tinkerglass_link --socket <name>   started by a host over ADB, from its own bundle (in the
@@ -102,7 +103,7 @@ typedef tinkerglass_control_v1_ClientMessage client_msg;
 typedef tinkerglass_control_v1_ServerMessage server_msg;
 typedef tinkerglass_control_v1_Response response;
 
-static const char *const g_func[NIF] = { TG_USB_FUNCTIONS_CONTROL0, TG_USB_FUNCTIONS_CONTROL1 };
+static const char *const g_func[NIF] = { TG_USB_FUNCTIONS_LINK0, TG_USB_FUNCTIONS_LINK1 };
 static char g_version_dir[TGC_PATH_MAX];  /* the session's; "" with --socket: what `current` names */
 static int g_adb;                         /* --socket: a host's server over ADB */
 static volatile sig_atomic_t g_term;
@@ -119,7 +120,7 @@ typedef struct stream {
 
 typedef struct iface {
     int n;
-    char name[16];                       /* for the log: "control 0", "control 1", "adb" */
+    char name[16];                       /* for the log: "link 0", "link 1", "adb" */
     int out, in;                         /* ep1 (we read), ep2 (we write; under wmu) */
     int fifo;                            /* a stream, not an endpoint (--socket, host tests): EOF ends */
     pthread_t reader;                    /* the thread in serve() */
@@ -2107,7 +2108,6 @@ static void *worker(void *arg) {
             tinkerglass_control_v1_Welcome *w = &out.body.welcome;
             w->protocol = PROTOCOL;
             snprintf(w->version, sizeof w->version, "%s", TG_BUILD_VERSION);
-            w->interface = (uint32_t)f->n;
             f->refused = h->protocol != PROTOCOL;
             atomic_store(&f->greeted, !f->refused);
             if (f->refused) {
@@ -2447,13 +2447,13 @@ int main(int argc, char **argv) {
     int started = 0;
     for (int i = 0; i < NIF; i++) {
         char name[16];
-        snprintf(name, sizeof name, "control %d", i);
+        snprintf(name, sizeof name, "link %d", i);
         if (iface_init(&g_if[i], i, name) < 0 || pthread_create(&g_if[i].thread, NULL, iface_thread, &g_if[i]) != 0) {
-            lg('E', "control %d: no thread", i);
+            lg('E', "link %d: no thread", i);
             atomic_store(&g_if[i].done, 1);
         } else started |= 1 << i;
         if (pthread_create(&g_if[i].ev_thread, NULL, event_thread, &g_if[i]) != 0) {
-            lg('E', "control %d: no event thread", i);
+            lg('E', "link %d: no event thread", i);
             atomic_store(&g_if[i].ev_done, 1);
         } else started |= 1 << (i + NIF);
     }

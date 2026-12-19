@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { validateManifest } from "../../core/src/mod/manifest.ts";
 import { device } from "../../core/src/contract.ts";
-import { installedPanelAsset, PanelHost, PanelPreferences, type PanelOperations, type PanelVideo } from "../src/lib/panel-host.ts";
+import { installedPanelAsset, PanelHost, PanelPreferences, type PanelOperations, type PanelStream } from "../src/lib/panel-host.ts";
 import { panelDocument, panelHeight } from "../src/lib/panel-frame.ts";
 
 test("panel height messages are scoped to the current frame and bounded", () => {
@@ -27,7 +27,7 @@ test("panel document keeps the doctype and safely embeds host styles", () => {
   assert.ok(panelDocument("<div>panel</div>", "").endsWith("<div>panel</div>"));
 });
 
-function fixture(openVideo?: () => Promise<PanelVideo>, readFile?: (path: string) => Promise<Uint8Array>,
+function fixture(openStream?: () => Promise<PanelStream>, readFile?: (path: string) => Promise<Uint8Array>,
   getPreference?: (key: string) => Promise<string | null>, restartApproved = false, onclose?: () => void) {
   const manifest = validateManifest({
     schema: 3, id: "alpha", name: "Alpha", version: "1.0.0", summary: "test",
@@ -56,7 +56,7 @@ function fixture(openVideo?: () => Promise<PanelVideo>, readFile?: (path: string
     setPreference: async (key, value) => { calls.push(`set:${key}:${value}`); },
     requestRestart: async () => { calls.push("restart"); return restartApproved; },
     launch: async (index, args) => { calls.push(`launch:${index}:${args.join(",")}`); },
-    openVideo: openVideo ?? (async () => ({
+    openStream: openStream ?? (async () => ({
       send: async () => { calls.push("send"); },
       recv: async () => new Promise<Uint8Array>((resolve) => { releaseRead = resolve; }),
       close: async () => { calls.push("close"); },
@@ -151,8 +151,8 @@ test("panel file reads validate paths and bounds and report device errors", asyn
   }
 });
 
-test("video opened after panel teardown is immediately released", async () => {
-  let resolveOpen!: (video: PanelVideo) => void;
+test("stream opened after panel teardown is immediately released", async () => {
+  let resolveOpen!: (stream: PanelStream) => void;
   let opened!: () => void;
   const started = new Promise<void>((resolve) => { opened = resolve; });
   const f = fixture(() => {
@@ -163,7 +163,7 @@ test("video opened after panel teardown is immediately released", async () => {
   let closed!: () => void;
   const released = new Promise<void>((resolve) => { closed = resolve; });
   try {
-    f.port.postMessage({ version: 1, id: 100, method: "video.open", params: {} });
+    f.port.postMessage({ version: 1, id: 100, method: "stream.open", params: {} });
     await started;
     let finished = false;
     const closing = f.host.close().then(() => { finished = true; });
@@ -179,8 +179,8 @@ test("video opened after panel teardown is immediately released", async () => {
   } finally { await f.host.close(); f.port.close(); }
 });
 
-test("video close waits for a pending open and releases its claim", async () => {
-  let resolveOpen!: (video: PanelVideo) => void;
+test("stream close waits for a pending open and releases its claim", async () => {
+  let resolveOpen!: (stream: PanelStream) => void;
   let opened!: () => void;
   const started = new Promise<void>((resolve) => { opened = resolve; });
   let count = 0;
@@ -191,29 +191,29 @@ test("video close waits for a pending open and releases its claim", async () => 
   });
   let released = false;
   try {
-    const opening = f.request("video.open");
+    const opening = f.request("stream.open");
     await started;
     let finished = false;
-    const closing = f.request("video.close").then((response) => { finished = true; return response; });
+    const closing = f.request("stream.close").then((response) => { finished = true; return response; });
     await new Promise((resolve) => setTimeout(resolve, 5));
     assert.equal(finished, false);
     resolveOpen({ send: async () => {}, recv: async () => new Uint8Array(), close: async () => { released = true; } });
     assert.equal((await opening).ok, false);
     assert.equal((await closing).ok, true);
     assert.equal(released, true);
-    assert.equal((await f.request("video.open")).ok, true);
-    assert.equal((await f.request("video.close")).ok, true);
+    assert.equal((await f.request("stream.open")).ok, true);
+    assert.equal((await f.request("stream.close")).ok, true);
   } finally { await f.host.close(); f.port.close(); }
 });
 
-test("panel close notification releases video", async () => {
+test("panel close notification releases stream", async () => {
   let closed!: () => void;
   const released = new Promise<void>((resolve) => { closed = resolve; });
   const f = fixture(async () => ({
     send: async () => {}, recv: async () => new Uint8Array(), close: async () => { closed(); },
   }));
   try {
-    assert.equal((await f.request("video.open")).ok, true);
+    assert.equal((await f.request("stream.open")).ok, true);
     f.port.postMessage({ version: 1, id: 100, method: "panel.close", params: {} });
     await released;
   } finally { await f.host.close(); f.port.close(); }
@@ -247,16 +247,16 @@ test("panel assets use indexed installed paths, including flattened source globs
   assert.equal(installedPanelAsset("alpha", [{ ...entry, label: "exec" }], "assets/foo.dpf"), undefined);
 });
 
-test("video uses one bounded read and closes on panel teardown", async () => {
+test("stream uses one bounded read and closes on panel teardown", async () => {
   const f = fixture();
   try {
     assert.equal((await f.request("launch", { index: 0, args: ["-1"] })).ok, true);
-    assert.equal((await f.request("video.open")).ok, true);
-    assert.equal((await f.request("video.open")).ok, false);
-    assert.equal((await f.request("video.send", { bytes: new Uint8Array(4 * 1024 * 1024 + 1) })).ok, false);
-    const read = f.request("video.recv");
+    assert.equal((await f.request("stream.open")).ok, true);
+    assert.equal((await f.request("stream.open")).ok, false);
+    assert.equal((await f.request("stream.send", { bytes: new Uint8Array(4 * 1024 * 1024 + 1) })).ok, false);
+    const read = f.request("stream.recv");
     await new Promise((resolve) => setTimeout(resolve, 10));
-    assert.equal((await f.request("video.recv")).ok, false);
+    assert.equal((await f.request("stream.recv")).ok, false);
     f.releaseRead();
     assert.deepEqual((await read).result, new Uint8Array([7]));
     await f.host.close();

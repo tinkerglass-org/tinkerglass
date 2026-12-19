@@ -1,9 +1,9 @@
 /// <reference types="w3c-web-usb" />
 // The control link: tinkerglass' control protocol (contract/tinkerglass-control.proto), served on
-// the goggles by core.link: on the two control interfaces of the tinkerglass USB mode, or by the
-// host's own `tinkerglass_link --socket` over ADB (adblink.ts). One client for any byte pipe;
-// `openInterface` gives one over the WebUSB API (navigator.usb in the browser), which also opens
-// the video interface for PC Display.
+// the goggles by core.link: on the two identical link interfaces of the tinkerglass USB mode, or
+// by the host's own `tinkerglass_link --socket` over ADB (adblink.ts). One client for any byte
+// pipe; `connectLink` claims the lowest free link interface over the WebUSB API (navigator.usb in
+// the browser), and `streamLink` gives a stream a link interface of its own while one is free.
 //
 // The messages, their types and the enums are ts-proto's code (./gen, `./tg dev proto`), exported
 // from here; the host tests run them against core.link's nanopb code (device/core/link/test).
@@ -56,10 +56,10 @@ export const TIMEOUTS = {
   settle: 60_000, revert: 90_000, uninstall: 120_000, usb: 20_000,
 } as const;
 
-/** USB interface protocols of the tinkerglass interfaces (class ff, subclass 54). */
+/** The link interfaces of the tinkerglass USB mode: all alike (class ff, subclass 54, this protocol). */
 export const USB_CLASS = 0xff;
 export const USB_SUBCLASS = 0x54;
-export const USB_PROTOCOL = contract.usb.protocols;
+export const USB_LINK_PROTOCOL = contract.usb.link_protocol;
 
 /** An event of a subscribed topic; `closing` also when the link is lost. */
 export type LinkEvent = NonNullable<Event["body"]>;
@@ -147,12 +147,12 @@ export class RequestTimeout extends LinkError {
  *  or the boot trigger is being written now (no power-off then). */
 export type OnProgress = (step: string, writing: boolean) => void;
 
-/** A control interface is claimed by another program (another tab, DJI Assistant, eyepiece-pc):
- *  a retry cannot help until it lets go, so hosts say so instead of falling back and forth. */
+/** The link interfaces are claimed by other programs (another tab, eyepiece-pc, a terminal):
+ *  a retry cannot help until one lets go, so hosts say so instead of falling back and forth. */
 export class InterfaceBusy extends LinkError {}
 
-/** The answer to a request that ends the session the USB link belongs to (Code.ENDING): tgd runs
- *  after it, the link closes on the way. */
+/** The answer to a request that ends the session a connection belongs to (Code.ENDING): tgd runs
+ *  after it, the connection closes on the way. */
 export interface Done { message: string; ending: boolean }
 
 /** The goggles run a tinkerglass whose control protocol is older than this client's: update
@@ -423,8 +423,8 @@ export class ControlLink {
     // program touching the device) is not the same as a goggles side that does not reply
     let timer: ReturnType<typeof setTimeout> | undefined;
     const cut = new Promise<never>((_, no) => { timer = setTimeout(() => no(new LinkError(step === "write"
-      ? "the USB write to the control interface never completed: the mods are not running, or the USB connection is stuck (replug the goggles)"
-      : "the goggles took the hello but did not answer on the control interface: are the tinkerglass mods running?")), timeoutMs); });
+      ? "the USB write to the link interface never completed: the mods are not running, or the USB connection is stuck (replug the goggles)"
+      : "the goggles took the hello but did not answer on the link interface: are the tinkerglass mods running?")), timeoutMs); });
     try {
       this.welcome = await Promise.race([exchange, cut]);
     } finally {
@@ -678,7 +678,7 @@ export class ControlLink {
     return { out: new TextDecoder().decode(all), code: exitCode };
   }
 
-  /** Open an interactive PTY shell on this link (at most one per interface). */
+  /** Open an interactive PTY shell on this link (at most one per connection). */
   async openShell(opts: {
     command?: string;
     rows?: number;
@@ -754,11 +754,6 @@ export interface UsbInterface extends Pipe {
   readonly packetSize: number;
 }
 
-/** Devices whose video interface a pipe of this page holds. A second claimInterface() of the
- *  same USBDevice succeeds without a claim of its own, so one mod's failed start would release
- *  another's interface (PC Display and Screen Cast share it). */
-const videoHeld = new WeakSet<USBDevice>();
-
 /** Chrome's refusal of any interface or device state change while another one is in flight — after
  *  this page's own release or close (the link and its ADB share one USBDevice), or another tab's —
  *  and a transfer its own close cancelled. Both clear within a moment and are not a program
@@ -783,54 +778,61 @@ async function retried<T>(fn: () => Promise<T>): Promise<T> {
   }
 }
 
-/** Claim one tinkerglass interface (by class/subclass/protocol, never by number) of an open or
- *  closed device and make a pipe of its bulk pair. Other interfaces stay untouched (Chrome
- *  claims per interface, so the web app's ADB and another program's interfaces keep working). */
-export async function openInterface(dev: USBDevice, protocol: number, what = "interface"): Promise<UsbInterface> {
-  const video = protocol === USB_PROTOCOL.video;
-  if (video && videoHeld.has(dev)) throw new LinkError(`The goggles' ${what} is in use in this page (PC Display or Screen Cast): stop that first`);
-  if (video) videoHeld.add(dev);           // before the first await: two starts at once must not both pass
-  try {
-    return await claim(dev, protocol, what, () => { if (video) videoHeld.delete(dev); });
-  } catch (e) {
-    if (video) videoHeld.delete(dev);
-    throw e;
-  }
-}
+/** The busy message when no link interface is free: who usually holds them. */
+export const LINKS_BUSY = "Both link interfaces of the goggles are in use; stop one of these programs, then try again:\n" +
+  "- another tab or window with this app\n" +
+  "- eyepiece-pc, or a tinkerglass command in a terminal (tg screencast, tg shell)\n" +
+  "- none of these: replug the goggles";
 
-async function claim(dev: USBDevice, protocol: number, what: string, released: () => void): Promise<UsbInterface> {
+/** A link interface of the device (class/subclass/protocol, never by number). */
+const isLink = (i: USBInterface) => {
+  const a = i.alternates[0];
+  return !!a && a.interfaceClass === USB_CLASS && a.interfaceSubclass === USB_SUBCLASS && a.interfaceProtocol === USB_LINK_PROTOCOL;
+};
+
+/** Does the device offer link interfaces (is it in the tinkerglass USB mode)? */
+export const hasLink = (dev: USBDevice) => dev.configurations.some((c) => c.interfaces.some(isLink));
+
+/** Claim the lowest free link interface of an open or closed device and make a pipe of its bulk
+ *  pair. One this page holds already is skipped; one another program holds refuses the claim.
+ *  Other interfaces stay untouched (Chrome claims per interface, so the web app's ADB and another
+ *  program's interfaces keep working). */
+export async function openLink(dev: USBDevice): Promise<UsbInterface> {
   await retried(async () => {
     if (!dev.opened) await dev.open();
     if (!dev.configuration) await dev.selectConfiguration(1);
   });
-  const iface = dev.configuration!.interfaces.find((i) => {
-    const a = i.alternates[0];
-    return a && a.interfaceClass === USB_CLASS && a.interfaceSubclass === USB_SUBCLASS && a.interfaceProtocol === protocol;
-  });
-  if (!iface) throw new LinkError(`the goggles have no tinkerglass ${what}: they are not in the tinkerglass USB mode (start the mods at power-on)`);
+  const links = dev.configuration!.interfaces.filter(isLink).sort((a, b) => a.interfaceNumber - b.interfaceNumber);
+  if (!links.length) throw new LinkError("the goggles have no tinkerglass link interface: they are not in the tinkerglass USB mode (start the mods at power-on)");
+  for (const iface of links) {
+    if (iface.claimed) continue;
+    try {
+      return await claim(dev, iface);
+    } catch (e) {
+      // a state change in flight that did not settle is not a holder: say so
+      if (usbStateBusy(e)) throw new LinkError(`The goggles' link interface could not be claimed: ${(e as Error).message}`);
+      if (!(e instanceof InterfaceBusy)) throw e;
+    }
+  }
+  throw new InterfaceBusy(LINKS_BUSY);
+}
+
+async function claim(dev: USBDevice, iface: USBInterface): Promise<UsbInterface> {
   const alt = iface.alternates[0];
   const epIn = alt.endpoints.find((e) => e.direction === "in" && e.type === "bulk");
   const epOut = alt.endpoints.find((e) => e.direction === "out" && e.type === "bulk");
-  if (!epIn || !epOut) throw new LinkError(`the tinkerglass ${what} has no bulk endpoint pair`);
+  if (!epIn || !epOut) throw new LinkError("the tinkerglass link interface has no bulk endpoint pair");
   try {
     // open/select again as well: another path of this page (its ADB) may have closed the device
-    // between the lookup above and now
+    // between the lookup and now
     await retried(async () => {
       if (!dev.opened) await dev.open();
       if (!dev.configuration) await dev.selectConfiguration(1);
       await dev.claimInterface(iface.interfaceNumber);
     });
   } catch (e) {
-    // Chrome claims per interface: only a program that claims this very interface is meant.
-    // Control 1 is eyepiece-pc's, the video interface the streamers'; DJI Assistant never
-    // claims ours (it takes the device for its own interfaces).
-    if (usbStateBusy(e)) throw new LinkError(`The goggles' ${what} could not be claimed: ${(e as Error).message}`);
-    const holder = protocol === USB_PROTOCOL.control1 ? "eyepiece-pc streaming to the goggles"
-      : protocol === USB_PROTOCOL.video ? "PC Display or Screen Cast streaming (this page or eyepiece-pc)"
-      : "another tab or window with this app, or a tinkerglass command in a terminal";
-    throw new InterfaceBusy(`The goggles' ${what} is in use by another program; stop it, then try again:\n` +
-      `- ${holder}\n` +
-      "- none of these: replug the goggles");
+    if (usbStateBusy(e)) throw e;
+    throw new InterfaceBusy(`link interface ${iface.interfaceNumber} is in use by another program`);
   }
   const packetSize = epOut.packetSize || 512;
   let closing: Promise<void> | undefined;
@@ -851,13 +853,12 @@ async function claim(dev: USBDevice, protocol: number, what: string, released: (
       // one promise: a caller that closed the device first waits for this very release to settle
       return closing ??= (async () => {
         try { await dev.releaseInterface(iface.interfaceNumber); } catch { /* already gone */ }
-        released();
       })();
     },
   };
 }
 
-/** How to connect: the control link on control 0 (the web app's) or 1, after Hello. */
+/** How to connect: Hello on the lowest free link interface. */
 export interface ConnectOpts {
   /** How long the Hello may take (the default 2 s; tests use less). */
   helloMs?: number;
@@ -865,8 +866,8 @@ export interface ConnectOpts {
   closeMs?: number;
 }
 
-export async function connectControl(dev: USBDevice, which: 0 | 1, role: Role, client: string, opts: ConnectOpts = {}): Promise<ControlLink> {
-  const pipe = await openInterface(dev, which === 0 ? USB_PROTOCOL.control0 : USB_PROTOCOL.control1, `control ${which} interface`);
+export async function connectLink(dev: USBDevice, role: Role, client: string, opts: ConnectOpts = {}): Promise<ControlLink> {
+  const pipe = await openLink(dev);
   const link = new ControlLink(pipe);
   try {
     await link.hello(role, client, opts.helloMs);
@@ -887,4 +888,31 @@ export async function connectControl(dev: USBDevice, which: 0 | 1, role: Role, c
     throw e;
   }
   return link;
+}
+
+/** A stream to `service` on a link interface of its own while one is free (a connection of its
+ *  own: its traffic does not queue behind `link`'s), else on `link`, the caller's connection
+ *  (over ADB always: `dev` is null then). Its own connection closes with the stream. */
+export async function streamLink(dev: USBDevice | null, link: ControlLink, service: string, role: Role, client: string): Promise<LinkStream> {
+  let own: ControlLink | null = null;
+  if (dev) {
+    try {
+      own = await connectLink(dev, role, client);
+    } catch (e) {
+      if (!(e instanceof InterfaceBusy)) throw e;
+    }
+  }
+  if (!own) return link.openStream(service);
+  const conn = own;
+  try {
+    const s = await conn.openStream(service);
+    void s.ended.then(() => conn.close().catch(() => {}));
+    return {
+      channel: s.channel, ended: s.ended, send: (b) => s.send(b), recv: () => s.recv(),
+      close: async () => { await s.close(); await conn.close().catch(() => {}); },
+    };
+  } catch (e) {
+    await conn.close().catch(() => {});
+    throw e;
+  }
 }

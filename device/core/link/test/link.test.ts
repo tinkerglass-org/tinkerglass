@@ -184,16 +184,16 @@ async function connect(r: Root, n: 0 | 1 = 1): Promise<ControlLink & { fifo: Ret
 
 // a timeout for the suite (~10 s): a read on a fifo waits for ever, so a broken link would hang the run
 describe("core.link", { timeout: 60_000 }, () => {
-  test("hello on either interface: the same server, the interface's number", async () => {
+  test("hello on either interface: the same server, the same answer", async () => {
     const r = makeRoot();
     startLink(r);
     for (const n of [0, 1] as const) {
       const l = await connect(r, n);
       const w = await l.hello(Role.PC_APP, "test 1.0", 4000);
-      assert.deepEqual(w, { protocol: PROTOCOL, version: "test", interface: n });
+      assert.deepEqual(w, { protocol: PROTOCOL, version: "test" });
       await l.close();
     }
-    assert.match(readFileSync(join(r.dir, "data/tinkerglass/log/tinkerglass.log"), "utf8"), /control 1: hello from "test 1.0" \(role 2, protocol 2\)/);
+    assert.match(readFileSync(join(r.dir, "data/tinkerglass/log/tinkerglass.log"), "utf8"), /link 1: hello from "test 1.0" \(role 2, protocol 2\)/);
   });
 
   test("status on both interfaces at once: each reads the index on its own", async () => {
@@ -327,7 +327,7 @@ describe("core.link", { timeout: 60_000 }, () => {
     // the next client gets a fresh start
     await sleep(700);
     const l2 = await connect(r);
-    assert.equal((await l2.hello(Role.WEB_APP, "again", 4000)).interface, 1);
+    assert.equal((await l2.hello(Role.WEB_APP, "again", 4000)).version, "test");
     await l2.close();
   });
 
@@ -666,7 +666,7 @@ describe("core.link --socket (the host's server over ADB)", { timeout: 60_000 },
     const current = join(r.dir, "vendor/tinkerglass/current");
     unlinkSync(current);
     const { p, link: l } = await serverLink(r);
-    assert.deepEqual(await l.hello(Role.CLI, "tg test", 4000), { protocol: PROTOCOL, version: "test", interface: 0 });
+    assert.deepEqual(await l.hello(Role.CLI, "tg test", 4000), { protocol: PROTOCOL, version: "test" });
     const g = new LinkGoggles(l, "adb");
     assert.equal(await g.status(), null, "nothing installed");
     for (const req of [l.getConfig("demo"), l.getSchema("demo"), l.launch({ entry: "demo" })])
@@ -797,7 +797,7 @@ describe("core.link --socket (the host's server over ADB)", { timeout: 60_000 },
     const usb = await connect(r, 1);
     const next = messages(usb.fifo);
     usb.fifo.raw(hello(PROTOCOL + 1, "eyepiece-pc 9.0"));
-    assert.deepEqual(await next(), { $case: "welcome", value: { protocol: PROTOCOL, version: "test", interface: 1 } });
+    assert.deepEqual(await next(), { $case: "welcome", value: { protocol: PROTOCOL, version: "test" } });
     const closing = await next();
     assert.ok(closing?.$case === "event" && closing.value.body?.$case === "closing", JSON.stringify(closing));
     assert.match(closing.value.body.value.reason, new RegExp(`speaks control protocol ${PROTOCOL}, "eyepiece-pc 9\\.0" speaks ${PROTOCOL + 1}: update tinkerglass on the goggles`));
@@ -806,7 +806,7 @@ describe("core.link --socket (the host's server over ADB)", { timeout: 60_000 },
     assert.equal(nothing, "nothing", "no request is served after the refusal");
     // a subsequent client with the right protocol still gets answered on the same interface
     usb.fifo.raw(hello(PROTOCOL, "tg"));
-    assert.deepEqual(await next(), { $case: "welcome", value: { protocol: PROTOCOL, version: "test", interface: 1 } });
+    assert.deepEqual(await next(), { $case: "welcome", value: { protocol: PROTOCOL, version: "test" } });
     await usb.fifo.close();
     // --socket: the same, then the server ends
     const s = await startServer(r);

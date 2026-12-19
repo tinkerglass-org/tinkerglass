@@ -103,7 +103,7 @@ async function adbGoggles(a: Args, dev: AdbDevice): Promise<LinkGoggles> {
   return new LinkGoggles(await connectAdb(dev, server, Role.CLI, `tg ${version}`), "adb");
 }
 
-/** Every device command: USB control 0 first (leaving control 1 for PC apps), falling back to ADB
+/** Every device command: a USB link interface first (the lowest free one), falling back to ADB
  *  with the host's own server (same rule as the web app). `--adb` or `--serial=S` forces ADB. */
 async function linked(a: Args, opts?: { forceAdb?: boolean }): Promise<{
   g: LinkGoggles;
@@ -652,7 +652,7 @@ register("rollback", {
 });
 
 register(`${DEV}usb`, {
-  summary: "tinkerglass USB mode: control 0, control 1 and video next to DJI's interfaces, ADB without a DUML enable. on|off: the setting for boot start (on by default); switch: enter the mode now in this session, without a boot start (lasts until the goggles restart; ADB drops for a few seconds)",
+  summary: "tinkerglass USB mode: two link interfaces next to DJI's interfaces, ADB without a DUML enable. on|off: the setting for boot start (on by default); switch: enter the mode now in this session, without a boot start (lasts until the goggles restart; ADB drops for a few seconds)",
   usage: "tg dev usb [on|off|switch]",
   run: async (a, out) => {
     const arg = a.pos[0];
@@ -873,13 +873,13 @@ register("doctor", {
         ? `DUML interface ${iface}: WinUSB`
         : `DUML interface ${iface}: ${duml.service || "none"}; tg adb and the browser need WinUSB (Zadig, see docs/dev.md)`);
     }
-    // USB control 0 first, else ADB with the host's server
+    // a USB link interface first, else ADB with the host's server
     const conn = await linked(a, { forceAdb: a.flags.has("pr") || a.flags.has("bundle") })
       .catch((e: Error) => { add("goggles", false, e.message); return null; });
     if (conn) {
       const { g, firmware: fwOf } = conn;
       try {
-        add("goggles", true, g.via === "usb" ? "USB control 0" : "ADB control link");
+        add("goggles", true, g.via === "usb" ? "USB link" : "ADB control link");
         const t = await g.link.status().then((r) => fromLink(r.tgdStatus!), (e: Error) => { add("control protocol", false, e.message); return null; });
         const s = t && (t.installed || t.index_error) ? t : t ? null : undefined;
         const fw = fwOf(t);

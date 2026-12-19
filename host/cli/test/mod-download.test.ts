@@ -331,7 +331,7 @@ const server = createServer((conn) => {
     for (const { payload } of reader.push(new Uint8Array(chunk))) {
       const m = ClientMessage.decode(payload);
       if (m.body?.$case === "hello") {
-        send({ body: { $case: "welcome", value: { protocol: PROTOCOL, version: "0.5.0", interface: 0 } } });
+        send({ body: { $case: "welcome", value: { protocol: PROTOCOL, version: "0.5.0" } } });
       } else if (m.body?.$case === "request") {
         const req = m.body.value;
         if (req.body?.$case === "status") {

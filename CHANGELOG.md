@@ -9,6 +9,10 @@ Newest first.
 ### Changed
 
 - Web app: centralize update, star, and status colors in CSS tokens and share mod icons across catalog and overview.
+- USB mode: two identical link interfaces (9 and 10) instead of control 0, control 1 and video
+  (bcdDevice 0x0542); every host claims the lowest free one, and a second tab of the web app stays
+  on ADB. PC Display 0.6.0 and Screen Cast 0.5.0 stream over the control link (`tg_stream.h`), on a
+  link interface of their own while one is free, also over ADB, and can run at the same time.
 
 ### Fixed
 
@@ -21,6 +25,9 @@ Newest first.
   (`tg_stream_listen`, `tg_stream_accept`): a client opens one on its connection to the goggles
   (`StreamOpen` with the mod's id) and the mod sees a connected socket, without a USB interface
   of its own.
+- Removed: the `usbvideo` library (`tg_usbvideo.h`, `use: ["usbvideo"]`) and the USB video
+  interface it opened; a mod streams with tg_stream.h instead. The panel API's `video` is now
+  `stream` (`stream.open()` opens a stream to the panel's own mod).
 
 ### SDK 1.4.0
 
@@ -52,6 +59,8 @@ Newest first.
   (tg_stream.h) on a channel of the client's connection; `StreamClose`, and `StreamClosed` when the
   mod ends it or stops reading. A reader per connection takes the stream bytes, so a stream never
   waits on a request.
+- The two link interfaces are identical (`ff/54/01`, "link 0" and "link 1" in the log): hosts claim
+  the lowest free one; `Welcome` no longer says which interface it is.
 
 ### core.settings 1.6.0
 
