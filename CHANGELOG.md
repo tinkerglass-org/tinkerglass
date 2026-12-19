@@ -28,6 +28,13 @@ Newest first.
   lists (for a translucent card). A palette file of version 2 carries the style after the palette;
   `tg_ui_load_palette` reads both versions. A style of zeros is the toolkit's own look. A file without a
   style, or its removal, takes back only a style that came from a file, not one from `tg_ui_set_style`.
+- `TG_ITEM_METER` in [tg_ui.h](device/lib/ui/tg_ui.h): a read-only reading tile (icon, label, value,
+  detail) with an optional usage bar (`pos` within `min..max`, filled in `dot`). Icons
+  `TG_ICON_INFO`, `TG_ICON_CLOCK`, `TG_ICON_STORAGE`, `TG_ICON_TAG`, `TG_ICON_CPU` and
+  `TG_ICON_MEMORY`, `TG_ICON_THERMOMETER` and `TG_ICON_BATTERY`.
+- `tg_ui_screen.scroll` and `tg_ui_pane_more`: read-only content that scrolls instead of selecting
+  (`sel` is the first row shown, no row is highlighted, the hint says UP DOWN scroll; the rail offers
+  OK while rows are hidden), and how many rows the last pane hid below.
 
 ### SDK 1.3.0
 
@@ -43,6 +50,17 @@ Newest first.
 - Restyled warning/error log rows, Home alerts, and diagnostic detail modals onto a protected dark
   surface (`#0c1416`) with a colored left stripe and high-contrast text so diagnostics stay
   legible under any theme.
+
+### core.settings 1.7.0
+
+- A fifth category, Info, at the foot of the rail: the version (release, development or pull request
+  build, and the SDK), the uptime, the CPU load (busy share between refreshes, cores, load average),
+  the RAM available, and the free space of the data and vendor partitions, each in a row of its own,
+  with a usage bar for CPU, RAM and the partitions; under TEMPERATURE the CPU's (the median of the
+  SoC monitor's channels, with their range) and the battery's (with its charge). Home's header no
+  longer shows them. When the
+  rows do not fit, OK enters Info and Up/Down scroll it.
+- The remembered category and rows use layout 2 (five tabs); layout 1 is still read.
 
 ### core.settings 1.6.0
 
