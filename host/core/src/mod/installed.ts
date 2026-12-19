@@ -22,11 +22,12 @@ export interface InstalledMods {
   dir: string;
   version: string;
   ram?: boolean;
+  ram_install_id?: string;
   mods: InstalledMod[];
 }
 
 function sameInstall(a: TgdStatus | null, b: TgdStatus | null): boolean {
-  return !!a?.installed && !!b?.installed && a.dir === b.dir && a.version === b.version && !!a.ram === !!b.ram &&
+  return !!a?.installed && !!b?.installed && a.dir === b.dir && a.version === b.version && !!a.ram === !!b.ram && a.ram_install_id === b.ram_install_id &&
     !!a.mods && !!b.mods && a.mods.length === b.mods.length &&
     a.mods.every((mod, i) => mod.id === b.mods![i].id && mod.version === b.mods![i].version && mod.kind === b.mods![i].kind);
 }
@@ -225,7 +226,8 @@ export async function readInstalledModsFrom(
     mods.push({ id: mod.id, version: mod.version, release: { identity, manifest, files: releaseFiles, ...(panel ? { panel } : {}) } });
   }
   if (!sameInstall(current, await readStatus())) throw new Error("installed set changed while reading");
-  return { dir: current.dir, version: current.version, ram: !!current.ram, mods };
+  return { dir: current.dir, version: current.version, ram: !!current.ram, mods,
+    ...(current.ram && current.ram_install_id ? { ram_install_id: current.ram_install_id } : {}) };
 }
 
 /** Read only the indexed panel files, without downloading the release or device binaries. */

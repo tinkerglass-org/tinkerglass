@@ -190,7 +190,10 @@ static int cmd_status(void) {
         kv_str("index_error", err, &first);
     }
     kv_str("tree", terr[0] ? terr : NULL, &first);
-    printf(",\"ram\":%s", tgd_is_ram() ? "true" : "false");
+    int ram = tgd_is_ram();
+    printf(",\"ram\":%s", ram ? "true" : "false");
+    char receipt[33];
+    if (installed && ram && tgd_ram_receipt(cur, receipt)) kv_str("ram_install_id", receipt, &first);
 
     /* other version dirs (a previous one waits for finalize/rollback) */
     printf(",\"other_versions\":[");
@@ -471,7 +474,7 @@ static int cmd_power(const char *what) {
 
 static void usage(void) {
     fputs("usage: tgd boot|start [--detach]|stop|status|log [-n N]|commit <stage> [--ram]|\n"
-          "           finalize|settle <dir> <install-id> arm|disarm|rollback|revert <from> <install-id> <to>|uninstall [--purge]|leave-ram|arm|disarm|safe on|off|usb [on|off]|\n"
+          "           finalize|settle <dir> <install-id> arm|disarm|rollback|revert <from> <install-id> <to>|uninstall [--purge]|leave-ram|leave-ram-if-current <install-id>|arm|disarm|safe on|off|usb [on|off]|\n"
           "           power reboot|off|config get|set <mod> [key=value ...]|journal <text>|version\n",
           stderr);
 }
@@ -533,7 +536,8 @@ int main(int argc, char **argv) {
         if (!strcmp(c, "uninstall")) return cmd_uninstall(has & 4);
         return !strcmp(c, "revert") ? cmd_rollback(argv[2], argv[3], argv[4]) : cmd_rollback(NULL, NULL, NULL);
     }
-    if (!strcmp(c, "leave-ram")) return cmd_leave_ram();
+    if (!strcmp(c, "leave-ram-if-current") && argc == 3) return cmd_leave_ram(argv[2]);
+    if (!strcmp(c, "leave-ram")) return cmd_leave_ram(NULL);
     if (!strcmp(c, "arm")) return cmd_arm(1);
     if (!strcmp(c, "disarm")) return cmd_arm(0);
     if (!strcmp(c, "safe") && argc >= 3) return cmd_safe(!strcmp(argv[2], "on"));

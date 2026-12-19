@@ -112,15 +112,24 @@ static int new_install_id(char id[33], const char *dir, const char *previous) {
 
 /* 1 if the receipt is for `dir` (and `id`, if given) in this target; `previous` gets its
  * rollback target ("" when settled). */
-static int read_receipt(const char *dir, const char *id, char previous[96]) {
+static int receipt_for(const char *dir, const char *id, char previous[96], int ram, char actual[33]) {
     char p[TGC_PATH_MAX], line[256], mode[7], token[33], installed[96], prev[96], extra;
     PJ(p, TG_PATH_STATE, TG_FILE_INSTALL_ID);
     if (tgc_read(p, line, sizeof line) <= 0 || sscanf(line, "%6s %32[0-9a-f] %95s %95s %c", mode, token, installed, prev, &extra) != 4 ||
-        strlen(token) != 32 || strcmp(mode, g_ram ? "ram" : "vendor") || strcmp(installed, dir) || (id && strcmp(id, token))) return 0;
+        strlen(token) != 32 || strcmp(mode, ram ? "ram" : "vendor") || strcmp(installed, dir) || (id && strcmp(id, token))) return 0;
     if (!strcmp(prev, "-")) prev[0] = 0;
     else if (prev[0] != 'v' || !tgc_valid_token(prev, 95)) return 0;
     if (previous) strcpy(previous, prev);
+    if (actual) strcpy(actual, token);
     return 1;
+}
+
+static int read_receipt(const char *dir, const char *id, char previous[96]) {
+    return receipt_for(dir, id, previous, g_ram, NULL);
+}
+
+int tgd_ram_receipt(const char *dir, char id[33]) {
+    return receipt_for(dir, NULL, NULL, 1, id);
 }
 
 int tgd_lock_vendor(int flags) {
@@ -203,10 +212,15 @@ static int leave_ram(char *err, size_t n) {
 
 /* End a RAM try now, as a restart would: its session stops, the stock UI comes
  * back and the version on /vendor (if any) is current again. */
-int cmd_leave_ram(void) {
+int cmd_leave_ram(const char *expected) {
     char err[200];
     if (lock_vendor() < 0) return tgd_fail("cannot lock /vendor: %s", strerror(errno));
     int was = tgd_is_ram();
+    if (expected) {
+        char cur[96];
+        if (!was || tgd_current_dir(cur, sizeof cur) < 0 || !receipt_for(cur, expected, NULL, 1, NULL))
+            return tgd_fail("temporary install changed; preview the plan again");
+    }
     if (leave_ram(err, sizeof err) < 0) return tgd_fail("%s", err);
     g_ram = 0;
     printf("{\"ok\":true,\"ram\":%s}\n", was ? "true" : "false");

@@ -125,6 +125,8 @@ working there; nothing of tinkerglass is validated on them and boot start is off
 
 | Item | Status |
 |---|---|
+| `checkHardware` and the web install warning | Host tests cover synthetic MMC and EDAC log entries, unavailable logs, declining and accepting a warning, RAM bypass and a changed device. **Hardware validation pending** for both the log patterns and the prompt. A quiet sample cannot rule out a fault. |
+| Replacing a RAM try from a web preview | The host test checks the install receipt under the vendor lock. Older versions without a receipt in status require a restart and a fresh preview. **Hardware validation pending.** |
 | tgd install transaction, boot decisions, supervisor, fallback, RAM installs, directory tree | host tests (`device/runtime/tgd/test`, `host/core/test`) |
 | TS planner ↔ C index parser | host test |
 | Schema 3 platform / firmware compatibility gate | host-tested, including rejection before device operations; uses the build's fixed platform target, not device detection; **not yet validated** on hardware |

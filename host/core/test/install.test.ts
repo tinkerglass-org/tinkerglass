@@ -590,6 +590,22 @@ test("RAM try: tgd mounts it, nothing persistent on /vendor; data dirs get the c
   assert.ok(!existsSync(join(dev.root, "mounts/vendor/tinkerglass.tmpfs")));
 });
 
+test("ending a reviewed RAM try rejects a replaced receipt even for the same directory", async () => {
+  const dev = await goggles();
+  mkdirSync(join(dev.root, "vendor/tinkerglass"));
+  const res = await install(dev, await bundle("0.1.0"), { mods: ["background"], bootStart: false },
+    { firmware: fw, target: "ram", log: quiet });
+  assert.equal(res.ok, true, res.error);
+  const id = (await status(dev))?.ram_install_id;
+  assert.ok(id && /^[0-9a-f]{32}$/.test(id));
+  assert.equal((await readInstalledMods(dev))?.ram_install_id, id);
+  const stale = (id[0] === "0" ? "1" : "0") + id.slice(1);
+  await assert.rejects(tgdOk(dev, `leave-ram-if-current ${stale}`), /temporary install changed/);
+  assert.equal((await status(dev))?.ram_install_id, id);
+  await tgdOk(dev, `leave-ram-if-current ${id}`);
+  assert.ok(!existsSync(join(dev.root, "mounts/vendor/tinkerglass.tmpfs")));
+});
+
 test("RAM try over an installed version does not remount vendor or change boot start", async () => {
   const dev = await goggles();
   const first = await install(dev, await bundle("0.1.0"), { mods: ["background"], bootStart: true }, { firmware: fw, target: "vendor", log: quiet });

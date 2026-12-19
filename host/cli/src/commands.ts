@@ -21,6 +21,7 @@ import { modSource, type ModSource } from "../../core/src/mod/source.ts";
 import { hiddenSettings, type Manifest } from "../../core/src/mod/manifest.ts";
 import { defaultSelection, fitsRamInstall } from "../../core/src/plan.ts";
 import { encodePng } from "../../core/src/png.ts";
+import { checkHardware } from "../../core/src/hardware.ts";
 import { collectReport } from "../../core/src/report.ts";
 import { panelShot, screenshot, type Shot } from "../../core/src/screen.ts";
 import { requirePermissive, stayedEnforcing } from "../../core/src/selinux.ts";
@@ -771,6 +772,8 @@ register("doctor", {
       add("/vendor read-only", /\sro[,\s]/.test(ro), ro.trim().split(" ").slice(3, 4).join("") || "?");
       const df = (await dev.sh("df /vendor /data 2>/dev/null | tail -n 2")).out.trim().replace(/\s+/g, " ");
       add("free space", true, df);
+      const hardware = await checkHardware(dev);
+      add("kernel log", hardware.state === "quiet", hardware.detail);
       if (a.flags.has("replace-natartos")) {
         const legacy = await detectLegacy(dev);
         add("no old natartos", !legacy.present && !legacy.leftovers, legacy.present || legacy.leftovers
