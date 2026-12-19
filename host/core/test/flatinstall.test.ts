@@ -46,7 +46,7 @@ const CACHE = "/cache/upgrade_test", TAG = `${CACHE}/upgrade_info`, BLOCK = `${C
 
 /** An N3 as files. `cutAfter`: the cable is pulled after that many changes to the files; `starts`:
  *  whether the launcher brings the installed version up healthy. */
-function fakeDevice(opts: { starts?: (version: string) => boolean } = {}) {
+function fakeDevice(opts: { df?: string; starts?: (version: string) => boolean } = {}) {
   const files = new Map<string, Entry>([[GPS, { data: enc("stock-gps"), mode: "0644" }]]);
   const commands: string[] = [];
   let rw = false, changes = 0;
@@ -61,6 +61,7 @@ function fakeDevice(opts: { starts?: (version: string) => boolean } = {}) {
       if (changes > state.cutAfter) throw new Error("the cable was pulled");
       commands.push(cmd);
       const ok = (out = "", code = 0) => ({ out, code });
+      if (cmd.includes("echo @@df")) return ok("@@df\n" + (opts.df ?? ""));
       if (cmd === "mount -o remount,rw /vendor") { rw = true; return ok(); }
       if (cmd === "mount -o remount,ro /vendor") { rw = false; return ok(); }
       if (cmd === "mount") return ok(`/dev/block/x /vendor ext4 ${rw ? "rw" : "ro"},seclabel 0 0\n`);
@@ -347,5 +348,25 @@ test("an update refuses a previous vendor mode it cannot restore before stopping
   await assert.rejects(install(g, "0.2.0", ["analog"]), /cannot restore.*tg_analog\.so.*0750/);
   assert.equal(g.changes(), changes);
   assert.deepEqual(g.programs(), before);
+  assert.ok(g.dev.files.has(`${STATE}/ui.pid`));
+});
+
+test("insufficient space refuses an N3 install before any write or rollback", async () => {
+  for (const mount of ["/vendor", "/data"]) {
+    const g = goggles({ df: `/dev/block/test 1024 1024 0 100% ${mount}\n` });
+    const before = g.changes();
+    await assert.rejects(install(g, "0.1.0", ["analog"]), new RegExp("insufficient space on " + mount));
+    assert.equal(g.changes(), before);
+  }
+});
+
+test("low data space leaves a running N3 installation untouched", async () => {
+  const opts = { df: "/dev/block/test 100000 0 100000 0% /data\n" };
+  const g = goggles(opts);
+  assert.ok((await install(g, "0.1.0", ["analog"])).ok);
+  opts.df = "/dev/block/test 100000 100000 0 100% /data\n";
+  const before = g.changes();
+  await assert.rejects(install(g, "0.2.0", ["analog"]), /insufficient space on \/data/);
+  assert.equal(g.changes(), before);
   assert.ok(g.dev.files.has(`${STATE}/ui.pid`));
 });

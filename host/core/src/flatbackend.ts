@@ -4,12 +4,14 @@
 import type { Backend, BootOpts, HostOpts } from "./backend.ts";
 import { device, devPath, type FirmwareInfo, type FlatInstallConfig } from "./contract.ts";
 import { shq, shOk, type Device } from "./device.ts";
-import { flatBinName } from "./flat.ts";
+import { flatBinName, makeFlatPlan } from "./flat.ts";
 import { installFlat, readFlatSnapshot, rollbackFlat, sweepFlat, uninstallFlat } from "./flatinstall.ts";
 import { FLAT_STATE_DIR, clearFlatBootState, flatTgdStatus, refuseKilled, setFlatBootStart, setFlatKillSwitch, startFlatSession, stopFlatSession } from "./flatsession.ts";
 import { readInstalledModsFrom } from "./mod/installed.ts";
 import { makePlan } from "./plan.ts";
 import { requireInstallable } from "./selinux.ts";
+import { checkFlatSpace } from "./flatspace.ts";
+import { readSystemInfo } from "./sysinfo.ts";
 import { suspect, tgdOk } from "./tgd.ts";
 import type { ServiceRunner } from "./vendorpush.ts";
 
@@ -89,6 +91,9 @@ export const flatBackend: Backend = {
       const timeoutMs = opts.healthTimeoutMs ?? SESSION_TIMEOUT_MS, start = () => startFlatSession(dev, fw, run, { log, timeoutMs });
       opts.step?.("prepare");
       const previous = await readFlatSnapshot(dev, fw, log);
+      // A refused install must not enter the write/rollback handler.
+      const { disks } = await readSystemInfo(dev);
+      checkFlatSpace((await makeFlatPlan(plan, fw)).files, previous?.files ?? [], disks, device.limits.log_bytes, log);
       let written = false;
       try {
         opts.step?.("upload");
