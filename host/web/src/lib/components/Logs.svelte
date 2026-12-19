@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from "svelte";
   import { app } from "#web/app.svelte.ts";
   import { devPath } from "#core/contract.ts";
   import { collectReport } from "#core/report.ts";
@@ -17,34 +18,62 @@
   let pinned = $state(true);
   let viewport = $state<HTMLDivElement | null>(null);
   let loadSeq = 0;
+  let lastAppliedSeq = 0;
+  let sourceGen = 0;
   let copiedTimer: ReturnType<typeof setTimeout> | undefined;
 
-  async function load() {
+  async function load(gen = sourceGen) {
     const seq = ++loadSeq;
     const src = source;
     if (src === "pc") {
-      text = app.lines.join("\n");
+      if (gen !== sourceGen || seq < lastAppliedSeq) return;
+      lastAppliedSeq = seq;
+      text = untrack(() => app.lines).join("\n");
       return;
     }
     const g = app.g;
     if (!g) {
+      if (gen !== sourceGen || seq < lastAppliedSeq) return;
+      lastAppliedSeq = seq;
       text = "";
       return;
     }
     const next = src === "bridge"
       ? await g.tail(devPath("run", "pcdisplay/bridge.log"), 400)
       : await app.deviceLog(600);
-    if (seq !== loadSeq) return;
+    if (gen !== sourceGen || seq < lastAppliedSeq) return;
+    lastAppliedSeq = seq;
     text = next;
   }
 
   // the browser's own log needs no connection: it is what shows why there is none
   // a lost connection makes these fail: the overview says why, the log just stays as it is
-  $effect(() => { void source; void app.g; void app.lines; void load().catch(() => {}); });
+  $effect(() => {
+    void source;
+    void app.g;
+    const gen = ++sourceGen;
+    lastAppliedSeq = 0;
+    void load(gen).catch(() => {});
+  });
+  $effect(() => {
+    if (source === "pc") text = app.lines.join("\n");
+  });
   $effect(() => {
     if (!follow || source === "pc") return;
-    const t = setInterval(() => void load().catch(() => {}), 3000);
-    return () => clearInterval(t);
+    const gen = sourceGen;
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const schedule = () => {
+      timer = setTimeout(async () => {
+        try { await load(gen); } catch {}
+        if (!cancelled) schedule();
+      }, 3000);
+    };
+    schedule();
+    return () => {
+      cancelled = true;
+      if (timer) clearTimeout(timer);
+    };
   });
   $effect(() => () => { if (copiedTimer) clearTimeout(copiedTimer); });
 
@@ -134,7 +163,7 @@
       <input type="checkbox" id="log-follow" bind:checked={follow}
         onchange={(e) => { if (e.currentTarget.checked) jumpToBottom(); }} /> follow
     </label>
-    <button onclick={load}>Reload</button>
+    <button onclick={() => void load().catch(() => {})}>Reload</button>
   </div>
 
   <div class="row log-meta small muted">
