@@ -21,6 +21,7 @@
   // a lost connection makes these fail: the overview says why, the log just stays as it is
   $effect(() => { void source; void app.g; void app.lines; void load().catch(() => {}); });
   $effect(() => {
+    void app.g;
     if (!follow || source === "pc") return;
     const t = setInterval(() => void load().catch(() => {}), 3000);
     return () => clearInterval(t);
