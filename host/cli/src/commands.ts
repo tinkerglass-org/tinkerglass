@@ -5,7 +5,7 @@ import { existsSync, readFileSync, rmSync, statSync, writeFileSync } from "node:
 import { dirname, join } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { readBundle, sha256Hex, type Bundle } from "../../core/src/bundle.ts";
-import { device, devPath, INTERACTIVE_SHELL, type FirmwareInfo } from "../../core/src/contract.ts";
+import { device, devPath, INTERACTIVE_SHELL, platformName, type FirmwareInfo } from "../../core/src/contract.ts";
 import { shq, sleep, type Device } from "../../core/src/device.ts";
 import { tgd, tgdOk, isHealthy, suspect, type TgdStatus } from "../../core/src/tgd.ts";
 import { bootStartChecking, failedStarts, bootStartText, stateUnreadable } from "../../core/src/bootstart.ts";
@@ -896,9 +896,10 @@ async function stdoutErrors(a: Args, run: () => Promise<number>): Promise<number
 }
 
 register("adb", {
-  summary: "enable root ADB over USB (DUML); --scan: also try unknown cmd_ids (risky)",
-  usage: "tg adb [--serial=S] [--scan] [--yes]",
+  summary: "enable root ADB over USB (DUML); --scan: also try unknown cmd_ids (risky); --accept-unknown-device: go on although the device is not recognized as supported goggles",
+  usage: "tg adb [--serial=S] [--scan] [--yes] [--accept-unknown-device]",
   run: async (a, out) => {
+    const acceptUnknown = shows(a, "accept-unknown-device");
     const ser = serial(a) ?? process.env.ANDROID_SERIAL;
     let usbMod: UsbModule;
     try {
@@ -906,7 +907,7 @@ register("adb", {
     } catch {
       throw new Error("the 'usb' package is not installed (pnpm install; it needs libusb on Linux)");
     }
-    const { enableAdb } = await import("../../core/src/usb.ts");
+    const { enableAdb, UnknownDeviceError } = await import("../../core/src/usb.ts");
     const usb = new usbMod.WebUSB({ allowAllDevices: true });
     const d = pickGoggles(await usb.getDevices(), ser);
     if (!d) throw new Error(unopenedReason(usbMod));
@@ -919,6 +920,10 @@ register("adb", {
         out(`firmware ${fw.version ?? "unknown"} is not supported${fw.latest ? ` (latest supported: ${fw.latest})` : ` on ${fw.platform}`}`);
         return a.flags.has("yes");
       },
+      confirmUnknownDevice: async () => acceptUnknown,
+    }).catch((e: unknown) => {
+      if (e instanceof UnknownDeviceError) throw new Error(`${e.message}. Check which device is connected; --accept-unknown-device goes on as if it were ${platformName(e.id.assumedPlatform)}`);
+      throw e;
     });
     // wait until the goggles are back in ADB mode
     let up = false, last: Error | null = null;

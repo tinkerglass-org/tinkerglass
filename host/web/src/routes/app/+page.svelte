@@ -3,6 +3,7 @@
   import { app } from "#web/app.svelte.ts";
   import ErrorNote from "#web/components/ErrorNote.svelte";
   import Connect from "#web/components/Connect.svelte";
+  import DeviceDialog from "#web/components/DeviceDialog.svelte";
   import FirmwareDialog from "#web/components/FirmwareDialog.svelte";
   import Icon from "#web/components/Icon.svelte";
   import Install from "#web/components/Install.svelte";
@@ -91,6 +92,7 @@ pnpm install
   {/if}
 </section>
 
+{#if app.deviceQuestion}<DeviceDialog />{/if}
 {#if app.fwQuestion}<FirmwareDialog />{/if}
 
 <style>

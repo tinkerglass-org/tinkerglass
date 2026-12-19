@@ -29,7 +29,7 @@ import { detectLegacy, type LegacyInstall } from "#core/legacy.ts";
 import { defaultSelection, downgradeFor, platformDowngradeFor, platformUpdateFor, updateFor, type Update } from "#core/plan.ts";
 import { installsEnforcing, stayedEnforcing } from "#core/selinux.ts";
 import { isRunning } from "#core/session.ts";
-import { blackboxLinkOn, enableAdb, UsbClaimError } from "#core/usb.ts";
+import { blackboxLinkOn, enableAdb, UsbClaimError, type UnknownDevice } from "#core/usb.ts";
 import { makeBlackboxServiceRunner } from "#core/n3service.ts";
 import { connection } from "./connection.svelte.ts";
 import { timeline, type Timeline } from "./progress.ts";
@@ -109,6 +109,8 @@ class App {
   lost = $state(false);
   /** pending firmware question: the flow waits for the user's answer */
   fwQuestion = $state<{ fw: FirmwareInfo; when: "connect" | "install"; answer: (ok: boolean) => void } | null>(null);
+  /** pending question about a device the handshake did not identify */
+  deviceQuestion = $state<{ id: UnknownDevice; answer: (ok: boolean) => void } | null>(null);
   /** the user said yes to this untested firmware (asked once per connection) */
   fwAccepted = $state(false);
 
@@ -392,6 +394,7 @@ class App {
           log: this.log,
           allowScan: this.devMode && stored("tg.scan", false),
           confirmFirmware: (fw) => fw.status === "supported" ? Promise.resolve(true) : this.askFirmware(fw, "connect"),
+          confirmUnknownDevice: (id) => this.askUnknownDevice(id),
         });
         this.setFw(r.alreadyEnabled ? null : r.firmware);
         // the goggles picked just now may be in the tinkerglass mode
@@ -468,6 +471,16 @@ class App {
 
   answerFirmware(ok: boolean) {
     this.fwQuestion?.answer(ok);
+  }
+
+  private askUnknownDevice(id: UnknownDevice): Promise<boolean> {
+    return new Promise((resolve) => {
+      this.deviceQuestion = { id, answer: (ok) => { this.deviceQuestion = null; resolve(ok); } };
+    });
+  }
+
+  answerDevice(ok: boolean) {
+    this.deviceQuestion?.answer(ok);
   }
 
   private async afterConnect() {
