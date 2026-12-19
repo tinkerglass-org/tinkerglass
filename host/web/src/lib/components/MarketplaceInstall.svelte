@@ -191,6 +191,14 @@
     <p class="small muted">
       Click on a title for details and manifest.
     </p>
+    {#if installed.some((mod) => mod.incompatible)}
+      <p class="note warn">
+        {installed.filter((mod) => mod.incompatible).map((mod) => `${mod.id} ${mod.version}`).join(", ")}
+        {installed.filter((mod) => mod.incompatible).length === 1 ? "was" : "were"} built for another tinkerglass version
+        and cannot stay installed. Each one is selected with its current marketplace release; one without a release is
+        removed.
+      </p>
+    {/if}
     {#if installed.some(isLegacyMod)}
       <p class="note info">
         Some installed mods predate the marketplace. Each one is selected with
