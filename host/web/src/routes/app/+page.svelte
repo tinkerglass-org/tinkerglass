@@ -43,6 +43,14 @@
     <ErrorNote text={app.error} ondismiss={() => { app.error = null; }} />
   {/if}
 
+  {#if app.cleanupNotice && app.screen === "install"}
+    <div class="note warn" role="status">
+      <Icon name="alert" />
+      <strong>Uninstalled with files remaining</strong>
+      <span>{app.cleanupNotice}</span>
+    </div>
+  {/if}
+
   {#if !webusb && !app.dev}
     <div class="stack unsupported">
       <span class="ico bad"><Icon name="unlink" size={24} /></span>

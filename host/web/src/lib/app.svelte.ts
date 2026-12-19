@@ -14,7 +14,7 @@ import { device, firmwareFromBuild, firmwareInfo, type FirmwareInfo } from "#cor
 import { sleep, type Device } from "#core/device.ts";
 import type { GitHubRelease } from "#core/github-mod.ts";
 import { tgd, isHealthy, status as tgdStatus, suspect, type TgdStatus } from "#core/tgd.ts";
-import { enterUsbMode, install, maybeEnterUsbMode, reloadSession, setBootStart, setSafeMode, startSession, uninstall, type SessionOpts, type SessionResult } from "#core/install.ts";
+import { enterUsbMode, install, maybeEnterUsbMode, reloadSession, setBootStart, setSafeMode, startSession, uninstall, uninstallNotice, type SessionOpts, type SessionResult } from "#core/install.ts";
 import { AdbGoggles, LinkGoggles, dataPath, type Goggles } from "#core/goggles.ts";
 import { Capability, Role, Topic, USB_CLASS, USB_PROTOCOL, USB_SUBCLASS, connectControl, type ControlLink, type LinkEvent } from "#core/link.ts";
 import { isCore } from "#core/mod/manifest.ts";
@@ -83,6 +83,7 @@ class App {
   bundle = $state<Bundle | null>(null);
   lines = $state<string[]>([]);
   error = $state<string | null>(null);
+  cleanupNotice = $state<string | null>(null);
   /** set when WebUSB cannot claim the DUML interface (Connect shows the combined driver/udev help box) */
   claimError = $state<string | null>(null);
   busy = $state<string | null>(null);
@@ -440,6 +441,7 @@ class App {
   }
 
   private async afterConnect() {
+    this.cleanupNotice = null;
     const dev = this.dev!;
     this.g = new AdbGoggles(dev);
     this.usb = dev.usb;
@@ -786,6 +788,7 @@ class App {
       });
       this.finalCheck = false;
       this.bootOffRequested = false;
+      this.cleanupNotice = null;
       this.screen = "working";
       const s = this.session();
       try {
@@ -1013,7 +1016,8 @@ class App {
   }));
 
   remove = (purge: boolean) => this.guard("Uninstalling", () => this.withAdb(async (dev) => {
-    await uninstall(dev, purge, this.log);
+    const { left } = await uninstall(dev, purge, this.log);
+    this.cleanupNotice = uninstallNotice(left);
     this.status = await new AdbGoggles(dev).status();
     this.screen = "install";
   }));
@@ -1048,6 +1052,7 @@ class App {
     this.usb = null;
     this.disconnected = true;
     this.error = null;
+    this.cleanupNotice = null;
     this.status = null;
     this.fwAccepted = false;
     connection.connected = false;

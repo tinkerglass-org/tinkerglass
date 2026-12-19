@@ -332,6 +332,13 @@ async function requestSwitch(dev: Device, log: (s: string) => void): Promise<boo
  *  creating directories (the ADB shell's umask is 000): the leftover tgd's copy goes there. */
 const LOCAL_TMP = "/data/local/tmp";
 
+/** Files held open at uninstall can only be removed once the process exits. */
+export function uninstallNotice(left: number | null): string | null {
+  if (!left) return null;
+  const count = left === 1 ? "One old version was" : `${left} old versions were`;
+  return `${count} still in use. Files remain on /vendor. Restart the goggles, then run tg uninstall again to remove the remaining files.`;
+}
+
 /** `left` counts versions still in use, kept on /vendor; null means unknown. */
 export async function uninstall(dev: Device, purge: boolean, log: (s: string) => void): Promise<{ left: number | null }> {
   requirePermissive(dev);
@@ -368,7 +375,8 @@ export async function uninstall(dev: Device, purge: boolean, log: (s: string) =>
     left = (await versionDirs(dev)).length;   // older tgds report no `left`
   }
   log(`removed${r.ram ? " (including the RAM try)" : ""}; the stock UI is running`);
-  if (left) log(`${left} old version(s) were still in use and stay on /vendor. They no longer run and are never started again; the next install deletes them.`);
+  const notice = uninstallNotice(left);
+  if (notice) log(notice);
   return { left };
 }
 

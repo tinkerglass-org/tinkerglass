@@ -9,7 +9,7 @@ import { buildHostTgd, fakeEnv, makeFakeRoot } from "../../../device/runtime/tgd
 import { readBundle, sha256Hex, writeBundle, type BundleMeta, type FileEntry } from "../src/bundle.ts";
 import { device, firmwareInfo } from "../src/contract.ts";
 import { status, tgdOk } from "../src/tgd.ts";
-import { install, reloadSession, setBootMode, startSession, uninstall } from "../src/install.ts";
+import { install, reloadSession, setBootMode, startSession, uninstall, uninstallNotice } from "../src/install.ts";
 import { isRunning, kv, sessionView, watchTiming } from "../src/session.ts";
 import { validateManifest } from "../src/mod/manifest.ts";
 import { FakeGoggles } from "./fake.ts";
@@ -442,6 +442,12 @@ function devTmp(dev: FakeGoggles): string {
   return tmp;
 }
 
+test("only known leftovers prompt a second uninstall", async () => {
+  assert.equal(uninstallNotice(null), null);
+  assert.equal(uninstallNotice(0), null);
+  assert.match(uninstallNotice(2)!, /2 old versions were still in use.*tg uninstall again/);
+});
+
 test("uninstall keeps settings and removes everything on /vendor", async () => {
   const dev = await goggles();
   await install(dev, await bundle("0.1.0"), { mods: ["background"], bootStart: false }, { firmware: fw, target: "vendor", log: quiet });
@@ -466,7 +472,7 @@ test("uninstall keeps a version in use; after a restart, uninstall runs a copy o
   try {
     assert.equal((await uninstall(dev, false, (s) => lines.push(s))).left, 1);
   } finally { closeSync(fd); }
-  assert.match(lines.join("\n"), /1 old version\(s\) were still in use .* never started again; the next install deletes them/);
+  assert.match(lines.join("\n"), /One old version was still in use.*Restart the goggles, then run tg uninstall again/);
   assert.deepEqual(readdirSync(vendor), [dir]);
   assert.equal(await status(dev), null);
   lines.length = 0;
@@ -500,7 +506,7 @@ test("a leftover's older tgd: never run from /vendor; dirs it leaves count as st
   leftover(true);
   const lines: string[] = [];
   assert.equal((await uninstall(dev, true, (s) => lines.push(s))).left, 1);
-  assert.match(lines.join("\n"), /1 old version\(s\) were still in use/);
+  assert.match(lines.join("\n"), /One old version was still in use/);
   leftover(false);
   assert.equal((await uninstall(dev, true, quiet)).left, 0);
   assert.ok(!existsSync(join(dev.root, "vendor/tinkerglass")));
