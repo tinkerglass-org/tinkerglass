@@ -6,6 +6,10 @@ Newest first.
 
 ## Unreleased
 
+### Added
+
+- Web app: manual light, dark, and system theme switcher in the header, synced across tabs and sandboxed mod panels.
+
 ### Changed
 
 - Web app: centralize update, star, and status colors in CSS tokens and share mod icons across catalog and overview.
@@ -13,6 +17,7 @@ Newest first.
   (bcdDevice 0x0542); every host claims the lowest free one, and a second tab of the web app stays
   on ADB. PC Display 0.6.0 and Screen Cast 0.5.0 stream over the control link (`tg_stream.h`), on a
   link interface of their own while one is free, also over ADB, and can run at the same time.
+- Web app: cache verified mod attestations with bounded concurrency, avoid polling settings for hidden mod tabs, and pre-index catalog lookups.
 
 ### Fixed
 
