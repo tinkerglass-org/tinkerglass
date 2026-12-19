@@ -14,6 +14,7 @@ import { device, firmwareFromBuild, firmwareInfo, type FirmwareInfo } from "#cor
 import { sleep, type Device } from "#core/device.ts";
 import type { GitHubRelease } from "#core/github-mod.ts";
 import { tgd, isHealthy, status as tgdStatus, suspect, type TgdStatus } from "#core/tgd.ts";
+import { checkHardware } from "#core/hardware.ts";
 import { enterUsbMode, install, maybeEnterUsbMode, reloadSession, setBootStart, setSafeMode, startSession, uninstall, type SessionOpts, type SessionResult } from "#core/install.ts";
 import { AdbGoggles, LinkGoggles, dataPath, type Goggles } from "#core/goggles.ts";
 import { Capability, Role, Topic, USB_CLASS, USB_PROTOCOL, USB_SUBCLASS, connectControl, type ControlLink, type LinkEvent } from "#core/link.ts";
@@ -771,6 +772,14 @@ class App {
         throw new Error("installed mods require an explicit marketplace preview; open Add or remove mods");
       }
       const bundle = confirmed?.prepared.bundle ?? await this.loadBundle();
+      if (!opts.ram) {
+        const dev = this.dev!;
+        const hardware = await checkHardware(dev);
+        if (this.dev !== dev) throw new Error("Goggles changed during the hardware check. Reconnect and try again.");
+        this.log(hardware.detail);
+        if (hardware.state === "warning" && !window.confirm(`${hardware.detail}\n\nContinue with installation?`))
+          throw new Error("Installation cancelled after the hardware warning.");
+      }
       if (endsTry) {
         this.log("ending the temporary install");
         const left = await tgd(this.dev!, "leave-ram");
