@@ -23,9 +23,9 @@ const STRUCTURED_RE = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z) ([DIWE]) (
 const LEVEL_MAP: Record<string, LogLevel> = { D: "debug", I: "info", W: "warn", E: "error" };
 const CODE_MAP: Record<LogLevel, "D" | "I" | "W" | "E"> = { debug: "D", info: "I", warn: "W", error: "E" };
 
-// Matches settings.c:parse_line heuristic for unstructured bridge and host lines.
-const ERROR_HINT_RE = /(?:error|fail|refus|cannot)/i;
-const WARN_HINT_RE = /(?:warn|weak|stale|retry)/i;
+// Matches settings.c:parse_line case-sensitive strstr heuristic for unstructured bridge and host lines.
+const ERROR_HINT_RE = /(?:error|fail|refus|cannot)/;
+const WARN_HINT_RE = /(?:warn|weak|stale|retry)/;
 
 /** Parse one tinkerglass, bridge, or host log line into structured display fields. */
 export function parseLogLine(raw: string): ParsedLogLine {

@@ -38,6 +38,9 @@ test("parseLogLine parses tgc structured lines and classifies unstructured lines
   assert.equal(parseLogLine("warning: clock drift detected").level, "warn");
   assert.equal(parseLogLine("handshake failed: timeout").level, "error");
   assert.equal(parseLogLine("cannot open usb interface").level, "error");
+  // Unstructured classification stays case-sensitive to match settings.c:parse_line.
+  assert.equal(parseLogLine("Error opening usb interface").level, "info");
+  assert.equal(parseLogLine("WARNING: clock drift detected").level, "info");
 });
 
 test("parseLogText, extractLogComponents, filterLogLines, and countLogLevels work across combinations", () => {
