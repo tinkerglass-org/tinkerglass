@@ -1,6 +1,5 @@
 {
   "name": "tinkerglass",
-  "private": true,
   "version": "0.5.0",
   "type": "module",
   "license": "AGPL-3.0-or-later",
@@ -49,5 +48,20 @@
   },
   "optionalDependencies": {
     "usb": "^2.19.2"
-  }
+  },
+  "bin": {
+    "tg": "host/cli/src/main.ts"
+  },
+  "files": [
+    "host/cli/",
+    "host/core/",
+    "device/sdk/panel.ts",
+    "contract/",
+    "package.json",
+    "tsconfig.json"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
+  "description": "Tinkerglass goggles tools and command-line interface"
 }
