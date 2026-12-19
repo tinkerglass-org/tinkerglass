@@ -142,6 +142,8 @@ register(`${MOD}installed`, {
   },
 });
 
+const firstInstallNotice = "Before installing tinkerglass, remove other goggles modifications with their own uninstallers. For natartos, see tg install --replace-natartos.";
+
 async function marketplaceCmd(a: Args, out: Out, apply: boolean): Promise<number> {
     for (const flag of a.flags.keys())
       if (!["bundle", "remove", "mod-proxy", "updates", "temporary", "serial", "json", "allow-untrusted", "id", "tag", "sha256", ...(apply ? ["confirm", "yes"] : [])].includes(flag))
@@ -218,6 +220,7 @@ async function marketplaceCmd(a: Args, out: Out, apply: boolean): Promise<number
         if (change.to.panel) lines.push(`${change.id} includes a web panel`);
       }
     lines.push(...prepared.plan.warnings.map((warning) => `warning: ${warning}`));
+    if (!a.json && !snapshot && !temporary) out(firstInstallNotice);
     lines.push("mods run with device privileges; verify each repository or ZIP before installation");
     if (!apply) lines.push(`to install this exact plan, run mod apply with the same arguments (it asks first), or add --confirm=${confirm}`);
     if (apply) {
@@ -458,6 +461,7 @@ async function installCmd(a: Args, out: Out, target: "vendor" | "ram"): Promise<
   if (installedSnapshot?.mods.length)
     throw new Error("installed mods require mod plan and mod apply; this command would replace them without a preview");
   const cur = await status(dev);
+  if (!a.json && target === "vendor" && !installedSnapshot) out(firstInstallNotice);
   const listed = flagStr(a, "mods")?.split(",").filter(Boolean);
   const pushed = a.pos.filter((p) => !p.startsWith("-"));
   const installed = (cur?.mods ?? []).filter((m) => m.kind !== "core").map((m) => m.id);
