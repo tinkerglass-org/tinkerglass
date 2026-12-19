@@ -115,6 +115,8 @@ export async function startFlatSession(
       return st;
     }
   }
+  // A launcher waiting for the stock UI has a lock but no ui.pid yet.
+  if (!st.running) await stopFlatSession(dev, { pollMs, log });
   throw new Error(`the flat session did not become healthy within ${timeoutMs} ms (see ${FLAT_STATE_DIR}/boot.log, ui.log and ${HEALTH_PATH})`);
 }
 
@@ -123,7 +125,18 @@ export async function stopFlatSession(dev: Device, opts: FlatSessionOpts = {}): 
   const log = opts.log ?? (() => {});
   const timeoutMs = opts.timeoutMs ?? STOP_MS;
   const pollMs = opts.pollMs ?? 250;
-  if (!(await flatSessionStatus(dev)).running) return false;
+  if (!(await flatSessionStatus(dev)).running) {
+    if (!(await exists(dev, "launch.lock")) || await lockIsStale(dev)) return false;
+    log("cancelling a pending start…");
+    const deadline = Date.now() + timeoutMs;
+    // The launcher clears stale requests on entry. Keep the request visible until it exits.
+    do {
+      if (!(await exists(dev, "stop"))) await shOk(dev, `touch ${shq(`${FLAT_STATE_DIR}/stop`)}`);
+      await defaultSleep(pollMs);
+      if (!(await exists(dev, "launch.lock"))) return true;
+    } while (Date.now() <= deadline);
+    throw new Error(`could not confirm cancellation within ${timeoutMs} ms; the launcher may still be active`);
+  }
   log("stopping the modded UI…");
   await dev.sh(`touch ${shq(`${FLAT_STATE_DIR}/stop`)}`);
   const deadline = Date.now() + timeoutMs;

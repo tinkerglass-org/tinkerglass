@@ -240,9 +240,14 @@ rm -f $S/stop
 
 # Wait for the stock UI so DJI finishes its own start-up first.
 n=0
-while [ $n -lt 60 ] && ! pidof dji_glasses >/dev/null; do sleep 1; n=$((n + 1)); done
+while [ $n -lt 60 ] && ! pidof dji_glasses >/dev/null; do
+    [ -f "$S/stop" ] && { log "start cancelled, stay stock"; exit 0; }
+    sleep 1
+    n=$((n + 1))
+done
 pidof dji_glasses >/dev/null || { log "no stock dji_glasses after 60s, abort"; exit 0; }
 sleep 3
+[ -f "$S/stop" ] && { log "start cancelled, stay stock"; exit 0; }
 [ -f $S/DISABLED ] && { log "DISABLED, stay stock"; exit 0; }
 [ $MODE != boot ] || [ -f $S/BOOT ] || { log "start at power-on was turned off, stay stock"; exit 0; }
 
