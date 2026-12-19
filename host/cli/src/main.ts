@@ -193,4 +193,10 @@ export async function main(argv: string[]): Promise<number> {
   }
 }
 
-main(process.argv.slice(2)).then((code) => process.exit(code));
+// Exit once stdout and stderr have flushed: writes to a pipe are asynchronous, and exiting at once
+// would cut off piped output (`tg dev shell … | wc -c`) at the pipe's buffer size.
+const flushed = (s: NodeJS.WriteStream) => new Promise<void>((done) => s.write("", () => done()));
+main(process.argv.slice(2)).then(async (code) => {
+  await Promise.all([flushed(process.stdout), flushed(process.stderr)]);
+  process.exit(code);
+});
