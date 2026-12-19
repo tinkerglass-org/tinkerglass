@@ -4,7 +4,8 @@ import { test } from "node:test";
 import { readBundle, sha256Hex, writeBundle, type BundleMeta, type FileEntry } from "../src/bundle.ts";
 import { device, firmwareInfo } from "../src/contract.ts";
 import type { Device } from "../src/device.ts";
-import { makeFlatPlan } from "../src/flat.ts";
+import { parseFlatIndex } from "../src/flatsession.ts";
+import { flatBinName, flatIndexFiles, makeFlatPlan } from "../src/flat.ts";
 import { validateManifest, type Manifest } from "../src/mod/manifest.ts";
 import { makePlan } from "../src/plan.ts";
 import { installsEnforcing, requireInstallable } from "../src/selinux.ts";
@@ -47,6 +48,33 @@ async function fixture(extra: { path: string; data: string; label: FileEntry["la
   };
   return readBundle(writeBundle(meta, files), "local");
 }
+
+test("flat mod executables keep component boundaries in the menu and installed index", async () => {
+  const paths = ["mods/a_b/bin/c", "mods/a/bin/b_c", "mods/a-b/bin/c", "mods/a/bin/" + "x".repeat(100), "mods/analog/bin/analog_view"];
+  const bundle = await fixture(paths.map((path) => ({ path, data: path, label: "exec", mode: "0755" })));
+  const fw = firmwareInfo("01.00.0900", "zv300");
+  const cfg = fw.flat!;
+  const plan = await makePlan(bundle, { mods: [], bootStart: false }, fw.version, fw.platform);
+  const menu = plan.files.find((f) => f.path === device.files.menu)!;
+  menu.data = enc(paths.map((path) => ["id", "0", "label", "", "", path, ""].join("\t")).join("\n"));
+  const flat = await makeFlatPlan(plan, fw);
+  assert.ok(flat.index.startsWith("tinkerglass-flat 2\n"));
+  assert.equal(parseFlatIndex(flat.index)?.id, plan.id);
+  const index = flatIndexFiles(flat.index, cfg);
+  const rows = new TextDecoder().decode(flat.data.find((f) => f.path === device.files.menu)!.data).split("\n");
+  const old = `tinkerglass-flat 1\nfile vendor ${cfg.vendor_prefix}a_b_c 0755 ${"0".repeat(64)} 42`;
+  assert.equal(flatIndexFiles(old, cfg).find(paths[0])?.size, 42);
+  const names = paths.slice(0, -1).map((path) => flatBinName(path, cfg)!);
+  names.push("/vendor/tg_analog_analog_view");
+  assert.equal(new Set(names).size, paths.length);
+  assert.equal(flatBinName("mods/demo/bin/tool", cfg), cfg.vendor_prefix + "demo_tool");
+  for (const [i, path] of paths.entries()) {
+    assert.ok(names[i].length <= cfg.vendor_prefix.length + 18);
+    assert.equal(rows[i].split("\t")[5], names[i]);
+    assert.equal(flat.vendor.find((f) => f.path === path)?.dest, names[i]);
+    assert.equal(index.find(path)?.dest, names[i]);
+  }
+});
 
 test("flat plan maps preload libraries to /vendor and the rest to /data", async () => {
   const bundle = await fixture();
@@ -106,6 +134,22 @@ test("flat plan maps the boot starter, launcher and rc to /vendor", async () => 
   assert.ok(flat.index.includes("file vendor /vendor/tg_boot.sh 0755"));
   assert.ok(flat.index.includes("file vendor /vendor/tg_boot.rc 0644"));
   assert.ok(flat.index.includes("boot_rc /vendor/tg_boot.rc"));
+});
+
+test("a legacy mod path takes priority over an unrelated runtime file at its compact name", async () => {
+  const fw = firmwareInfo("01.00.0900", "zv300"), cfg = fw.flat!;
+  const path = "mods/a_b/bin/c", compact = flatBinName(path, cfg)!;
+  const legacy = cfg.vendor_prefix + "a_b_c";
+  const old = ["tinkerglass-flat 1", `file vendor ${legacy} 0755 ${"0".repeat(64)} 42`,
+    `file vendor ${compact} 0755 ${"1".repeat(64)} 99`].join("\n");
+  assert.equal(flatIndexFiles(old, cfg).find(path)?.dest, legacy);
+  const bundle = await fixture([path, "bin/" + compact.slice(cfg.vendor_prefix.length)]
+    .map((path) => ({ path, data: path, label: "exec", mode: "0755" })));
+  const plan = await makePlan(bundle, { mods: [], bootStart: false }, fw.version, fw.platform);
+  const flat = await makeFlatPlan(plan, fw);
+  assert.ok(flat.index.startsWith("tinkerglass-flat 1\n"));
+  assert.equal(flat.vendor.find((f) => f.path === path)?.dest, legacy);
+  assert.equal(flatIndexFiles(flat.index, cfg).find(path)?.dest, legacy);
 });
 
 test("bundle ingress rejects a mode outside the file allowlist", async () => {

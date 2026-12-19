@@ -5,7 +5,7 @@ import { sha256Hex } from "./bundle.ts";
 import { device, type FlatInstallConfig, type FirmwareInfo } from "./contract.ts";
 import type { Plan } from "./plan.ts";
 import { dirName } from "./mod/manifest.ts";
-import { flatVendorPath } from "./vendorpush.ts";
+import { flatVendorPath, shortHash } from "./vendorpush.ts";
 
 const VENDOR_ROOT = "/vendor/";
 
@@ -62,17 +62,37 @@ export function flatLibName(path: string, cfg: Pick<FlatInstallConfig, "vendor_p
   return `${cfg.vendor_prefix}${stem}.so`;
 }
 
+const MAX_MOD_BIN = 18;
+const MOD_BIN = /^mods\/([A-Za-z0-9_.-]+)\/bin\/([A-Za-z0-9_.-]+)$/;
+
 /** Flat name in /vendor for an executable under core/bin or mods/<id>/bin. Enforcing N3:
  *  dji_services may only execute vendor_file files, not binaries under /data (system_data_file). */
-export function flatBinName(path: string, cfg: Pick<FlatInstallConfig, "vendor_prefix">): string | null {
+export function flatBinName(path: string, cfg: Pick<FlatInstallConfig, "vendor_prefix">, format: 1 | 2 = 2): string | null {
   const safe = (s: string) => s.replace(/[^A-Za-z0-9_]/g, "_");
   const core = /^core\/bin\/([A-Za-z0-9_.-]+)$/.exec(path);
   if (core) return `${cfg.vendor_prefix}${safe(core[1])}`;
   const rt = /^bin\/([A-Za-z0-9_.-]+)$/.exec(path);
   if (rt) return `${cfg.vendor_prefix}${safe(rt[1])}`;
-  const mod = /^mods\/([A-Za-z0-9_.-]+)\/bin\/([A-Za-z0-9_.-]+)$/.exec(path);
-  if (mod) return `${cfg.vendor_prefix}${safe(mod[1])}_${safe(mod[2])}`;
+  const mod = MOD_BIN.exec(path);
+  if (mod) {
+    if (format === 1) return cfg.vendor_prefix + safe(`${mod[1]}_${mod[2]}`);
+    // Preserve short, unambiguous names. Otherwise use two fixed-width fields
+    // within the service command budget. The planner still rejects duplicates.
+    const name = `${mod[1]}_${mod[2]}`;
+    return /^[A-Za-z0-9]+_[A-Za-z0-9]+$/.test(name) && name.length <= MAX_MOD_BIN
+      ? cfg.vendor_prefix + name : compactModName(path, cfg);
+  }
   return null;
+}
+
+function compactModName(path: string, cfg: Pick<FlatInstallConfig, "vendor_prefix">): string {
+  const [, id, program] = MOD_BIN.exec(path)!;
+  return cfg.vendor_prefix + `m${shortHash(id)}${shortHash(program)}`;
+}
+
+export function flatIndexFormat(text: string): 1 | 2 | null {
+  const header = text.split("\n", 1)[0].trim();
+  return header === "tinkerglass-flat 1" ? 1 : header === "tinkerglass-flat 2" ? 2 : null;
 }
 
 export interface FlatIndexFile { dest: string; mode: string; hash: string; size: number }
@@ -80,6 +100,8 @@ export interface FlatIndexFile { dest: string; mode: string; hash: string; size:
 /** The installed files of a flat.index by their path in the bundle. An executable's entry names only
  *  its /vendor file, so `find` gets there from the bundle path; `files` lists the others. */
 export function flatIndexFiles(text: string, cfg: FlatInstallConfig): { files: Map<string, FlatIndexFile>; all: FlatIndexFile[]; find: (path: string) => FlatIndexFile | undefined } {
+  const format = flatIndexFormat(text);
+  if (!format) throw new Error("unsupported flat index format");
   const lines = text.split("\n").map((line) => line.split(" "));
   const source = new Map([[cfg.boot_so, "lib/bootstrap.so"], [cfg.boot_script, "boot.sh"], [cfg.boot_rc, device.files.boot_rc]]);
   for (const f of lines) if (f[0] === "preload" && f.length === 3) source.set(f[1], f[2]);
@@ -100,7 +122,18 @@ export function flatIndexFiles(text: string, cfg: FlatInstallConfig): { files: M
     if (path !== undefined) files.set(path, entry);
     else vendor.set(dest, entry);
   }
-  return { files, all: [...files.values(), ...vendor.values()], find: (path) => files.get(path) ?? vendor.get(flatBinName(path, cfg) ?? "") };
+  // Earlier format-2 indexes used a single naming rule and have no bin rows.
+  const bins = new Map<string, string>();
+  for (const [tag, path, dest, ...extra] of lines) {
+    if (format !== 2 || tag !== "bin") continue;
+    if (!path || !safe(path) || !MOD_BIN.test(path) || extra.length || bins.has(path) || !vendor.has(dest) ||
+        (dest !== flatBinName(path, cfg, 1) && dest !== compactModName(path, cfg)))
+      throw new Error("invalid installed index bin");
+    bins.set(path, dest);
+  }
+  const find = (path: string) => files.get(path) ?? vendor.get(
+    bins.size && MOD_BIN.test(path) ? bins.get(path) ?? "" : flatBinName(path, cfg, format) ?? "");
+  return { files, all: [...files.values(), ...vendor.values()], find };
 }
 
 /** menu file runs whose program moved to flat /vendor become absolute /vendor/... paths. */
@@ -161,9 +194,23 @@ export async function makeFlatPlan(plan: Plan, fw: FirmwareInfo): Promise<FlatPl
   }
   // Executables too: dji_services (the UI's domain) cannot execute system_data_file under
   // /data, only vendor_file flat in /vendor.
-  for (const f of plan.files) {
-    if (f.entry.label !== "exec" || vendorBySrc.has(f.path)) continue;
-    const bdest = flatBinName(f.path, cfg);
+  const executables = plan.files.filter((f) => f.entry.label === "exec" && !vendorBySrc.has(f.path));
+  // Count before assigning so file order never decides which mod gets a name.
+  const occupied = new Set(seen.keys()), collisions = new Set<string>();
+  for (const { path } of executables) {
+    const dest = flatBinName(path, cfg, 1);
+    if (!dest) continue;
+    if (occupied.has(dest)) collisions.add(dest);
+    occupied.add(dest);
+  }
+  let format: 1 | 2 = 1;
+  for (const f of executables) {
+    let bdest = flatBinName(f.path, cfg, 1);
+    if (bdest && MOD_BIN.test(f.path) &&
+        (collisions.has(bdest) || bdest.length > cfg.vendor_prefix.length + MAX_MOD_BIN)) {
+      bdest = compactModName(f.path, cfg);
+      format = 2;
+    }
     if (!bdest) throw new Error(`flat /vendor plan has no flat name for executable ${f.path}`);
     flatVendorPath(bdest);
     const other = seen.get(bdest);
@@ -185,7 +232,7 @@ export async function makeFlatPlan(plan: Plan, fw: FirmwareInfo): Promise<FlatPl
   for (const p of preload) {
     if (!plan.files.some((f) => f.path === p.src)) throw new Error(`plan has no file for preload ${p.src}`);
   }
-  const index = new TextEncoder().encode(flatIndex(plan, cfg, files, preload));
+  const index = new TextEncoder().encode(flatIndex(plan, cfg, files, preload, format));
   const indexPath = "flat.index";
   const indexPathDest = `${cfg.data_current}/${indexPath}`;
   files.push({
@@ -202,10 +249,13 @@ export async function makeFlatPlan(plan: Plan, fw: FirmwareInfo): Promise<FlatPl
   };
 }
 
-function flatIndex(plan: Plan, cfg: FlatInstallConfig, files: FlatStageFile[], preload: { src: string; dest: string }[]): string {
-  const lines = ["tinkerglass-flat 1", `version ${plan.version}`, `id ${plan.id}`, "layout vendor_flat",
+function flatIndex(plan: Plan, cfg: FlatInstallConfig, files: FlatStageFile[], preload: { src: string; dest: string }[], format: 1 | 2): string {
+  const lines = [`tinkerglass-flat ${format}`, `version ${plan.version}`, `id ${plan.id}`, "layout vendor_flat",
     `data ${cfg.data_current}`, `boot_so ${cfg.boot_so}`, `boot_script ${cfg.boot_script}`, `boot_rc ${cfg.boot_rc}`];
   for (const f of files) lines.push(`file ${f.kind} ${f.dest} ${f.mode} ${f.sha256} ${f.data.length}`);
+  if (format === 2) {
+    for (const f of files) if (f.kind === "vendor" && MOD_BIN.test(f.path)) lines.push(`bin ${f.path} ${f.dest}`);
+  }
   for (const p of preload) lines.push(`preload ${p.dest} ${p.src}`);
   for (const m of plan.mods) lines.push(`mod ${m.manifest.id} ${m.manifest.version} ${m.manifest.id.startsWith("core.") ? "core" : "mod"}`);
   for (const m of plan.mods) lines.push(`dir ${dirName(m.manifest.id)}`);
