@@ -178,7 +178,7 @@ export async function install(dev: Device, bundle: Bundle, sel: Selection, opts:
   if (sel.bootStart && !ram && !opts.firmware.bootStart)
     log(`this firmware has no known boot trigger (${opts.firmware.bootStartNote ?? "untested"}); installing without boot start`);
   if (ram && sel.bootStart) log("a RAM install cannot start at boot; installing without boot start");
-  const plan = await makePlan(bundle, { ...sel, bootStart }, opts.firmware.version);
+  const plan = await makePlan(bundle, { ...sel, bootStart }, opts.firmware.version, opts.firmware.platform);
   if (opts.firmware.version === null && plan.mods.some((mod) => mod.manifest.schema === 3))
     throw new Error("cannot install schema 3 mods without a known firmware version");
   if (ram && !fitsRamInstall(plan))
@@ -473,11 +473,11 @@ export async function startSession(dev: Device, o: SessionOpts): Promise<Session
  * Waits for health like a start. */
 export async function reloadSession(dev: Device, o: SessionOpts): Promise<SessionResult> {
   const s = await status(dev);
-  const ui = sessionView(s).ui;
-  if (!s?.session.running || !ui) return startSession(dev, o);
+  const v = sessionView(s);
+  if (!s?.session.running || (!v.ui && !v.headless)) return startSession(dev, o);
   const { log } = o;
   log("reloading the mods…");
   await shOk(dev, `echo host > ${shq(devPath("run", device.files.reload_req))}`);
-  const after = await waitHealthy(dev, { log, timeoutMs: o.healthTimeoutMs, progress: o.session, running: o.running, notUi: ui });
-  return { ok: isHealthy(after) && sessionView(after).ui !== ui, status: after };
+  const after = await waitHealthy(dev, { log, timeoutMs: o.healthTimeoutMs, progress: o.session, running: o.running, notUi: v.ui ?? undefined });
+  return { ok: isHealthy(after) && (v.headless || sessionView(after).ui !== v.ui), status: after };
 }

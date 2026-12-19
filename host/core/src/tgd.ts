@@ -1,11 +1,13 @@
 // Client for the on-device tgd binary (all commands print one JSON object).
-import { TGD, device } from "./contract.ts";
+import { TGD, device, platformInfo } from "./contract.ts";
 import { shq, type Device } from "./device.ts";
+import { RUNCON, domainPrefix } from "./selinux.ts";
 
 export interface TgdStatus {
   ok: true;
   tgd: string;
   installed: boolean;
+  headless?: boolean;
   version?: string;
   dir?: string;
   index_error?: string;
@@ -41,8 +43,18 @@ export interface TgdStatus {
 
 export type TgdResult = { ok: true; [k: string]: unknown } | { ok: false; error: string };
 
+/** On "domain" platforms every tgd run goes through the session domain (tgd remounts /vendor,
+ *  sets properties, execs services — all refused to `su` there); the start/usb callers already
+ *  pass a runcon'd binary, so only the flip-and-probe loop is prefixed then. A compound command
+ *  (`a; b`) is wrapped in sh -c: a leading runcon would cover only the first simple command. */
+export function privileged(dev: Device, cmd: string): string {
+  if (platformInfo(dev.firmware?.platform).selinux !== "domain") return cmd;
+  const run = cmd.startsWith(`${RUNCON} `) ? cmd : `${RUNCON} ${device.init.session_domain} /system/bin/sh -c ${shq(cmd)}`;
+  return `${domainPrefix(dev.firmware)}${run}`;
+}
+
 export async function tgd(dev: Device, args: string, bin = TGD): Promise<TgdResult> {
-  const r = await dev.sh(`${bin} ${args} 2>&1`);
+  const r = await dev.sh(privileged(dev, `${bin} ${args} 2>&1`));
   const line = r.out.trim().split("\n").filter((l) => l.startsWith("{")).pop();
   // a config reply carries passwords: never repeated in an error, whole or cut short
   const raw = args.startsWith("config") ? "" : r.out.trim().slice(-200);
@@ -63,7 +75,7 @@ export async function tgdOk(dev: Device, args: string, bin = TGD): Promise<Recor
 /** null when tinkerglass is not installed (no tgd on the goggles). */
 export async function status(dev: Device): Promise<TgdStatus | null> {
   // one round trip: whether tgd is there, and its status
-  const r = await dev.sh(`if [ -x ${shq(TGD)} ]; then ${TGD} status 2>&1; else echo ${NO_TGD}; fi`);
+  const r = await dev.sh(`if [ -x ${shq(TGD)} ]; then ${privileged(dev, `${TGD} status 2>&1`)}; else echo ${NO_TGD}; fi`);
   if (r.out.includes(NO_TGD)) return null;
   const line = r.out.trim().split("\n").filter((l) => l.startsWith("{")).pop();
   if (!line) throw new Error(`tgd status: no answer (${r.out.trim().slice(-200) || `exit ${r.code}`})`);

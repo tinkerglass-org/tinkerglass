@@ -1,6 +1,7 @@
 {
   "schema": 2,
   "id": "core.menu",
+  "platforms": ["zv902"],
   "name": "Menu",
   "version": "1.1.0",
   "summary": "Adds mod entries to the goggles' More menu and starts their apps.",

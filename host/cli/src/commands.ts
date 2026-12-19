@@ -5,7 +5,7 @@ import { existsSync, readFileSync, rmSync, statSync, writeFileSync } from "node:
 import { dirname, join } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { readBundle, sha256Hex, type Bundle } from "../../core/src/bundle.ts";
-import { device, devPath, firmware, INTERACTIVE_SHELL, type FirmwareInfo } from "../../core/src/contract.ts";
+import { device, devPath, firmware, INTERACTIVE_SHELL, platformInfo, type FirmwareInfo } from "../../core/src/contract.ts";
 import { shq, sleep, type Device } from "../../core/src/device.ts";
 import { tgd, tgdOk, isHealthy, log as tgdLog, status, suspect, type TgdStatus } from "../../core/src/tgd.ts";
 import { bootStartText, stateUnreadable } from "../../core/src/bootstart.ts";
@@ -86,16 +86,16 @@ async function loadBundle(a: Args, out: Out, includeLocalMods: boolean, namedLoc
 /** tgd's check does not require frames (with the screens off the UI may draw nothing), but a
  *  healthy session that drew none is worth a word: a leftover app may hold the display. */
 async function framesNote(dev: Device, out: Out): Promise<void> {
-  const r = sessionView(await status(dev).catch(() => null)).report;
-  if (r && r.frames === 0)
-    out(`warning: the UI drew no frames in its first ${r.t} s (screens off? something else holding the display? ./tg logs --all)`);
+  const v = sessionView(await status(dev).catch(() => null));
+  if (!v.headless && v.report && v.report.frames === 0)
+    out(`warning: the UI drew no frames in its first ${v.report.t} s (screens off? something else holding the display? ./tg logs --all)`);
 }
 
 function describe(s: TgdStatus | null): string {
   if (!s) return "tinkerglass is not installed";
   const lines = [
     `tinkerglass ${s.version ?? "?"} (${s.dir ?? "no current version"}), tgd ${s.tgd}`,
-    `session: ${s.session.running ? (isHealthy(s) ? "running, healthy" : "running, not yet healthy") : "not running"}; stock UI ${s.stock_ui || "?"}`,
+    `session: ${s.session.running ? (isHealthy(s) ? "running, healthy" : "running, not yet healthy") : "not running"}; ${s.headless ? "headless" : `stock UI ${s.stock_ui || "?"}`}`,
     stateUnreadable(s) ? `boot start: unknown (${stateUnreadable(s)})` :
     s.disabled ? "boot start: NEVER (the kill switch: no session starts, at power-on or by hand, until ./tg boot on or off)" :
     `boot start: ${s.armed ? `armed (${s.attempts}/${s.attempts_max} failed starts)${s.boot_trigger === false ? ", but NO TRIGGER planted (./tg boot on)" : s.boot_trigger === null ? ", trigger not readable (access denied)" : ""}` : s.boot_start_installed ? "installed, not armed" : "off"}` +
@@ -463,7 +463,7 @@ async function installCmd(a: Args, out: Out, target: "vendor" | "ram"): Promise<
   const installed = (cur?.mods ?? []).filter((m) => m.kind !== "core").map((m) => m.id);
   const mods = listed ?? (pushed.length ? [...new Set([...installed, ...pushed])]
     : hasLocalMods ? bundle.meta.mods.filter((mod) => !mod.manifest.id.startsWith("core.")).map((mod) => mod.manifest.id)
-    : installed.length ? installed : defaultSelection(bundle));
+    : installed.length ? installed : defaultSelection(bundle, fw.platform));
   if (a.flags.has("boot-start") && !fw.bootStart)
     throw new Error(`boot start is not possible on firmware ${fw.version ?? "unknown"}: ${fw.bootStartNote ?? "untested"}`);
   // reinstalling keeps a boot start the user armed; it is never turned on implicitly
@@ -765,13 +765,17 @@ register("doctor", {
       : (add("goggles", false, "no ADB device (./tg adb)"), null);
     if (dev) {
       const fw = deviceFirmware(dev);
+      const plat = platformInfo(fw.platform);
+      add("platform", true, `${plat.name} (${plat.id}${plat.headless ? ", headless" : ""})`);
       add("firmware", fw.status === "supported", `${fw.version ?? "unknown"} (${fw.status}; latest ${fw.latest})`);
-      add("selinux", dev.permissive, dev.permissive ? "permissive" : stayedEnforcing(fw));
+      add("selinux", dev.permissive, dev.permissive
+        ? (plat.selinux === "domain" ? `enforcing; privileged work runs as ${device.init.session_domain}` : "permissive")
+        : stayedEnforcing(fw));
       const ro = (await dev.sh("grep ' /vendor ' /proc/mounts")).out;
       add("/vendor read-only", /\sro[,\s]/.test(ro), ro.trim().split(" ").slice(3, 4).join("") || "?");
       const df = (await dev.sh("df /vendor /data 2>/dev/null | tail -n 2")).out.trim().replace(/\s+/g, " ");
       add("free space", true, df);
-      if (a.flags.has("replace-natartos")) {
+      if (a.flags.has("replace-natartos") && !plat.headless) {
         const legacy = await detectLegacy(dev);
         add("no old natartos", !legacy.present && !legacy.leftovers, legacy.present || legacy.leftovers
           ? `natartos ${legacy.version ?? ""} ${legacy.present ? "files" : "leftovers in /data"} present${legacy.running ? ", running" : ""} (tg install --replace-natartos removes them)` : "none");
@@ -781,8 +785,10 @@ register("doctor", {
         add("tinkerglass", true, s ? `${s.version}${s.ram ? " (temporary install)" : ""} ${isHealthy(s) ? "healthy" : s.session.running ? "starting" : "not running"}` : "not installed");
         if (s) add("directories", !s.tree, s.tree ?? "all present, modes and labels as in the contract");
       }
-      const ui = (await dev.sh("getprop init.svc.dji_glasses")).out.trim();
-      add("stock UI service", ui === "running" || !!s?.session.running, `init.svc.dji_glasses=${ui || "?"}${s?.session.running ? " (session running)" : ""}`);
+      if (!plat.headless) {
+        const ui = (await dev.sh("getprop init.svc.dji_glasses")).out.trim();
+        add("stock UI service", ui === "running" || !!s?.session.running, `init.svc.dji_glasses=${ui || "?"}${s?.session.running ? " (session running)" : ""}`);
+      }
     }
     out(checks.map((c) => `${c.ok ? "ok  " : "WARN"} ${c.name.padEnd(18)} ${c.detail}`).join("\n"), { ok: checks.every((c) => c.ok), checks });
     return 0;

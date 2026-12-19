@@ -10,6 +10,8 @@
  *   mod <id> <version> <kind>
  *   dir <name>                 run/<name> and data/<name> dirs to create
  *   boot_rc <relpath>          fixed rc init parses after ctl.loadrc (boot start)
+ *   session ui|headless        optional; default ui (dji_glasses + preload)
+ *   bypass_key <code>          optional; evdev key code for boot bypass (default TG_BYPASS_KEY_CODE)
  *
  * Unknown record types, duplicates, bad paths or missing references make the
  * whole index invalid. SPDX-License-Identifier: AGPL-3.0-or-later */
@@ -21,6 +23,7 @@
 #define IDX_MAX_FILES TG_LIMIT_MAX_FILES
 #define IDX_MAX_PRELOAD 32
 #define IDX_MAX_MODS 64
+#define IDX_MAX_SERVICES 8
 #define IDX_TOKEN 64
 
 typedef struct {
@@ -38,6 +41,11 @@ typedef struct {
 } idx_mod;
 
 typedef struct {
+    char id[IDX_TOKEN];
+    char path[TG_LIMIT_MAX_PATH + 1];
+} idx_service;
+
+typedef struct {
     char version[IDX_TOKEN];
     char id[16];
     char sdk[IDX_TOKEN];
@@ -47,9 +55,13 @@ typedef struct {
     char preload[IDX_MAX_PRELOAD][TG_LIMIT_MAX_PATH + 1];
     int nmods;
     idx_mod mods[IDX_MAX_MODS];
+    int nservices;
+    idx_service services[IDX_MAX_SERVICES];
     int ndirs;
     char dirs[IDX_MAX_MODS][IDX_TOKEN];
     char rc[TG_LIMIT_MAX_PATH + 1];   /* empty: no boot start */
+    int headless;                      /* 0 = UI session (dji_glasses), 1 = headless */
+    int bypass_key;                    /* 0 = contract default (TG_BYPASS_KEY_CODE) */
 } idx_t;
 
 /* Parse; returns 0 or -1 with a message in err. */

@@ -64,6 +64,14 @@
       "items": { "$ref": "#/$defs/relativePath" }
     },
     "menu": { "type": "array", "items": { "$ref": "#/$defs/menuEntry" } },
+    "service": {
+      "description": "Background program started and supervised by tgd for the life of a session (for headless or daemon mods).",
+      "type": "object",
+      "required": ["run"],
+      "properties": {
+        "run": { "$ref": "#/$defs/key", "description": "Must name an existing build.bins entry; checked at runtime." }
+      }
+    },
     "config": {
       "type": "object",
       "propertyNames": { "$ref": "#/$defs/key" },

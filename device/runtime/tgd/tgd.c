@@ -167,8 +167,10 @@ static int cmd_status(void) {
     idx_t x;
     char err[200];
     int installed = tgd_load_current(&x, err, sizeof err) == 0;
+    int headless = installed ? x.headless : 0;
     tgd_current_dir(cur, sizeof cur);
     printf(",\"installed\":%s", installed ? "true" : "false");
+    printf(",\"headless\":%s", headless ? "true" : "false");
     char terr[300] = "";
     if (installed && tgd_tree_check(&x, terr, sizeof terr) == 0) terr[0] = 0;
     if (installed) {
@@ -412,6 +414,13 @@ static int cmd_safe(int on) {
 
 int tgd_stop_to_stock(void) {
     if (tgd_session_stop(TGD_STOP_WAIT_MS) < 0) return -1;
+    idx_t x;
+    char err[128];
+    if (tgd_load_current(&x, err, sizeof err) == 0) {
+        int headless = x.headless;
+        idx_free(&x);
+        if (headless) return 0;
+    }
     char st[32];
     plat_service_state(TG_INIT_UI_SERVICE, st, sizeof st);
     if (strcmp(st, "running")) plat_service(TG_INIT_UI_SERVICE, 1);

@@ -1,6 +1,7 @@
 {
   "schema": 2,
   "id": "core.settings",
+  "platforms": ["zv902"],
   "name": "Settings",
   "version": "1.6.0",
   "summary": "The goggles' console (More → tinkerglass): Home, a page per installed mod with its switches, settings and status, and the logs.",

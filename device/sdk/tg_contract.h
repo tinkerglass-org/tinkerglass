@@ -196,6 +196,7 @@
 #define TG_USB_VID 11427
 #define TG_USB_PID 32
 #define TG_USB_CONFIG_ADB "acm,adb"
+#define TG_USB_CONFIG_ADB_AIR "rndis,mass_storage,bulk,acm,adb"
 #define TG_USB_CONFIG_STOCK "rndis,mass_storage,bulk,acm"
 #define TG_USB_CONFIG_MODE "tinkerglass,rndis,mass_storage"
 #define TG_USB_MODE_BCD "0x0541"
@@ -212,8 +213,8 @@
 
 /* SELinux: physical addresses of the kernel's selinux_state (tried on any firmware), the
  * enforce byte's offset and the words that identify the struct */
-#define TG_SELINUX_STATE_COUNT 2
-#define TG_SELINUX_STATE { 0x17b6648u, 0x17e6888u }
+#define TG_SELINUX_STATE_COUNT 3
+#define TG_SELINUX_STATE { 0x17b6648u, 0x17e6888u, 0x11c5998u }
 #define TG_SELINUX_ENFORCE_OFFSET 1
 #define TG_SELINUX_SIGNATURE_COUNT 2
 #define TG_SELINUX_SIGNATURE { 0x01000100u, 0x01000000u }

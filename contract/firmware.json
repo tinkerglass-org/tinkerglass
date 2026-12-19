@@ -2,7 +2,7 @@
   "$comment": "Firmware support matrix. The values at the top are used on every firmware, known or not. Keys under firmware are the formal versions the goggles report in the DUML handshake; an entry holds only what was verified on that version on a live device, never from a dump. untested: reported working elsewhere (ADB root only), build unknown. A firmware without an entry gets no boot start.",
   "latest": "01.00.1600",
   "$comment_selinux": "Physical addresses of the kernel's selinux_state, all tried on any firmware: the enforce byte (address + selinux_enforce_offset) is written only where the 32-bit word is one of selinux_signature (initialized, enforcing or permissive), so a wrong address writes nothing and one found on a new kernel is simply added.",
-  "selinux_state": ["0x17b6648", "0x17e6888"],
+  "selinux_state": ["0x17b6648", "0x17e6888", "0x11c5998"],
   "selinux_enforce_offset": 1,
   "selinux_signature": ["0x01000100", "0x01000000"],
   "$comment_adb": "adb_cmd_id: the DUML command that enables ADB; scan_cmd_ids: what the host tries next when it does not (Developer mode).",
@@ -24,6 +24,40 @@
       "status": "untested",
       "boot_start": false,
       "boot_start_note": "the boot hook is verified on 01.00.1600 only"
+    }
+  },
+  "platforms": {
+    "zv902": {
+      "latest": "01.00.1600",
+      "firmware": {
+        "01.00.1600": {
+          "status": "supported",
+          "build": "10.00.67.17",
+          "boot_start": true,
+          "boot_start_note": "init never reads an rc from writable storage, but upgrade_test's saved-command hook runs a fixed line from /cache/upgrade_test on every normal boot; that line sets ctl.loadrc, which makes init parse /vendor/tinkerglass/boot.rc in RAM. Boot start stays off until `tg boot on`."
+        },
+        "01.00.1500": {
+          "status": "untested",
+          "boot_start": false,
+          "boot_start_note": "the boot hook is verified on 01.00.1600 only"
+        },
+        "01.00.0900": {
+          "status": "untested",
+          "boot_start": false,
+          "boot_start_note": "the boot hook is verified on 01.00.1600 only"
+        }
+      }
+    },
+    "za530": {
+      "latest": "01.00.0400",
+      "firmware": {
+        "01.00.0400": {
+          "status": "supported",
+          "build": "10.00.17.07",
+          "boot_start": false,
+          "boot_start_note": "boot start on O4 Air Unit (01.00.0400) is not yet validated on hardware"
+        }
+      }
     }
   }
 }
