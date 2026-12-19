@@ -17,6 +17,7 @@
 #define TG_PATH_BOOTMODE "/sys/devices/platform/soc/soc:bootmode/bootmode"
 #define TG_PATH_AGING_STATE "/data/dji/amt/state"
 #define TG_PATH_BLACKBOX_LOG "/blackbox/system/system.log"
+#define TG_PATH_SDCARD "/mnt/media_rw/sdcard0"
 #define TG_PATH_DATA_ROOT "/data/tinkerglass"
 #define TG_PATH_CONFIG "/data/tinkerglass/config"
 #define TG_PATH_DATA "/data/tinkerglass/data"
