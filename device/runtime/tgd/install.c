@@ -213,12 +213,6 @@ int cmd_leave_ram(void) {
     return 0;
 }
 
-int tgd_is_ram(void) {
-    char root[TGC_PATH_MAX];
-    vendor_root(root, sizeof root);
-    return plat_is_tmpfs(root);
-}
-
 static int verify_stage(const idx_t *x, const char *stage, long long *total, char *err, int errlen) {
     *total = 0;
     for (int i = 0; i < x->nfiles; i++) {
@@ -706,8 +700,9 @@ int cmd_uninstall(int purge) {
         if (left) tgc_log('I', "tgd", "%d busy version(s) stay on /vendor until idle", left);
     }
 
-    /* user config and data stay unless purged; state, run and stage go */
-    const char *gone[] = { TG_PATH_STATE, TG_PATH_RUN, TG_PATH_STAGE, TG_PATH_UPLOADS };
+    /* user config and data stay unless purged; state, run, uploads and the temp folder go (this
+     * tgd may run from there: its inode stays) */
+    const char *gone[] = { TG_PATH_STATE, TG_PATH_RUN, TG_PATH_UPLOADS, TG_PATH_TMP };
     for (size_t i = 0; i < sizeof gone / sizeof gone[0]; i++) {
         char p[TGC_PATH_MAX];
         tgc_path(p, sizeof p, gone[i]);

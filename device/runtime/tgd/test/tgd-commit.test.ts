@@ -560,7 +560,17 @@ describe("commit", () => {
     writeFileSync(cfg, "not a directory");
     const p = spawnSync(join(r.dir, "vendor/tinkerglass", String(v), "bin/tgd"), ["uninstall", "--purge"], { env: r.env, encoding: "utf8" });
     assert.match(p.stdout, /"ok":true/, p.stdout + p.stderr);
-    assert.ok(!existsSync(join(r.dir, "data/tinkerglass")));
+    assert.ok(!existsSync(join(r.dir, "data/tinkerglass")), "the temp folder with it");
+  });
+
+  test("an installed tgd uninstalls from its copy in the temp folder, which goes too (config and data stay)", () => {
+    const r = makeRoot();
+    const v = tgd(r, "commit", stage(r, { binaries: { "bin/tgd": readFileSync(TGD) } })).dir;
+    const p = spawnSync(join(r.dir, "vendor/tinkerglass", String(v), "bin/tgd"), ["uninstall"], { env: r.env, encoding: "utf8" });
+    assert.match(p.stdout, /"ok":true/, p.stdout + p.stderr);
+    assert.ok(!existsSync(join(r.dir, "vendor/tinkerglass")));
+    assert.ok(!existsSync(join(r.dir, "data/tinkerglass/tmp")), "no copy left: the temp folder is not user data");
+    assert.ok(existsSync(join(r.dir, "data/tinkerglass/config")));
   });
 
   test("the boot rc is installed at a fixed path; a reinstall keeps it byte-identical", () => {
