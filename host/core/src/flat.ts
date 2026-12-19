@@ -79,10 +79,15 @@ export function flatBinName(path: string, cfg: Pick<FlatInstallConfig, "vendor_p
     // Preserve short, unambiguous names. Otherwise use two fixed-width fields
     // within the service command budget. The planner still rejects duplicates.
     const name = `${mod[1]}_${mod[2]}`;
-    return cfg.vendor_prefix + (/^[A-Za-z0-9]+_[A-Za-z0-9]+$/.test(name) && name.length <= MAX_MOD_BIN
-      ? name : `m${shortHash(mod[1])}${shortHash(mod[2])}`);
+    return /^[A-Za-z0-9]+_[A-Za-z0-9]+$/.test(name) && name.length <= MAX_MOD_BIN
+      ? cfg.vendor_prefix + name : compactModName(path, cfg);
   }
   return null;
+}
+
+function compactModName(path: string, cfg: Pick<FlatInstallConfig, "vendor_prefix">): string {
+  const [, id, program] = MOD_BIN.exec(path)!;
+  return cfg.vendor_prefix + `m${shortHash(id)}${shortHash(program)}`;
 }
 
 export function flatIndexFormat(text: string): 1 | 2 | null {
@@ -117,7 +122,17 @@ export function flatIndexFiles(text: string, cfg: FlatInstallConfig): { files: M
     if (path !== undefined) files.set(path, entry);
     else vendor.set(dest, entry);
   }
-  const find = (path: string) => files.get(path) ?? vendor.get(flatBinName(path, cfg, format) ?? "");
+  // Earlier format-2 indexes used a single naming rule and have no bin rows.
+  const bins = new Map<string, string>();
+  for (const [tag, path, dest, ...extra] of lines) {
+    if (format !== 2 || tag !== "bin") continue;
+    if (!path || !safe(path) || !MOD_BIN.test(path) || extra.length || bins.has(path) || !vendor.has(dest) ||
+        (dest !== flatBinName(path, cfg, 1) && dest !== compactModName(path, cfg)))
+      throw new Error("invalid installed index bin");
+    bins.set(path, dest);
+  }
+  const find = (path: string) => files.get(path) ?? vendor.get(
+    bins.size && MOD_BIN.test(path) ? bins.get(path) ?? "" : flatBinName(path, cfg, format) ?? "");
   return { files, all: [...files.values(), ...vendor.values()], find };
 }
 
@@ -180,19 +195,22 @@ export async function makeFlatPlan(plan: Plan, fw: FirmwareInfo): Promise<FlatPl
   // Executables too: dji_services (the UI's domain) cannot execute system_data_file under
   // /data, only vendor_file flat in /vendor.
   const executables = plan.files.filter((f) => f.entry.label === "exec" && !vendorBySrc.has(f.path));
-  // Keep the entire index readable by older hosts whenever the original
-  // destinations are distinct and fit. Never mix naming rules in one index.
-  const legacy = new Set(seen.keys());
-  const compact = executables.some(({ path }) => {
+  // Count before assigning so file order never decides which mod gets a name.
+  const occupied = new Set(seen.keys()), collisions = new Set<string>();
+  for (const { path } of executables) {
     const dest = flatBinName(path, cfg, 1);
-    if (!dest) return false;
-    if (legacy.has(dest) || (MOD_BIN.test(path) && dest.length > cfg.vendor_prefix.length + MAX_MOD_BIN)) return true;
-    legacy.add(dest);
-    return false;
-  });
-  const format = compact ? 2 : 1;
+    if (!dest) continue;
+    if (occupied.has(dest)) collisions.add(dest);
+    occupied.add(dest);
+  }
+  let format: 1 | 2 = 1;
   for (const f of executables) {
-    const bdest = flatBinName(f.path, cfg, format);
+    let bdest = flatBinName(f.path, cfg, 1);
+    if (bdest && MOD_BIN.test(f.path) &&
+        (collisions.has(bdest) || bdest.length > cfg.vendor_prefix.length + MAX_MOD_BIN)) {
+      bdest = compactModName(f.path, cfg);
+      format = 2;
+    }
     if (!bdest) throw new Error(`flat /vendor plan has no flat name for executable ${f.path}`);
     flatVendorPath(bdest);
     const other = seen.get(bdest);
@@ -235,6 +253,9 @@ function flatIndex(plan: Plan, cfg: FlatInstallConfig, files: FlatStageFile[], p
   const lines = [`tinkerglass-flat ${format}`, `version ${plan.version}`, `id ${plan.id}`, "layout vendor_flat",
     `data ${cfg.data_current}`, `boot_so ${cfg.boot_so}`, `boot_script ${cfg.boot_script}`, `boot_rc ${cfg.boot_rc}`];
   for (const f of files) lines.push(`file ${f.kind} ${f.dest} ${f.mode} ${f.sha256} ${f.data.length}`);
+  if (format === 2) {
+    for (const f of files) if (f.kind === "vendor" && MOD_BIN.test(f.path)) lines.push(`bin ${f.path} ${f.dest}`);
+  }
   for (const p of preload) lines.push(`preload ${p.dest} ${p.src}`);
   for (const m of plan.mods) lines.push(`mod ${m.manifest.id} ${m.manifest.version} ${m.manifest.id.startsWith("core.") ? "core" : "mod"}`);
   for (const m of plan.mods) lines.push(`dir ${dirName(m.manifest.id)}`);

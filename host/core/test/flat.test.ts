@@ -50,7 +50,7 @@ async function fixture(extra: { path: string; data: string; label: FileEntry["la
 }
 
 test("flat mod executables keep component boundaries in the menu and installed index", async () => {
-  const paths = ["mods/a_b/bin/c", "mods/a/bin/b_c", "mods/a-b/bin/c", "mods/a/bin/" + "x".repeat(100)];
+  const paths = ["mods/a_b/bin/c", "mods/a/bin/b_c", "mods/a-b/bin/c", "mods/a/bin/" + "x".repeat(100), "mods/analog/bin/analog_view"];
   const bundle = await fixture(paths.map((path) => ({ path, data: path, label: "exec", mode: "0755" })));
   const fw = firmwareInfo("01.00.0900", "zv300");
   const cfg = fw.flat!;
@@ -64,7 +64,8 @@ test("flat mod executables keep component boundaries in the menu and installed i
   const rows = new TextDecoder().decode(flat.data.find((f) => f.path === device.files.menu)!.data).split("\n");
   const old = `tinkerglass-flat 1\nfile vendor ${cfg.vendor_prefix}a_b_c 0755 ${"0".repeat(64)} 42`;
   assert.equal(flatIndexFiles(old, cfg).find(paths[0])?.size, 42);
-  const names = paths.map((path) => flatBinName(path, cfg)!);
+  const names = paths.slice(0, -1).map((path) => flatBinName(path, cfg)!);
+  names.push("/vendor/tg_analog_analog_view");
   assert.equal(new Set(names).size, paths.length);
   assert.equal(flatBinName("mods/demo/bin/tool", cfg), cfg.vendor_prefix + "demo_tool");
   for (const [i, path] of paths.entries()) {
