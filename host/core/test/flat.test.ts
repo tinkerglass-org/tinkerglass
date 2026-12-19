@@ -151,3 +151,7 @@ test("a legacy mod path takes priority over an unrelated runtime file at its com
   assert.equal(flat.vendor.find((f) => f.path === path)?.dest, legacy);
   assert.equal(flatIndexFiles(flat.index, cfg).find(path)?.dest, legacy);
 });
+
+test("bundle ingress rejects a mode outside the file allowlist", async () => {
+  await assert.rejects(fixture([{ path: "extra", data: "x", label: "file", mode: "0777" as FileEntry["mode"] }]), /invalid file mode/);
+});
