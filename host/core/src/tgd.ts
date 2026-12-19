@@ -27,6 +27,7 @@ export interface TgdStatus {
   vendor_ro: boolean | null;
   /** RAM try mounted over the vendor root */
   ram: boolean;
+  ram_install_id?: string;
   /** first problem in the directory tree (read-only check), null when fine */
   tree: string | null;
   /** tinkerglass USB mode (own control 0, control 1 and video interfaces; ADB without DUML):

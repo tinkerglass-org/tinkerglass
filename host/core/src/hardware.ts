@@ -42,3 +42,22 @@ export async function checkHardware(dev: Pick<Device, "sh">): Promise<HardwareCh
     return unknown;
   }
 }
+
+/** Run before reading the reviewed state. The prompt may stay open indefinitely. */
+export async function withHardwareCheck(
+  dev: Pick<Device, "sh">, ram: boolean, current: () => boolean, log: (line: string) => void,
+  confirm: (message: string) => boolean, proceed: () => Promise<void>,
+): Promise<void> {
+  const requireCurrent = () => {
+    if (!current()) throw new Error("Goggles changed during the hardware check. Reconnect and try again.");
+  };
+  if (!ram) {
+    const hardware = await checkHardware(dev);
+    requireCurrent();
+    log(hardware.detail);
+    if (hardware.state === "warning" && !confirm(`${hardware.detail}\n\nContinue with installation?`))
+      throw new Error("Installation cancelled after the hardware warning.");
+  }
+  requireCurrent();
+  await proceed();
+}

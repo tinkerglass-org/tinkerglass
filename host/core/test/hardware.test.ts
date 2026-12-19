@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { checkHardware, kernelWarnings } from "../src/hardware.ts";
+import { checkHardware, kernelWarnings, withHardwareCheck } from "../src/hardware.ts";
 
 const io = (time: number, disk = "mmcblk0") =>
   `[  ${time}.000001] blk_update_request: I/O error, dev ${disk}, sector 42`;
@@ -48,4 +48,26 @@ test("the read-only check samples the recent kernel log once", async () => {
   } });
   assert.deepEqual(commands, ["dmesg 2>&1 | tail -n 2048"]);
   assert.equal(result.state, "warning");
+});
+
+test("declining a warning stops both ending the RAM try and installing", async () => {
+  const calls: string[] = [];
+  const dev = { sh: async () => ({ out: io(1) + "\n" + io(2), code: 0 }) };
+  const proceed = async () => { calls.push("leave-ram", "install"); };
+  const run = (accept: boolean) => withHardwareCheck(dev, false, () => true, () => {}, () => accept, proceed);
+  await assert.rejects(run(false), /cancelled/);
+  assert.deepEqual(calls, []);
+  await run(true);
+  assert.deepEqual(calls, ["leave-ram", "install"]);
+});
+
+test("RAM tries skip the check and device replacement cancels a permanent install", async () => {
+  let checks = 0, installs = 0, current = true;
+  const dev = { sh: async () => { checks++; current = false; return { out: io(1), code: 0 }; } };
+  const run = (ram: boolean) => withHardwareCheck(dev, ram, () => current, () => {},
+    () => assert.fail("unexpected prompt"), async () => { installs++; });
+  await run(true);
+  assert.equal(checks, 0);
+  await assert.rejects(run(false), /Goggles changed/);
+  assert.equal(installs, 1);
 });

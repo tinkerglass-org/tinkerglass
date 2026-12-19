@@ -82,7 +82,8 @@ int cmd_finalize(const char *expect, const char *id, int arm);
 int tgd_arm(int on, char *err, size_t n);
 int cmd_rollback(const char *from, const char *id, const char *to);
 int cmd_uninstall(int purge);
-int cmd_leave_ram(void);
+int tgd_ram_receipt(const char *dir, char id[33]);
+int cmd_leave_ram(const char *expected);
 /* usb.c: the tinkerglass USB mode */
 void usb_mode_start(void);   /* boot sessions: enter the mode if enabled; never blocks */
 int usb_mode_enabled(void);  /* the setting (on unless state/usb_mode says off) */

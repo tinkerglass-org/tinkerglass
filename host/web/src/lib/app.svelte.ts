@@ -14,7 +14,7 @@ import { device, firmwareFromBuild, firmwareInfo, type FirmwareInfo } from "#cor
 import { sleep, type Device } from "#core/device.ts";
 import type { GitHubRelease } from "#core/github-mod.ts";
 import { tgd, isHealthy, status as tgdStatus, suspect, type TgdStatus } from "#core/tgd.ts";
-import { checkHardware } from "#core/hardware.ts";
+import { withHardwareCheck } from "#core/hardware.ts";
 import { enterUsbMode, install, maybeEnterUsbMode, reloadSession, setBootStart, setSafeMode, startSession, uninstall, type SessionOpts, type SessionResult } from "#core/install.ts";
 import { AdbGoggles, LinkGoggles, dataPath, type Goggles } from "#core/goggles.ts";
 import { Capability, Role, Topic, USB_CLASS, USB_PROTOCOL, USB_SUBCLASS, connectControl, type ControlLink, type LinkEvent } from "#core/link.ts";
@@ -743,15 +743,22 @@ class App {
       throw new Error("local mods changed; preview the plan again");
   }
 
+  private withInstallCheck(ram: boolean, proceed: (dev: WebAdbDevice, fw: FirmwareInfo) => Promise<void>) {
+    return this.withAdb(async (dev) => {
+      const fw = this.fw ?? firmwareInfo(null);
+      if (fw.status !== "supported" && !this.fwAccepted && !(await this.askFirmware(fw, "install"))) return;
+      return withHardwareCheck(dev, ram, () => this.dev === dev, this.log,
+        (message) => window.confirm(message), () => proceed(dev, fw));
+    });
+  }
+
   /** Install (or update) the mods and start them. Boot start stays as it is: an armed one
    *  stays armed; it is never switched on here (that is its own switch on the overview).
    *  `ram`: a try, gone after the goggles restart. */
   install = (mods: string[], opts: { ram: boolean; downgrade?: boolean; marketplace?: MarketplacePreview }) => {
     const update = !!this.status?.installed && !opts.ram;
-    return this.guard(opts.ram ? "Trying" : opts.downgrade ? "Downgrading" : update ? "Updating" : "Installing", () => this.withAdb(async () => {
-      const fw = this.fw ?? firmwareInfo(null);
-      if (fw.status !== "supported" && !this.fwAccepted && !(await this.askFirmware(fw, "install"))) return;
-      let snapshot = await readInstalledMods(this.dev!);
+    return this.guard(opts.ram ? "Trying" : opts.downgrade ? "Downgrading" : update ? "Updating" : "Installing", () => this.withInstallCheck(opts.ram, async (dev, fw) => {
+      let snapshot = await readInstalledMods(dev);
       const confirmed = opts.marketplace;
       // a persistent install made from a reviewed plan ends the temporary install as its first step
       const endsTry = !opts.ram && !!snapshot?.ram;
@@ -764,7 +771,7 @@ class App {
       if (confirmed) {
         if (JSON.stringify(snapshot) !== JSON.stringify(confirmed.snapshot))
           throw new Error("installed set changed; preview the marketplace plan again");
-        if (!!(await tgdStatus(this.dev!))?.armed !== confirmed.bootStart)
+        if (!!(await tgdStatus(dev))?.armed !== confirmed.bootStart)
           throw new Error("boot start changed; preview the marketplace plan again");
         const selected = confirmed.prepared.plan.mods.filter((mod) => !isCore(mod.manifest.id)).map((mod) => mod.manifest.id);
         if (JSON.stringify(mods) !== JSON.stringify(selected)) throw new Error("selection changed; preview the plan again");
@@ -772,19 +779,16 @@ class App {
         throw new Error("installed mods require an explicit marketplace preview; open Add or remove mods");
       }
       const bundle = confirmed?.prepared.bundle ?? await this.loadBundle();
-      if (!opts.ram) {
-        const dev = this.dev!;
-        const hardware = await checkHardware(dev);
-        if (this.dev !== dev) throw new Error("Goggles changed during the hardware check. Reconnect and try again.");
-        this.log(hardware.detail);
-        if (hardware.state === "warning" && !window.confirm(`${hardware.detail}\n\nContinue with installation?`))
-          throw new Error("Installation cancelled after the hardware warning.");
-      }
+      if (this.dev !== dev) throw new Error("Goggles changed. Reconnect and try again.");
       if (endsTry) {
         this.log("ending the temporary install");
-        const left = await tgd(this.dev!, "leave-ram");
+        const id = snapshot?.ram_install_id;
+        if (!id || !/^[0-9a-f]{32}$/.test(id))
+          throw new Error("Cannot verify this temporary install. Restart the goggles, then preview the plan again.");
+        const left = await tgd(dev, `leave-ram-if-current ${id}`);
         if (!left.ok) throw new Error(left.error);
-        snapshot = await readInstalledMods(this.dev!);
+        snapshot = await readInstalledMods(dev);
+        if (this.dev !== dev || snapshot?.ram) throw new Error("Installation changed. Preview the plan again.");
       }
       this.op = {
         kind: opts.ram ? "try" : opts.downgrade ? "downgrade" : update ? "update" : "install",
@@ -798,7 +802,7 @@ class App {
       this.screen = "working";
       const s = this.session();
       try {
-        const res = await install(this.dev!, bundle, { mods, bootStart: (confirmed?.bootStart ?? !!this.status?.armed) && !opts.ram }, {
+        const res = await install(dev, bundle, { mods, bootStart: (confirmed?.bootStart ?? !!this.status?.armed) && !opts.ram }, {
           firmware: fw, target: opts.ram ? "ram" : "vendor", log: this.log, replaceNatartos: true,
           preflight: async () => {
             if (confirmed?.localBuild) await this.checkLocalRevision(confirmed);
