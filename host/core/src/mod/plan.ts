@@ -279,7 +279,6 @@ export async function planMarketplaceUpdates(
   readExact: (source: ModSource, identity: ModReleaseIdentity) => Promise<GitHubRelease>,
   readLatest: (source: ModSource, selection?: MarketplaceUpdateSelection) => Promise<GitHubRelease>,
   readLocal?: (mod: InstalledMod) => Promise<LocalModRelease>,
-  options: { allowPrerelease?: boolean } = {},
 ): Promise<MarketplacePlan> {
   const removed = new Set(remove);
   const legacy = (installed?.mods ?? []).filter((mod) => !removed.has(mod.id) && !mod.release && !mod.local);
@@ -420,6 +419,7 @@ export async function planMarketplace(
   readLatest: (source: ModSource, selection?: MarketplaceRequestSelection) => Promise<GitHubRelease>,
   local: LocalModRelease[] = [],
   readLocal?: (mod: InstalledMod) => Promise<LocalModRelease>,
+  options: { allowPrerelease?: boolean } = {},
 ): Promise<MarketplacePlan> {
   const selection = validateMarketplaceInput(platform, installed, remove);
   const requested = await resolveRequestedMods(sources, readLatest, undefined, options.allowPrerelease);
