@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { blackboxCommandFrame, DUML_PORTS, frame, makePkt } from "../src/duml.ts";
 import { device, firmware, targetPlatform } from "../src/contract.ts";
-import { enableAdb, resolvePipes, UnknownDeviceError, type UnknownDevice } from "../src/usb.ts";
+import { enableAdb, NoDeviceChosenError, resolvePipes, UnknownDeviceError, type UnknownDevice } from "../src/usb.ts";
 
 type If = { n: number; cls: [number, number, number]; eps: [number, "in" | "out"][] };
 function fakeDevice(ifs: If[]): USBDevice {
@@ -170,6 +170,14 @@ test("enableAdb honors the injectable isN3 override", async () => {
   assert.deepEqual(n3Commands(enablePkts), ["test -f /data/dji/boot-adb.sh", ADB_COMMAND], "the script is there: the probe, then the command once");
   const seq = enablePkts[1][6] | (enablePkts[1][7] << 8);
   assert.equal(hex(enablePkts[1]), hex(blackboxCommandFrame(ADB_COMMAND, seq)));
+});
+
+test("enableAdb: only a closed device list counts as no choice", async () => {
+  const usb = (error: Error) => ({ async requestDevice() { throw error; } }) as unknown as USB;
+  const run = (error: Error) => enableAdb(usb(error), { log: () => {}, confirmFirmware: async () => true });
+  await assert.rejects(run(new DOMException("No device selected.", "NotFoundError")), NoDeviceChosenError);
+  const other = new DOMException("Must be handling a user gesture", "SecurityError");
+  await assert.rejects(run(other), (e) => e === other);
 });
 
 const UNKNOWN_XML = '<dji><device id="wm170" formal="01.00.1600"/></dji>';

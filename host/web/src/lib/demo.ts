@@ -58,6 +58,7 @@ export async function demo(name: string) {
   const base = name.replace(/-untested$/, "");
   switch (base) {
     case "connecting": app.screen = "connecting"; app.stage = "waiting"; app.busy = "Connecting"; break;
+    case "nonechosen": app.noneChosen = true; break;
     case "needclick": app.needClick = true; break;
     case "install": connect(); app.status = null; app.screen = "install"; break;
     case "natartos": connect(); app.status = null; app.legacy = { present: true, running: false, version: "1.4", leftovers: true }; app.screen = "install"; break;
