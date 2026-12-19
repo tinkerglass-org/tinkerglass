@@ -338,8 +338,11 @@ those tokens can read. Keep a token-enabled proxy on a trusted network; do not e
 private releases must remain private. See [proxy configuration](mod-proxy.md#configuration).
 
 `./tg mod installed` reads the current installed set and shows each mod's release source and
-digest, or marks it as legacy when no release metadata was indexed. Invalid or unreadable
-metadata is an error, not a legacy classification.
+digest, or marks it as legacy when no release metadata was indexed. Metadata that is intact but
+that this tinkerglass's schema rejects (a mod built for another version) marks the mod
+*incompatible*: no plan keeps it, a plan that brings the same mod ID replaces it (`--updates` from the
+repository it came from), and any other plan removes it and says so. Metadata that does not match the
+index (hash, size, files) or is not JSON stays an error.
 
 Preview a complete marketplace selection without changing the goggles:
 

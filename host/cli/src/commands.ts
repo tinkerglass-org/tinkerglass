@@ -196,7 +196,7 @@ register("status", {
 });
 
 register(`${MOD}installed`, {
-  summary: "show installed mod release identities and legacy mods",
+  summary: "show installed mod release identities, legacy and incompatible mods",
   usage: "tg mod installed [--serial=S]",
   run: async (a, out) => {
     for (const flag of a.flags.keys())
@@ -206,6 +206,7 @@ register(`${MOD}installed`, {
       const lines = snapshot?.mods.map((mod) => mod.release
         ? `${mod.id} ${mod.version} ${mod.release.identity.source} ${mod.release.identity.tag} sha256:${mod.release.identity.sha256}`
         : mod.local ? `${mod.id} ${mod.version} local ZIP sha256:${mod.local.sha256}`
+        : mod.incompatible ? `${mod.id} ${mod.version} incompatible: built for another tinkerglass version (${mod.incompatible.reason})${mod.incompatible.source ? `; update it from ${mod.incompatible.source}` : ""}`
         : `${mod.id} ${mod.version} (legacy: no release source)`) ?? [];
       out(snapshot ? lines.join("\n") || "no mods installed" : "tinkerglass is not installed", {
         ok: true, snapshot,
@@ -512,14 +513,15 @@ async function installCmd(a: Args, out: Out, target: "vendor" | "ram"): Promise<
         const from = change.from ? `${change.from.version} ${change.from.identity
           ? `${change.from.identity.source} ${change.from.identity.tag} sha256:${change.from.identity.sha256}`
           : change.from.localSha256 ? `local ZIP sha256:${change.from.localSha256}` : "(legacy or local source unknown)"}` : "none";
-        const to = change.to.identity ? `${change.to.version} ${change.to.identity.source} ${change.to.identity.tag} sha256:${change.to.identity.sha256}`
+        const to = !change.to ? "none"
+          : change.to.identity ? `${change.to.version} ${change.to.identity.source} ${change.to.identity.tag} sha256:${change.to.identity.sha256}`
           : change.to.localSha256 ? `${change.to.version} local ZIP sha256:${change.to.localSha256}` : `${change.to.version} local directory`;
         return `${change.action} ${change.id}: ${from} -> ${to}`;
       });
       lines.unshift(`preview only: temporary install ${prepared.plan.dir}; no device changes`);
       for (const change of prepared.changes) {
-        if (change.to.capabilities.length) lines.push(`${change.id} declared behavior: ${change.to.capabilities.join("; ")}`);
-        if (change.to.panel) lines.push(`${change.id} includes a web panel`);
+        if (change.to?.capabilities.length) lines.push(`${change.id} declared behavior: ${change.to.capabilities.join("; ")}`);
+        if (change.to?.panel) lines.push(`${change.id} includes a web panel`);
       }
       lines.push(...prepared.plan.warnings.map((warning) => `warning: ${warning}`));
       lines.push(`repeat with --confirm=${confirmation} instead of --preview`);
