@@ -18,16 +18,20 @@ const { after, before, test } = linuxC;
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), "../../../..");
 const TMP = tmpDir("settings-");
 const BIN = join(TMP, "tinkerglass_settings");
+const NETWORK = join(TMP, "network");   // the Network mod's holder: its state counts while a process of this name lives
 
 before(() => {
   const common = [
     "-DTG_HOST", "-O1", "-Wall", "-Wextra", "-Wno-unused-parameter", "-Wno-format-truncation", "-std=gnu11",
-    "-I", join(REPO, "device/sdk"), "-I", join(REPO, "device/runtime/common"), "-I", join(REPO, "device/lib/ui"),
+    "-I", join(REPO, "device/sdk"), "-I", join(REPO, "device/runtime/common"), "-I", join(REPO, "device/lib/ui"), "-I", join(REPO, "device/core/link"),
   ];
   for (const [bin, src] of [[BIN, "settings.c"], [join(TMP, "refresh"), "test/refresh_driver.c"], [join(TMP, "render"), "test/render_driver.c"]]) {
-    execFileSync("cc", [...common, "-o", bin, join(REPO, "device/core/settings", src), join(REPO, "device/lib/ui/ui.c"),
+    execFileSync("cc", [...common, "-o", bin, join(REPO, "device/core/settings", src),
+      join(REPO, "device/core/link/pairing.c"), join(REPO, "device/core/link/netstate.c"), join(REPO, "device/core/link/crypto.c"), join(REPO, "device/lib/ui/ui.c"),
       join(REPO, "device/lib/ui/draw.c"), join(REPO, "device/runtime/common/tgc.c"), "-lm", "-lpthread"], { stdio: "inherit" });
   }
+  writeFileSync(`${NETWORK}.c`, "#include <unistd.h>\nint main(void) { sleep(60); return 0; }\n");
+  execFileSync("cc", ["-o", NETWORK, `${NETWORK}.c`]);
 });
 after(() => rmSync(TMP, { recursive: true, force: true }));
 
@@ -103,7 +107,8 @@ test("schema lines come from mod.json config (strings too: read-only on the gogg
   assert.equal(settingsText([{ manifest: realBackground, files: [] } as BundleMod]),
     "tinkerglass-settings\t1\nmod\tbackground\tBackground\n" +
     "enum\tbackground\tpicture\ttinkerglass\tBackground\ttinkerglass|Aurora|Stars|Contours|My picture|DJI picture\n" +
-    "live\tbackground\tpicture\n");
+    "live\tbackground\tpicture\n" +
+    "help\tbackground\tpicture\tShows at once. My picture: the one you upload in the app (DJI's while there is none).\n");
   assert.equal(settingsText([{ manifest: background, files: [] } as BundleMod]),
     "tinkerglass-settings\t1\nmod\tbackground\tBackground\n" +
     "enum\tbackground\tpicture\ttinkerglass\tBackground\ttinkerglass|Aurora|Stars|Contours|My picture|DJI picture\n" +
@@ -305,9 +310,9 @@ test("a setting shows only while its when holds, as edited on the page; the focu
   const text = settingsText(bundle(network));
   assert.match(text, /^int\tnetwork\tchannel\t.*\nlive\tnetwork\tchannel\nwhen\tnetwork\tchannel\tmode\thotspot\nwhen\tnetwork\tchannel\thotspot_5g\t0\n/m);
   assert.match(text, /^when\tnetwork\tssid\tmode\tjoin$/m);
-  // the rows that take keys: the status card and the strings set in the web app are around them
+  // the rows that take keys: the status card, the phones and the strings set in the web app are around them
   const rows = (keys: string) => last(root(undefined, bundle(network)), keys).items
-    .filter((i) => i.kind !== K.HERO && i.kind !== K.HEADER && i.kind !== K.ROW).map((i) => (i.sel ? "*" : "") + i.label);
+    .filter((i) => i.kind !== K.HERO && i.kind !== K.HEADER && i.kind !== K.ROW && i.kind !== K.ACTION).map((i) => (i.sel ? "*" : "") + i.label);
   assert.match(of(last(root(undefined, bundle(network)), RAIL), K.SUBMENU)[0].detail, /^Mode hotspot  ·  5 GHz hotspot on$/);
   // a stored value that is no longer an option (the hotspot was stored as ap) reads as the default
   const old = root(undefined, bundle(network));
@@ -353,6 +358,200 @@ test("Power off asks first, then requests power-off from the running session", a
     holder.stdin.end("stop\n");
     await new Promise((resolve) => holder.once("exit", resolve));
   }
+});
+
+const FORGET = `${RAIL},OK,UP`;       // the last row of the Network page that takes keys
+const PAIR = `${FORGET},UP,OK`;
+const realNetwork = validateManifest(JSON.parse(readFileSync(join(REPO, "mods/network/mod.json"), "utf8")));
+
+/** A root with the Network mod's settings, where its link can be up. */
+function pairRoot(conf = "") {
+  const r = root(undefined, bundle(realNetwork)), dir = join(r, "data/tinkerglass");
+  for (const d of ["run/link", "run/network", "state"]) mkdirSync(join(dir, d), { recursive: true });
+  writeFileSync(join(dir, "config/network.conf"), conf);
+  return { r, dir, code: join(dir, "run/link/pair"), keys: join(dir, "state/link.keys"), state: join(dir, "run/network/network.state") };
+}
+type PairRoot = ReturnType<typeof pairRoot>;
+
+/** The link up: its state file, and the holder that makes it count. */
+function networkUp(p: PairRoot, mode: "hotspot" | "join", ssid: string, address = "192.168.4.1") {
+  const holder = spawn(NETWORK, { stdio: "ignore" });
+  const stat = readFileSync(`/proc/${holder.pid}/stat`, "utf8");
+  const write = (ssid: string, address: string, start = stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19]) =>
+    writeFileSync(p.state, `state=up\nlink=wifi\nmode=${mode}\npid=${holder.pid}\nstart=${start}\ninterface=wlan0\naddress=${address}\nssid=${ssid}\n`);
+  write(ssid, address);
+  const gone = new Promise((ok) => holder.once("exit", ok));
+  return { write, down: () => { holder.kill("SIGKILL"); return gone; } };
+}
+
+/** The pages the console showed while a phone could pair: what was drawn, and the last frame. */
+function pairPage(p: PairRoot) {
+  const dir = mkdtempSync(join(process.env.TG_FRAMES ?? TMP, "pair-")), said = join(dir, "said.txt");
+  run(p.r, `${PAIR},BACK,BACK,BACK,BACK`, join(dir, "f-%02d.ppm"), false, said);
+  const text = readFileSync(said, "utf8");
+  const pages = text.split("\n").reduce<{ title: string; big: string; text: string; lines: Record<string, string> }[]>((all, l) => {
+    const [what, a, b] = l.split("\t");
+    if (what === "copy") all.push({ title: a, big: b, text: "", lines: {} });
+    else if (what === "line") all.at(-1)!.lines[a] = "";
+    else if (what === "wrap" && all.length) {         // what is drawn, line by line
+      const page = all.at(-1)!, label = Object.keys(page.lines).at(-1);
+      if (label) page.lines[label] += a;
+      else page.text += a;
+    }
+    return all;
+  }, []);
+  return { text, pages, dir };
+}
+const CODE = /^\d{4}$/;
+const logged = (p: PairRoot) => readFileSync(join(p.dir, "log/tinkerglass.log"), "utf8");
+
+test("Pair a phone, hotspot: the code, the Wi-Fi's name and its password, whatever the saved mode", async () => {
+  const p = pairRoot("mode=join\nssid=home\npsk=joined-secret\nap_psk=hot spot pass\n");
+  const net = networkUp(p, "hotspot", "field goggles");
+  try {
+    const { pages, text } = pairPage(p);
+    assert.equal(pages.length, 1);
+    assert.match(pages[0].big, CODE);
+    assert.deepEqual(pages[0].lines, { "Wi-Fi": "field goggles", Password: "hot spot pass" });
+    assert.ok(!text.includes("joined-secret"));
+    assert.ok(!existsSync(p.code), "Back ends the code");
+    assert.ok(!logged(p).includes("hot spot pass") && !new RegExp(`\\s${pages[0].big}\\b`).test(logged(p)));
+  } finally { await net.down(); }
+});
+
+test("Pair a phone, open hotspot and the default password", async () => {
+  const p = pairRoot("ap_psk=\n"), net = networkUp(p, "hotspot", "tinkerglass");
+  try {
+    assert.deepEqual(pairPage(p).pages[0].lines, { "Wi-Fi": "tinkerglass", "No password": "" });
+    writeFileSync(join(p.dir, "config/network.conf"), "");
+    assert.equal(pairPage(p).pages[0].lines.Password, "tinkerglass");
+  } finally { await net.down(); }
+});
+
+test("Pair a phone, joined network: its name and the goggles' address, its password nowhere", async () => {
+  const p = pairRoot("mode=hotspot\npsk=joined-secret\nap_psk=hotspot-secret\n"), net = networkUp(p, "join", "home", "192.168.68.70");
+  writeFileSync(join(p.dir, "run/ui.state.req"), "t\n");   // what host tools are told, too
+  try {
+    const { pages, text } = pairPage(p);
+    assert.match(pages[0].big, CODE);
+    assert.deepEqual(pages[0].lines, { "Wi-Fi": "home", "Goggles' address": "192.168.68.70" });
+    const files = [logged(p), ...readdirSync(join(p.dir, "run"), { recursive: true, withFileTypes: true })
+      .filter((f) => f.isFile()).map((f) => readFileSync(join(f.parentPath, f.name), "latin1"))].join("\n");
+    assert.doesNotMatch(text + files, /joined-secret/);
+    // the Network page around it shows the hotspot's password
+    const pairing = text.slice(text.indexOf("\ncopy\t") + 1).split("\nscreen\t")[0];
+    assert.match(pairing, /^copy\tPair a phone\t/);
+    assert.doesNotMatch(pairing + files, /hotspot-secret/);
+  } finally { await net.down(); }
+});
+
+test("Pair a phone, the longest name and password: whole, inside the card and above the hint", async () => {
+  const password = "W".repeat(40) + " " + "@".repeat(22);
+  for (const [ssid, psk] of [["M".repeat(32), password], ["tinkerglass at the flying field", "correct horse battery staple and one more word to make it 63 ch"]]) {
+    const p = pairRoot(`ap_psk=${psk}\n`), net = networkUp(p, "hotspot", ssid);
+    try {
+      const { pages, dir } = pairPage(p);
+      assert.equal(psk.length, 63);
+      assert.deepEqual(pages[0].lines, { "Wi-Fi": ssid, Password: psk });
+      const frame = join(dir, `f-${String(PAIR.split(",").length + 1).padStart(2, "0")}.ppm`);   // after an empty one, the first, and one a key
+      const drawn = (x0: number, y0: number, x1: number, y1: number) => count(frame, x0, y0, x1, y1, [0xe8, 0xf1, 0xf1]);
+      assert.ok(drawn(400, 560, 1520, 880) > 0, "the values");
+      assert.equal(drawn(1521, 70, 1578, 1010) + drawn(342, 70, 399, 1010), 0, "none in the margins");
+      assert.equal(drawn(400, 900, 1520, 930), 0, "none over the hint");
+    } finally { await net.down(); }
+  }
+});
+
+test("Pair a phone, no link or a stale state file: no code, and what to do first", async () => {
+  const p = pairRoot();
+  const none = () => {
+    const keysFrames = pairPage(p);
+    assert.equal(keysFrames.pages.length, 0);
+    assert.ok(!existsSync(p.code) && !existsSync(p.keys));
+  };
+  none();
+  const net = networkUp(p, "hotspot", "tinkerglass");
+  net.write("tinkerglass", "192.168.4.1", "1");                  // a reused pid
+  none();
+  net.write("tinkerglass", "192.168.4.1");
+  assert.equal(pairPage(p).pages.length, 1);
+  await net.down();                                               // the file stays
+  none();
+});
+
+test("Pair a phone follows the link while it is open, and says who paired", async () => {
+  const p = pairRoot(), said = join(p.r, "said.txt"), uiState = join(p.dir, "run/ui.state");
+  writeFileSync(join(p.dir, "run/ui.state.req"), "t\n");
+  const app = spawn(BIN, [], { env: { ...process.env, TG_ROOT: p.r, TG_UI_KEYS: "-", TG_UI_TEXT: said, TG_UI_FONTS: join(REPO, "device/lib/ui/font") }, stdio: ["pipe", "ignore", "ignore"] });
+  const done = new Promise((ok) => app.once("exit", ok));
+  const until = async (f: () => boolean, what: string) => {
+    for (let i = 0; i < 400; i++) { if (f()) return; await new Promise((ok) => setTimeout(ok, 10)); }
+    throw new Error(`timed out waiting for ${what}`);
+  };
+  const shows = (s: string) => until(() => existsSync(said) && readFileSync(said, "utf8").includes(s), s);
+  const ui = (s: string) => until(() => existsSync(uiState) && readFileSync(uiState, "utf8").includes(s), s);
+  const nets: ReturnType<typeof networkUp>[] = [];
+  try {
+    app.stdin!.write(PAIR.replaceAll(",", "\n") + "\n");
+    await ui("title\tSwitch Network on first");
+    assert.ok(!existsSync(p.code), "no link, no code");
+    nets.push(networkUp(p, "hotspot", "tinkerglass"));
+    await until(() => existsSync(p.code), "a code once the link is up");
+    const first = readFileSync(p.code, "utf8");
+    assert.match(first, /^\d{4} \d+\n$/);
+    assert.equal(statSync(p.code).mode & 0o777, 0o600);
+    await ui("title\tPair a phone");
+    assert.ok(!readFileSync(uiState, "utf8").includes(first.slice(0, 4)), "the code stays out of the state file");
+    await nets[0].down();
+    await until(() => !existsSync(p.code), "the code to end with the link");
+    await ui("title\tSwitch Network on first");
+    nets.push(networkUp(p, "join", "home", "10.0.0.7"));
+    await until(() => existsSync(p.code), "a new code");
+    const second = readFileSync(p.code, "utf8");
+    assert.notEqual(second, first);
+    await shows("10.0.0.7");
+    nets[1].write("home", "10.0.0.8");
+    await shows("10.0.0.8");
+    assert.equal(readFileSync(p.code, "utf8"), second, "another address, the same code");
+    writeFileSync(p.keys, PHONE);
+    rmSync(p.code);
+    await shows("Paired with My phone");
+    app.stdin!.write("BACK\nBACK\nBACK\n");         // the page closed by itself: these leave the console
+    await done;
+    assert.equal(app.exitCode, 0);
+  } finally { app.kill(); await Promise.all(nets.map((n) => n.down())); }
+  assert.ok(existsSync(p.keys));
+});
+
+const PHONE = `${"0".repeat(16)} ${"1".repeat(64)} My phone\n`;
+
+test("the phones are on the Network page, above what the web app sets, and not on System", () => {
+  const p = pairRoot();
+  writeFileSync(p.keys, PHONE);
+  const labels = last(p.r, `${RAIL},OK`).items.map((i) => i.label), at = labels.indexOf("PHONES");
+  assert.deepEqual(labels.slice(at, at + 4), ["PHONES", "Pair a phone", "Forget all phones", "SET IN THE WEB APP"]);
+  assert.ok(!last(p.r, SYSTEM).items.some((i) => i.label === "PHONES"));
+  assert.ok(!last(root(), `${RAIL},OK`).items.some((i) => i.label === "PHONES"), "no other mod's page has them");
+});
+
+test("Forget all phones asks first", () => {
+  const p = pairRoot();
+  writeFileSync(p.keys, PHONE);
+  run(p.r, `${FORGET},OK,BACK,BACK,BACK,BACK`);
+  assert.ok(existsSync(p.keys));
+  run(p.r, `${FORGET},OK,LEFT,OK,BACK,BACK,BACK`);
+  assert.ok(!existsSync(p.keys));
+});
+
+test("without the Network mod, System forgets the phones that are still paired, and then drops the row", () => {
+  const r = root(), keys = join(r, "data/tinkerglass/state/link.keys");
+  mkdirSync(dirname(keys), { recursive: true });
+  writeFileSync(keys, PHONE);
+  assert.deepEqual(last(r, SYSTEM).items.slice(-2).map((i) => i.label), ["PHONES", "Forget all phones"]);
+  const s = last(r, `${SYSTEM},UP,OK,LEFT,OK`);
+  assert.ok(!existsSync(keys));
+  assert.equal(s.note, "Phones forgotten");
+  assert.equal(s.items.find((i) => i.sel)?.label, "Turn off permanently");
 });
 
 test("confirmation dialogs do not show navigation hints", () => {
@@ -435,7 +634,7 @@ const runDir = (r: string, id: string) => {
 const status = (r: string, id: string, ...lines: string[]) => writeFileSync(join(runDir(r, id), "status"), lines.join("\n") + "\n");
 
 // what each frame said (TG_UI_TEXT, device/lib/ui/draw.c)
-const K = { SUBMENU: 0, TOGGLE: 1, HEADER: 5, HERO: 7, LIVE: 8, ROW: 9, ALERT: 10, NOTE: 11, FILTER: 12, BAR: 13, LOG: 14 } as const;
+const K = { SUBMENU: 0, TOGGLE: 1, ACTION: 4, HEADER: 5, HERO: 7, LIVE: 8, ROW: 9, ALERT: 10, NOTE: 11, FILTER: 12, BAR: 13, LOG: 14 } as const;
 interface Item { kind: number; label: string; value: string; detail: string; tag: string; dot: string; icon: number; level: number; sel: boolean }
 interface Screen { title: string; note: string; content: boolean; live: { label: string; value: string; dot: string }[]; items: Item[] }
 function screens(r: string, keys: string, remember = false): Screen[] {
@@ -802,7 +1001,7 @@ test("keys: the rail and the content wrap at their ends; Right or OK enters, Lef
 
 test("wrap-around works in System, Home errors, mod pages (skipping non-selectable rows), and single-item lists", () => {
   const r = withMenu();
-  // System: Reboot <-> Turn off permanently, skipping TINKERGLASS header
+  // System: Reboot <-> Turn off permanently, skipping the header
   assert.equal(last(r, `${SYSTEM},UP`).items.find((i) => i.sel)?.label, "Turn off permanently");
   assert.equal(last(r, `${SYSTEM},UP,DOWN`).items.find((i) => i.sel)?.label, "Reboot");
   // Home recent errors: two alerts wrap between each other

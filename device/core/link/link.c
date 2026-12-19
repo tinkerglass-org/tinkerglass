@@ -2,7 +2,8 @@
 /*
  * core.link — serves the control protocol of contract/tinkerglass-control.proto
  * (docs/architecture.md, "Control link"): on the two control interfaces of the tinkerglass USB mode
- * ("control 0" and "control 1"), or to one client on an abstract Unix socket.
+ * ("control 0" and "control 1") and to paired phones on the network (net.c), or to one client on an
+ * abstract Unix socket.
  *
  *   tinkerglass_link <version dir>     started by tgd with every session (like the hub)
  *   tinkerglass_link --socket <name>   started by a host over ADB, from its own bundle (in the
@@ -67,6 +68,7 @@
 #include <termios.h>
 #include <unistd.h>
 
+#include "net.h"
 #include "pb_decode.h"
 #include "pb_encode.h"
 #include "tg_request.h"
@@ -79,6 +81,7 @@
 #endif
 
 #define NIF 2
+#define NNET TG_LIMIT_LINK_NET_MAX
 #define FRAME_MAGIC 'T'
 #define FRAME_VERSION 1
 #define FRAME_HDR 8
@@ -105,6 +108,8 @@ typedef struct iface {
     char name[16];                       /* for the log: "control 0", "control 1", "adb" */
     int out, in;                         /* ep1 (we read), ep2 (we write; under wmu) */
     int fifo;                            /* a stream, not an endpoint (--socket, host tests): EOF ends */
+    int net;                             /* a phone: some requests only, no secrets */
+    atomic_int gone;                     /* a phone left: its event thread ends */
     int refused;                         /* its Hello had another protocol: nothing is served */
     atomic_int greeted;                  /* a client said Hello on this opening of the endpoints */
     pthread_mutex_t wmu;                 /* one writer at a time: answers and events */
@@ -124,7 +129,7 @@ typedef struct iface {
     pid_t pty_rpid;
     uint32_t pty_rsid;
 } iface;
-static iface g_if[NIF];
+static iface g_if[NIF + NNET];             /* the two interfaces, then the phones */
 
 static void lg(char level, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
 static void lg(char level, const char *fmt, ...) {
@@ -257,7 +262,15 @@ static int valid_arg(const char *a) {
     return 1;
 }
 
-static void do_launch(const tinkerglass_control_v1_Launch *l, response *r) {
+/* A phone starts an app as a tap in the menu does. Arguments reach programs that run as root (PC Display's
+ * -l writes a file anywhere, its -p and -A listen unencrypted on every address), so a phone has none
+ * but the two that Screen Cast's entry takes. */
+static int net_allows_args(const entry *x, const tinkerglass_control_v1_Launch *l) {
+    return !l->args_count || (l->args_count == 1 && !strcmp(x->id, TG_CAST_NET_ENTRY) &&
+                              (!strcmp(l->args[0], "--network") || !strcmp(l->args[0], "--stop")));
+}
+
+static void do_launch(const iface *f, const tinkerglass_control_v1_Launch *l, response *r) {
     if (!tgc_valid_token(l->entry, sizeof l->entry - 1)) {
         set_msg(r, tinkerglass_control_v1_Code_CODE_INVALID, "Launch needs an entry id");
         return;
@@ -288,6 +301,10 @@ static void do_launch(const tinkerglass_control_v1_Launch *l, response *r) {
         else
             set_msg(r, tinkerglass_control_v1_Code_CODE_NOT_INSTALLED,
                     "no app \"%s\" in the installed tinkerglass version (is its mod installed?)", l->entry);
+        goto out;
+    }
+    if (f->net && !net_allows_args(x, l)) {
+        set_msg(r, tinkerglass_control_v1_Code_CODE_DENIED, "not with these arguments over the network: connect the goggles over USB for this");
         goto out;
     }
     char line[1000];
@@ -396,24 +413,31 @@ static void no_settings(response *r, const char *mod) {
     else set_msg(r, tinkerglass_control_v1_Code_CODE_NOT_FOUND, "%s has no settings in the installed version", mod);
 }
 
-static int fill_mod(tinkerglass_control_v1_ModConfig *mc, const char *mod) {
+/* A setting's value for this client: a password stays on the goggles when it asks over the network. */
+static void fill_setting(const iface *f, const char *mod, const tgc_cfg_field *x, tinkerglass_control_v1_Setting *s) {
+    snprintf(s->key, sizeof s->key, "%s", x->key);
+    if (tgc_cfg_get(mod, x->key, s->value, sizeof s->value) < 0) s->value[0] = 0;
+    if (!f->net || !x->secret || !s->value[0]) return;
+    memset(s->value, 0, sizeof s->value);
+    s->hidden = true;
+}
+
+static int fill_mod(const iface *f_, tinkerglass_control_v1_ModConfig *mc, const char *mod) {
     static __thread tgc_cfg_field f[32];
     int n = tgc_cfg_fields(mod, f, 32);
     if (n <= 0) return n;
     snprintf(mc->mod, sizeof mc->mod, "%s", mod);
     for (int i = 0; i < n && mc->values_count < sizeof mc->values / sizeof mc->values[0]; i++) {
-        tinkerglass_control_v1_Setting *s = &mc->values[mc->values_count++];
-        snprintf(s->key, sizeof s->key, "%s", f[i].key);
-        if (tgc_cfg_get(mod, f[i].key, s->value, sizeof s->value) < 0) s->value[0] = 0;
+        fill_setting(f_, mod, &f[i], &mc->values[mc->values_count++]);
     }
     return n;
 }
 
-static void do_get_config(const tinkerglass_control_v1_GetConfig *q, response *r) {
+static void do_get_config(const iface *f, const tinkerglass_control_v1_GetConfig *q, response *r) {
     r->which_body = tinkerglass_control_v1_Response_config_tag;
     tinkerglass_control_v1_Config *c = &r->body.config;
     if (q->mod[0]) {
-        if (fill_mod(&c->mods[0], q->mod) <= 0) {
+        if (fill_mod(f, &c->mods[0], q->mod) <= 0) {
             r->which_body = 0;
             no_settings(r, q->mod);
             return;
@@ -426,7 +450,7 @@ static void do_get_config(const tinkerglass_control_v1_GetConfig *q, response *r
     char *save = NULL;
     for (char *m = strtok_r(mods, "\n", &save); m; m = strtok_r(NULL, "\n", &save)) {
         if (c->mods_count >= sizeof c->mods / sizeof c->mods[0]) break;
-        if (fill_mod(&c->mods[c->mods_count], m) > 0) c->mods_count++;
+        if (fill_mod(f, &c->mods[c->mods_count], m) > 0) c->mods_count++;
     }
 }
 
@@ -442,6 +466,29 @@ static int nth(const char *s, int i, char *out, size_t n) {
     memcpy(out, s, l);
     out[l] = 0;
     return 1;
+}
+
+/* src into out, cut between characters: a protobuf string must stay valid UTF-8 */
+static void copy_text(char *out, size_t n, const char *src) {
+    size_t l = strlen(src);
+    if (l >= n) for (l = n - 1; l && ((unsigned char)src[l] & 0xc0) == 0x80;) l--;
+    memcpy(out, src, l);
+    out[l] = 0;
+}
+
+static void add_mark(void *ctx, const char *mark, const char *key, const char *a, const char *b) {
+    tinkerglass_control_v1_ModSchema *m = ctx;
+    for (pb_size_t i = 0; i < m->fields_count; i++) {
+        tinkerglass_control_v1_Field *x = &m->fields[i];
+        if (strcmp(x->key, key)) continue;
+        if (!strcmp(mark, "help")) copy_text(x->help, sizeof x->help, a);
+        else if (x->when_count < sizeof x->when / sizeof x->when[0]) {
+            tinkerglass_control_v1_When *w = &x->when[x->when_count++];
+            snprintf(w->key, sizeof w->key, "%s", a);
+            copy_text(w->values, sizeof w->values, b);
+        }
+        return;
+    }
 }
 
 static void do_get_schema(const tinkerglass_control_v1_GetSchema *q, response *r) {
@@ -462,6 +509,7 @@ static void do_get_schema(const tinkerglass_control_v1_GetSchema *q, response *r
         snprintf(x->label, sizeof x->label, "%s", f[i].label);
         snprintf(x->default_value, sizeof x->default_value, "%s", f[i].def);
         x->live = f[i].live;
+        x->secret = f[i].secret;
         char v[64];
         if (!strcmp(f[i].type, "enum")) {
             for (int k = 0; x->options_count < sizeof x->options / sizeof x->options[0] && nth(f[i].opts, k, v, sizeof v); k++)
@@ -473,6 +521,10 @@ static void do_get_schema(const tinkerglass_control_v1_GetSchema *q, response *r
             if (nth(f[i].opts, 3, v, sizeof v)) snprintf(x->unit, sizeof x->unit, "%s", v);
         }
     }
+    tgc_cfg_marks(q->mod, add_mark, m);
+    size_t size = 0;                     /* without its help texts rather than no answer at all */
+    if (!pb_get_encoded_size(&size, tinkerglass_control_v1_ModSchema_fields, m) || size > PAYLOAD_MAX - 512)
+        for (pb_size_t i = 0; i < m->fields_count; i++) m->fields[i].help[0] = 0;
 }
 
 /* The session reloads its UI (run/reload.req); -1 with ESRCH when none runs (--socket). */
@@ -483,7 +535,7 @@ static int request_reload(void) {
     return tgc_write_str(p, "link\n");
 }
 
-static void do_set_config(const tinkerglass_control_v1_SetConfig *q, response *r) {
+static void do_set_config(const iface *f, const tinkerglass_control_v1_SetConfig *q, response *r) {
     if (!tgc_valid_token(q->mod, sizeof q->mod - 1) || !q->values_count) {
         set_msg(r, tinkerglass_control_v1_Code_CODE_INVALID, "SetConfig needs a mod and at least one setting");
         return;
@@ -502,8 +554,9 @@ static void do_set_config(const tinkerglass_control_v1_SetConfig *q, response *r
     tinkerglass_control_v1_ConfigSet *cs = &r->body.config_set;
     for (pb_size_t i = 0; i < n; i++) {
         tinkerglass_control_v1_Setting *s = &cs->values[cs->values_count++];
-        snprintf(s->key, sizeof s->key, "%s", keys[i]);
-        if (tgc_cfg_get(q->mod, keys[i], s->value, sizeof s->value) < 0) s->value[0] = 0;
+        tgc_cfg_field x;
+        if (tgc_cfg_field_get(q->mod, keys[i], &x)) fill_setting(f, q->mod, &x, s);
+        else snprintf(s->key, sizeof s->key, "%s", keys[i]);
     }
     cs->reload_needed = reload;
     if (reload && q->apply) cs->reloading = request_reload() == 0;
@@ -1364,15 +1417,33 @@ static void do_shell_close(iface *f, const tinkerglass_control_v1_ShellClose *q)
     if (match) pty_close(f);
 }
 
+/* What a phone may ask: a new request is refused over the network until it is listed here. */
+static int net_allows(pb_size_t request) {
+    switch (request) {
+    case tinkerglass_control_v1_Request_launch_tag:
+    case tinkerglass_control_v1_Request_status_tag:
+    case tinkerglass_control_v1_Request_get_config_tag:
+    case tinkerglass_control_v1_Request_set_config_tag:
+    case tinkerglass_control_v1_Request_get_schema_tag:
+    case tinkerglass_control_v1_Request_reload_tag:
+    case tinkerglass_control_v1_Request_power_tag: return 1;
+    default: return 0;
+    }
+}
+
 static void handle_request(iface *f, const tinkerglass_control_v1_Request *q, response *r) {
     r->id = q->id;
+    if (f->net && !net_allows(q->which_body)) {
+        set_msg(r, tinkerglass_control_v1_Code_CODE_DENIED, "not over the network: connect the goggles over USB for this");
+        return;
+    }
     if (g_adb) tgc_legacy_data();     /* an install of 0.3.0 or older keeps its data elsewhere */
     ctx c = { f, q->id };
     switch (q->which_body) {
-    case tinkerglass_control_v1_Request_launch_tag: do_launch(&q->body.launch, r); break;
+    case tinkerglass_control_v1_Request_launch_tag: do_launch(f, &q->body.launch, r); break;
     case tinkerglass_control_v1_Request_status_tag: do_status(r); break;
-    case tinkerglass_control_v1_Request_get_config_tag: do_get_config(&q->body.get_config, r); break;
-    case tinkerglass_control_v1_Request_set_config_tag: do_set_config(&q->body.set_config, r); break;
+    case tinkerglass_control_v1_Request_get_config_tag: do_get_config(f, &q->body.get_config, r); break;
+    case tinkerglass_control_v1_Request_set_config_tag: do_set_config(f, &q->body.set_config, r); break;
     case tinkerglass_control_v1_Request_read_file_tag: do_read_file(&q->body.read_file, r); break;
     case tinkerglass_control_v1_Request_write_file_tag: do_write_file(&q->body.write_file, r); break;
     case tinkerglass_control_v1_Request_disk_usage_tag: do_disk_usage(r); break;
@@ -1592,7 +1663,8 @@ static void *event_thread(void *arg) {
     int nwas = conf_stamps(was);
     log_tail tail = { 0 };
     while (!g_term) {
-        tgc_sleep_ms(500);
+        for (int i = 0; i < 5 && !atomic_load(&f->gone); i++) tgc_sleep_ms(100);
+        if (atomic_load(&f->gone)) break;
         unsigned topics = atomic_load(&f->topics);
         long long st = status_stamp();
         int nnow = conf_stamps(now);
@@ -1695,6 +1767,7 @@ static void serve(iface *f) {
             unsigned t = 0;
             for (pb_size_t i = 0; i < in.body.subscribe.topics_count; i++)
                 if (in.body.subscribe.topics[i] > 0 && in.body.subscribe.topics[i] < 32) t |= 1u << in.body.subscribe.topics[i];
+            if (f->net) t &= TOPIC(TOPIC_STATUS) | TOPIC(TOPIC_CONFIG);   /* the log is not for a phone */
             atomic_store(&f->topics, t);
             continue;                    /* no answer */
         }
@@ -1782,8 +1855,24 @@ static void *say_closing(void *arg) {
     return NULL;
 }
 
+/* A phone on the network (net.c), in its connection's thread: a stream, as with --socket. */
+static void serve_phone(int slot, int fd, const char *phone) {
+    (void)phone;
+    iface *f = &g_if[NIF + slot];
+    *f = (iface){ .n = NIF + slot, .out = fd, .in = fd, .fifo = 1, .net = 1, .pty_fd = -1 };
+    snprintf(f->name, sizeof f->name, "phone %d", slot);
+    pthread_mutex_init(&f->wmu, NULL);
+    pthread_mutex_init(&f->pty_mu, NULL);
+    int events = pthread_create(&f->ev_thread, NULL, event_thread, f) == 0;
+    serve(f);
+    if (g_term && atomic_load(&f->greeted)) say_closing(f);   /* it was answering when the session ended */
+    atomic_store(&f->gone, 1);
+    if (events) pthread_join(f->ev_thread, NULL);
+    atomic_store(&f->greeted, 0);
+}
+
 static void closing_all(void) {
-    for (int i = 0; i < NIF; i++) {
+    for (int i = 0; i < NIF + NNET; i++) {
         pthread_t t;
         if (!atomic_load(&g_if[i].greeted) || pthread_create(&t, NULL, say_closing, &g_if[i]) != 0) {
             atomic_store(&g_if[i].greeted, 0);
@@ -1793,7 +1882,7 @@ static void closing_all(void) {
     }
     for (int t = 0; t < 30; t++) {
         int left = 0;
-        for (int i = 0; i < NIF; i++) left += atomic_load(&g_if[i].greeted);
+        for (int i = 0; i < NIF + NNET; i++) left += atomic_load(&g_if[i].greeted);
         if (!left) break;
         tgc_sleep_ms(10);
     }
@@ -1974,8 +2063,10 @@ int main(int argc, char **argv) {
             atomic_store(&g_if[i].ev_done, 1);
         } else started |= 1 << (i + NIF);
     }
+    net_start(&(net_server){ .serve = serve_phone, .log = lg });
     while (!g_term) tgc_sleep_ms(200);
     closing_all();
+    net_stop();
     wake_and_wait(started);
     lg('I', "stopped");
     _exit(0);

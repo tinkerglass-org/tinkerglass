@@ -472,7 +472,7 @@ the tags fetched and fails without them, locally it skips with a note.
 | `status` | the build, the apps, and tgd's own status (`TgdStatus`, with the session's mode and health in `session.info`): core.link links tgd's `state.c` and fills it with the same function `tgd status` prints as text. Typed throughout: `run/session` and the loader's `run/health` as `SessionInfo` and `LoaderHealth`, a mod's kind and the session's mode as enums; text where it is meant for people (the last boot and crash) or is another program's word (init's state of the stock UI) |
 | `get_config` / `set_config` | a mod's settings, through the one writer (below); with `apply`, a change that is not live reloads the UI |
 | `read_file` / `write_file` | any file the session may read; writes anywhere but `/system` and `/vendor`, whole files only (next to it, renamed at the end) — nothing is restricted beyond what prevents an accident: ADB is root anyway |
-| `get_schema` | one mod's settings as the schema has them (type, label, choices, range, default, live): enough to show them without its `mod.json` (eyepiece-pc does) |
+| `get_schema` | one mod's settings as the schema has them (type, label, choices, range, default, live, help, whether it is a password, and when it is shown): enough to show them without its `mod.json` (eyepiece-pc does) |
 | `disk_usage` | the mounted block devices and their space |
 | `reload` | a fresh UI with the mods (`run/reload.req`) |
 | `launch` | an app, as a tap in the menu starts it (below) |
@@ -541,6 +541,49 @@ device, so the interface is free for the next attempt instead of looking claimed
 
 Head tracking is not part of the control link: PC Display's poses travel with its video, on the
 video interface, where they are produced and used.
+
+#### Over the network
+
+`core.link` also serves paired phones over TCP (`net.c`), for a client without USB such as an iPhone.
+
+- **When it listens**: only while the Network mod's link is up (its state file; the holder must be alive)
+  and a phone is paired or the console shows a code. It binds that link's address, port
+  `limits.link_net_port`, and accepts peers of that link's own network only. When the link goes, so do
+  the connections. At most `limits.link_net_max` at a time.
+- **Pairing**: More → tinkerglass → Mods → Network → Pair a phone shows a random 4-digit code for
+  `limits.link_pair_ms`. The key for the pairing handshake comes from a key exchange made for short codes
+  (`pake.c`: CPace on X25519), so a recorded pairing tells nothing about the code: the only way to try one is to
+  ask the goggles. They end the code after `limits.link_pair_tries` wrong ones (5 of 10,000), so there is no
+  wait between tries. It works once, and also ends when the page closes. The phone proves the code, gives its name, and gets an id and a random 256-bit key of its own
+  (`state/link.keys`, mode 0600, at most `limits.link_keys_max`). "Forget all phones", next to it, removes them and cuts
+  off their connections; it is on the System page while phones are paired and the Network mod is not installed.
+  `core.settings` draws both rows, the mod knows nothing of the phones. The page also says how to get onto the link that is up (its state file, `netstate.c`):
+  the hotspot's name and password, or the joined network's name and the goggles' address, never that
+  network's password. Without a link there is no code, and the page says to switch Network on; it follows the
+  link while it is open. An uninstall removes the paired phones with `state`.
+- **Finding the goggles** (`mdns.c`, Bonjour: RFC 6762 and 6763): while the listener is open, and on its interface
+  and address only, core.link announces the service `_tinkerglass._tcp` in `local.`, port `limits.link_net_port`,
+  so a phone need not know the address, which on a joined network comes from DHCP. The instance is `tinkerglass`
+  and the first 4 characters of the goggles' id, the host `tinkerglass-<those>.local`, the TXT record `txtvers=1` and
+  `id=<16 hex characters>`; a name that is taken gets a number (`tinkerglass ab12 (2)`, `tinkerglass-ab12-2`), so a
+  phone tells goggles apart by `id`. The id is random, made once, kept in `state/link.id`, and neither a serial nor a
+  pairing id. Anyone on the network can read or forge all of this: it is a hint, the handshake is the proof.
+  Goodbyes are sent when the listener closes. It runs on the listener's thread; when it cannot start (port 5353
+  taken, no multicast) it says so once and phones need the address from the pairing page.
+- **On the wire**: mutual proof of the key (HMAC-SHA256 over both nonces), then ChaCha20-Poly1305 records
+  that carry the usual frames. The exact bytes are at the top of
+  [contract/tinkerglass-control.proto](../contract/tinkerglass-control.proto). The hotspot's default password
+  is public, so nothing relies on the Wi-Fi being private. No forward secrecy after the pairing: someone who records the traffic
+  and later gets the key can read it.
+- **What a phone may do** (`net_allows` in `link.c`, a list of what is allowed): launch, status, settings,
+  schema, reload, power, and the status and config events. No files, shell, install, start, stop, USB or log.
+  A launch takes no arguments (`net_allows_args`), because programs that run as root read them: PC Display's could
+  write a file anywhere or open an unencrypted port. The exception is `--network` or `--stop`, alone, for Screen
+  Cast's entry.
+  A setting marked `secret` can be set, but its value is never sent (`Setting.hidden`).
+
+Each connection has a thread that does the handshake and translates records to a socket pair; the far end of the
+pair is served like `--socket`'s stream, so the protocol code is the same on every transport.
 
 ### Changes: requests that run tgd
 

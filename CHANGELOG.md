@@ -4,6 +4,20 @@ What each tinkerglass release changes, and what it adds to the mod SDK and the c
 mod can require them in its manifest's `sdk` and `requires` ([docs/mods.md](docs/mods.md)).
 Newest first.
 
+## Unreleased
+
+### Core modules
+
+- core.link 1.2.0: `get_schema` also tells a setting's help text, whether it is a password, and when it is
+  shown (`help`, `secret` and `when` of mod.json).
+- core.link 1.3.0: serves paired phones over the Network mod's link, encrypted, for status, settings, app
+  starts, reload and power ([docs/architecture.md](docs/architecture.md), "Over the network"). Files, shell
+  and installs stay on USB and ADB, and so do launch arguments, except Screen Cast's `--network` and `--stop`.
+  Phones find the goggles with Bonjour (`_tinkerglass._tcp`).
+- core.settings 1.4.0: the Network mod's page has "Pair a phone" and "Forget all phones". The pairing page shows
+  the code with the Wi-Fi to join: the hotspot's name and password, or the joined network's name and the goggles'
+  address. Without the mod, System has "Forget all phones" while phones are paired.
+
 ## 0.4.0 - 2026-12-14
 
 ### Added

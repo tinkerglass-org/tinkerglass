@@ -98,6 +98,10 @@
 #define TG_FILE_HUB_IMU_ON "hub/imu_on"
 #define TG_FILE_LINK "core/bin/tinkerglass_link"
 #define TG_FILE_LINK_LOCK "link/link.lock"
+#define TG_FILE_LINK_PAIR "link/pair"
+#define TG_FILE_LINK_KEYS "link.keys"
+#define TG_FILE_LINK_ID "link.id"
+#define TG_FILE_NETWORK_STATE "network/network.state"
 #define TG_FILE_APP_READY "ready"
 
 #define TG_LABEL_EXEC "u:object_r:dji_services_exec:s0"
@@ -168,6 +172,13 @@
 #define TG_LIMIT_LINK_LAUNCH_TAKE_MS 2000
 #define TG_LIMIT_LINK_READY_MAX_MS 30000
 #define TG_LIMIT_LINK_ACCEPT_MS 10000
+#define TG_LIMIT_LINK_NET_PORT 47810
+#define TG_LIMIT_LINK_NET_MAX 4
+#define TG_LIMIT_LINK_NET_HANDSHAKE_MS 5000
+#define TG_LIMIT_LINK_NET_STALL_MS 10000
+#define TG_LIMIT_LINK_PAIR_MS 300000
+#define TG_LIMIT_LINK_PAIR_TRIES 5
+#define TG_LIMIT_LINK_KEYS_MAX 8
 #define TG_LIMIT_MENU_ENTRIES 32
 #define TG_LIMIT_SETTINGS_FIELDS 32
 #define TG_LIMIT_SETTINGS_STRINGS 6
@@ -267,6 +278,7 @@
 #define TG_LIVEVIEW_CLEAN_QUEUE_FRAMES 1
 #define TG_LIVEVIEW_CLEAN_FRAME_MAX 8388608
 
+#define TG_CAST_NET_ENTRY "screencast.0"
 #define TG_CAST_NET_PORT 47800
 #define TG_CAST_NET_DISCOVERY_PORT 47801
 #define TG_CAST_NET_HELLO_S 5
@@ -281,6 +293,12 @@
 #define TG_CAST_NET_DISCOVERY_PER_S 16
 #define TG_CAST_NET_DISCOVERY_BATCH 32
 #define TG_CAST_NET_LOG_LINES_PER_MIN 60
+#define TG_MDNS_SERVICE "_tinkerglass._tcp"
+#define TG_MDNS_NAME "tinkerglass"
+#define TG_MDNS_PORT 5353
+#define TG_MDNS_GROUP "224.0.0.251"
+#define TG_MDNS_TTL_S 4500
+#define TG_MDNS_HOST_TTL_S 120
 #define TG_NETWORK_MOD "network"
 #define TG_NETWORK_BIN "mods/network/bin/network"
 #define TG_NETWORK_HOLD_POLL_MS 1000
