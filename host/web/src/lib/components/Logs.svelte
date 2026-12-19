@@ -60,6 +60,7 @@
   });
   $effect(() => {
     if (!follow || source === "pc") return;
+    void app.g;
     const gen = sourceGen;
     let cancelled = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
