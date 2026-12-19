@@ -53,8 +53,16 @@ static void setting_path(char *p, size_t n) { tgc_join(p, n, TG_PATH_STATE, TG_F
 int usb_mode_enabled(void) {
     char p[TGC_PATH_MAX], v[16] = "";
     setting_path(p, sizeof p);
-    if (tgc_read(p, v, sizeof v) < 0) return 1;
-    return strncmp(v, "off", 3) != 0;
+    if (tgc_read(p, v, sizeof v) >= 0) return strncmp(v, "off", 3) != 0;  /* an explicit setting wins */
+    /* No setting: the tinkerglass USB mode carries the goggle app's control and video interfaces,
+     * which a headless platform (the air unit) has no consumer for; and switching the composition
+     * at boot re-enumerates the gadget, tearing down the link core's endpoints. So default it off
+     * on a headless platform, on otherwise. An explicit `tgd usb on` still turns it on. */
+    idx_t x;
+    char err[128];
+    int on = 1;
+    if (tgd_load_current(&x, err, sizeof err) == 0) { on = !x.headless; idx_free(&x); }
+    return on;
 }
 
 static int eps_ready(void) {
@@ -229,7 +237,7 @@ int cmd_usb(const char *arg) {
         if (tgc_write_atomic(p, "off\n", 4, 0644) < 0) return tgd_fail("cannot write %s", p);
         tgc_log('I', "usb", "USB mode off from the next boot");
     } else if (arg && !strcmp(arg, "on")) {
-        if (unlink(p) < 0 && tgc_exists(p)) return tgd_fail("cannot remove %s", p);
+        if (tgc_write_atomic(p, "on\n", 3, 0644) < 0) return tgd_fail("cannot write %s", p);
         tgc_log('I', "usb", "USB mode on from the next boot");
     } else if (arg) {
         return tgd_fail("usage: tgd usb [on|off|switch]");

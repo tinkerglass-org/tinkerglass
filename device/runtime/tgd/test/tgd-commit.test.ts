@@ -10,6 +10,17 @@ import { BIN_DIR, TGD, makeRoot, withEnv, vendorEntries, published, leaseBase, l
 // ---- install transaction -------------------------------------------------------
 
 describe("commit", () => {
+  test("headless defaults the USB mode off (no UI consumes it); a UI platform defaults it on", () => {
+    const h = makeRoot();
+    tgd(h, "commit", stage(h, { headless: true, bypassKey: 200 }));
+    assert.equal((tgd(h, "status") as unknown as { usb?: { enabled: boolean } }).usb?.enabled, false,
+      "a headless install leaves the tinkerglass USB mode off by default");
+    const u = makeRoot();
+    tgd(u, "commit", stage(u, {}));
+    assert.equal((tgd(u, "status") as unknown as { usb?: { enabled: boolean } }).usb?.enabled, true,
+      "a UI install leaves the USB mode on by default");
+  });
+
   test("low space deletes a non-target once it is idle, after the running install settled", async () => {
     const r = makeRoot(), pad = { binaries: { menu: Buffer.alloc(200_000) } };
     const small = withEnv(r, { TG_TEST_VENDOR_BYTES: String(4 * 1024 * 1024 + 500_000) });

@@ -1,0 +1,22 @@
+{
+  "schema": 3,
+  "sdk": "^1.0.0",
+  "id": "o4_rescue",
+  "name": "O4 Rescue ADB",
+  "version": "0.1.0",
+  "summary": "Always-on root-ADB rescue channel for the O4 air unit, kept up even in safe mode.",
+  "description": "Brings up root adbd over USB on the O4 air unit and keeps it up for the life of every session, safe mode included. It is wired as a rescue core (not a droppable service.run mod), so a degraded unit stays reachable for recovery. Sets service.adb.root and switches the USB composition to the ADB config, reverting on failure, then watches adbd and re-asserts it if it dies.",
+  "license": "AGPL-3.0-or-later",
+  "platforms": { "za530": "1.0.400" },
+  "maturity": "alpha",
+  "default": false,
+  "capabilities": ["root-ADB over USB", "switches the USB composition", "survives safe mode"],
+  "build": {
+    "bins": {
+      "rescue_adb": {
+        "src": ["rescue_adb.c"]
+      }
+    }
+  },
+  "service": { "run": "rescue_adb", "rescue": true }
+}

@@ -1,7 +1,7 @@
 // Session progress and boot start, as the CLI and the web app show them (pure parts).
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { bootStartNote, bootStartPause, bootStartState, bootStartText, lastBoot, stateUnreadable } from "../src/bootstart.ts";
+import { bootStartNote, bootStartPause, bootStartSafe, bootStartState, bootStartText, lastBoot, stateUnreadable } from "../src/bootstart.ts";
 import { device } from "../src/contract.ts";
 import { usbSwitchWanted } from "../src/install.ts";
 import type { TgdStatus } from "../src/tgd.ts";
@@ -9,7 +9,7 @@ import { isRunning, kv, sessionPhase, sessionView, settleLeft } from "../src/ses
 
 const st = (p: Partial<TgdStatus> & { info?: string | null; health?: string | null; running?: boolean }): TgdStatus => ({
   ok: true, tgd: "x", installed: true, other_versions: [], boot_start_installed: true, boot_trigger: true,
-  armed: false, disabled: false, attempts: 0, attempts_max: 2, build: { current: "b1", installed: "b1" },
+  armed: false, disabled: false, attempts: 0, attempts_max: 2, attempts_safe: 2, build: { current: "b1", installed: "b1" },
   last_boot: null, last_crash: null, stock_ui: "stopped", vendor_ro: true, ram: false, tree: null,
   ...p,
   session: { running: p.running ?? true, info: p.info ?? null, health: p.health ?? null },
@@ -76,6 +76,22 @@ test("boot start state: off, on, paused (ladder, firmware update, wiped hook), u
   assert.equal(stateUnreadable(st({ tree: denied })), denied);
   assert.equal(stateUnreadable(st({ tree: "/data/tinkerglass/run missing" })), null);
   assert.equal(bootStartState(st({ armed: true, tree: "/data/tinkerglass/run has mode 755, not 775" }), true), "on");
+});
+
+test("boot start state: tiered safe band (N..max-1) sits between on and paused", () => {
+  // a platform with a safe band (za530: N=3, M=5)
+  const tier = (p: Partial<TgdStatus>) => st({ armed: true, attempts_safe: 3, attempts_max: 5, ...p });
+  assert.equal(bootStartState(tier({ attempts: 0 }), true), "on");
+  assert.equal(bootStartState(tier({ attempts: 2 }), true), "on", "below N stays full");
+  assert.equal(bootStartState(tier({ attempts: 3 }), true), "safe", "at N the next boot is safe mode");
+  assert.equal(bootStartState(tier({ attempts: 4 }), true), "safe", "below M stays safe");
+  assert.equal(bootStartState(tier({ attempts: 5 }), true), "paused", "at M it pauses");
+  assert.match(bootStartSafe(tier({ attempts: 3 }))!, /held back/);
+  assert.equal(bootStartSafe(tier({ attempts: 2 })), null);
+  assert.equal(bootStartSafe(tier({ attempts: 5 })), null, "at M it is paused, not safe");
+  // a binary platform (safe == max) never reports a safe band
+  assert.equal(bootStartSafe(st({ armed: true, attempts: 1, attempts_safe: 2, attempts_max: 2 })), null);
+  assert.equal(lastBoot(st({ last_boot: "2026-11-23T08:00:00.000Z safe mode: service mods off after repeated unhealthy starts" }))!.tone, "warn");
 });
 
 test("last boot, readable", () => {

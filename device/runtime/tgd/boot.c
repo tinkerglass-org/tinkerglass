@@ -116,6 +116,23 @@ int boot_mode_skip(char *why, size_t n) {
 
 /* ---- the trigger files ---------------------------------------------------- */
 
+/* Boot start can be a permanent /vendor init stanza instead of the ephemeral /cache trigger
+ * (vendor_init_stanza platforms, e.g. the O4 air unit). The stanza always execs `tgd boot`;
+ * the /data armed flag alone gates whether that boot does anything. A commit on such a platform
+ * records it as a marker in the state dir (from the index's `boot_trigger stanza`). When set,
+ * there is no /cache trigger to manage: plant/ensure/remove are no-ops that succeed, present
+ * reports the always-there stanza, and arm/disarm stay flag-only. Cached: the install that set
+ * the marker cannot change under a running tgd. */
+static int boot_persist_stanza(void) {
+    static int cached = -1;
+    if (cached < 0) {
+        char p[TGC_PATH_MAX];
+        P(p, TG_PATH_STATE "/" TG_FILE_BOOT_TRIGGER);
+        cached = tgc_exists(p);
+    }
+    return cached;
+}
+
 static int payload_ok(void) {
     const char *s = TG_BOOT_PAYLOAD;
     size_t len = strlen(s);
@@ -204,6 +221,7 @@ static int foreign_pending(const char *tp, const char *bp) {
 }
 
 int boot_trigger_present(void) {
+    if (boot_persist_stanza()) return 1;   /* the permanent stanza is always "present" */
     if (!payload_ok()) return 0;
     char bp[TGC_PATH_MAX], tp[TGC_PATH_MAX], *buf;
     block_path(bp, sizeof bp);
@@ -216,6 +234,7 @@ int boot_trigger_present(void) {
 }
 
 int boot_trigger_readable(void) {
+    if (boot_persist_stanza()) return 1;   /* no /cache files to read */
     char bp[TGC_PATH_MAX], tp[TGC_PATH_MAX];
     block_path(bp, sizeof bp);
     tag_path(tp, sizeof tp);
@@ -223,10 +242,12 @@ int boot_trigger_readable(void) {
 }
 
 int boot_trigger_ensure(void) {
+    if (boot_persist_stanza()) return 0;   /* nothing to plant: the stanza is permanent */
     return boot_trigger_present() ? 0 : boot_trigger_plant();
 }
 
 int boot_trigger_remove(void) {
+    if (boot_persist_stanza()) return 0;   /* flag-only disarm: never remove the stanza */
     char tp[TGC_PATH_MAX], bp[TGC_PATH_MAX], dir[TGC_PATH_MAX];
     tag_path(tp, sizeof tp);
     block_path(bp, sizeof bp);
@@ -254,6 +275,7 @@ int boot_trigger_remove(void) {
 }
 
 int boot_trigger_plant(void) {
+    if (boot_persist_stanza()) return 0;   /* flag-only arm: the stanza is already there */
     if (!payload_ok()) {
         tgc_log('E', "tgd", "boot payload is invalid (length, newline or marker)");
         return -1;

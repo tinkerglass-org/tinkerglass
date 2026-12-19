@@ -46,7 +46,7 @@ int idx_load(idx_t *x, const char *path, char *err, int errlen) {
     if (!f) { snprintf(err, (size_t)errlen, "cannot open index"); idx_free(x); return -1; }
 
     char line[1024];
-    int lineno = 0, have_header = 0;
+    int lineno = 0, have_header = 0, have_session = 0, have_bypass = 0, have_boot_attempts = 0;
     while (fgets(line, sizeof line, f)) {
         lineno++;
         size_t len = strlen(line);
@@ -104,6 +104,20 @@ int idx_load(idx_t *x, const char *path, char *err, int errlen) {
             snprintf(m->id, sizeof m->id, "%s", tok[1]);
             snprintf(m->version, sizeof m->version, "%s", tok[2]);
             snprintf(m->kind, sizeof m->kind, "%s", tok[3]);
+        } else if (!strcmp(t, "service") && nt == 3) {
+            if (x->nservices >= IDX_MAX_SERVICES) FAIL("too many services");
+            if (!tgc_valid_token(tok[1], IDX_TOKEN - 1) || !tgc_valid_relpath(tok[2]))
+                FAIL("line %d: bad service", lineno);
+            idx_service *sv = &x->services[x->nservices++];
+            snprintf(sv->id, sizeof sv->id, "%s", tok[1]);
+            snprintf(sv->path, sizeof sv->path, "%s", tok[2]);
+        } else if (!strcmp(t, "rescue") && nt == 3) {
+            if (x->nrescue >= IDX_MAX_RESCUE) FAIL("too many rescue cores");
+            if (!tgc_valid_token(tok[1], IDX_TOKEN - 1) || !tgc_valid_relpath(tok[2]))
+                FAIL("line %d: bad rescue", lineno);
+            idx_service *rv = &x->rescue[x->nrescue++];
+            snprintf(rv->id, sizeof rv->id, "%s", tok[1]);
+            snprintf(rv->path, sizeof rv->path, "%s", tok[2]);
         } else if (!strcmp(t, "dir") && nt == 2) {
             if (x->ndirs >= IDX_MAX_MODS || !tgc_valid_token(tok[1], IDX_TOKEN - 1) || tok[1][0] == '.')
                 FAIL("line %d: bad dir", lineno);
@@ -111,6 +125,31 @@ int idx_load(idx_t *x, const char *path, char *err, int errlen) {
         } else if ((!strcmp(t, "boot_rc") || !strcmp(t, "rc")) && nt == 2) {
             if (x->rc[0]) FAIL("line %d: duplicate boot_rc", lineno);
             snprintf(x->rc, sizeof x->rc, "%s", tok[1]);
+        } else if (!strcmp(t, "session") && nt == 2) {
+            if (have_session) FAIL("line %d: duplicate session", lineno);
+            if (!strcmp(tok[1], "headless")) x->headless = 1;
+            else if (!strcmp(tok[1], "ui")) x->headless = 0;
+            else FAIL("line %d: bad session '%s'", lineno, tok[1]);
+            have_session = 1;
+        } else if (!strcmp(t, "bypass_key") && nt == 2) {
+            if (have_bypass) FAIL("line %d: duplicate bypass_key", lineno);
+            char *end;
+            long code = strtol(tok[1], &end, 10);
+            if (*end || code <= 0 || code > 0x2ff) FAIL("line %d: bad bypass_key", lineno);
+            x->bypass_key = (int)code;
+            have_bypass = 1;
+        } else if (!strcmp(t, "boot_attempts") && nt == 3) {
+            if (have_boot_attempts) FAIL("line %d: duplicate boot_attempts", lineno);
+            char *e1, *e2;
+            long safe = strtol(tok[1], &e1, 10), max = strtol(tok[2], &e2, 10);
+            if (*e1 || *e2 || safe <= 0 || max < safe) FAIL("line %d: bad boot_attempts", lineno);
+            x->boot_attempts_safe = (int)safe;
+            x->boot_attempts_max = (int)max;
+            have_boot_attempts = 1;
+        } else if (!strcmp(t, "boot_trigger") && nt == 2) {
+            if (x->boot_stanza) FAIL("line %d: duplicate boot_trigger", lineno);
+            if (strcmp(tok[1], "stanza")) FAIL("line %d: bad boot_trigger '%s'", lineno, tok[1]);
+            x->boot_stanza = 1;
         } else {
             FAIL("line %d: unknown record '%s'", lineno, t);
         }
@@ -121,9 +160,17 @@ int idx_load(idx_t *x, const char *path, char *err, int errlen) {
     if (!x->version[0] || !x->id[0]) FAIL("missing version or id");
     if (!x->sdk[0]) FAIL("missing SDK version");
     if (strcmp(x->sdk, TG_SDK_VERSION) != 0) FAIL("index SDK %s, runtime SDK %s", x->sdk, TG_SDK_VERSION);
-    if (x->npreload < 1 || strcmp(x->preload[0], TG_FILE_LOADER)) FAIL("first preload must be the loader");
+    if (!x->headless) {
+        if (x->npreload < 1 || strcmp(x->preload[0], TG_FILE_LOADER)) FAIL("first preload must be the loader");
+    } else if (x->npreload > 0 && strcmp(x->preload[0], TG_FILE_LOADER)) {
+        FAIL("first preload must be the loader");
+    }
     for (int i = 0; i < x->npreload; i++)
         if (!idx_find(x, x->preload[i])) FAIL("preload %s not in files", x->preload[i]);
+    for (int i = 0; i < x->nservices; i++)
+        if (!idx_find(x, x->services[i].path)) FAIL("service %s not in files", x->services[i].path);
+    for (int i = 0; i < x->nrescue; i++)
+        if (!idx_find(x, x->rescue[i].path)) FAIL("rescue %s not in files", x->rescue[i].path);
     if (!idx_find(x, TG_FILE_TGD)) FAIL("index lacks %s", TG_FILE_TGD);
     if (x->rc[0] && !idx_find(x, x->rc)) FAIL("boot_rc %s not in files", x->rc);
     return 0;

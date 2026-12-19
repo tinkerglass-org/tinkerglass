@@ -39,6 +39,7 @@ export type BootStartState =
   | "unavailable"   // this firmware has no known boot trigger
   | "off"
   | "on"
+  | "safe"          // armed and starting, but in the safe band: the rescue session comes up, mods held back
   | "paused"        // armed, but tgd turned it off until it is armed again
   | "unknown";      // tgd could not read its state (the ADB shell where SELinux stays enforcing)
 
@@ -59,11 +60,24 @@ export function bootStartPause(s: TgdStatus | null): string | null {
   return null;
 }
 
+/** When armed and in the safe-mode band (N..max-1 failed starts), the words for it; null otherwise.
+ *  Boot start still runs, but the next boot is a rescue session with the service.run mods held back
+ *  so a host can connect and fix a merely-bad mod. Platforms with no safe band (safe == max) never
+ *  return a reason. */
+export function bootStartSafe(s: TgdStatus | null): string | null {
+  if (!s?.armed) return null;
+  const safe = s.attempts_safe ?? s.attempts_max;
+  if (safe >= s.attempts_max) return null;              // no safe band (binary behavior)
+  if (s.attempts < safe || s.attempts >= s.attempts_max) return null;
+  return `${count(s.attempts)} starts in a row didn't run ${device.limits.health_check_s} s without trouble, so the mods are held back`;
+}
+
 export function bootStartState(s: TgdStatus | null, firmwareHasTrigger: boolean): BootStartState {
   if (!firmwareHasTrigger) return "unavailable";
   if (stateUnreadable(s)) return "unknown";
   if (!s?.armed) return "off";
-  return bootStartPause(s) ? "paused" : "on";
+  if (bootStartPause(s)) return "paused";
+  return bootStartSafe(s) ? "safe" : "on";
 }
 
 /** status.last_boot ("<ISO time> <what>") as { at, text, tone } for display. */
@@ -74,6 +88,7 @@ export function lastBoot(s: TgdStatus | null): { at: Date | null; text: string; 
   const at = m ? new Date(m[1]) : null, what = m ? m[2] : raw;
   const map: [RegExp, string, "ok" | "warn" | "bad" | "idle"][] = [
     [/^ok\b/, "Started fine", "ok"],
+    [/^safe mode/, "Safe mode: mods held back after bad starts", "warn"],
     [/^bypassed/, "Skipped: BACK at power-on", "idle"],
     [/^skipped: firmware build changed/, "Skipped: the firmware changed", "warn"],
     [/^skipped: /, "S" + what.slice(1), "idle"],

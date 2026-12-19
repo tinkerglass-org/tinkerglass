@@ -167,8 +167,13 @@ static int cmd_status(void) {
     idx_t x;
     char err[200];
     int installed = tgd_load_current(&x, err, sizeof err) == 0;
+    int headless = installed ? x.headless : 0;
+    /* the effective ladder thresholds of this install (session.c uses the same fallback): the
+     * per-platform index values, else the global binary default (safe band empty, safe == max) */
+    int eff_max = TG_LIMIT_BOOT_ATTEMPTS_MAX, eff_safe = TG_LIMIT_BOOT_ATTEMPTS_MAX;
     tgd_current_dir(cur, sizeof cur);
     printf(",\"installed\":%s", installed ? "true" : "false");
+    printf(",\"headless\":%s", headless ? "true" : "false");
     char terr[300] = "";
     if (installed && tgd_tree_check(&x, terr, sizeof terr) == 0) terr[0] = 0;
     if (installed) {
@@ -185,6 +190,8 @@ static int cmd_status(void) {
             printf("}");
         }
         printf("]");
+        eff_max = x.boot_attempts_max ? x.boot_attempts_max : TG_LIMIT_BOOT_ATTEMPTS_MAX;
+        eff_safe = x.boot_attempts_safe ? x.boot_attempts_safe : eff_max;
         idx_free(&x);
     } else if (cur[0]) {
         kv_str("index_error", err, &first);
@@ -217,7 +224,7 @@ static int cmd_status(void) {
     PJ(p, TG_PATH_STATE, TG_FILE_DISABLED);
     printf(",\"disabled\":%s", tgc_exists(p) ? "true" : "false");
     PJ(p, TG_PATH_STATE, TG_FILE_ATTEMPTS);
-    printf(",\"attempts\":%ld,\"attempts_max\":%d", tgc_read_long(p, 0), TG_LIMIT_BOOT_ATTEMPTS_MAX);
+    printf(",\"attempts\":%ld,\"attempts_max\":%d,\"attempts_safe\":%d", tgc_read_long(p, 0), eff_max, eff_safe);
     printf(",\"usb\":{\"enabled\":%s,\"active\":%s,\"restart\":%s}", usb_mode_enabled() ? "true" : "false",
            usb_mode_active() ? "true" : "false", usb_old_rc_loaded() ? "true" : "false");
 
@@ -366,7 +373,7 @@ int tgd_arm(int on, char *err, size_t n) {
     if (tgc_exists(d)) { snprintf(err, n, "the kill switch is on (tgd safe off first)"); return -1; }
     char a[TGC_PATH_MAX];
     PJ(a, TG_PATH_STATE, TG_FILE_ATTEMPTS);
-    if (tgc_write_long(a, 0) < 0 || tgc_write_str(p, "armed\n") < 0) {
+    if (tgc_write_long_fixed(a, 0) < 0 || tgc_write_str(p, "armed\n") < 0) {
         snprintf(err, n, "cannot write state: %s", strerror(errno));
         return -1;
     }
@@ -412,6 +419,13 @@ static int cmd_safe(int on) {
 
 int tgd_stop_to_stock(void) {
     if (tgd_session_stop(TGD_STOP_WAIT_MS) < 0) return -1;
+    idx_t x;
+    char err[128];
+    if (tgd_load_current(&x, err, sizeof err) == 0) {
+        int headless = x.headless;
+        idx_free(&x);
+        if (headless) return 0;
+    }
     char st[32];
     plat_service_state(TG_INIT_UI_SERVICE, st, sizeof st);
     if (strcmp(st, "running")) plat_service(TG_INIT_UI_SERVICE, 1);

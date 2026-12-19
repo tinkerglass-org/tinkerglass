@@ -337,6 +337,46 @@ test("SELinux: switched once, when the connection opens; no operation probes or 
   assert.ok(!dev.commands.slice(n).some((c) => /getenforce|devmem/.test(c)), "operations assume permissive");
 });
 
+test("za530: privileged work runs in the session domain; no permissive switch", async () => {
+  const dev = stock();
+  dev.product = "e3t_za530";
+  dev.buildVersion = "10.00.17.07";
+  await connected(dev);
+  assert.equal(dev.firmware?.platform, "za530");
+  assert.equal(dev.firmware?.version, "01.00.0400");
+  assert.equal(dev.permissive, true, "the session domain is reachable");
+  const fwz = firmwareInfo("01.00.0400", "za530");
+  const res = await install(dev, await bundle("0.1.0"), { mods: [], bootStart: false },
+    { firmware: fwz, target: "vendor", log: quiet });
+  assert.equal(res.ok, true, res.error);
+  const runs = dev.commands.filter((c) => c.includes("bin/tgd "));
+  // The commit writes /vendor; on za530 that runs in the install domain (su), not the session
+  // domain (dji_services is denied the /vendor remount here, the inverse of the goggles). Every
+  // other (runtime) tgd run still enters the session domain.
+  const commits = runs.filter((c) => / commit /.test(c));
+  const runtime = runs.filter((c) => !/ commit /.test(c));
+  const unprefixed = runtime.filter((c) => !c.includes("for __i in 1 2 3; do ") || !c.includes("runcon u:r:dji_services:s0"));
+  assert.ok(unprefixed.length === 0,
+    `runtime tgd runs enter the session domain; unprefixed: ${unprefixed.map((c) => c.slice(0, 120)).join(" | ")}`);
+  assert.ok(commits.length > 0 && commits.every((c) => !c.includes("runcon u:r:dji_services:s0")),
+    `the commit writes /vendor in the install domain (su), not dji_services; got: ${commits.map((c) => c.slice(0, 120)).join(" | ")}`);
+  assert.equal(dev.selinux, "Permissive", "the flip opened the window (the real kernel keeps enforcing its own view)");
+});
+
+test("za530: without the domain window nothing privileged runs", async () => {
+  const dev = stock();
+  dev.product = "e3t_za530";
+  dev.buildVersion = "10.00.17.07";
+  dev.switchable = false;
+  await connected(dev);
+  assert.equal(dev.permissive, false);
+  await assert.rejects(
+    install(dev, await bundle("0.1.0"), { mods: [], bootStart: false },
+      { firmware: firmwareInfo("01.00.0400", "za530"), target: "vendor", log: quiet }),
+    /cannot enter the session domain/,
+  );
+});
+
 test("update with the old session stopped: previous version removed after health; config kept", async () => {
   const dev = await goggles();
   await install(dev, await bundle("0.1.0"), { mods: ["background"], bootStart: false }, { firmware: fw, target: "vendor", log: quiet });

@@ -11,7 +11,7 @@
 // waits for tgd's healthy=1.
 import { TGD, device } from "./contract.ts";
 import { retrying, sleep, type Device } from "./device.ts";
-import { isHealthy, type TgdStatus } from "./tgd.ts";
+import { isHealthy, privileged, type TgdStatus } from "./tgd.ts";
 
 /** "a=1 b=2" → { a: 1, b: 2 } (numbers only; anything else is left out) */
 export function kv(line: string | null | undefined): Record<string, number> {
@@ -22,21 +22,30 @@ export function kv(line: string | null | undefined): Record<string, number> {
 
 export interface SessionView {
   running: boolean;
-  /** pid of the modded UI tgd started last; null before it spawned */
+  /** true when the session runs headless (no dji_glasses UI process) */
+  headless: boolean;
+  /** pid of the running tgd supervisor; null when absent */
+  tgd: number | null;
+  /** pid of the modded UI tgd started last; null before it spawned or when headless */
   ui: number | null;
   /** device epoch ms when that UI was started (or, once healthy, when it became healthy) */
   started: number | null;
   healthy: boolean;
-  /** the loader's latest report for *this* UI (a report of an earlier UI is ignored) */
+  /** the loader's (or headless supervisor's) latest report for *this* session */
   report: { loaded: number; expected: number; frames: number; t: number } | null;
 }
 
 export function sessionView(s: TgdStatus | null): SessionView {
   const info = kv(s?.session.info), h = kv(s?.session.health);
+  const tgdPid = info.tgd > 0 ? info.tgd : null;
   const ui = info.ui > 0 ? info.ui : null;
-  const report = ui !== null && h.pid === ui && "loaded" in h && "expected" in h
-    ? { loaded: h.loaded, expected: h.expected, frames: h.frames ?? -1, t: h.t ?? 0 } : null;
-  return { running: !!s?.session.running, ui, started: info.started ?? null, healthy: isHealthy(s), report };
+  const headless = !!s?.headless || (tgdPid !== null && info.ui === 0) || h.headless === 1;
+  const report = headless
+    ? (tgdPid !== null && h.pid === tgdPid && h.headless === 1
+        ? { loaded: h.loaded ?? 0, expected: h.expected ?? 0, frames: h.frames ?? -1, t: h.t ?? 0 } : null)
+    : (ui !== null && h.pid === ui && "loaded" in h && "expected" in h
+        ? { loaded: h.loaded, expected: h.expected, frames: h.frames ?? -1, t: h.t ?? 0 } : null);
+  return { running: !!s?.session.running, headless, tgd: tgdPid, ui, started: info.started ?? null, healthy: isHealthy(s), report };
 }
 
 /** The mods run: tgd's health check passed, or the loader's early report (usually a few
@@ -45,6 +54,7 @@ export function sessionView(s: TgdStatus | null): SessionView {
 export function isRunning(s: TgdStatus | null): boolean {
   const v = sessionView(s);
   if (v.healthy) return true;
+  if (v.headless) return v.running && !!v.report;
   return v.running && !!v.report && v.report.expected >= 0 && v.report.loaded === v.report.expected && v.report.frames > 0;
 }
 
@@ -90,13 +100,14 @@ export function sessionPhase(s: TgdStatus | null): SessionPhase {
   if (!v.running) return "ended";
   if (v.healthy) return "healthy";
   if (isRunning(s)) return "running";
+  if (v.headless) return v.tgd ? "starting" : "stopping";
   return v.ui ? "starting" : "stopping";
 }
 
 /** One round trip: status, the device clock and (while the UI is not up yet) the log's tail. */
 interface Polled { status: TgdStatus | null; now: number; log: string }
 async function poll(dev: Device, withLog: boolean): Promise<Polled> {
-  const r = await dev.sh(`echo TG_NOW=$(date +%s); ${TGD} status 2>&1${withLog ? `; ${TGD} log -n 12 2>&1` : ""}`);
+  const r = await dev.sh(privileged(dev, `echo TG_NOW=$(date +%s); ${TGD} status 2>&1${withLog ? `; ${TGD} log -n 12 2>&1` : ""}`));
   const now = Number(/TG_NOW=(\d+)/.exec(r.out)?.[1] ?? 0) * 1000;
   let status: TgdStatus | null = null, log = "";
   for (const line of r.out.split("\n")) {
@@ -149,13 +160,16 @@ export async function waitHealthy(dev: Device, o: WatchOpts): Promise<TgdStatus 
       const phase = sessionPhase(s);
       o.progress?.({
         phase, status: s,
-        uiAgeMs: v.ui && v.ui !== o.notUi && v.started && r.now ? Math.max(0, r.now - v.started) : null,
+        uiAgeMs: (v.headless ? v.tgd : v.ui && v.ui !== o.notUi) && v.started && r.now ? Math.max(0, r.now - v.started) : null,
         settleLeftMs: phase === "stopping" && r.now ? settleLeft(r.log, r.now) : null,
       });
       if (!toldRunning && isRunning(s) && s) {
         toldRunning = true;
         const rep = sessionView(s).report;
-        if (!isHealthy(s)) o.log(`the mods are running (${rep?.loaded}/${rep?.expected} modules loaded, the UI draws); the full check follows at ${device.limits.health_check_s} s`);
+        if (!isHealthy(s))
+          o.log(v.headless
+            ? `the headless session is running; the full check follows at ${device.limits.health_check_s} s`
+            : `the mods are running (${rep?.loaded}/${rep?.expected} modules loaded, the UI draws); the full check follows at ${device.limits.health_check_s} s`);
         o.running?.(s);
       }
       if (isHealthy(s)) return s;

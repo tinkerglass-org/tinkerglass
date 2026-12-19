@@ -530,6 +530,12 @@ int cmd_commit(const char *stage_arg, int ram) {
         strncat(b, "\n", sizeof b - strlen(b) - 1);
         tgc_join(p, sizeof p, TG_PATH_STATE, TG_FILE_BUILD);
         tgc_write_str(p, b);
+        /* record the boot-start mechanism for this install: with a /vendor init stanza the
+         * /cache trigger ops are no-ops, so boot.c reads this marker. A version without it
+         * clears a stale marker (back to the /cache trigger). */
+        tgc_join(p, sizeof p, TG_PATH_STATE, TG_FILE_BOOT_TRIGGER);
+        if (x.boot_stanza) tgc_write_str(p, "stanza\n");
+        else if (unlink(p) < 0 && errno != ENOENT) tgc_log('W', "tgd", "cannot clear %s: %s", p, strerror(errno));
         if (!ram && !has_rc && tgd_arm(0, err, sizeof err) < 0) { fail = 1; what = err; }
         tgc_rm_rf(stage);
     }

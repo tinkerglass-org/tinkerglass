@@ -5,13 +5,14 @@
   import { goto } from "$app/navigation";
   import { resolve } from "$app/paths";
   import { app } from "#web/app.svelte.ts";
-  import { bootStartNote, bootStartPause, lastBoot, stateUnreadable } from "#core/bootstart.ts";
+  import { bootStartNote, bootStartPause, bootStartSafe, lastBoot, stateUnreadable } from "#core/bootstart.ts";
   import Icon from "./Icon.svelte";
 
   const note = bootStartNote("here");
   const s = $derived(app.status);
   const bs = $derived(app.bootState);
   const pause = $derived(bootStartPause(s));
+  const safe = $derived(bootStartSafe(s));
   const lb = $derived(lastBoot(s));
   const ram = $derived(!!s?.ram);
   const fmt = (d: Date) => d.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
@@ -43,6 +44,7 @@
         <span class="small muted">
           {#if bs === "unavailable"}Not possible on firmware {app.fw?.version ?? "unknown"}: start the mods from this app after each power-on.
           {:else if bs === "on"}On: {note.what.replace(/^The mods/, "the mods")}
+          {:else if bs === "safe"}Safe mode: it still starts at power-on, but the mods are held back after bad starts so you can connect and fix them.
           {:else if bs === "unknown"}Unknown: the goggles don't let this connection read it ({stateUnreadable(s)}).
           {:else if bs === "paused"}Turned itself off. It stays off until you turn it on again.
           {:else}Off: after a power-off the goggles start as usual, without mods, until you start them here.{/if}
@@ -52,7 +54,7 @@
     {#if bs !== "unavailable" && bs !== "unknown"}
       <label class="switch">
         <span class="sr">Start automatically at power-on</span>
-        <input type="checkbox" role="switch" id="boot-start" checked={bs === "on"} disabled={!!app.busy && !(app.finalCheck && bs === "on")}
+        <input type="checkbox" role="switch" id="boot-start" checked={bs === "on" || bs === "safe"} disabled={!!app.busy && !(app.finalCheck && bs === "on")}
           onchange={(e) => app.bootStart(e.currentTarget.checked)} />
       </label>
     {/if}
@@ -64,6 +66,12 @@
       <strong>It turned itself off: {pause}.</strong>
       <span>Turn it on again when you have checked that the mods run fine.</span>
       <div><button class="primary" onclick={() => app.bootStart(true)} disabled={!!app.busy}>Turn on again</button></div>
+    </div>
+  {:else if bs === "safe"}
+    <div class="note warn">
+      <Icon name="alert" />
+      <strong>Safe mode: {safe}.</strong>
+      <span>It still starts at power-on with the rescue session, but the mods stay off so you can connect and fix them. A start that runs cleanly clears this by itself.</span>
     </div>
   {/if}
 

@@ -2,7 +2,7 @@
 // Run: pnpm test (or tsx --test device/runtime/tgd/test/tgd-boot.test.ts)
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fakeMem, MEM_A, MEM_B } from "./hostbuild.ts";
 import { leftovers } from "../../../../host/leftovers.ts";
@@ -229,6 +229,21 @@ describe("boot", () => {
     tgd(r, "stop");
     await exited(c);
     assert.equal(read(r, "data/tinkerglass/state/attempts").trim(), "0");
+  });
+
+  test("the attempts counter is pre-allocated fixed-size and updated in place", async () => {
+    const r = makeRoot();
+    installArmed(r);
+    const attempts = join(r.dir, "data/tinkerglass/state/attempts");
+    assert.equal(statSync(attempts).size, 32, "pre-allocated to the fixed record size");
+    assert.equal(read(r, "data/tinkerglass/state/attempts").trim(), "0");
+    // the pre-session bump is an in-place write: value advances, size stays fixed
+    r.env.TG_TEST_HEALTH_MS = "60000";
+    const c = session(r, "boot");
+    await until(() => read(r, "data/tinkerglass/state/attempts").trim() === "1");
+    assert.equal(statSync(attempts).size, 32, "still the fixed size after the in-place bump");
+    tgd(r, "stop");
+    await exited(c);
   });
 
   test("the USB switch runs detached and holds no session lock", async () => {

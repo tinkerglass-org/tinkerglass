@@ -12,6 +12,7 @@
 #include <sys/mount.h>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 #include "tgc.h"
@@ -49,9 +50,33 @@ int plat_prop_set(const char *name, const char *value) {
     return __system_property_set(name, value) == 0 ? 0 : -1;
 }
 
+/* Run /system/bin/mount to remount `mountpoint`; returns its exit status, -1 on spawn/reap error.
+ * fork+execv, no shell, so it works from any domain allowed to exec it (the install domain is su). */
+static int run_mount(const char *mountpoint, int rw) {
+    pid_t pid = fork();
+    if (pid < 0) return -1;
+    if (pid == 0) {
+        char opt[32];
+        snprintf(opt, sizeof opt, "remount,%s", rw ? "rw" : "ro");
+        char *argv[] = { (char *)"/system/bin/mount", (char *)"-o", opt, (char *)mountpoint, NULL };
+        execv(argv[0], argv);
+        _exit(127);
+    }
+    int st;
+    if (waitpid(pid, &st, 0) != pid) return -1;
+    return WIFEXITED(st) ? WEXITSTATUS(st) : -1;
+}
+
 int plat_remount(const char *mountpoint, int rw) {
     unsigned long flags = MS_REMOUNT | (rw ? 0 : MS_RDONLY);
     if (mount(NULL, mountpoint, NULL, flags, NULL) == 0) return 0;
+    /* The bare MS_REMOUNT syscall passes no data, dropping the mount's options; on a seclabel mount
+     * under a strict policy (za530's /vendor) the kernel refuses that (EACCES) even from a domain
+     * allowed to remount. The stock mount command reapplies the superblock options, seclabel
+     * included, and is permitted — fall back to it, then confirm the ro flag actually flipped. */
+    int se = errno;
+    if (run_mount(mountpoint, rw) == 0 && plat_is_ro(mountpoint) == (rw ? 0 : 1)) return 0;
+    errno = se;
     tgc_log('E', "tgd", "remount %s %s failed: %s", mountpoint, rw ? "rw" : "ro", strerror(errno));
     return -1;
 }
