@@ -2,7 +2,7 @@
 // Opens only the single interface matching the requested tinkerglass USB protocol by its MS OS
 // DeviceInterfaceGUID, leaving other interfaces (control 1, video, ADB, DJI bulk) untouched.
 import { device } from "../../core/src/contract.ts";
-import { LinkError, USB_CLASS, USB_SUBCLASS, type Pipe } from "../../core/src/link.ts";
+import { LinkError, RECV_MAX, USB_CLASS, USB_SUBCLASS, type Pipe } from "../../core/src/link.ts";
 
 const DIGCF_PRESENT = 0x02;
 const DIGCF_DEVICEINTERFACE = 0x10;
@@ -14,7 +14,6 @@ const OPEN_EXISTING = 3;
 const FILE_ATTRIBUTE_NORMAL = 0x80;
 const FILE_FLAG_OVERLAPPED = 0x40000000;
 const USBD_PIPE_TYPE_BULK = 2;
-const READ_CHUNK = 64 * 1024;
 
 /** Encode a Windows GUID string (`{xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx}`) to its 16-byte struct layout. */
 export function parseGuid(guid: string): Uint8Array {
@@ -96,7 +95,7 @@ function wrapHandle(h: WinUsbHandle, epIn: number, epOut: number, packetSize: nu
       if (closed) throw new LinkError("USB read: closed");
       inFlight++;
       try {
-        return await h.read(epIn, READ_CHUNK);
+        return await h.read(epIn, RECV_MAX);
       } finally { done(); }
     },
     async close() {

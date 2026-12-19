@@ -21,6 +21,10 @@ export const FRAME_MAGIC = 0x54;          // 'T'
 export const FRAME_VERSION = 1;
 export const FRAME_HEADER = 8;
 export const PAYLOAD_MAX = contract.limits.link_payload_max;
+/** The most bytes of a stream in one frame. */
+export const STREAM_CHUNK = contract.limits.link_stream_chunk;
+/** What a read of one transfer asks for: a whole stream frame, rounded up to bulk packets, and one more. */
+export const RECV_MAX = (Math.ceil((FRAME_HEADER + STREAM_CHUNK) / 512) + 1) * 512;
 /** The protocol this client speaks: the schema's highest. It talks only to a server of the same
  *  one; goggles that answer with an older one need an update first (OutdatedGoggles). */
 export const PROTOCOL = Math.max(...Object.values(Protocol)) as Protocol;
@@ -36,6 +40,7 @@ export const FIELD_MAX: Readonly<Record<string, number>> = {
   "commit.stage": 200, "settle.dir": 96, "settle.installId": 33,
   "revert.dir": 96, "revert.installId": 33, "revert.previous": 96, "journal.text": 300,
   "shellExec.command": 8192, "shellOpen.command": 8192, "shellOpen.term": 32, "shellInput.data": 4096,
+  "streamOpen.service": 64,
 };
 
 /** bytes per ReadFile/WriteFile piece (the server's limit) */
@@ -73,35 +78,36 @@ function reply<C extends keyof Replies>(r: Response, c: C): Replies[C] | undefin
 
 // ---- framing -------------------------------------------------------------------------------
 
-export function frame(payload: Uint8Array): Uint8Array {
-  if (payload.length > PAYLOAD_MAX) throw new Error(`control message of ${payload.length} bytes is too large`);
+/** A frame of `channel`: 0 a control message, 1-255 a stream's bytes. */
+export function frame(payload: Uint8Array, channel = 0): Uint8Array {
+  if (payload.length > (channel ? STREAM_CHUNK : PAYLOAD_MAX))
+    throw new Error(`${channel ? "stream" : "control"} frame of ${payload.length} bytes is too large`);
   const out = new Uint8Array(FRAME_HEADER + payload.length);
-  const dv = new DataView(out.buffer);
-  out[0] = FRAME_MAGIC; out[1] = FRAME_VERSION;
-  dv.setUint16(2, 0, true);
-  dv.setUint32(4, payload.length, true);
+  out[0] = FRAME_MAGIC; out[1] = FRAME_VERSION; out[2] = channel; out[3] = 0;
+  new DataView(out.buffer).setUint32(4, payload.length, true);
   out.set(payload, FRAME_HEADER);
   return out;
 }
 
-/** Joins transfers into frames; drops what is not a frame (another version, unknown flags). */
+export interface Frame { channel: number; payload: Uint8Array }
+
+/** Joins transfers into frames; drops what is not a frame (another version, byte 3 not 0). */
 export class FrameReader {
   private buf = new Uint8Array(0);
-  push(chunk: Uint8Array): Uint8Array[] {
-    const joined = new Uint8Array(this.buf.length + chunk.length);
-    joined.set(this.buf); joined.set(chunk, this.buf.length);
-    this.buf = joined;
-    const out: Uint8Array[] = [];
+  push(chunk: Uint8Array): Frame[] {
+    let buf = this.buf.length ? new Uint8Array(this.buf.length + chunk.length) : chunk;
+    if (this.buf.length) { buf.set(this.buf); buf.set(chunk, this.buf.length); }
+    const out: Frame[] = [];
     for (;;) {
-      if (this.buf.length >= 1 && this.buf[0] !== FRAME_MAGIC) { this.buf = new Uint8Array(0); break; }
-      if (this.buf.length < FRAME_HEADER) break;
-      const dv = new DataView(this.buf.buffer, this.buf.byteOffset, this.buf.byteLength);
-      const n = dv.getUint32(4, true);
-      if (this.buf[1] !== FRAME_VERSION || dv.getUint16(2, true) !== 0 || n > PAYLOAD_MAX) { this.buf = new Uint8Array(0); break; }
-      if (this.buf.length < FRAME_HEADER + n) break;
-      out.push(this.buf.slice(FRAME_HEADER, FRAME_HEADER + n));
-      this.buf = this.buf.slice(FRAME_HEADER + n);
+      if (buf.length >= 1 && buf[0] !== FRAME_MAGIC) { buf = new Uint8Array(0); break; }
+      if (buf.length < FRAME_HEADER) break;
+      const n = new DataView(buf.buffer, buf.byteOffset, buf.byteLength).getUint32(4, true);
+      if (buf[1] !== FRAME_VERSION || buf[3] !== 0 || n > (buf[2] ? STREAM_CHUNK : PAYLOAD_MAX)) { buf = new Uint8Array(0); break; }
+      if (buf.length < FRAME_HEADER + n) break;
+      out.push({ channel: buf[2], payload: buf.slice(FRAME_HEADER, FRAME_HEADER + n) });
+      buf = buf.subarray(FRAME_HEADER + n);
     }
+    this.buf = buf.slice();
     return out;
   }
 }
@@ -113,6 +119,14 @@ export interface Pipe {
   send(data: Uint8Array): Promise<void>;
   recv(): Promise<Uint8Array>;
   close(): Promise<void>;
+}
+
+/** A byte stream to a mod on its own channel of a connection (StreamOpen): `send` cuts the bytes
+ *  into frames, `recv` gives what the mod sent, piece by piece, and throws once the stream ended. */
+export interface LinkStream extends Pipe {
+  readonly channel: number;
+  /** resolves with why the stream ended: the mod's side (StreamClosed), the link's loss, or "closed" */
+  readonly ended: Promise<string>;
 }
 
 export class LinkError extends Error {
@@ -196,9 +210,65 @@ const SHELL_INPUT_MAX = FIELD_MAX["shellInput.data"];
  *  page's memory). */
 export const SHELL_OUT_MAX = 16 * 1024 * 1024;
 
+class Stream implements LinkStream {
+  private chunks: Uint8Array[] = [];
+  private wake: (() => void) | null = null;
+  private why: string | null = null;
+  private finish!: (why: string) => void;
+  readonly ended = new Promise<string>((ok) => { this.finish = ok; });
+  readonly channel: number;
+  private readonly link: ControlLink;
+  private readonly out: (channel: number, payload: Uint8Array) => Promise<void>;
+
+  constructor(link: ControlLink, channel: number, out: (channel: number, payload: Uint8Array) => Promise<void>) {
+    this.link = link; this.channel = channel; this.out = out;
+  }
+
+  /** a frame of this stream arrived */
+  data(b: Uint8Array) {
+    if (this.why !== null) return;
+    this.chunks.push(b);
+    this.wake?.();
+  }
+
+  end(why: string) {
+    if (this.why !== null) return;
+    this.why = why;
+    this.finish(why);
+    this.wake?.();
+  }
+
+  async send(data: Uint8Array) {
+    if (this.why !== null) throw new LinkError(`the stream ended: ${this.why}`);
+    const sent: Promise<void>[] = [];
+    for (let off = 0; off < data.length; off += STREAM_CHUNK) sent.push(this.out(this.channel, data.subarray(off, off + STREAM_CHUNK)));
+    await Promise.all(sent);
+  }
+
+  async recv(): Promise<Uint8Array> {
+    while (!this.chunks.length) {
+      if (this.why !== null) throw new LinkError(`the stream ended: ${this.why}`);
+      await new Promise<void>((ok) => { this.wake = ok; });
+      this.wake = null;
+    }
+    return this.chunks.shift()!;
+  }
+
+  async close() {
+    if (this.why !== null) return;
+    this.end("closed");
+    await this.link.closeStream(this.channel);
+  }
+}
+
 export class ControlLink {
   private reader = new FrameReader();
-  private queue: Uint8Array[] = [];
+  private queue: Frame[] = [];
+  private streams = new Map<number, Stream>();
+  /** stream frames waiting: one is in flight at a time, so a control frame (sent at once) waits
+   *  for at most that one */
+  private streamOut: { channel: number; data: Uint8Array; ok: () => void; fail: (e: Error) => void }[] = [];
+  private streamBusy = false;
   private nextId = 1;
   private pending = new Map<number, { ok: (r: Response) => void; fail: (e: Error) => void }>();
   private listeners = new Set<(e: LinkEvent) => void>();
@@ -231,7 +301,17 @@ export class ControlLink {
           const m = (await this.next()).body;
           if (m?.$case === "response") {
             const done = this.pending.get(m.value.id);
+            // the stream exists before its first frame can arrive; a StreamOpen nobody waits for
+            // any more (its timeout) is closed again
+            if (m.value.body?.$case === "streamOpened") {
+              const ch = m.value.body.value.channel;
+              if (done) this.streams.set(ch, new Stream(this, ch, (c, d) => this.sendStream(c, d)));
+              else void this.closeStream(ch);
+            }
             if (done) { this.pending.delete(m.value.id); done.ok(m.value); }
+          } else if (m?.$case === "event" && m.value.body?.$case === "streamClosed") {
+            const { channel, reason } = m.value.body.value;
+            this.dropStream(channel, reason);
           } else if (m?.$case === "event" && m.value.body?.$case === "progress") {
             const p: Progress = m.value.body.value;
             this.progress.get(p.request)?.(p.step, p.writing);
@@ -265,14 +345,64 @@ export class ControlLink {
         for (const s of this.shellPty.values()) s.fail(gone);
         this.shellPty.clear();
         this.earlyShell.clear();
+        for (const ch of [...this.streams.keys()]) this.dropStream(ch, this.closed ? "closed" : `the control link is gone: ${this.lost.message}`);
         if (!this.closed) for (const l of this.listeners) l({ $case: "closing", value: { reason: this.lost.message } });
       }
     })();
   }
 
+  /** The next control message; stream frames on the way go to their stream. */
   private async next(): Promise<ServerMessage> {
-    while (!this.queue.length) this.queue.push(...this.reader.push(await this.pipe.recv()));
-    return ServerMessage.decode(this.queue.shift()!);
+    for (;;) {
+      while (!this.queue.length) this.queue.push(...this.reader.push(await this.pipe.recv()));
+      const f = this.queue.shift()!;
+      if (f.channel === 0) return ServerMessage.decode(f.payload);
+      this.streams.get(f.channel)?.data(f.payload);
+    }
+  }
+
+  private sendStream(channel: number, data: Uint8Array): Promise<void> {
+    return new Promise<void>((ok, fail) => {
+      this.streamOut.push({ channel, data, ok, fail });
+      this.flushStreams();
+    });
+  }
+
+  private flushStreams() {
+    if (this.streamBusy) return;
+    const next = this.streamOut.shift();
+    if (!next) return;
+    this.streamBusy = true;
+    this.pipe.send(frame(next.data, next.channel)).then(next.ok, next.fail).finally(() => {
+      this.streamBusy = false;
+      this.flushStreams();
+    });
+  }
+
+  /** The stream ended: its waiting frames fail, its reader hears why. */
+  private dropStream(channel: number, why: string) {
+    const s = this.streams.get(channel);
+    this.streams.delete(channel);
+    s?.end(why);
+    const gone = new LinkError(`the stream ended: ${why}`);
+    this.streamOut = this.streamOut.filter((o) => o.channel !== channel || (o.fail(gone), false));
+  }
+
+  /** LinkStream.close(): the goggles end the mod's side too (an error answer is a stream that ended already). */
+  async closeStream(channel: number) {
+    this.dropStream(channel, "closed");
+    if (this.lost || this.closed) return;
+    await this.request({ $case: "streamClose", value: { channel } }, TIMEOUTS.read, "closing a stream").catch(() => {});
+  }
+
+  /** A byte stream to `service` (a mod id) on this connection; the mod must be listening on its
+   *  stream socket (tg_stream.h), so a bridge is launched first. */
+  async openStream(service: string): Promise<LinkStream> {
+    const what = `opening a stream to ${service}`;
+    const ch = reply(await this.ok({ $case: "streamOpen", value: { service } }, what), "streamOpened")?.channel;
+    const s = ch ? this.streams.get(ch) : undefined;
+    if (!s) throw new LinkError(`${what}: no channel in the answer`);
+    return s;
   }
 
   /** Hello → Welcome; afterwards a reader runs for answers and events. A goggle without a
@@ -612,6 +742,7 @@ export class ControlLink {
   /** Let go of the interface; the reader's pending read ends without a "closing" event. */
   close() {
     this.closed = true;
+    for (const ch of [...this.streams.keys()]) this.dropStream(ch, "closed");
     return this.pipe.close();
   }
 }
@@ -712,7 +843,7 @@ async function claim(dev: USBDevice, protocol: number, what: string, released: (
       if (data.length % packetSize === 0) await dev.transferOut(epOut.endpointNumber, new Uint8Array(0));
     },
     async recv() {
-      const r = await dev.transferIn(epIn.endpointNumber, 64 * 1024);
+      const r = await dev.transferIn(epIn.endpointNumber, RECV_MAX);
       if (r.status !== "ok") throw new LinkError(`USB read: ${r.status}`);
       return r.data ? new Uint8Array(r.data.buffer, r.data.byteOffset, r.data.byteLength) : new Uint8Array(0);
     },

@@ -1,18 +1,19 @@
-// tinkerglass control protocol: the two control interfaces of the tinkerglass USB mode
-// ("tinkerglass control 0", ff/54/01, by convention the web app or `tg`; "tinkerglass control 1",
-// ff/54/02, by convention a PC app such as eyepiece-pc), and `tinkerglass_link --socket` over ADB.
-// The same server (core.link, device/core/link) answers the same messages on each, and any client
-// may use either. docs/architecture.md, "Control link", has the design.
+// tinkerglass control protocol: the two link interfaces of the tinkerglass USB mode (identical,
+// ff/54/01; a host claims the lowest free one), and `tinkerglass_link --socket` over ADB. Each is a
+// connection of its own: its Hello, requests, events and streams. The same server (core.link,
+// device/core/link) answers on each. docs/architecture.md, "Control link", has the design.
 //
-// Framing: one message per USB bulk transfer, in both directions (on --socket the frames follow
+// Framing: one frame per USB bulk transfer, in both directions (on --socket the frames follow
 // each other on the stream):
 //
-//   u8 'T' (0x54) | u8 frame version (1) | u16le flags | u32le length | `length` bytes of protobuf
+//   u8 'T' (0x54) | u8 frame version (1) | u8 channel | u8 0 | u32le length | `length` bytes
 //
-// Host to goggles: ClientMessage. Goggles to host: ServerMessage. A transfer whose size is a
-// multiple of the endpoint's packet size ends with a zero-length packet; receivers also use the
-// length to join a transfer that arrived in pieces. Flags are 0; a receiver drops a frame with a
-// flag it does not know, or another frame version. Payloads are at most 16 KiB.
+// Channel 0 carries the control messages: host to goggles ClientMessage, goggles to host
+// ServerMessage, protobuf, at most 16 KiB. Channels 1-255 are the streams opened on this
+// connection (StreamOpen): raw bytes, at most `limits.link_stream_chunk` per frame. A transfer
+// whose size is a multiple of the endpoint's packet size ends with a zero-length packet; receivers
+// also use the length to join a transfer that arrived in pieces. A receiver drops a frame of
+// another frame version, a nonzero byte 3, or a stream it does not know.
 //
 // Versions: client and server speak exactly one protocol each, the highest value of `Protocol`,
 // and talk only when the two are equal. The server answers a Hello of another protocol with its
@@ -20,10 +21,10 @@
 // else; a client that gets a Welcome of another protocol stops there too. Goggles with an older
 // protocol are updated over ADB, where the host runs its own server (`--socket`).
 //
-// Frozen, in every protocol: the frame header, the `hello` and `welcome` members (1) of the
-// envelopes and the Hello and Welcome messages. Everything else may change with a new protocol
-// (a new value of `Protocol`); a change of this file without one is refused by `./tg dev proto
-// --check-bump` (CI).
+// Frozen, in every protocol: the frame header of channel 0, the `hello` and `welcome` members (1)
+// of the envelopes and the Hello and Welcome messages. Everything else may change with a new
+// protocol (a new value of `Protocol`); a change of this file without one is refused by `./tg dev
+// proto --check-bump` (CI).
 // Copies of this file live in other programs (eyepiece-pc's contract/); change it here first.
 //
 // SPDX-License-Identifier: AGPL-3.0-or-later OR MIT
@@ -39,7 +40,7 @@ enum Protocol {
   PROTOCOL_V2 = 2;                  // this file: tgd's status and the disk usage typed, not as text;
                                     // exact versions, no capabilities; every state change a request
                                     // (install, start, stop, boot start, USB mode, uninstall), the log
-                                    // as events
+                                    // as events; streams between a host and a mod
 }
 
 message ClientMessage {
@@ -80,7 +81,7 @@ message Hello {
 message Welcome {
   uint32 protocol = 1;              // the server's Protocol
   string version = 2;               // the server's tinkerglass build
-  uint32 interface = 3;             // which control interface this is: 0 or 1 (0 on --socket)
+  uint32 interface = 3;             // which link interface this is: 0 or 1 (0 on --socket)
 }
 
 message Request {
@@ -114,6 +115,8 @@ message Request {
     ShellInput shell_input = 34;
     ShellResize shell_resize = 35;
     ShellClose shell_close = 36;
+    StreamOpen stream_open = 37;
+    StreamClose stream_close = 38;
   }
   reserved 25 to 31;
 }
@@ -133,7 +136,7 @@ enum Code {
   CODE_IO = 10;                     // the goggles could not read or write (message says why)
   CODE_ENDING = 11;                 // done as far as this server sees it: the request ends the session
                                     // this server belongs to (the USB link), which closes next
-  CODE_BUSY = 12;                   // as many ShellExec run as the server allows: try again later
+  CODE_BUSY = 12;                   // as many ShellExec run, or streams are open, as the server allows
 }
 
 message Response {
@@ -157,6 +160,7 @@ message Response {
     UsbState usb = 16;
     ShellExit shell_exit = 18;
     ShellOpened shell_opened = 19;
+    StreamOpened stream_opened = 20;
   }
   reserved 17;
 }
@@ -554,6 +558,7 @@ message Event {
     LogLines log = 4;
     Progress progress = 5;
     ShellData shell = 6;
+    StreamClosed stream_closed = 7;
   }
 }
 
@@ -624,6 +629,34 @@ message ShellData {
   bool exited = 3;                  // PTY only: the shell exited (`exit_code` is valid)
   int32 exit_code = 4;
   uint32 session = 5;               // the PTY's ShellOpened.session; 0 for a ShellExec
+}
+
+// ---- streams -----------------------------------------------------------------------------------
+// A byte stream between this client and a mod (or a core service) on its own channel of this
+// connection, both ways. The service listens on `run/<service>/stream.sock` (tg_stream.h); the
+// server connects there and relays the bytes as they come, in frames of the stream's channel. A
+// stream ends with StreamClose, when the service closes its end (StreamClosed), when the service
+// does not read what arrives fast enough (StreamClosed: the server never holds up the connection
+// for one stream), and with the connection (a new Hello, the client's end). At most
+// `limits.link_streams_max` are open per connection (CODE_BUSY beyond). A client that wants a
+// stream on its own endpoints claims a free link interface, says Hello there and opens it on that
+// connection.
+message StreamOpen {
+  string service = 1;               // a mod id ("pcdisplay"), or a core service's name
+}
+
+message StreamOpened {
+  uint32 channel = 1;               // 1-255: the stream's frames on this connection
+}
+
+message StreamClose {
+  uint32 channel = 1;
+}
+
+// The stream ended on the goggles' side: sent once, without a subscription; no frames follow.
+message StreamClosed {
+  uint32 channel = 1;
+  string reason = 2;                // "the mod closed the stream", "the mod stopped reading"
 }
 
 message ConfigChanged {

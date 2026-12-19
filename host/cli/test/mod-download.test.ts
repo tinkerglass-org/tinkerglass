@@ -328,8 +328,8 @@ const server = createServer((conn) => {
   const reader = new FrameReader();
   const send = (msg) => conn.write(frame(ServerMessage.encode(msg).finish()));
   conn.on("data", (chunk) => {
-    for (const raw of reader.push(new Uint8Array(chunk))) {
-      const m = ClientMessage.decode(raw);
+    for (const { payload } of reader.push(new Uint8Array(chunk))) {
+      const m = ClientMessage.decode(payload);
       if (m.body?.$case === "hello") {
         send({ body: { $case: "welcome", value: { protocol: PROTOCOL, version: "0.5.0", interface: 0 } } });
       } else if (m.body?.$case === "request") {

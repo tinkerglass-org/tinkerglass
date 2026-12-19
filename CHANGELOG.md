@@ -46,6 +46,13 @@ Newest first.
   surface (`#0c1416`) with a colored left stripe and high-contrast text so diagnostics stay
   legible under any theme.
 
+### core.link 1.2.0
+
+- Streams: `StreamOpen` relays a byte stream between a client and a mod's stream socket
+  (tg_stream.h) on a channel of the client's connection; `StreamClose`, and `StreamClosed` when the
+  mod ends it or stops reading. A reader per connection takes the stream bytes, so a stream never
+  waits on a request.
+
 ### core.settings 1.6.0
 
 - The Home header shows the build version first (`v0.5.0-dev-f4b441e  ·  Up 17m  ·  Data 10% used`).
