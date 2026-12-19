@@ -8,6 +8,8 @@ export interface TgdStatus {
   installed: boolean;
   version?: string;
   dir?: string;
+  /** Active indexed files only, excluding the index, user data and older versions. */
+  indexed_bytes?: number;
   index_error?: string;
   mods?: { id: string; version: string; kind: "core" | "mod" }[];
   other_versions: string[];
