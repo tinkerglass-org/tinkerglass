@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { FirmwareInfo } from "../../core/src/contract.ts";
 import { parseRc, shq, sleep, wrapRc, type Device, type ShellResult } from "../../core/src/device.ts";
-import { connected, stayedEnforcing } from "../../core/src/selinux.ts";
+import { connected, installsEnforcing, stayedEnforcing } from "../../core/src/selinux.ts";
 
 const ADB = process.env.ADB ?? "adb";
 
@@ -83,15 +83,23 @@ export class AdbDevice implements Device {
 
 /** The one connected goggle (or the one named by --serial / $ANDROID_SERIAL), made permissive
  *  where the firmware allows it (selinux.ts). */
-export async function connectDevice(serial?: string): Promise<AdbDevice> {
+export async function connectDevice(serial?: string, platformHint?: string): Promise<AdbDevice> {
   if (!adbAvailable()) throw new Error("adb not found: install Android platform-tools (or set $ADB)");
   const want = serial ?? process.env.ANDROID_SERIAL;
   const devs = (await adbDevices()).filter((d) => d.state === "device");
-  if (want && !devs.some((d) => d.serial === want)) throw new Error(`device ${want} not connected (adb devices)`);
+  // A `usb:<bus>-<port>` path is accepted as-is: two goggles can report the same
+  // (placeholder) serial, so the adb devices list cannot name them apart, but
+  // `adb -s usb:1-1` reaches exactly one.
+  const usbPath = want !== undefined && /^usb:[0-9]+-[0-9]+(.[0-9]+)*$/.test(want);
+  if (want && !usbPath && !devs.some((d) => d.serial === want)) throw new Error(`device ${want} not connected (adb devices)`);
+  if (want && usbPath) {
+    const r = await adb(["-s", want, "get-state"]).catch(() => null);
+    if (!r || r.out.toString().trim() !== "device") throw new Error(`device ${want} not connected (adb devices)`);
+  }
   if (!want && !devs.length) throw new Error("no ADB device: connect the goggles and run ./tg adb to enable ADB");
   if (!want && devs.length > 1) throw new Error(`several ADB devices (${devs.map((d) => d.serial).join(", ")}): use --serial`);
   const dev = new AdbDevice(want ?? devs[0].serial);
-  await connected(dev);
-  if (!dev.permissive) process.stderr.write(`warning: ${stayedEnforcing(dev.firmware)}\n`);
+  await connected(dev, platformHint);
+  if (!dev.permissive && !installsEnforcing(dev.firmware)) process.stderr.write(`warning: ${stayedEnforcing(dev.firmware)}\n`);
   return dev;
 }

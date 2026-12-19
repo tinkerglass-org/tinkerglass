@@ -1,21 +1,27 @@
 // Boot start as people see it: what it does, when it turns itself off, and its state, in
 // one place for `tg boot`/`tg status` and the web app. The behaviour is tgd's (session.c, boot.c;
-// docs/safety.md); the numbers come from the contract.
+// docs/safety.md) or, on the Goggles N3, the launcher's (n3boot/tg_boot.sh); the numbers come
+// from the contract.
 import { device } from "./contract.ts";
 import type { TgdStatus } from "./tgd.ts";
 
 const count = (n: number) => ["no", "one", "two", "three", "four"][n] ?? String(n);
 
+/** Whose rules: tgd's, or the N3 launcher's, which has no BACK bypass; both use the /cache
+ *  trigger files. */
+export type BootRules = "tgd" | "launcher";
+
 /** The rules, in plain words. `again` names how to switch it on again ("here", "./tg boot on"). */
-export function bootStartNote(again = "here") {
+export function bootStartNote(again = "here", rules: BootRules = "tgd") {
+  const tgd = rules === "tgd";
   return {
     what: "The mods start by themselves at every normal power-on, about 20 s in, after the stock menu.",
     oneBoot: {
       title: "Skipped for one boot only",
       items: [
-        "you tap BACK repeatedly in the first ~25 s after power-on",
+        ...(tgd ? ["you tap BACK repeatedly in the first ~25 s after power-on"] : []),
         "the goggles start in charging mode (switched off on USB)",
-        "DJI is about to test a firmware update",
+        ...(tgd ? ["DJI is about to test a firmware update"] : []),
       ],
     },
     untilOn: {
@@ -30,8 +36,8 @@ export function bootStartNote(again = "here") {
 }
 
 /** The note as text lines (the CLI). */
-export function bootStartText(again: string): string {
-  const n = bootStartNote(again);
+export function bootStartText(again: string, rules: BootRules = "tgd"): string {
+  const n = bootStartNote(again, rules);
   return [n.what, `${n.oneBoot.title}: ${n.oneBoot.items.join("; ")}.`, `${n.untilOn.title}: ${n.untilOn.items.join("; ")}.`].join("\n");
 }
 
@@ -49,13 +55,21 @@ export function stateUnreadable(s: TgdStatus | null): string | null {
   return s?.tree?.startsWith("cannot stat") ? s.tree : null;
 }
 
+/** The running session is a boot start without a verdict yet. It is in `attempts` already: a start is
+ *  counted before it runs, so that a power cut counts too. */
+export const bootStartChecking = (s: TgdStatus | null): boolean =>
+  !!s && s.attempts > 0 && s.session.running && /\bchecking=1\b|\bmode=boot\b.*\bhealthy=0\b/.test(s.session.info ?? "");
+
+/** Boot starts in a row that did fail. */
+export const failedStarts = (s: TgdStatus): number => s.attempts - (bootStartChecking(s) ? 1 : 0);
+
 /** Why an armed boot start does nothing until it is switched on again; null when it will run. */
 export function bootStartPause(s: TgdStatus | null): string | null {
   if (!s?.armed) return null;
-  if (s.attempts >= s.attempts_max)
-    return `${count(s.attempts)} starts in a row didn't run ${device.limits.health_check_s} s without trouble`;
+  if (failedStarts(s) >= s.attempts_max)
+    return `${count(failedStarts(s))} starts in a row didn't run ${device.limits.health_check_s} s without trouble`;
   if (s.build.installed && s.build.current !== s.build.installed) return "the goggles' firmware changed since the install";
-  if (s.boot_trigger === false) return "the boot hook is missing (DJI cleared the cache)";
+  if (s.boot_trigger === false) return "the boot trigger is missing (DJI cleared the cache or updated the goggles)";
   return null;
 }
 

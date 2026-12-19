@@ -15,7 +15,7 @@ test("losing a control link cannot fall back to another pair of goggles' ADB set
     resolve(specifier, context, next) {
       if (context.parentURL === appUrl.href) {
         if (specifier === "$app/paths") return moduleUrl("export const asset = (p) => p;");
-        if (specifier === "./site.ts") return moduleUrl('export const SOURCE = "official", BUNDLE_PATH = "", BUNDLE_SHA256 = null, PREVIEW_PR = undefined;');
+        if (specifier === "./site.ts") return moduleUrl('export const SOURCE = "official", BUNDLES = {}, PREVIEW_PR = undefined;');
         if (specifier === "./update.svelte.ts") return moduleUrl('export const BUSY_LOCK = "test";');
         if (specifier === "./connection.svelte.ts") return moduleUrl("export const connection = {};");
         if (specifier === "#core/link.ts") return moduleUrl(`export * from ${JSON.stringify(linkUrl.href)};
@@ -60,7 +60,9 @@ test("losing a control link cannot fall back to another pair of goggles' ADB set
   }
   const a = new AdbFixture(new Usb("a")), b = new Usb("b");
   const asAdb = (fixture: AdbFixture) => fixture as unknown as WebAdbDevice;
-  Object.defineProperty(navigator, "usb", { configurable: true, value: { async getDevices() { return [b]; }, addEventListener() {} } });
+  let onBus: unknown[] = [b], chooser = 0;
+  Object.defineProperty(navigator, "usb", { configurable: true, value: { async getDevices() { return onBus; }, addEventListener() {},
+    async requestDevice() { chooser++; throw new Error("no goggles chosen"); } } });
   t.after(() => Reflect.deleteProperty(navigator, "usb"));
   const { app } = await import("../src/lib/app.svelte.ts");
   const password = async () => (await app.g?.getConfig("network"))?.ap_psk;
@@ -133,5 +135,22 @@ test("losing a control link cannot fall back to another pair of goggles' ADB set
       await app.disconnect();
       assert.equal(adb.claimed, false);
     }
+  });
+
+  await t.test("Reconnect connects anew when the goggles restarted and came back without ADB", { timeout: 2000 }, async () => {
+    const old = new AdbFixture(new Usb("b"));
+    const lose = () => { app.dev = asAdb(old); app.usb = old.usb as unknown as USBDevice; app.disconnected = false; app.screen = "overview"; app.lost = true; };
+    lose();
+    onBus = [{ vendorId: 1, serialNumber: "b", configurations: [] }];     // DJI's own USB mode
+    await app.reconnect();
+    assert.equal(chooser, 1, "as Connect does: choose the goggles, then switch ADB on");
+    assert.deepEqual([app.lost, app.dev, app.usb, app.screen, app.busy], [false, null, null, "start", null]);
+    assert.match(app.error ?? "", /no goggles chosen/);
+    assert.equal(old.closes, 1);
+    lose();
+    onBus = [b];
+    await app.reconnect();
+    assert.deepEqual([app.lost, chooser], [false, 1], "goggles that answer need no choice");
+    await app.disconnect();
   });
 });

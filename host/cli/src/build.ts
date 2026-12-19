@@ -2,20 +2,21 @@
 // and write the bundle (out/tinkerglass-<version>.zip). Every ELF is checked for
 // allowed dependencies; the total code size is checked against the budget.
 import { execFileSync } from "node:child_process";
-import { copyFileSync, existsSync, globSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, globSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, relative, resolve } from "node:path";
-import { BUNDLE_SCHEMA, readBundle, sha256Hex, writeBundle, type BundleMeta, type BundleMod, type FileEntry, type Label } from "../../core/src/bundle.ts";
+import { BUNDLE_SCHEMA, bundleFileName, readBundle, sha256Hex, writeBundle, type BundleMeta, type BundleMod, type FileEntry, type Label } from "../../core/src/bundle.ts";
+import { BUILD_ID_SH, firmwareInfo, KNOWN_PLATFORMS, targetPlatform, type FlatInstallConfig } from "../../core/src/contract.ts";
 import { composeLocalMods, type LocalModRelease } from "../../core/src/mod/compose.ts";
 import { dirName, isAlpha, isCore, modRoot, preloadPath, requiredIds, validateManifest, type BuildUnit, type Manifest } from "../../core/src/mod/manifest.ts";
-import { MOD_RELEASE_ASSET, readModRelease, writeModRelease, type ModReleaseMeta, type PanelFile } from "../../core/src/mod/release.ts";
+import { modReleaseAsset, platformManifests, readModRelease, writeModRelease, type ModReleaseMeta, type PanelFile } from "../../core/src/mod/release.ts";
+import { ALLOWED_NEEDED } from "../../core/src/mod/elf.ts";
 import device from "../../../contract/device.json" with { type: "json" };
 import { gen, genMod, MOD_CONTRACT } from "./gen.ts";
 import { checkModProtos, protoStatus } from "./genproto.ts";
 import { allSettledOrThrow, exec, ObjCache, toolchainId } from "./objcache.ts";
 
 const API = 28;
-const ALLOWED_NEEDED = new Set(["libc.so", "libdl.so", "libm.so", "liblog.so"]);
 // code and assets on /vendor per version; tgd keeps the previous one too. fw 01.00.1600 has about
 // 84 MB free there, the bundled OSD font atlases are about 0.7 MB of this
 const BUDGET_BYTES = 3 * 1024 * 1024;
@@ -208,10 +209,72 @@ export function buildVersion(root: string): string {
   return `${base}-${suffix}`;
 }
 
-export async function build(
-  root: string,
-  opts: { out?: string; only?: string[]; experimental?: boolean; noCache?: boolean; externalMod?: string; coreOnly?: boolean; includeLocalReleases?: boolean; log?: (s: string) => void } = {},
-): Promise<BuildResult> {
+const shellQuote = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
+
+/** The N3's launcher with the contract's limits, trigger and firmware identity filled in. */
+export function n3BootScript(root: string): string {
+  const fw = firmwareInfo(null, "zv300"), cfg = fw.flat;
+  if (!cfg) throw new Error("contract/firmware.json: zv300 has no install_flat config");
+  const payload = `/system/bin/setprop ctl.loadrc ${cfg.boot_rc}; /system/bin/setprop ${device.init.boot_trigger_property} 1; : ${device.init.payload_marker}`;
+  const strings: Record<string, string> = {
+    boot_rc: cfg.boot_rc,
+    boot_so: cfg.boot_so,
+    boot_script: cfg.boot_script,
+    trigger_property: device.init.boot_trigger_property,
+    payload_marker: device.init.payload_marker,
+    payload,
+    cache_dir: device.paths.cache_dir,
+    cache_tag: device.files.cache_tag,
+    cache_block: device.files.cache_block,
+    cache_tag_key: device.init.cache_tag_key,
+  };
+  return readFileSync(join(root, "device/runtime/n3boot/tg_boot.sh"), "utf8").replace(/@(\w+)@/g, (_, name: string) => {
+    if (name === "build_id") return BUILD_ID_SH;
+    if (Object.hasOwn(strings, name)) return shellQuote(strings[name]);
+    const value = (device.limits as Record<string, unknown>)[name];
+    if (typeof value !== "number") throw new Error(`tg_boot.sh: no value ${name} in contract/device.json`);
+    return String(value);
+  });
+}
+
+/** boot.n3.rc repeats the N3 flat boot file paths and trigger property; fail the build on drift. */
+export function checkN3BootRc(rc: string, cfg: FlatInstallConfig | null = firmwareInfo(null, "zv300").flat): void {
+  if (!cfg) throw new Error("contract/firmware.json: zv300 has no install_flat config");
+  const want = [
+    `on property:${device.init.boot_trigger_property}=1\n`,
+    "start tinkerglass_boot\n",
+    "service tinkerglass_boot /system/bin/dji_glasses\n",
+    "setenv PATH /system/bin:/system/xbin:/vendor/bin\n",
+    `setenv LD_PRELOAD ${cfg.boot_so}\n`,
+    "setenv TG_TG_BOOT 1\n",
+    `setenv TG_TG_SCRIPT ${cfg.boot_script}\n`,
+  ];
+  const missing = want.filter((w) => !rc.includes(w));
+  if (missing.length) throw new Error(`device/runtime/boot/boot.n3.rc does not match contract: missing ${missing.map((m) => JSON.stringify(m.trim())).join(", ")}`);
+}
+
+/** Build for `platform` (default: the target platform). The generated headers are left as committed,
+ *  for the Goggles 3, also after a build for other goggles. */
+export async function build(root: string, opts: BuildOpts & { platform?: string } = {}): Promise<BuildResult> {
+  const before = process.env.TG_PLATFORM;
+  const target = (id: string | undefined) => { if (id === undefined) delete process.env.TG_PLATFORM; else process.env.TG_PLATFORM = id; };
+  if (opts.platform) target(opts.platform);
+  try {
+    const other = targetPlatform() !== device.platform;
+    try { return await buildTarget(root, opts); }
+    finally {
+      if (other) {
+        target(undefined);
+        gen(root, false);
+        for (const mod of selectBuildMods(root, opts)) genMod(mod.dir, mod.manifest.id, false);
+      }
+    }
+  } finally { target(before); }
+}
+
+type BuildOpts = { out?: string; only?: string[]; experimental?: boolean; noCache?: boolean; externalMod?: string; coreOnly?: boolean; includeLocalReleases?: boolean; log?: (s: string) => void };
+
+async function buildTarget(root: string, opts: BuildOpts): Promise<BuildResult> {
   const log = opts.log ?? (() => {});
   const mods = selectBuildMods(root, opts);
   // Generated contract header and platform protobuf code must be current.
@@ -275,9 +338,20 @@ export async function build(
   compile("exe", device.files.tgd, [...expand(join(root, "device/runtime/tgd"), ["*.c"]), join(common, "tgc.c")], { libs: ["dl"] });
   compile("lib", device.files.loader, [join(root, "device/runtime/loader/loader.c"), join(common, "tgc.c")], { libs: ["dl"] });
   compile("exe", device.files.usbd, [join(root, "device/runtime/usbd/usbd.c"), join(common, "tgc.c")]);
+  const n3 = targetPlatform() === "zv300";
+  if (n3) {
+    // Enforcing N3 flat boot assets (docs/t1-enforcing.md): /vendor/tg_bootstrap.so + /vendor/tg_boot.sh
+    compile("lib", "lib/bootstrap.so", [join(root, "device/runtime/n3boot/bootstrap.c")]);
+    const bootSh = join(stage, "boot.sh");
+    writeFileSync(bootSh, n3BootScript(root));
+    chmodSync(bootSh, 0o755);
+    files.set("boot.sh", { local: bootSh, mode: "0755", label: "exec" });
+  }
   const rcRel = device.files.boot_rc;
-  checkBootRc(readFileSync(join(root, "device/runtime/boot/boot.rc"), "utf8"));
-  copyFileSync(join(root, "device/runtime/boot/boot.rc"), join(stage, rcRel));
+  const rcSrc = join(root, n3 ? "device/runtime/boot/boot.n3.rc" : "device/runtime/boot/boot.rc");
+  const rcText = readFileSync(rcSrc, "utf8");
+  if (n3) checkN3BootRc(rcText); else checkBootRc(rcText);
+  copyFileSync(rcSrc, join(stage, rcRel));
   files.set(rcRel, { local: join(stage, rcRel), mode: "0644", label: "file" });
   // UI toolkit fonts (device/lib/ui, pre-rendered atlases), next to the runtime, with their licence
   for (const f of readdirSync(join(root, "device/lib/ui/font")).filter((n) => n.endsWith(".tgf") || n === "OFL.txt").sort()) {
@@ -330,8 +404,8 @@ export async function build(
       const rel = `${rootRel}/assets/${name}`, obj = join(objs, `${name}.o`), elf = join(objs, `${name}.elf`);
       mkdirSync(dirname(join(stage, rel)), { recursive: true });
       run(tc.cc, ["--target=armv7em-none-eabi", "-mcpu=cortex-m7", "-mthumb", "-mfloat-abi=soft", "-O2", "-ffreestanding", "-fno-builtin",
-        "-std=gnu11", "-Wall", "-Wextra", "-Werror", "-c", "-o", obj, join(dir, img.src)]);
-      run(tc.lld, ["-T", join(dir, img.ld), "-o", elf, obj]);       // undefined symbols are errors
+        "-std=gnu11", "-Wall", "-Wextra", "-Werror", ...(img.cflags ?? []), "-c", "-o", obj, join(dir, img.src)]);
+      run(tc.lld, ["-T", join(dir, img.ld), ...(img.ldflags ?? []), "-o", elf, obj]);       // undefined symbols are errors
       run(tc.objcopy, ["-O", "binary", elf, join(stage, rel)]);
       const size = statSync(join(stage, rel)).size;
       if (size > img.max) throw new Error(`${rel}: ${size} bytes, ${img.max} at most`);
@@ -370,6 +444,7 @@ export async function build(
     name: "tinkerglass",
     version,
     sdk: device.sdk,
+    platform: targetPlatform(),
     git: gitRev(root),
     built: new Date().toISOString(),
     runtime: { files: await Promise.all(runtimeFiles.map(entry)) },
@@ -414,7 +489,7 @@ export async function build(
     }
   }
   const zip = writeBundle(meta, data);
-  const zipPath = join(out, `tinkerglass-${version}.zip`);
+  const zipPath = join(out, bundleFileName(targetPlatform(), version));
   writeFileSync(zipPath, zip);
   writeFileSync(join(out, "bundle.json"), JSON.stringify(meta, null, 2) + "\n");
   return {
@@ -428,22 +503,15 @@ export async function build(
   } finally { rmSync(buildDir, { recursive: true, force: true }); }
 }
 
-/** Build a standalone mod archive from an external checkout and optional prebuilt panel. */
-export async function packMod(root: string, dir: string, panelDir?: string, log?: (s: string) => void): Promise<{ zip: string; warnings: string[] }> {
+/** Build the standalone archives of an external checkout, one for each goggles model it supports (or for `only`),
+ *  with its optional prebuilt panel. */
+export async function packMod(root: string, dir: string, panelDir?: string, log?: (s: string) => void, only?: string): Promise<{ zips: string[]; warnings: string[] }> {
   const modDir = resolve(dir);
   const manifest = validateManifest(JSON.parse(readFileSync(join(modDir, "mod.json"), "utf8")), modDir);
   if (manifest.schema !== 3) throw new Error("standalone mods require manifest schema 3");
   if (!!manifest.web?.panel !== !!panelDir) throw new Error("provide --panel=<built panel directory> exactly when the manifest declares a panel");
 
-  const r = await build(root, { externalMod: modDir, out: join(root, "out", "mod-pack", manifest.id), includeLocalReleases: false, log });
-  const bundle = await readBundle(new Uint8Array(readFileSync(join(root, r.zip))), "local");
-  const built = bundle.meta.mods.find((m) => m.manifest.id === manifest.id);
-  if (!built) throw new Error(`build did not produce ${manifest.id}`);
-  const files = new Map(built.files.map((f) => {
-    const bytes = bundle.files.get(f.path);
-    if (!bytes) throw new Error(`build lacks ${f.path}`);
-    return [f.path, bytes];
-  }));
+  const targets = platformManifests(manifest, only);
   const panel = new Map<string, Uint8Array>();
   const panelFiles: PanelFile[] = [];
   if (panelDir) {
@@ -465,13 +533,29 @@ export async function packMod(root: string, dir: string, panelDir?: string, log?
     };
     await collect();
   }
-  const meta: ModReleaseMeta = {
-    schema: 1, sdk: device.sdk, manifest, files: built.files,
-    ...(panelDir ? { panel: { entry: "index.html", files: panelFiles } } : {}),
-  };
-  const archive = writeModRelease(meta, files, panel, readModImages(modDir, manifest));
-  await readModRelease(archive, manifest.version);
-  const path = join(root, "out", MOD_RELEASE_ASSET);
-  writeFileSync(path, archive);
-  return { zip: relative(root, path), warnings: r.warnings };
+  const archives: { path: string; archive: Uint8Array }[] = [];
+  const warnings = new Set<string>();
+  for (const target of targets) {
+    const r = await build(root, { externalMod: modDir, platform: target.platform, out: join(root, "out", "mod-pack", manifest.id), includeLocalReleases: false, log });
+    for (const warning of r.warnings) warnings.add(warning);
+    const bundle = await readBundle(new Uint8Array(readFileSync(join(root, r.zip))), "local");
+    const built = bundle.meta.mods.find((m) => m.manifest.id === manifest.id);
+    if (!built) throw new Error(`build did not produce ${manifest.id}`);
+    const files = new Map(built.files.map((f) => {
+      const bytes = bundle.files.get(f.path);
+      if (!bytes) throw new Error(`build lacks ${f.path}`);
+      return [f.path, bytes];
+    }));
+    const meta: ModReleaseMeta = {
+      schema: 1, sdk: device.sdk, manifest: target.manifest, files: built.files,
+      ...(panelDir ? { panel: { entry: "index.html", files: panelFiles } } : {}),
+    };
+    const archive = writeModRelease(meta, files, panel, readModImages(modDir, manifest));
+    await readModRelease(archive, manifest.version);
+    archives.push({ path: join(root, "out", modReleaseAsset(target.platform)), archive });
+  }
+  // a release publishes every archive in out/: none may stay from another mod or an earlier build
+  if (only === undefined) for (const id of KNOWN_PLATFORMS) rmSync(join(root, "out", modReleaseAsset(id)), { force: true });
+  for (const { path, archive } of archives) writeFileSync(path, archive);
+  return { zips: archives.map(({ path }) => relative(root, path)), warnings: [...warnings] };
 }

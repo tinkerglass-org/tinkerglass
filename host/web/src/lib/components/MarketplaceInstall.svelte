@@ -359,7 +359,7 @@
                 ? "End try and install this plan"
                 : "Install this plan"}
           </button>{/if}
-        <button
+        {#if app.can.ramInstall}<button
           onclick={() => apply(true)}
           disabled={busy ||
             adding ||
@@ -368,7 +368,7 @@
             !fitsRamInstall(preview.prepared.plan)}
         >
           Try until restart
-        </button>
+        </button>{/if}
         <button
           class="ghost"
           onclick={() => {
