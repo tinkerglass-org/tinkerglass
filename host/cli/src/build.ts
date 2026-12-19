@@ -333,11 +333,6 @@ async function buildIn(root: string, out: string, work: string, opts: BuildOpts)
       all.push(join(pb, "pb_common.c"), join(pb, "pb_encode.c"), join(pb, "pb_decode.c"));
       cflags.push("-I", pb);
     }
-    if (unit.use?.includes("usbvideo")) {       // the USB video interface (PC Display, Screen Cast)
-      const uv = join(root, "device/lib/usbvideo");
-      all.push(join(uv, "usbvideo.c"));
-      cflags.push("-I", uv);
-    }
     cflags.push(...contractInclude(dir));     // last: a header in gen/ cannot shadow a library's
     return [all, { ...unit, cflags, libs }];
   };
