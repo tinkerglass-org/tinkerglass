@@ -1,6 +1,6 @@
 // Made-up state for looking at every screen without goggles (screenshots, design work).
 // Loaded only by the dev server (`tg web`, `?demo=<name>` on /app/); builds strip it.
-import { firmwareInfo } from "#core/contract.ts";
+import { device, devPath, firmwareInfo } from "#core/contract.ts";
 import { SessionMode, type ControlLink } from "#core/link.ts";
 import { formatOtherModsError, type ModFinding } from "#core/other-mods.ts";
 import { formatDiagnosticsFilename, type DiagnosticsSummary } from "#core/diagnostics.ts";
@@ -25,6 +25,22 @@ Filesystem              1K-blocks    Used Available Use% Mounted on
 /dev/block/vold/sdcard0  15564032 4121600  11442432  27% /mnt/media_rw/sdcard0
 `;
 
+const DEMO_LOG = [
+  "2026-12-18T19:40:01.012Z D core.hub[184] subscribed client pcdisplay to imu:2",
+  "2026-12-18T19:40:01.148Z I tgd[100] start: launching dji_glasses with 4 mods",
+  "2026-12-18T19:40:02.410Z I core.display[200] overlay card ready (1920x1080)",
+  "2026-12-18T19:40:04.885Z W core.hub[184] imu sample stale for 42ms; retrying sync",
+  "2026-12-18T19:40:05.902Z I tgd[100] health: loaded=4 expected=4 frames=310",
+  "2026-12-18T19:40:08.114Z W pcdisplay[200] dropped 2 audio frames under USB load",
+  "2026-12-18T19:40:12.309Z E pcdisplay[200] encoder init failed: resource busy",
+].join("\n");
+
+const DEMO_BRIDGE_LOG = [
+  "1700000000 listening on 127.0.0.1:47800",
+  "1700000012 control handshake retry after timeout",
+  "1700000025 video stream open failed: pipe closed",
+].join("\n");
+
 const fakeDev = {
   label: "USB demo",
   sh: async () => ({ out: "", code: 0 }),
@@ -34,11 +50,19 @@ const fakeDev = {
   reconnect: async () => {},
 } as unknown as WebAdbDevice;
 
-// the goggles' server: memory, storage, no files, no settings
+const DEMO_FILES: Record<string, Uint8Array> = {
+  [devPath("log", device.files.log)]: new TextEncoder().encode(DEMO_LOG),
+  [devPath("run", "pcdisplay/bridge.log")]: new TextEncoder().encode(DEMO_BRIDGE_LOG),
+};
+
+// the goggles' server: memory, storage, demo logs, no settings
 const [MEMINFO, DF] = SYSINFO.split("@@df\n");
 const fakeLink = {
   readWhole: async (path: string) => (path === "/proc/meminfo" ? new TextEncoder().encode(MEMINFO) : null),
-  readFile: async () => ({ exists: false, offset: 0, data: new Uint8Array() }),
+  readFile: async (path: string) => {
+    const data = DEMO_FILES[path];
+    return data ? { exists: true, offset: 0, data } : { exists: false, offset: 0, data: new Uint8Array() };
+  },
   diskUsage: async () => DF.trim().split("\n").slice(1).map((l) => {
     const [device, total, used, avail, , path] = l.split(/\s+/);
     return { device, path, totalKb: Number(total), usedKb: Number(used), availKb: Number(avail) };
@@ -75,7 +99,11 @@ export async function demo(name: string) {
     connection.fw = fw;
     connection.connected = true;
   };
-  app.lines = ["connected (USB demo)", "tinkerglass 0.1.0 found"];
+  app.lines = [
+    "connected (USB demo)",
+    "tinkerglass 0.1.0 found",
+    "control link: retrying while nothing else uses USB",
+  ];
   const now = Date.now();
   const base = name.replace(/-untested$/, "");
   switch (base) {
