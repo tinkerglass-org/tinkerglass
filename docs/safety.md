@@ -154,6 +154,7 @@ untested.
 | Schema 3 platform / firmware compatibility gate | host-tested, including rejection before device operations; uses the build's fixed platform target, not device detection; **not yet validated** on hardware |
 | Retaining declared screenshots from local mod ZIPs across installs | host-tested; **not yet validated** on hardware |
 | ADB enable over DUML (`tg adb`) | **validated on hardware** |
+| Refusing the ADB enable on a device whose handshake `id=` is neither `zv902` nor `zv300`, or missing (a question in the app, `tg adb --accept-unknown-device`) | host-tested (`host/core/test/usb.test.ts`, with a fake USB device). A recognized Goggles N3 is not asked: **validated on hardware** (one unit, fw `01.00.0900`, 2026-12-19, web app on Linux). The question itself is **not validated on hardware**: an O4 Air Unit gave no complete handshake answer, so connecting stopped before it and no ADB command was sent. **Not tested** on a Goggles 3 |
 | SELinux mode detection and the host's permissive switch (busybox `devmem`) | **validated on hardware** (while enforcing, reading the mode is denied: that denial is what "enforcing" looks like) |
 | `tgd boot`'s permissive switch (I8) | **validated on hardware** (a normal boot switches before the modded UI; a charger boot and a BACK-bypassed boot write nothing and stay enforcing); host-tested against a fake `/dev/mem` |
 | RAM install: tgd mounts the tmpfs, labels on tmpfs files, empty mount point created once | **validated on hardware** |
