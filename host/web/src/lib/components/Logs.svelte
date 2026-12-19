@@ -1,6 +1,7 @@
 <script lang="ts">
   import { app } from "#web/app.svelte.ts";
   import { devPath } from "#core/contract.ts";
+  import { reportEnvironment } from "#core/report-environment.ts";
   import { collectReport } from "#core/report.ts";
 
   let source = $state<"tinkerglass" | "bridge" | "pc">("tinkerglass");
@@ -20,6 +21,7 @@
   // a lost connection makes these fail: the overview says why, the log just stays as it is
   $effect(() => { void source; void app.g; void app.lines; void load().catch(() => {}); });
   $effect(() => {
+    void app.g;
     if (!follow || source === "pc") return;
     const t = setInterval(() => void load().catch(() => {}), 3000);
     return () => clearInterval(t);
@@ -34,7 +36,7 @@
    *  logs and the state files need a root shell: ADB for this one step. */
   async function report(): Promise<string> {
     const r = await app.adb((dev) => collectReport(dev, {
-      client: `web ${app.bundle?.meta.version ?? "?"} (${app.bundle?.meta.git ?? "?"})`,
+      client: `web ${app.bundle?.meta.version ?? "?"} (${app.bundle?.meta.git ?? "?"}) · ${reportEnvironment(navigator.userAgent, navigator.maxTouchPoints)}`,
       firmware: app.fw?.version ?? null, status: app.status, host: app.hostLog,
     }));
     return JSON.stringify(r, null, 2);
