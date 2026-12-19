@@ -90,6 +90,29 @@ test("startFlatSession launches through dji_services, polls pid and stops via st
   assert.equal(dev.files.has(`${device.paths.cache_dir}/${device.files.cache_block}`), false);
 });
 
+test("a start timeout cancels a launcher still waiting for the stock UI", async () => {
+  const { dev } = fakeDevice(), fw = firmwareInfo("01.00.0900", "zv300");
+  const lock = "/data/local/tmp/tg/launch.lock";
+  await assert.rejects(startFlatSession(dev, fw, async () => { dev.files.set(lock, ""); },
+    { pollMs: 1, timeoutMs: 5 }), /did not become healthy/);
+  assert.ok(dev.commands.includes("touch '/data/local/tmp/tg/stop'"));
+  assert.equal(dev.files.has(lock), false);
+});
+
+test("Stop requires a pending launcher to release its lock and ignores a previous boot", async () => {
+  const { dev } = fakeDevice(), lock = "/data/local/tmp/tg/launch.lock";
+  dev.files.set(lock, "");
+  dev.files.set(`${lock}/boot`, "old");
+  dev.files.set("/proc/sys/kernel/random/boot_id", "new");
+  assert.equal(await stopFlatSession(dev, { pollMs: 1, timeoutMs: 5 }), false);
+  assert.ok(!dev.commands.some((cmd) => cmd.startsWith("touch ")));
+  dev.files.set(`${lock}/boot`, "new");
+  const sh = dev.sh;
+  dev.sh = async (cmd) => cmd.startsWith("touch ") ? { code: 0, out: "" } : sh(cmd);
+  await assert.rejects(stopFlatSession(dev, { pollMs: 1, timeoutMs: 5 }), /could not confirm cancellation/);
+  assert.ok(dev.files.has(lock));
+});
+
 test("a start waits for the last launcher to end; one that ended with the power is not waited for", async () => {
   const fw = firmwareInfo("01.00.0900", "zv300"), LOCK = "/data/local/tmp/tg/launch.lock", BOOT_ID = "/proc/sys/kernel/random/boot_id";
   const { dev, runService } = fakeDevice();
