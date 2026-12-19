@@ -765,24 +765,37 @@ register("doctor", {
       : (add("goggles", false, "no ADB device (./tg adb)"), null);
     if (dev) {
       const fw = deviceFirmware(dev);
-      add("firmware", fw.status === "supported", `${fw.version ?? "unknown"} (${fw.status}; latest ${fw.latest})`);
-      add("selinux", dev.permissive, dev.permissive ? "permissive" : stayedEnforcing(fw));
-      const ro = (await dev.sh("grep ' /vendor ' /proc/mounts")).out;
-      add("/vendor read-only", /\sro[,\s]/.test(ro), ro.trim().split(" ").slice(3, 4).join("") || "?");
-      const df = (await dev.sh("df /vendor /data 2>/dev/null | tail -n 2")).out.trim().replace(/\s+/g, " ");
-      add("free space", true, df);
-      if (a.flags.has("replace-natartos")) {
-        const legacy = await detectLegacy(dev);
-        add("no old natartos", !legacy.present && !legacy.leftovers, legacy.present || legacy.leftovers
-          ? `natartos ${legacy.version ?? ""} ${legacy.present ? "files" : "leftovers in /data"} present${legacy.running ? ", running" : ""} (tg install --replace-natartos removes them)` : "none");
+      if (!fw.platformSupported) {
+        add("goggles", true, `${fw.platformName} (${fw.platform}), read-only`);
+        add("firmware", fw.version !== null, `${fw.version ?? "unknown"} (${fw.status})`);
+        add("selinux", dev.permissive, dev.permissive ? "permissive" : "enforcing (not switched on Goggles 2 yet)");
+        add("mods", false, "not supported on Goggles 2 in this build yet; nothing was changed");
+        const ro = (await dev.sh("grep ' /vendor ' /proc/mounts")).out;
+        add("/vendor read-only", /\sro[,\s]/.test(ro), ro.trim().split(" ").slice(3, 4).join("") || "?");
+        const df = (await dev.sh("df /vendor /data 2>/dev/null | tail -n 2")).out.trim().replace(/\s+/g, " ");
+        add("free space", true, df);
+        const ui = (await dev.sh("getprop init.svc.dji_glasses")).out.trim();
+        add("stock UI service", ui === "running", `init.svc.dji_glasses=${ui || "?"}`);
+      } else {
+        add("firmware", fw.status === "supported", `${fw.version ?? "unknown"} (${fw.status}; latest ${fw.latest})`);
+        add("selinux", dev.permissive, dev.permissive ? "permissive" : stayedEnforcing(fw));
+        const ro = (await dev.sh("grep ' /vendor ' /proc/mounts")).out;
+        add("/vendor read-only", /\sro[,\s]/.test(ro), ro.trim().split(" ").slice(3, 4).join("") || "?");
+        const df = (await dev.sh("df /vendor /data 2>/dev/null | tail -n 2")).out.trim().replace(/\s+/g, " ");
+        add("free space", true, df);
+        if (a.flags.has("replace-natartos")) {
+          const legacy = await detectLegacy(dev);
+          add("no old natartos", !legacy.present && !legacy.leftovers, legacy.present || legacy.leftovers
+            ? `natartos ${legacy.version ?? ""} ${legacy.present ? "files" : "leftovers in /data"} present${legacy.running ? ", running" : ""} (tg install --replace-natartos removes them)` : "none");
+        }
+        const s = await status(dev).catch((e: Error) => { add("tinkerglass", false, e.message); return undefined; });
+        if (s !== undefined) {
+          add("tinkerglass", true, s ? `${s.version}${s.ram ? " (temporary install)" : ""} ${isHealthy(s) ? "healthy" : s.session.running ? "starting" : "not running"}` : "not installed");
+          if (s) add("directories", !s.tree, s.tree ?? "all present, modes and labels as in the contract");
+        }
+        const ui = (await dev.sh("getprop init.svc.dji_glasses")).out.trim();
+        add("stock UI service", ui === "running" || !!s?.session.running, `init.svc.dji_glasses=${ui || "?"}${s?.session.running ? " (session running)" : ""}`);
       }
-      const s = await status(dev).catch((e: Error) => { add("tinkerglass", false, e.message); return undefined; });
-      if (s !== undefined) {
-        add("tinkerglass", true, s ? `${s.version}${s.ram ? " (temporary install)" : ""} ${isHealthy(s) ? "healthy" : s.session.running ? "starting" : "not running"}` : "not installed");
-        if (s) add("directories", !s.tree, s.tree ?? "all present, modes and labels as in the contract");
-      }
-      const ui = (await dev.sh("getprop init.svc.dji_glasses")).out.trim();
-      add("stock UI service", ui === "running" || !!s?.session.running, `init.svc.dji_glasses=${ui || "?"}${s?.session.running ? " (session running)" : ""}`);
     }
     out(checks.map((c) => `${c.ok ? "ok  " : "WARN"} ${c.name.padEnd(18)} ${c.detail}`).join("\n"), { ok: checks.every((c) => c.ok), checks });
     return 0;
@@ -871,7 +884,7 @@ async function stdoutErrors(a: Args, run: () => Promise<number>): Promise<number
 }
 
 register("adb", {
-  summary: "enable root ADB over USB (DUML); --scan: also try unknown cmd_ids (risky)",
+  summary: "enable root ADB over USB (DUML; Goggles 2 V01.05 stock-mode setup asks for --yes and a power-cycle); --scan: also try unknown cmd_ids (risky)",
   usage: "tg adb [--serial=S] [--scan] [--yes]",
   run: async (a, out) => {
     const ser = serial(a) ?? process.env.ANDROID_SERIAL;
@@ -896,10 +909,18 @@ register("adb", {
       allowScan: a.flags.has("scan"),
       confirmFirmware: async (fw) => {
         if (fw.status === "supported") return true;
-        out(`firmware ${fw.version ?? "unknown"} is not supported (latest supported: ${fw.latest})`);
+        if (fw.platform === "zv900") {
+          out(`${fw.platformName} ${fw.version ?? "unknown"} (${fw.platform}): this briefly changes the Wi-Fi network name to create the root-ADB marker, restores it, and needs a power-cycle afterwards; pass --yes to continue`);
+        } else {
+          out(`firmware ${fw.version ?? "unknown"} is not supported (latest supported: ${fw.latest})`);
+        }
         return a.flags.has("yes");
       },
     });
+    if (r.needsPowerCycle) {
+      out(`root ADB prepared for ${r.firmware.platformName} ${r.firmware.version}; power the goggles off and on, then connect again`, { ok: true, ...r });
+      return 0;
+    }
     // wait until the goggles are back in ADB mode
     let up = false, last: Error | null = null;
     for (let i = 0; i < 20 && !up; i++) {

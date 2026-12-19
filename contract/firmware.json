@@ -8,6 +8,54 @@
   "$comment_adb": "adb_cmd_id: the DUML command that enables ADB; scan_cmd_ids: what the host tries next when it does not (Developer mode).",
   "adb_cmd_id": 100,
   "scan_cmd_ids": [100, 101, 102, 99, 103, 96, 97, 98, 104, 105, 106, 107, 108, 109, 110, 111],
+  "$comment_g2": "DJI Goggles 2 (zv900) stock USB mode (2ca3:0020). The Goggles 3 ADB command above does nothing on it. On V01.05 (version reply build field 70, module build 10.00.70.96) the wireless module (27/0) passes the Wi-Fi SSID from 07/08 unescaped into a shell command; the two names below create /data/enable_uvc, the original name is restored, and a power-cycle starts root ADB (2ca3:0021) via init. Protocol from OpenG2/GxVRX; host-tested only and not yet validated on hardware.",
+  "g2": {
+    "platform": "zv900",
+    "name": "DJI Goggles 2",
+    "product": "e3t_zv900",
+    "marker": "/data/enable_uvc",
+    "duml": {
+      "sender": 42,
+      "version_target": 188,
+      "wireless_target": 27,
+      "version_cmd": [0, 1],
+      "get_ssid": [7, 7],
+      "set_ssid": [7, 8],
+      "minor_offset": 19,
+      "root_build": 70,
+      "max_name": 32,
+      "ignore": [[0, 129], [9, 67]]
+    },
+    "builds": {
+      "70": { "version": "01.05.0000", "build": "10.00.70.96", "root": true },
+      "81": { "version": "01.14.0000", "build": "10.00.81.97", "root": false }
+    },
+    "$comment_android_builds": "ro.dji.build.version of the 15 public ZV900 packages (OpenDJI firmware matrix, 2026-12-18), used to show the formal version of a rooted Goggles 2.",
+    "android_builds": {
+      "10.01.27.52": "01.01.0000",
+      "10.00.50.55": "01.02.0000",
+      "10.00.60.36": "01.03.0000",
+      "10.00.60.48": "01.04.0000",
+      "10.00.70.96": "01.05.0000",
+      "10.05.00.78": "01.06.0000",
+      "10.05.72.11": "01.07.0000",
+      "10.00.74.76": "01.08.0000",
+      "10.05.75.27": "01.09.0000",
+      "10.00.79.45": "01.10.0000",
+      "10.00.81.54": "01.11.0000",
+      "10.00.81.84": "01.12.0000",
+      "10.00.81.94": "01.13.0000",
+      "10.00.81.97": "01.14.0000",
+      "10.00.81.98": "01.15.0000"
+    },
+    "steps": [
+      { "name": "'\ntouch /data/enable_uvc\n'", "pause_ms": 500 },
+      { "name": "'\nsync\n'", "pause_ms": 400 }
+    ],
+    "restore_pause_ms": 300,
+    "window_ms": 2000,
+    "probe_ms": 800
+  },
   "firmware": {
     "01.00.1600": {
       "status": "supported",

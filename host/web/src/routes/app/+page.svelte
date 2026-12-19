@@ -82,6 +82,23 @@ pnpm install
     <Connect />
   {:else if app.screen === "working"}
     <Working />
+  {:else if app.screen === "unsupported"}
+    <div class="stack card device-note">
+      <span class="ico warn"><Icon name="goggles" size={26} /></span>
+      <div class="stack tight">
+        <span class="eyebrow">Connected over ADB</span>
+        <h1>{app.fw?.platformName ?? "Goggles"} is recognized</h1>
+      </div>
+      <p class="lead">This build of tinkerglass can read the goggles, but it has no installer or mod
+        runtime for {app.fw?.platformName ?? "this model"} yet. Nothing was changed on them.</p>
+      <dl class="facts">
+        <dt>Model</dt><dd>{app.fw?.platformName ?? "unknown"} ({app.fw?.platform ?? "?"})</dd>
+        <dt>Firmware</dt><dd>{app.fw?.version ?? "not in the contract"}</dd>
+        <dt>SELinux</dt><dd>{app.dev?.permissive ? "permissive" : "enforcing (not switched on this model yet)"}</dd>
+      </dl>
+      <p class="small muted">Root ADB is working. Goggles 2 installation and mods are the next step.</p>
+      <div class="row"><button onclick={app.disconnect}>Disconnect</button></div>
+    </div>
   {:else if app.screen === "install"}
     <Install />
   {:else if app.screen === "marketplace"}
@@ -102,4 +119,11 @@ pnpm install
   .cmd { margin: 0; padding: 14px 16px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface-2); overflow-x: auto; font-size: 0.9rem; line-height: 1.6; }
   .ico { display: inline-grid; place-items: center; width: 48px; height: 48px; border-radius: 14px; }
   .ico.bad { background: var(--bad-soft); color: var(--bad); }
+  .ico.warn { background: var(--warn-soft); color: var(--warn); }
+  .device-note { max-width: 620px; margin-inline: auto; gap: 14px; }
+  .device-note h1 { margin: 0; font-size: 1.35rem; }
+  .device-note .lead { color: var(--muted); }
+  .facts { display: grid; grid-template-columns: auto 1fr; gap: 6px 16px; margin: 0; }
+  .facts dt { color: var(--muted); }
+  .facts dd { margin: 0; font-weight: 600; }
 </style>

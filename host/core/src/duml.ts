@@ -59,6 +59,45 @@ export function makePkt(dst: number, cmdSet: number, cmdId: number, payload: num
 
 export interface DumlPort { iface: number; epOut: number; epIn: number }
 
+export const CMD_TYPE_ACK = 0x40;
+export const CMD_TYPE_REPLY = 0xc0;
+const FRAME_MAX = 1023;
+const FRAME_MIN = 13;
+
+export interface DumlFrame {
+  sender: number;
+  receiver: number;
+  seq: number;
+  cmdType: number;
+  cmdSet: number;
+  cmdId: number;
+  payload: Uint8Array;
+}
+
+/** Split complete, CRC-valid DUML v1 frames from a stream, skipping garbage and keeping a
+ *  trailing partial frame for the next read. */
+export function takeFrames(input: Uint8Array): { frames: DumlFrame[]; rest: Uint8Array } {
+  const frames: DumlFrame[] = [];
+  let pos = 0;
+  while (pos + 4 <= input.length) {
+    if (input[pos] !== 0x55) { pos++; continue; }
+    const len = input[pos + 1] | ((input[pos + 2] & 0x03) << 8);
+    const version = (input[pos + 2] >> 2) & 0x3f;
+    if (version !== 1 || len < FRAME_MIN || len > FRAME_MAX) { pos++; continue; }
+    if (pos + len > input.length) break;
+    const frame = input.subarray(pos, pos + len);
+    if (crc8(frame.subarray(0, 3)) !== frame[3]) { pos++; continue; }
+    const want = frame[len - 2] | (frame[len - 1] << 8);
+    if (crc16(frame.subarray(0, len - 2)) !== want) { pos++; continue; }
+    frames.push({
+      sender: frame[4], receiver: frame[5], seq: frame[6] | (frame[7] << 8), cmdType: frame[8],
+      cmdSet: frame[9], cmdId: frame[10], payload: frame.slice(11, len - 2),
+    });
+    pos += len;
+  }
+  return { frames, rest: input.slice(pos) };
+}
+
 export interface EnablePlan {
   handshake: Uint8Array[];
   initCount: number;

@@ -2,6 +2,11 @@
   "$comment": "Single source of truth for device paths, labels, keys and limits. C: generated device/sdk/tg_contract.h (written by tg dev build). TS: import this file.",
   "name": "tinkerglass",
   "platform": "zv902",
+  "$comment_platforms": "Goggles models the host can tell apart over ADB; platform above is the one this build installs and runs on. A different reported model is refused before any device change, so this build's firmware addresses, boot hooks and install paths never run on another model.",
+  "platforms": {
+    "zv902": { "name": "DJI Goggles 3", "product": "e3t_zv902" },
+    "zv900": { "name": "DJI Goggles 2", "product": "e3t_zv900" }
+  },
   "sdk": "1.4.0",
   "index_format": 1,
   "paths": {

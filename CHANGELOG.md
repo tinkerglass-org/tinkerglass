@@ -8,10 +8,13 @@ Newest first.
 
 ### Added
 
+- Host: a rooted DJI Goggles 2 (`zv900`) connects read-only: `tg doctor`, `tg status` and the web app identify the model, map `ro.dji.build.version` to the formal firmware version, and show the SELinux/stock UI state without changing the goggles; installs and sessions remain refused. Web app connects show a dedicated Goggles 2 recognition screen.
+- Host: `tg adb` and the web app can prepare root ADB on DJI Goggles 2 (`zv900`) V01.05 in stock USB mode: they recognize the G2 DUML identity, gate on build field 70, create `/data/enable_uvc` through the Wi-Fi network name, restore and confirm the original name, and ask for a power-cycle. Newer G2 firmware is refused before any write.
 - Web app: manual light, dark, and system theme switcher in the header, synced across tabs and sandboxed mod panels.
 
 ### Changed
 
+- Host: recognize DJI Goggles 2 (`zv900`) and refuse installs and sessions before any device change instead of applying Goggles 3 firmware values.
 - Web app: centralize update, star, and status colors in CSS tokens and share mod icons across catalog and overview.
 - Web app: cache verified mod attestations with bounded concurrency, avoid polling settings for hidden mod tabs, and pre-index catalog lookups.
 

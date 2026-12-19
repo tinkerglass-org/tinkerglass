@@ -92,6 +92,7 @@ export async function connectDevice(serial?: string): Promise<AdbDevice> {
   if (!want && devs.length > 1) throw new Error(`several ADB devices (${devs.map((d) => d.serial).join(", ")}): use --serial`);
   const dev = new AdbDevice(want ?? devs[0].serial);
   await connected(dev);
-  if (!dev.permissive) process.stderr.write(`warning: ${stayedEnforcing(dev.firmware)}\n`);
+  if (!dev.firmware.platformSupported || !dev.permissive)
+    process.stderr.write(`warning: ${stayedEnforcing(dev.firmware)}\n`);
   return dev;
 }

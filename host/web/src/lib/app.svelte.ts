@@ -42,7 +42,7 @@ export const localMods: { id: string; directory: string }[] =
   import.meta.env?.DEV ? JSON.parse(import.meta.env.VITE_TG_LOCAL_MODS ?? "[]") : [];
 export const localModIds = localMods.map(({ id }) => id);
 
-export type Screen = "start" | "connecting" | "install" | "marketplace" | "working" | "overview";
+export type Screen = "start" | "connecting" | "install" | "marketplace" | "working" | "overview" | "unsupported";
 /** where a connect is: enabling ADB over DUML, waiting for the goggles to come back, reading */
 export type ConnectStage = "usb" | "waiting" | "reading";
 export type OpKind = "install" | "try" | "update" | "downgrade" | "restart" | "save";
@@ -102,6 +102,8 @@ class App {
   /** Allow untrusted mods for this page session only. */
   allowUntrusted = $state(false);
   needClick = $state(false);
+  /** Goggles 2 root-ADB marker created: the goggles need a power-cycle before ADB appears */
+  powerCycle = $state(false);
   /** the page lost the goggles (unplugged, adb gone, two status reads in a row failed): what
    *  `status` says is the last sighting, not what the goggles do now */
   lost = $state(false);
@@ -366,6 +368,7 @@ class App {
     this.screen = "connecting";
     this.stage = "usb";
     this.needClick = false;
+    this.powerCycle = false;
     try {
       if (await this.tryLink()) return;
       let dev: WebAdbDevice | null = null;
@@ -377,6 +380,12 @@ class App {
           confirmFirmware: (fw) => fw.status === "supported" ? Promise.resolve(true) : this.askFirmware(fw, "connect"),
         });
         this.setFw(r.alreadyEnabled ? null : r.firmware);
+        if (r.needsPowerCycle) {
+          this.screen = "start";
+          this.powerCycle = true;
+          this.log("root ADB is prepared on the Goggles 2; power them off and on, then choose them again");
+          return;
+        }
         // the goggles picked just now may be in the tinkerglass mode
         if (r.alreadyEnabled && await this.tryLink()) return;
         this.stage = "waiting";
@@ -384,7 +393,13 @@ class App {
         // they re-enumerate within a few seconds; look twice a second
         for (let i = 0; i < 30 && !dev; i++) {
           await sleep(500);
-          try { if (await grantedAdbDevice()) dev = await WebAdbDevice.connect(false); } catch { /* settling */ }
+          try { if (await grantedAdbDevice()) dev = await WebAdbDevice.connect(false); }
+          catch (e) {
+            // a local adb server holds the ADB interface: fail now with the actionable message,
+            // instead of waiting 15 s and asking for another click
+            if (e instanceof Error && /ADB is in use by another program/.test(e.message)) throw e;
+            /* settling */
+          }
         }
         if (!dev) { this.needClick = true; this.screen = "start"; this.log("click Connect again to choose the goggles in ADB mode"); return; }
       }
@@ -398,6 +413,7 @@ class App {
 
   /** Second click after enabling (some systems need a fresh permission). */
   pickDevice = () => this.guard("Connecting", async () => {
+    this.powerCycle = false;
     this.dev = await WebAdbDevice.connect(true);
     this.needClick = false;
     this.screen = "connecting";
@@ -447,6 +463,13 @@ class App {
     this.log(`connected (${dev.label})`);
     this.noteSelinux(dev);
     connection.connected = true;
+    if (dev.firmware && !dev.firmware.platformSupported) {
+      this.setFw(dev.firmware);
+      this.status = null;
+      this.legacy = null;
+      this.screen = "unsupported";
+      return;
+    }
     this.startHealth();
     if (!this.fw?.version) this.setFw(dev.firmware ?? null);
     this.status = await this.g.status();
@@ -574,6 +597,14 @@ class App {
       if (!(await grantedAdbDevice().catch(() => undefined))) return;
       this.adopt(await WebAdbDevice.connect(false));
       connection.connected = true;
+      if (this.dev!.firmware && !this.dev!.firmware.platformSupported) {
+        this.setFw(this.dev!.firmware);
+        this.status = null;
+        this.lost = false;
+        this.healthFails = 0;
+        this.screen = "unsupported";
+        return;
+      }
       this.status = await new AdbGoggles(this.dev!).status();
       this.lost = false;
       this.healthFails = 0;
@@ -1053,6 +1084,8 @@ class App {
     connection.connected = false;
     connection.enforcing = null;
     this.setFw(null);
+    this.powerCycle = false;
+    this.needClick = false;
     this.screen = "start";
   };
 }

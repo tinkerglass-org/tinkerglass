@@ -7,7 +7,7 @@ import { tgd, tgdOk, isHealthy, journal, log as tgdLog, start, status, suspect, 
 import { detectLegacy, removeLegacy } from "./legacy.ts";
 import { dirName } from "./mod/manifest.ts";
 import { fitsRamInstall, makePlan, type Plan, type Selection } from "./plan.ts";
-import { requirePermissive } from "./selinux.ts";
+import { requirePermissive, requireSupportedPlatform } from "./selinux.ts";
 import { kv, sessionView, waitHealthy, type SessionProgress } from "./session.ts";
 
 export type Step = "check" | "prepare" | "upload" | "commit" | "start" | "health" | "finish";
@@ -171,6 +171,7 @@ export async function maybeEnterUsbMode(dev: Device, o: SessionOpts & { reconnec
 export async function install(dev: Device, bundle: Bundle, sel: Selection, opts: InstallOpts): Promise<InstallResult> {
   const { log } = opts;
   const ram = opts.target === "ram";
+  requireSupportedPlatform(dev);
   opts.step?.("check");
   // boot start only where the contract knows a boot trigger; the rc itself is
   // installed either way and is inert until `tgd arm`
@@ -334,6 +335,7 @@ const LOCAL_TMP = "/data/local/tmp";
 
 /** `left` counts versions still in use, kept on /vendor; null means unknown. */
 export async function uninstall(dev: Device, purge: boolean, log: (s: string) => void): Promise<{ left: number | null }> {
+  requireSupportedPlatform(dev);
   requirePermissive(dev);
   const args = `uninstall${purge ? " --purge" : ""}`;
   const removing = () => log(purge ? "removing tinkerglass, its settings and data…" : "removing tinkerglass (settings and data are kept)…");
@@ -398,6 +400,7 @@ export async function getConfig(dev: Device, mod: string): Promise<Record<string
 /** Change some settings of a mod over ADB, through the goggles' one writer (`tgd config set`:
  *  checked against the installed schema, merged with the others, written atomically). */
 export async function setConfig(dev: Device, mod: string, values: Record<string, string>): Promise<ConfigResult> {
+  requireSupportedPlatform(dev);
   const args = Object.entries(values).map(([k, v]) => shq(`${k}=${v}`)).join(" ");
   const r = await tgdOk(dev, `config set ${shq(mod)} ${args}`);
   return { config: r.config as Record<string, string>, reload: !!r.reload };
@@ -406,6 +409,7 @@ export async function setConfig(dev: Device, mod: string, values: Record<string,
 /** Upload a user-data file (e.g. a background picture) for a mod: written next to it and renamed,
  * so a mod that watches the file (background) never reads a half-written one. */
 export async function writeData(dev: Device, mod: string, file: string, data: Uint8Array): Promise<void> {
+  requireSupportedPlatform(dev);
   if (!/^[A-Za-z0-9._-]{1,64}$/.test(file)) throw new Error("bad file name");
   const path = devPath("data", `${dirName(mod)}/${file}`);
   await dev.push(`${path}.part`, data, 0o644);
@@ -414,6 +418,7 @@ export async function writeData(dev: Device, mod: string, file: string, data: Ui
 
 /** Boot start on (plant the trigger; also re-arms after boot start paused itself) or off. */
 export async function setBootStart(dev: Device, on: boolean) {
+  requireSupportedPlatform(dev);
   requirePermissive(dev);
   return tgdOk(dev, on ? "arm" : "disarm");
 }
@@ -421,6 +426,7 @@ export async function setBootStart(dev: Device, on: boolean) {
 /** Kill switch: on stops the session first; off plants the trigger again if armed. "on" is only
  *  our state file, so it is tried also under enforcing. */
 export async function setSafeMode(dev: Device, on: boolean) {
+  requireSupportedPlatform(dev);
   if (!on) requirePermissive(dev);
   if (on) await tgd(dev, "stop");
   return tgdOk(dev, `safe ${on ? "on" : "off"}`);
@@ -436,6 +442,7 @@ export const BOOT_MODES: readonly BootMode[] = ["on", "off", "never"];
  * anything: "off" disarms before the kill switch goes; "on" lifts it right
  * before arming (arm refuses while it is on) and puts it back if arming fails. */
 export async function setBootMode(dev: Device, mode: BootMode) {
+  requireSupportedPlatform(dev);
   if (mode === "never") return setSafeMode(dev, true);
   requirePermissive(dev);
   const s = await status(dev).catch(() => null);
@@ -459,6 +466,7 @@ export async function setBootMode(dev: Device, mode: BootMode) {
 /** (Re)start the session as at boot: tgd in the stock UI's domain, SELinux permissive; wait for
  * health. */
 export async function startSession(dev: Device, o: SessionOpts): Promise<SessionResult> {
+  requireSupportedPlatform(dev);
   requirePermissive(dev);
   const { log } = o;
   log("starting the mods…");
@@ -472,6 +480,7 @@ export async function startSession(dev: Device, o: SessionOpts): Promise<Session
  * does: no stock UI in between, so no settle wait for it), anything else starts a session.
  * Waits for health like a start. */
 export async function reloadSession(dev: Device, o: SessionOpts): Promise<SessionResult> {
+  requireSupportedPlatform(dev);
   const s = await status(dev);
   const ui = sessionView(s).ui;
   if (!s?.session.running || !ui) return startSession(dev, o);

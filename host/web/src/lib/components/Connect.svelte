@@ -22,7 +22,7 @@
     <span class="badge"><Icon name="goggles" size={30} /></span>
     <div class="stack tight">
       <span class="eyebrow">Get started</span>
-      <h2>{app.needClick ? "One more click" : connecting ? "Connecting…" : "Connect your goggles"}</h2>
+      <h2>{app.powerCycle ? "Power-cycle the goggles" : app.needClick ? "One more click" : connecting ? "Connecting…" : "Connect your goggles"}</h2>
     </div>
   </div>
 
@@ -36,7 +36,10 @@
     </div>
   {/if}
 
-  {#if app.needClick}
+  {#if app.powerCycle}
+    <p>The root-ADB marker is in place. Power the goggles off and on, then {mobile ? "tap" : "click"} below and choose them again in the list
+      (they come back as a different USB device, <code>2ca3:0021</code>).</p>
+  {:else if app.needClick}
     <p>The goggles restarted their USB connection in a new mode. {mobile ? "Tap" : "Click"} below and choose them in the list once more
       (they may show up under a different name).</p>
   {:else if connecting}
@@ -56,7 +59,7 @@
   {/if}
 
   <div class="row">
-    {#if app.needClick}
+    {#if app.powerCycle || app.needClick}
       <button class="primary big" onclick={app.pickDevice} disabled={!!app.busy}><Icon name="plug" /> Choose the goggles</button>
     {:else}
       <button class="primary big" onclick={app.connect} disabled={!!app.busy}>

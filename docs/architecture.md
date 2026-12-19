@@ -10,6 +10,9 @@ share one contract ([`contract/`](../contract)):
 | host core + `tg` dev CLI | browser and Node | TypeScript | [`host/core`](../host/core), [`host/cli`](../host/cli) |
 | web app | browser (static site) | SvelteKit | [`host/web`](../host/web) |
 
+Models other than the build's target (DJI Goggles 2, `zv900`) are recognized over ADB and
+refused before any device change: none of the Goggles 3 firmware values or hooks run on them.
+
 Names: the platform is **tinkerglass**; its dev CLI is `tg`, the device binary `tgd`, the C prefix
 `tg_`/`TG_` (short, one stem everywhere). What users install are **mods**. They are not typed: what a mod does follows from what it
 contains (code inside the stock UI, programs, menu entries, settings, data; see mods.md), and

@@ -9,23 +9,39 @@
 <div class="scrim" role="presentation">
   <div class="card dialog" role="alertdialog" aria-labelledby="fw-title" aria-describedby="fw-body" aria-modal="true">
     <span class="ico"><Icon name="alert" size={28} /></span>
-    <h2 id="fw-title">{q.fw.version ? `Firmware ${q.fw.version} is not tested` : "This firmware could not be identified"}</h2>
-    <div id="fw-body" class="stack tight">
-      <p>
-        tinkerglass is tested on firmware <strong>{q.fw.latest}</strong> only. On other versions the mods can crash the
-        goggles' menu (it comes back by itself), and parts may not work.
-      </p>
-      <p><strong>The safe choice:</strong> update the goggles to {q.fw.latest} with DJI Fly, then come back.</p>
-      {#if q.when === "connect"}
-        <p class="small muted">Continuing only turns on the goggles' developer access over USB; nothing else changes until you install.</p>
-      {:else}
-        <p class="small muted">If the mods misbehave, switching the goggles off and on again brings back their normal menu.</p>
-      {/if}
-    </div>
-    <div class="row">
-      <button class="primary" onclick={() => app.answerFirmware(false)}>Stop here</button>
-      <button class="danger" onclick={() => app.answerFirmware(true)}>{q.when === "connect" ? "Continue anyway" : "Install anyway"}</button>
-    </div>
+    {#if q.fw.platform === "zv900"}
+      <h2 id="fw-title">Set up root ADB on DJI Goggles 2?</h2>
+      <div id="fw-body" class="stack tight">
+        <p>
+          On firmware <strong>{q.fw.version}</strong> (V01.05) this briefly writes two Wi-Fi network names so the goggles
+          create <code>/data/enable_uvc</code>, then restores the original name and reads it back to confirm. The Wi-Fi
+          connection is interrupted for a moment.
+        </p>
+        <p>Afterwards, power the goggles off and on. They come back with root ADB over USB. Nothing else is changed.</p>
+      </div>
+      <div class="row">
+        <button class="primary" onclick={() => app.answerFirmware(false)}>Stop here</button>
+        <button class="danger" onclick={() => app.answerFirmware(true)}>Set up root ADB</button>
+      </div>
+    {:else}
+      <h2 id="fw-title">{q.fw.version ? `Firmware ${q.fw.version} is not tested` : "This firmware could not be identified"}</h2>
+      <div id="fw-body" class="stack tight">
+        <p>
+          tinkerglass is tested on firmware <strong>{q.fw.latest}</strong> only. On other versions the mods can crash the
+          goggles' menu (it comes back by itself), and parts may not work.
+        </p>
+        <p><strong>The safe choice:</strong> update the goggles to {q.fw.latest} with DJI Fly, then come back.</p>
+        {#if q.when === "connect"}
+          <p class="small muted">Continuing only turns on the goggles' developer access over USB; nothing else changes until you install.</p>
+        {:else}
+          <p class="small muted">If the mods misbehave, switching the goggles off and on again brings back their normal menu.</p>
+        {/if}
+      </div>
+      <div class="row">
+        <button class="primary" onclick={() => app.answerFirmware(false)}>Stop here</button>
+        <button class="danger" onclick={() => app.answerFirmware(true)}>{q.when === "connect" ? "Continue anyway" : "Install anyway"}</button>
+      </div>
+    {/if}
   </div>
 </div>
 

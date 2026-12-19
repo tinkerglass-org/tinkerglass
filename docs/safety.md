@@ -128,6 +128,8 @@ working there; nothing of tinkerglass is validated on them and boot start is off
 | tgd install transaction, boot decisions, supervisor, fallback, RAM installs, directory tree | host tests (`device/runtime/tgd/test`, `host/core/test`) |
 | TS planner ↔ C index parser | host test |
 | Schema 3 platform / firmware compatibility gate | host-tested, including rejection before device operations; uses the build's fixed platform target, not device detection; **not yet validated** on hardware |
+| Goggles 2 (`zv900`) read-only connection and refusal | host-tested and **read-only validated on the bench Goggles 2** (`e3t_zv900`, `ro.dji.build.version` `10.00.81.84`, firmware `01.12.0000`): the host reads model, firmware and SELinux state without writing, shows the G2 recognition screen / `tg doctor`, and refuses install, boot and session commands before changing anything. Install/runtime on G2 remains unsupported and untested |
+| Goggles 2 `tg adb` stock-mode root setup | host-tested with fake USB: recognizes the G2 identity and version reply, gates on V01.05 (build field 70), briefly writes the two Wi-Fi network names to create `/data/enable_uvc`, restores and confirms the original SSID, refuses newer firmware before any write and asks for a power-cycle. **Not yet validated** on Goggles 2 hardware |
 | Retaining declared screenshots from local mod ZIPs across installs | host-tested; **not yet validated** on hardware |
 | ADB enable over DUML (`tg adb`) | **validated on hardware** |
 | SELinux mode detection and the host's permissive switch (busybox `devmem`) | **validated on hardware** (while enforcing, reading the mode is denied: that denial is what "enforcing" looks like) |
