@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 /*
  * core.link — serves the control protocol of contract/tinkerglass-control.proto
- * (docs/architecture.md, "Control link"): on the two control interfaces of the tinkerglass USB mode
- * ("control 0" and "control 1"), or to one client on an abstract Unix socket.
+ * (docs/architecture.md, "Control link"): on the two identical link interfaces of the tinkerglass
+ * USB mode ("link 0" and "link 1", the session's connections), or to one client on an abstract
+ * Unix socket (the host's own server, over ADB).
  *
  *   tinkerglass_link <version dir>     started by tgd with every session (like the hub)
  *   tinkerglass_link --socket <name>   started by a host over ADB, from its own bundle (in the
@@ -26,15 +27,19 @@
  * the only writer of /vendor and boot start): the installed version's tgd, the stage's for a
  * commit; its line is the answer's message, its log lines are Progress events while it runs.
  * Events: a subscriber hears when the session's state or a mod's settings changed, and gets the
- * log's new lines (an event thread per interface looks twice a second).
+ * log's new lines (an event thread per interface looks twice a second). Streams: a client's byte
+ * streams to a mod that listens on run/<mod>/stream.sock (tg_stream.h), on channels 1-255 of its
+ * connection.
  *
- * One thread per interface: open the two endpoint files (ep1 host to goggles, ep2 goggles to
- * host; tg-usbd holds ep0), read one framed message per transfer, answer, repeat; reopen after
- * an error. A request is answered before the next one is read, so a client sees its answers in
- * order; only a ShellExec runs in a thread of its own and answers when its command ends (clients
- * match answers by id), so a long command holds up nothing else. Launch leaves core.menu a launch
- * request (tg_request.h; the path of a menu tap) and waits for the app to report ready (`ready`
- * with its pid in its run dir).
+ * Each interface (and the --socket client) is a connection of its own. Per connection: a reader
+ * (opens the two endpoint files, ep1 host to goggles and ep2 goggles to host, tg-usbd holds ep0;
+ * reads one frame per transfer; reopens after an error) hands control messages to a worker and
+ * stream bytes to their mod's socket, so a stream never waits on a request. The worker answers
+ * the requests in order; only a ShellExec runs in a thread of its own and answers when its command
+ * ends (clients match answers by id), so a long command holds up nothing else. One pump thread
+ * per open stream writes what the mod sends. Every write to the endpoint is under wmu. Launch
+ * leaves core.menu a launch request (tg_request.h; the path of a menu tap) and waits for the app
+ * to report ready (`ready` with its pid in its run dir).
  *
  * --socket runs in the ADB shell's domain (su), the interfaces in the session's (dji_services): the
  * same code, other permissions. --socket first makes SELinux permissive (it refuses to serve when
@@ -85,8 +90,11 @@
 #define FRAME_VERSION 1
 #define FRAME_HDR 8
 #define PAYLOAD_MAX TG_LIMIT_LINK_PAYLOAD_MAX
+#define STREAM_CHUNK TG_LIMIT_LINK_STREAM_CHUNK
+#define STREAMS_MAX TG_LIMIT_LINK_STREAMS_MAX
 #define PACKET 512                       /* high-speed bulk packets; a multiple of it gets a ZLP */
-#define BUF_CAP (((FRAME_HDR + PAYLOAD_MAX + PACKET - 1) / PACKET + 1) * PACKET)
+#define BUF_CAP (((FRAME_HDR + STREAM_CHUNK + PACKET - 1) / PACKET + 1) * PACKET)
+#define QUEUE 16                         /* requests waiting for the worker; more hold up the reader */
 #define MAX_ENTRIES 32
 #define MAX_ARGS_TOTAL 12
 #define PROTOCOL _tinkerglass_control_v1_Protocol_MAX   /* the schema's highest: the one spoken */
@@ -95,21 +103,39 @@ typedef tinkerglass_control_v1_ClientMessage client_msg;
 typedef tinkerglass_control_v1_ServerMessage server_msg;
 typedef tinkerglass_control_v1_Response response;
 
-static const char *const g_func[NIF] = { TG_USB_FUNCTIONS_CONTROL0, TG_USB_FUNCTIONS_CONTROL1 };
+static const char *const g_func[NIF] = { TG_USB_FUNCTIONS_LINK0, TG_USB_FUNCTIONS_LINK1 };
 static char g_version_dir[TGC_PATH_MAX];  /* the session's; "" with --socket: what `current` names */
 static int g_adb;                         /* --socket: a host's server over ADB */
 static volatile sig_atomic_t g_term;
 static pthread_mutex_t g_log_mu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_mutex_t g_launch_mu = PTHREAD_MUTEX_INITIALIZER;
 
+typedef struct qmsg { size_t len; uint8_t b[PAYLOAD_MAX]; } qmsg;
+
+typedef struct stream {
+    atomic_int fd;                       /* the mod's socket, -1: a free slot (changed under smu) */
+    int channel;
+    int pumped;                          /* its pump runs and closes fd at its end (under smu) */
+} stream;
+
 typedef struct iface {
     int n;
-    char name[16];                       /* for the log: "control 0", "control 1", "adb" */
+    char name[16];                       /* for the log: "link 0", "link 1", "adb" */
     int out, in;                         /* ep1 (we read), ep2 (we write; under wmu) */
     int fifo;                            /* a stream, not an endpoint (--socket, host tests): EOF ends */
+    pthread_t reader;                    /* the thread in serve() */
+    atomic_int reading, ending;          /* serve() reads; the worker ended the connection */
+    pthread_mutex_t qmu;                 /* the requests the reader took, for the worker */
+    pthread_cond_t qcv;
+    qmsg *q;
+    int qhead, qn, qclosed;
+    pthread_mutex_t smu;                 /* the connection's streams */
+    stream streams[STREAMS_MAX];
+    int next_channel;
+    int pump_slot;                       /* a stream the request being answered opened, -1: none */
     int refused;                         /* its Hello had another protocol: nothing is served */
     atomic_int greeted;                  /* a client said Hello on this opening of the endpoints */
-    pthread_mutex_t wmu;                 /* one writer at a time: answers and events */
+    pthread_mutex_t wmu;                 /* one writer at a time: answers, events, stream frames */
     atomic_uint gen;                     /* its client; changed under wmu when that client ends */
     atomic_uint topics;                  /* the subscription: 1 << Topic */
     char after[4][TGC_PATH_MAX];         /* a tgd command to start once the answer is out (argv[0] is the binary) */
@@ -1350,6 +1376,8 @@ static void do_shell_close(iface *f, const tinkerglass_control_v1_ShellClose *q)
 }
 
 static int do_shell_exec(const ctx *c, const tinkerglass_control_v1_ShellExec *q, response *r);
+static void do_stream_open(iface *f, const tinkerglass_control_v1_StreamOpen *q, response *r);
+static void do_stream_close(iface *f, const tinkerglass_control_v1_StreamClose *q, response *r);
 
 /* 1: answered later, by the request's own thread (ShellExec) */
 static int handle_request(iface *f, const tinkerglass_control_v1_Request *q, response *r) {
@@ -1385,6 +1413,8 @@ static int handle_request(iface *f, const tinkerglass_control_v1_Request *q, res
     case tinkerglass_control_v1_Request_shell_input_tag: do_shell_input(f, &q->body.shell_input, r); break;
     case tinkerglass_control_v1_Request_shell_resize_tag: do_shell_resize(f, &q->body.shell_resize, r); break;
     case tinkerglass_control_v1_Request_shell_close_tag: do_shell_close(f, &q->body.shell_close); break;
+    case tinkerglass_control_v1_Request_stream_open_tag: do_stream_open(f, &q->body.stream_open, r); break;
+    case tinkerglass_control_v1_Request_stream_close_tag: do_stream_close(f, &q->body.stream_close, r); break;
     default:
         set_msg(r, tinkerglass_control_v1_Code_CODE_UNKNOWN_REQUEST,
                 "this tinkerglass version does not know that request (update the mods)");
@@ -1398,22 +1428,24 @@ static uint32_t le32(const uint8_t *b) { return b[0] | b[1] << 8 | b[2] << 16 | 
 
 enum { FRAME_OK = 0, FRAME_BAD = 1, FRAME_IO = -1 };
 
-/* One message: reads until the header's length is complete (a transfer may arrive in pieces).
+/* One frame: reads until the header's length is complete (a transfer may arrive in pieces).
  * FRAME_BAD: not ours (dropped; the next transfer starts fresh). A stream has no transfers: there
- * it reads exactly the header, then exactly the payload, so the next message stays in the stream. */
-static int read_frame(const iface *f, uint8_t *buf, size_t *len) {
+ * it reads exactly the header, then exactly the payload, so the next frame stays in the stream.
+ * *channel: 0 a control message, else a stream's bytes. */
+static int read_frame(iface *f, uint8_t *buf, size_t *len, int *channel) {
     int fd = f->out;
     size_t have = 0, want = f->fifo ? FRAME_HDR : BUF_CAP;
     for (;;) {
         if (have >= 1 && buf[0] != FRAME_MAGIC) return FRAME_BAD;
         if (have >= FRAME_HDR) {
             uint32_t n = le32(buf + 4);
-            if (buf[1] != FRAME_VERSION || (buf[2] | buf[3]) || n > PAYLOAD_MAX) return FRAME_BAD;
-            if (have >= FRAME_HDR + n) { *len = n; return FRAME_OK; }
+            if (buf[1] != FRAME_VERSION || buf[3] || n > (buf[2] ? STREAM_CHUNK : PAYLOAD_MAX)) return FRAME_BAD;
+            if (have >= FRAME_HDR + n) { *len = n; *channel = buf[2]; return FRAME_OK; }
             if (f->fifo) want = FRAME_HDR + n;
         }
+        if (atomic_load(&f->ending)) { errno = 0; return FRAME_IO; }
         ssize_t r = read(fd, buf + have, want - have);
-        if (r < 0 && errno == EINTR && !g_term) continue;
+        if (r < 0 && errno == EINTR && !g_term && !atomic_load(&f->ending)) continue;
         if (r < 0) return FRAME_IO;
         if (r == 0) {
             /* a zero-length packet ends a transfer of whole packets; on a stream it is the end of
@@ -1436,6 +1468,11 @@ static int write_all(int fd, const uint8_t *b, size_t n) {
     return 0;
 }
 
+static void put_header(uint8_t *dst, int channel, uint32_t n) {
+    dst[0] = FRAME_MAGIC; dst[1] = FRAME_VERSION; dst[2] = (uint8_t)channel; dst[3] = 0;
+    dst[4] = n & 0xff; dst[5] = n >> 8 & 0xff; dst[6] = n >> 16 & 0xff; dst[7] = n >> 24;
+}
+
 static int encode_frame(uint8_t *dst, size_t cap, const server_msg *m, const char *who) {
     if (cap < FRAME_HDR) return -1;
     pb_ostream_t os = pb_ostream_from_buffer(dst + FRAME_HDR, cap - FRAME_HDR);
@@ -1444,8 +1481,7 @@ static int encode_frame(uint8_t *dst, size_t cap, const server_msg *m, const cha
         return -1;
     }
     uint32_t n = (uint32_t)os.bytes_written;
-    dst[0] = FRAME_MAGIC; dst[1] = FRAME_VERSION; dst[2] = dst[3] = 0;
-    dst[4] = n & 0xff; dst[5] = n >> 8 & 0xff; dst[6] = n >> 16 & 0xff; dst[7] = n >> 24;
+    put_header(dst, 0, n);
     return (int)(FRAME_HDR + n);
 }
 
@@ -1677,7 +1713,7 @@ fail:
     return 0;
 }
 
-/* f's client went or said Hello again: its commands are killed, unanswered. f's serve thread only. */
+/* f's client went or said Hello again: its commands are killed, unanswered. f's reader or worker. */
 static void execs_end(iface *f) {
     pthread_mutex_lock(&f->wmu);
     atomic_fetch_add(&f->gen, 1);
@@ -1688,9 +1724,195 @@ static void execs_end(iface *f) {
     pthread_mutex_unlock(&g_exec_mu);
 }
 
+/* ---- streams: a client's byte streams to a mod, on channels 1-255 of its connection --------- */
+
+/* Ends the stream in `slot` (under smu): nobody writes it any more, and the mod sees EOF at once.
+ * Its pump closes the socket when it notices; before the pump runs, this does. */
+static void stream_end(iface *f, int slot) {
+    stream *s = &f->streams[slot];
+    int fd = atomic_exchange(&s->fd, -1);
+    if (fd < 0) return;
+    shutdown(fd, SHUT_RDWR);
+    if (!s->pumped) close(fd);
+}
+
+static void streams_end(iface *f) {
+    pthread_mutex_lock(&f->smu);
+    for (int i = 0; i < STREAMS_MAX; i++) stream_end(f, i);
+    pthread_mutex_unlock(&f->smu);
+}
+
+static void send_stream_closed(iface *f, int channel, const char *reason) {
+    static __thread tinkerglass_control_v1_Event ev;
+    memset(&ev, 0, sizeof ev);
+    ev.which_body = tinkerglass_control_v1_Event_stream_closed_tag;
+    ev.body.stream_closed.channel = (uint32_t)channel;
+    snprintf(ev.body.stream_closed.reason, sizeof ev.body.stream_closed.reason, "%s", reason);
+    lg('I', "%s: stream %d ended: %s", f->name, channel, reason);
+    send_event(f, &ev);
+}
+
+typedef struct pump_arg { iface *f; int slot, fd, channel; } pump_arg;
+
+/* The mod's side of one stream: what it writes goes out as frames of the stream's channel, as
+ * fast as the host reads them (USB flow control). The check under wmu keeps every frame before
+ * the answer to a StreamClose or a StreamClosed, never after. */
+static void *pump(void *arg) {
+    pump_arg a = *(pump_arg *)arg;
+    free(arg);
+    sigset_t sigs;
+    sigfillset(&sigs);
+    pthread_sigmask(SIG_BLOCK, &sigs, NULL);
+    iface *f = a.f;
+    stream *s = &f->streams[a.slot];
+    uint8_t *buf = malloc(FRAME_HDR + STREAM_CHUNK);
+    char why[96] = "the mod closed the stream";
+    if (!buf) snprintf(why, sizeof why, "no memory for the stream");
+    while (buf) {
+        ssize_t n = read(a.fd, buf + FRAME_HDR, STREAM_CHUNK);
+        if (n < 0 && errno == EINTR) continue;
+        if (n < 0) snprintf(why, sizeof why, "reading from the mod: %s", strerror(errno));
+        if (n <= 0) break;
+        put_header(buf, a.channel, (uint32_t)n);
+        pthread_mutex_lock(&f->wmu);
+        int rc = atomic_load(&s->fd) == a.fd ? write_frame(f, buf, FRAME_HDR + (size_t)n) : 1;
+        pthread_mutex_unlock(&f->wmu);
+        if (rc < 0) snprintf(why, sizeof why, "the connection's write failed");
+        if (rc) break;
+    }
+    pthread_mutex_lock(&f->smu);
+    int expect = a.fd, mine = atomic_compare_exchange_strong(&s->fd, &expect, -1);
+    pthread_mutex_unlock(&f->smu);
+    if (mine) send_stream_closed(f, a.channel, why);
+    close(a.fd);
+    free(buf);
+    return NULL;
+}
+
+/* Host to mod (the reader's): never blocks. A mod that leaves its socket full (the buffer is
+ * limits.link_stream_buffer) loses the stream, not the connection its client shares. */
+static void stream_in(iface *f, int channel, const uint8_t *b, size_t n) {
+    char why[96] = "";
+    pthread_mutex_lock(&f->smu);
+    for (int i = 0; i < STREAMS_MAX; i++) {
+        stream *s = &f->streams[i];
+        int fd = atomic_load(&s->fd);
+        if (fd < 0 || s->channel != channel) continue;
+        size_t done = 0;
+        while (done < n) {
+            ssize_t w = send(fd, b + done, n - done, MSG_DONTWAIT | MSG_NOSIGNAL);
+            if (w < 0 && errno == EINTR) continue;
+            if (w <= 0) break;
+            done += (size_t)w;
+        }
+        if (done < n) {
+            snprintf(why, sizeof why, "%s", errno == EAGAIN || errno == EWOULDBLOCK ? "the mod stopped reading"
+                     : errno == EPIPE || errno == ECONNRESET ? "the mod closed the stream" : strerror(errno));
+            stream_end(f, i);
+        }
+        break;
+    }
+    pthread_mutex_unlock(&f->smu);
+    if (why[0]) send_stream_closed(f, channel, why);
+}
+
+/* A channel no open stream uses, after the last one handed out: a late frame of a stream that
+ * just ended never reaches the next one. Under smu. */
+static int free_channel(iface *f) {
+    for (int k = 0; k < 255; k++) {
+        int ch = (f->next_channel + k) % 255 + 1;
+        int used = 0;
+        for (int i = 0; i < STREAMS_MAX; i++)
+            if (atomic_load(&f->streams[i].fd) >= 0 && f->streams[i].channel == ch) used = 1;
+        if (!used) { f->next_channel = ch; return ch; }
+    }
+    return 0;
+}
+
+/* Connects to the mod's socket; its pump starts once the answer is out (start_pump), so the
+ * client knows the channel before its first frame. */
+static void do_stream_open(iface *f, const tinkerglass_control_v1_StreamOpen *q, response *r) {
+    if (!tgc_valid_token(q->service, sizeof q->service - 1)) {
+        set_msg(r, tinkerglass_control_v1_Code_CODE_INVALID, "StreamOpen needs a service (a mod id)");
+        return;
+    }
+    int slot = -1;
+    for (int i = 0; i < STREAMS_MAX && slot < 0; i++) if (atomic_load(&f->streams[i].fd) < 0) slot = i;
+    if (slot < 0) {
+        set_msg(r, tinkerglass_control_v1_Code_CODE_BUSY, "%d streams are open on this connection already", STREAMS_MAX);
+        return;
+    }
+    char dir[TGC_PATH_MAX];
+    struct sockaddr_un a;
+    memset(&a, 0, sizeof a);
+    a.sun_family = AF_UNIX;
+    tgc_join(dir, sizeof dir, TG_PATH_RUN, q->service);
+    if (snprintf(a.sun_path, sizeof a.sun_path, "%s/%s", dir, TG_FILE_STREAM_SOCKET) >= (int)sizeof a.sun_path) {
+        set_msg(r, tinkerglass_control_v1_Code_CODE_IO, "the stream socket's path is too long: %s/%s", dir, TG_FILE_STREAM_SOCKET);
+        return;
+    }
+    int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    if (fd < 0 || connect(fd, (struct sockaddr *)&a, sizeof a) < 0) {
+        int e = errno;
+        if (fd >= 0) close(fd);
+        if (e == ENOENT || e == ECONNREFUSED)
+            set_msg(r, tinkerglass_control_v1_Code_CODE_NOT_FOUND, "%s offers no stream now (is it running?)", q->service);
+        else
+            set_msg(r, tinkerglass_control_v1_Code_CODE_IO, "connecting to %s: %s", a.sun_path, strerror(e));
+        return;
+    }
+    int size = TG_LIMIT_LINK_STREAM_BUFFER;      /* the kernel caps it at net.core.wmem_max */
+    setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &size, sizeof size);
+    pthread_mutex_lock(&f->smu);
+    int ch = free_channel(f);
+    f->streams[slot].channel = ch;
+    f->streams[slot].pumped = 0;
+    atomic_store(&f->streams[slot].fd, fd);
+    pthread_mutex_unlock(&f->smu);
+    f->pump_slot = slot;
+    r->which_body = tinkerglass_control_v1_Response_stream_opened_tag;
+    r->body.stream_opened.channel = (uint32_t)ch;
+    lg('I', "%s: stream %d to %s", f->name, ch, q->service);
+}
+
+/* the worker's, after the answer to the StreamOpen */
+static void start_pump(iface *f) {
+    int slot = f->pump_slot;
+    if (slot < 0) return;
+    f->pump_slot = -1;
+    stream *s = &f->streams[slot];
+    pthread_mutex_lock(&f->smu);
+    int fd = atomic_load(&s->fd), ok = 0;
+    pump_arg *a = fd >= 0 ? malloc(sizeof *a) : NULL;
+    if (a) {
+        *a = (pump_arg){ .f = f, .slot = slot, .fd = fd, .channel = s->channel };
+        pthread_t t;
+        pthread_attr_t at;
+        pthread_attr_init(&at);
+        pthread_attr_setdetachstate(&at, PTHREAD_CREATE_DETACHED);
+        ok = pthread_create(&t, &at, pump, a) == 0;
+        pthread_attr_destroy(&at);
+        if (ok) s->pumped = 1;
+        else { free(a); stream_end(f, slot); }
+    }
+    int ch = s->channel;
+    pthread_mutex_unlock(&f->smu);
+    if (fd >= 0 && !ok) send_stream_closed(f, ch, "no thread for the stream");
+}
+
+static void do_stream_close(iface *f, const tinkerglass_control_v1_StreamClose *q, response *r) {
+    int found = 0;
+    pthread_mutex_lock(&f->smu);
+    for (int i = 0; i < STREAMS_MAX; i++)
+        if (atomic_load(&f->streams[i].fd) >= 0 && f->streams[i].channel == (int)q->channel) { stream_end(f, i); found = 1; }
+    pthread_mutex_unlock(&f->smu);
+    if (!found) set_msg(r, tinkerglass_control_v1_Code_CODE_NOT_FOUND, "no open stream %u", (unsigned)q->channel);
+}
+
 static void client_ends(iface *f) {
     pty_close(f);
     execs_end(f);
+    streams_end(f);
 }
 
 #define TOPIC(t) (1u << tinkerglass_control_v1_Topic_##t)
@@ -1803,26 +2025,72 @@ static int refuse(iface *f, const tinkerglass_control_v1_Hello *h, const server_
     return send_raw(f, out, (size_t)(n1 + n2));
 }
 
-static void serve(iface *f) {
-    static __thread uint8_t buf[BUF_CAP];
+/* The reader's: waits while QUEUE requests wait already (a client that sends more than that
+ * unanswered holds up its own connection). -1 once the connection ends. */
+static int queue_put(iface *f, const uint8_t *b, size_t n) {
+    pthread_mutex_lock(&f->qmu);
+    while (f->qn == QUEUE && !f->qclosed) pthread_cond_wait(&f->qcv, &f->qmu);
+    int ok = !f->qclosed;
+    if (ok) {
+        qmsg *m = &f->q[(f->qhead + f->qn) % QUEUE];
+        memcpy(m->b, b, n);
+        m->len = n;
+        f->qn++;
+        pthread_cond_broadcast(&f->qcv);
+    }
+    pthread_mutex_unlock(&f->qmu);
+    return ok ? 0 : -1;
+}
+
+/* The worker's: the next request, or -1 once the connection ends (what still waits is dropped). */
+static int queue_get(iface *f, uint8_t *b, size_t *n) {
+    pthread_mutex_lock(&f->qmu);
+    while (!f->qn && !f->qclosed) pthread_cond_wait(&f->qcv, &f->qmu);
+    int ok = f->qn > 0 && !f->qclosed;
+    if (ok) {
+        qmsg *m = &f->q[f->qhead];
+        memcpy(b, m->b, m->len);
+        *n = m->len;
+        f->qhead = (f->qhead + 1) % QUEUE;
+        f->qn--;
+        pthread_cond_broadcast(&f->qcv);
+    }
+    pthread_mutex_unlock(&f->qmu);
+    return ok ? 0 : -1;
+}
+
+static void queue_close(iface *f) {
+    pthread_mutex_lock(&f->qmu);
+    f->qclosed = 1;
+    f->qn = 0;
+    pthread_cond_broadcast(&f->qcv);
+    pthread_mutex_unlock(&f->qmu);
+}
+
+/* The worker ends the connection (a write failed, or --socket refused its client): the reader
+ * stops, wherever it waits. */
+static void conn_end(iface *f) {
+    atomic_store(&f->ending, 1);
+    queue_close(f);
+    while (atomic_load(&f->reading)) { pthread_kill(f->reader, SIGUSR1); tgc_sleep_ms(20); }
+}
+
+/* The requests of one connection, in order. */
+static void *worker(void *arg) {
+    iface *f = arg;
+    sigset_t sigs;
+    sigemptyset(&sigs);
+    sigaddset(&sigs, SIGTERM);
+    sigaddset(&sigs, SIGINT);
+    pthread_sigmask(SIG_BLOCK, &sigs, NULL);
+    static __thread uint8_t buf[PAYLOAD_MAX];
     static __thread client_msg in;
     static __thread server_msg out;
     int bad = 0;
-    while (!g_term) {
-        size_t len = 0;
-        int r = read_frame(f, buf, &len);
-        if (r == FRAME_IO) {
-            /* a host's client leaving is the normal end, not worth a line */
-            if (!g_term && (!g_adb || errno)) lg('I', "%s: closed (%s)", f->name, errno ? strerror(errno) : "end of input");
-            client_ends(f);
-            return;
-        }
-        if (r == FRAME_BAD) {
-            if (bad++ < 3) lg('W', "%s: dropped a transfer that is not a control frame", f->name);
-            continue;
-        }
+    size_t len;
+    while (queue_get(f, buf, &len) == 0) {
         memset(&in, 0, sizeof in);
-        pb_istream_t is = pb_istream_from_buffer(buf + FRAME_HDR, len);
+        pb_istream_t is = pb_istream_from_buffer(buf, len);
         if (!pb_decode(&is, tinkerglass_control_v1_ClientMessage_fields, &in)) {
             if (bad++ < 3) lg('W', "%s: undecodable message: %s", f->name, PB_GET_ERROR(&is));
             continue;
@@ -1840,12 +2108,11 @@ static void serve(iface *f) {
             tinkerglass_control_v1_Welcome *w = &out.body.welcome;
             w->protocol = PROTOCOL;
             snprintf(w->version, sizeof w->version, "%s", TG_BUILD_VERSION);
-            w->interface = (uint32_t)f->n;
             f->refused = h->protocol != PROTOCOL;
             atomic_store(&f->greeted, !f->refused);
             if (f->refused) {
-                if (refuse(f, h, &out) < 0) return;
-                if (g_adb) return;       /* --socket: one client, and it is told */
+                /* --socket: one client, and it is told */
+                if (refuse(f, h, &out) < 0 || g_adb) { conn_end(f); return NULL; }
                 continue;
             }
             break;
@@ -1865,14 +2132,55 @@ static void serve(iface *f) {
             continue;                    /* a newer client's message this server does not know */
         }
         int sent = send_msg(f, &out);
+        start_pump(f);                   /* a stream the answer opened */
         run_after(f);                    /* a request that ends the session: once its answer is out */
         if (sent < 0) {
             if (!g_term) lg('I', "%s: write failed (%s)", f->name, strerror(errno));
-            client_ends(f);
-            return;
+            conn_end(f);
+            break;
         }
     }
+    return NULL;
+}
+
+/* One connection (an opening of the endpoints, or the --socket client), in the calling thread:
+ * the reader, with its worker beside it. */
+static void serve(iface *f) {
+    uint8_t *buf = malloc(BUF_CAP);
+    pthread_t w;
+    f->reader = pthread_self();
+    f->qhead = f->qn = f->qclosed = 0;
+    f->pump_slot = -1;
+    atomic_store(&f->ending, 0);
+    atomic_store(&f->reading, 1);
+    if (!buf || pthread_create(&w, NULL, worker, f) != 0) {
+        lg('E', "%s: no worker thread", f->name);
+        atomic_store(&f->reading, 0);
+        free(buf);
+        return;
+    }
+    int bad = 0;
+    while (!g_term) {
+        size_t len = 0;
+        int ch = 0, r = read_frame(f, buf, &len, &ch);
+        if (r == FRAME_IO) {
+            /* a host's client leaving is the normal end, not worth a line */
+            if (!g_term && !atomic_load(&f->ending) && (!g_adb || errno))
+                lg('I', "%s: closed (%s)", f->name, errno ? strerror(errno) : "end of input");
+            break;
+        }
+        if (r == FRAME_BAD) {
+            if (bad++ < 3) lg('W', "%s: dropped a transfer that is not a frame", f->name);
+            continue;
+        }
+        if (ch) stream_in(f, ch, buf + FRAME_HDR, len);
+        else if (queue_put(f, buf + FRAME_HDR, len) < 0) break;
+    }
+    atomic_store(&f->reading, 0);
+    queue_close(f);
+    pthread_join(w, NULL);
     client_ends(f);
+    free(buf);
 }
 
 static void *iface_thread(void *arg) {
@@ -1992,6 +2300,20 @@ static void remove_other_servers(const char *tmp) {
     closedir(d);
 }
 
+/* An interface's state before its first connection; 0, or -1 without memory for its queue. */
+static int iface_init(iface *f, int n, const char *name) {
+    *f = (iface){ .n = n, .out = -1, .in = -1, .pty_fd = -1, .pump_slot = -1 };
+    snprintf(f->name, sizeof f->name, "%s", name);
+    pthread_mutex_init(&f->wmu, NULL);
+    pthread_mutex_init(&f->pty_mu, NULL);
+    pthread_mutex_init(&f->qmu, NULL);
+    pthread_cond_init(&f->qcv, NULL);
+    pthread_mutex_init(&f->smu, NULL);
+    for (int i = 0; i < STREAMS_MAX; i++) atomic_init(&f->streams[i].fd, -1);
+    f->q = malloc(QUEUE * sizeof *f->q);
+    return f->q ? 0 : -1;
+}
+
 static int g_client = -1;
 
 /* stdin is the host's ADB shell: it ends when the host or its adb goes away. Then so does this
@@ -2075,9 +2397,12 @@ static int serve_socket(const char *name) {
     g_client = c;
     if (g_term) shutdown(c, SHUT_RDWR);          /* the watch may have looked before g_client was set */
     iface *f = &g_if[0];
-    *f = (iface){ .n = 0, .out = c, .in = c, .fifo = 1, .name = "adb", .pty_fd = -1 };
-    pthread_mutex_init(&f->wmu, NULL);
-    pthread_mutex_init(&f->pty_mu, NULL);
+    if (iface_init(f, 0, "adb") < 0) {
+        lg('E', "adb: no memory");
+        return 1;
+    }
+    f->out = f->in = c;
+    f->fifo = 1;
     tgc_legacy_data();                           /* before the event thread's first look, not at the first request */
     int started = pthread_create(&f->ev_thread, NULL, event_thread, f) == 0 ? 1 << NIF : 0;
     atomic_store(&f->done, 1);
@@ -2121,16 +2446,14 @@ int main(int argc, char **argv) {
 
     int started = 0;
     for (int i = 0; i < NIF; i++) {
-        g_if[i] = (iface){ .n = i, .out = -1, .in = -1, .pty_fd = -1 };
-        snprintf(g_if[i].name, sizeof g_if[i].name, "control %d", i);
-        pthread_mutex_init(&g_if[i].wmu, NULL);
-        pthread_mutex_init(&g_if[i].pty_mu, NULL);
-        if (pthread_create(&g_if[i].thread, NULL, iface_thread, &g_if[i]) != 0) {
-            lg('E', "control %d: no thread", i);
+        char name[16];
+        snprintf(name, sizeof name, "link %d", i);
+        if (iface_init(&g_if[i], i, name) < 0 || pthread_create(&g_if[i].thread, NULL, iface_thread, &g_if[i]) != 0) {
+            lg('E', "link %d: no thread", i);
             atomic_store(&g_if[i].done, 1);
         } else started |= 1 << i;
         if (pthread_create(&g_if[i].ev_thread, NULL, event_thread, &g_if[i]) != 0) {
-            lg('E', "control %d: no event thread", i);
+            lg('E', "link %d: no event thread", i);
             atomic_store(&g_if[i].ev_done, 1);
         } else started |= 1 << (i + NIF);
     }

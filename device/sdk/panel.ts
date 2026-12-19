@@ -23,7 +23,7 @@ export interface PanelClient {
   restart(): Promise<void>;
   requestRestart(): Promise<boolean>;
   launch(index: number, args?: string[]): Promise<void>;
-  video: {
+  stream: {
     open(): Promise<void>;
     send(bytes: Uint8Array): Promise<void>;
     recv(): Promise<Uint8Array>;
@@ -160,11 +160,11 @@ export function connectPanel(): Promise<PanelClient> {
           return value;
         },
         launch: (index, args = []) => done("launch", { index, args }),
-        video: {
-          open: () => done("video.open"),
-          send: (data) => sendBytes("video.send", data),
-          recv: () => bytes("video.recv"),
-          close: () => done("video.close"),
+        stream: {
+          open: () => done("stream.open"),
+          send: (data) => sendBytes("stream.send", data),
+          recv: () => bytes("stream.recv"),
+          close: () => done("stream.close"),
         },
         close,
       });

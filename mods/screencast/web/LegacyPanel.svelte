@@ -11,8 +11,7 @@
   import Listeners from "./Listeners.svelte";
   import { app } from "#web/app.svelte.ts";
   import Message from "#web/components/Message.svelte";
-  import { Role } from "#core/link.ts";
-  import { startCast, type Cast } from "./cast.ts";
+  import { SERVICE, startCast, type Cast } from "./cast.ts";
   import type { AccessUnit } from "./h264.ts";
   import CastHealth from "./CastHealth.svelte";
   import { Health, type Snapshot } from "./health.ts";
@@ -79,8 +78,8 @@
   }
 
   async function start() {
-    const usb = app.usb ?? app.dev?.usb;
-    if (!usb) return;
+    const link = app.g?.link;
+    if (!link) return;
     note = "";
     if (format === "h264" && !h264Ok) { note = H264_UNSUPPORTED; return; }
     starting = true;
@@ -90,7 +89,7 @@
     try {
       if (format === "h264" && canvas) player = newPlayer();
       const started = await startCast({
-        usb, control: app.link, role: Role.WEB_APP, client: "tinkerglass web app", health,
+        link, openStream: () => app.streamLink(SERVICE), health,
         want: format === "h264" ? { format } : { format, scale, fps },
         onFrame: frame,
         onLog: (l) => app.log(`screencast: ${l}`),
@@ -132,7 +131,6 @@
 <div class="stack tight">
   <p class="small muted">
     {#if format === "h264"}The goggles' own H.264 liveview: the drone's video with the OSD, as the phone app gets it.{:else}The drone's own camera picture, without OSD or menus, as raw frames (USB 2.0 carries 720×540 at about 28 fps or the full 1440×1080 at about 10).{/if}
-    Uses the USB video interface, so PC Display can't run meanwhile.
   </p>
   {#if !cast}
     <div class="row small">
@@ -157,7 +155,7 @@
         </select>
       </label>
     </div>
-    <div><button class="primary" onclick={start} disabled={starting || !(app.usb ?? app.dev?.usb)}>{starting ? "Starting…" : "Start"}</button></div>
+    <div><button class="primary" onclick={start} disabled={starting || !app.g}>{starting ? "Starting…" : "Start"}</button></div>
   {:else}
     <div class="row">
       <button onclick={stop}>Stop</button>

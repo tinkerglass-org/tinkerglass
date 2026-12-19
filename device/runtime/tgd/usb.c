@@ -4,9 +4,8 @@
  * Adds tinkerglass' own interfaces after DJI's stock ones:
  *   0-1 RNDIS, 2 mass storage, 3 DJI bulk, 4 DUML  (as in DJI's own mode)
  *   5-7 placeholders without endpoints (DJI Assistant claims 3-7 by number)
- *   8 ADB, 9 control 0 (usually the web app or tg), 10 control 1 (usually
- *   the PC app), 11 video
- * The two control interfaces are identical: same protocol, same data. The mode
+ *   8 ADB, 9-10 the two link interfaces
+ * The link interfaces are identical (a host claims the lowest free one). The mode
  * name contains mass_storage because DJI's vold exports the SD card only then;
  * RNDIS serves USB-host streamers as in stock. boot.rc holds the init side:
  * dji.tinkerglass.usb=1 creates and mounts the functions and starts tg-usbd
@@ -43,9 +42,8 @@
 #define FFS_DIR "/dev/usb-ffs/"
 /* the placeholders have no endpoints; tg-usbd writes their descriptors before these exist */
 static const char *const EPS[] = {
-    FFS_DIR TG_USB_FUNCTIONS_CONTROL0 "/ep2",
-    FFS_DIR TG_USB_FUNCTIONS_CONTROL1 "/ep2",
-    FFS_DIR TG_USB_FUNCTIONS_VIDEO "/ep2",
+    FFS_DIR TG_USB_FUNCTIONS_LINK0 "/ep2",
+    FFS_DIR TG_USB_FUNCTIONS_LINK1 "/ep2",
 };
 
 static void setting_path(char *p, size_t n) { tgc_join(p, n, TG_PATH_STATE, TG_FILE_USB_MODE); }
@@ -85,7 +83,7 @@ static int ffs_exists(const char *name) {
  * not fire again, the property already is 1. */
 int usb_old_rc_loaded(void) {
     char v[PROP_MAX] = "";
-    if (!ffs_exists(FFS_DIR TG_USB_FUNCTIONS_CONTROL0)) return 0;
+    if (!ffs_exists(FFS_DIR TG_USB_FUNCTIONS_LINK0)) return 0;
     plat_prop_get(LAYOUT_PROP, v, sizeof v);
     return strcmp(v, TG_USB_CONFIG_MODE) != 0;
 }
@@ -97,7 +95,7 @@ int usb_old_rc_loaded(void) {
 static int rc_state(void) {
     char v[PROP_MAX] = "";
     if (usb_old_rc_loaded()) return -1;
-    if (ffs_exists(FFS_DIR TG_USB_FUNCTIONS_CONTROL0)) return 1;
+    if (ffs_exists(FFS_DIR TG_USB_FUNCTIONS_LINK0)) return 1;
     plat_prop_set("dji.tinkerglass.pong", "0");
     plat_prop_set("dji.tinkerglass.ping", "0");
     plat_prop_set("dji.tinkerglass.ping", "1");

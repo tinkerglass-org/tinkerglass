@@ -1,14 +1,9 @@
-<script module lang="ts">
-  let videoClaimed = false;
-</script>
-
 <script lang="ts">
   import { onDestroy, onMount } from "svelte";
   import { asset } from "$app/paths";
   import { dataPath } from "#core/goggles.ts";
   import { sha256Hex } from "#core/bundle.ts";
   import { device } from "#core/contract.ts";
-  import { openInterface, USB_PROTOCOL } from "#core/link.ts";
   import type { InstalledMod, InstalledMods } from "#core/mod/installed.ts";
   import { app } from "#web/app.svelte.ts";
   import { installedPanelAsset, PanelHost, PanelPreferences, type PanelOperations } from "#web/panel-host.ts";
@@ -179,26 +174,11 @@
         if (destroyed || token !== request) throw new Error("panel closed");
         await goggles.link.launch({ entry: `${mod.id}.${index}`, args, replace: true, readyTimeoutMs: device.limits.link_ready_max_ms });
       },
-      openVideo: async () => {
+      openStream: async () => {
         current(); idle();
-        const usb = app.usb ?? app.dev?.usb;
-        if (!usb) throw new Error("goggles disconnected");
-        if (videoClaimed) throw new Error("another panel is using video");
-        videoClaimed = true;
-        try {
-          const video = await openInterface(usb, USB_PROTOCOL.video, "video interface");
-          try { current(); } catch (e) { await video.close(); throw e; }
-          let closed = false;
-          return {
-            send: (bytes) => video.send(bytes),
-            recv: () => video.recv(),
-            close: async () => {
-              if (closed) return;
-              closed = true;
-              try { await video.close(); } finally { videoClaimed = false; }
-            },
-          };
-        } catch (e) { videoClaimed = false; throw e; }
+        const stream = await app.streamLink(mod.id);
+        try { current(); } catch (e) { await stream.close(); throw e; }
+        return stream;
       },
     };
   }

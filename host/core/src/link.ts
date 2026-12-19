@@ -1,9 +1,9 @@
 /// <reference types="w3c-web-usb" />
 // The control link: tinkerglass' control protocol (contract/tinkerglass-control.proto), served on
-// the goggles by core.link: on the two control interfaces of the tinkerglass USB mode, or by the
-// host's own `tinkerglass_link --socket` over ADB (adblink.ts). One client for any byte pipe;
-// `openInterface` gives one over the WebUSB API (navigator.usb in the browser), which also opens
-// the video interface for PC Display.
+// the goggles by core.link: on the two identical link interfaces of the tinkerglass USB mode, or
+// by the host's own `tinkerglass_link --socket` over ADB (adblink.ts). One client for any byte
+// pipe; `connectLink` claims the lowest free link interface over the WebUSB API (navigator.usb in
+// the browser), and `streamLink` gives a stream a link interface of its own while one is free.
 //
 // The messages, their types and the enums are ts-proto's code (./gen, `./tg dev proto`), exported
 // from here; the host tests run them against core.link's nanopb code (device/core/link/test).
@@ -21,6 +21,10 @@ export const FRAME_MAGIC = 0x54;          // 'T'
 export const FRAME_VERSION = 1;
 export const FRAME_HEADER = 8;
 export const PAYLOAD_MAX = contract.limits.link_payload_max;
+/** The most bytes of a stream in one frame. */
+export const STREAM_CHUNK = contract.limits.link_stream_chunk;
+/** What a read of one transfer asks for: a whole stream frame, rounded up to bulk packets, and one more. */
+export const RECV_MAX = (Math.ceil((FRAME_HEADER + STREAM_CHUNK) / 512) + 1) * 512;
 /** The protocol this client speaks: the schema's highest. It talks only to a server of the same
  *  one; goggles that answer with an older one need an update first (OutdatedGoggles). */
 export const PROTOCOL = Math.max(...Object.values(Protocol)) as Protocol;
@@ -36,6 +40,7 @@ export const FIELD_MAX: Readonly<Record<string, number>> = {
   "commit.stage": 200, "settle.dir": 96, "settle.installId": 33,
   "revert.dir": 96, "revert.installId": 33, "revert.previous": 96, "journal.text": 300,
   "shellExec.command": 8192, "shellOpen.command": 8192, "shellOpen.term": 32, "shellInput.data": 4096,
+  "streamOpen.service": 64,
 };
 
 /** bytes per ReadFile/WriteFile piece (the server's limit) */
@@ -51,10 +56,10 @@ export const TIMEOUTS = {
   settle: 60_000, revert: 90_000, uninstall: 120_000, usb: 20_000,
 } as const;
 
-/** USB interface protocols of the tinkerglass interfaces (class ff, subclass 54). */
+/** The link interfaces of the tinkerglass USB mode: all alike (class ff, subclass 54, this protocol). */
 export const USB_CLASS = 0xff;
 export const USB_SUBCLASS = 0x54;
-export const USB_PROTOCOL = contract.usb.protocols;
+export const USB_LINK_PROTOCOL = contract.usb.link_protocol;
 
 /** An event of a subscribed topic; `closing` also when the link is lost. */
 export type LinkEvent = NonNullable<Event["body"]>;
@@ -73,35 +78,36 @@ function reply<C extends keyof Replies>(r: Response, c: C): Replies[C] | undefin
 
 // ---- framing -------------------------------------------------------------------------------
 
-export function frame(payload: Uint8Array): Uint8Array {
-  if (payload.length > PAYLOAD_MAX) throw new Error(`control message of ${payload.length} bytes is too large`);
+/** A frame of `channel`: 0 a control message, 1-255 a stream's bytes. */
+export function frame(payload: Uint8Array, channel = 0): Uint8Array {
+  if (payload.length > (channel ? STREAM_CHUNK : PAYLOAD_MAX))
+    throw new Error(`${channel ? "stream" : "control"} frame of ${payload.length} bytes is too large`);
   const out = new Uint8Array(FRAME_HEADER + payload.length);
-  const dv = new DataView(out.buffer);
-  out[0] = FRAME_MAGIC; out[1] = FRAME_VERSION;
-  dv.setUint16(2, 0, true);
-  dv.setUint32(4, payload.length, true);
+  out[0] = FRAME_MAGIC; out[1] = FRAME_VERSION; out[2] = channel; out[3] = 0;
+  new DataView(out.buffer).setUint32(4, payload.length, true);
   out.set(payload, FRAME_HEADER);
   return out;
 }
 
-/** Joins transfers into frames; drops what is not a frame (another version, unknown flags). */
+export interface Frame { channel: number; payload: Uint8Array }
+
+/** Joins transfers into frames; drops what is not a frame (another version, byte 3 not 0). */
 export class FrameReader {
   private buf = new Uint8Array(0);
-  push(chunk: Uint8Array): Uint8Array[] {
-    const joined = new Uint8Array(this.buf.length + chunk.length);
-    joined.set(this.buf); joined.set(chunk, this.buf.length);
-    this.buf = joined;
-    const out: Uint8Array[] = [];
+  push(chunk: Uint8Array): Frame[] {
+    let buf = this.buf.length ? new Uint8Array(this.buf.length + chunk.length) : chunk;
+    if (this.buf.length) { buf.set(this.buf); buf.set(chunk, this.buf.length); }
+    const out: Frame[] = [];
     for (;;) {
-      if (this.buf.length >= 1 && this.buf[0] !== FRAME_MAGIC) { this.buf = new Uint8Array(0); break; }
-      if (this.buf.length < FRAME_HEADER) break;
-      const dv = new DataView(this.buf.buffer, this.buf.byteOffset, this.buf.byteLength);
-      const n = dv.getUint32(4, true);
-      if (this.buf[1] !== FRAME_VERSION || dv.getUint16(2, true) !== 0 || n > PAYLOAD_MAX) { this.buf = new Uint8Array(0); break; }
-      if (this.buf.length < FRAME_HEADER + n) break;
-      out.push(this.buf.slice(FRAME_HEADER, FRAME_HEADER + n));
-      this.buf = this.buf.slice(FRAME_HEADER + n);
+      if (buf.length >= 1 && buf[0] !== FRAME_MAGIC) { buf = new Uint8Array(0); break; }
+      if (buf.length < FRAME_HEADER) break;
+      const n = new DataView(buf.buffer, buf.byteOffset, buf.byteLength).getUint32(4, true);
+      if (buf[1] !== FRAME_VERSION || buf[3] !== 0 || n > (buf[2] ? STREAM_CHUNK : PAYLOAD_MAX)) { buf = new Uint8Array(0); break; }
+      if (buf.length < FRAME_HEADER + n) break;
+      out.push({ channel: buf[2], payload: buf.slice(FRAME_HEADER, FRAME_HEADER + n) });
+      buf = buf.subarray(FRAME_HEADER + n);
     }
+    this.buf = buf.slice();
     return out;
   }
 }
@@ -113,6 +119,14 @@ export interface Pipe {
   send(data: Uint8Array): Promise<void>;
   recv(): Promise<Uint8Array>;
   close(): Promise<void>;
+}
+
+/** A byte stream to a mod on its own channel of a connection (StreamOpen): `send` cuts the bytes
+ *  into frames, `recv` gives what the mod sent, piece by piece, and throws once the stream ended. */
+export interface LinkStream extends Pipe {
+  readonly channel: number;
+  /** resolves with why the stream ended: the mod's side (StreamClosed), the link's loss, or "closed" */
+  readonly ended: Promise<string>;
 }
 
 export class LinkError extends Error {
@@ -133,12 +147,12 @@ export class RequestTimeout extends LinkError {
  *  or the boot trigger is being written now (no power-off then). */
 export type OnProgress = (step: string, writing: boolean) => void;
 
-/** A control interface is claimed by another program (another tab, DJI Assistant, eyepiece-pc):
- *  a retry cannot help until it lets go, so hosts say so instead of falling back and forth. */
+/** The link interfaces are claimed by other programs (another tab, eyepiece-pc, a terminal):
+ *  a retry cannot help until one lets go, so hosts say so instead of falling back and forth. */
 export class InterfaceBusy extends LinkError {}
 
-/** The answer to a request that ends the session the USB link belongs to (Code.ENDING): tgd runs
- *  after it, the link closes on the way. */
+/** The answer to a request that ends the session a connection belongs to (Code.ENDING): tgd runs
+ *  after it, the connection closes on the way. */
 export interface Done { message: string; ending: boolean }
 
 /** The goggles run a tinkerglass whose control protocol is older than this client's: update
@@ -196,9 +210,65 @@ const SHELL_INPUT_MAX = FIELD_MAX["shellInput.data"];
  *  page's memory). */
 export const SHELL_OUT_MAX = 16 * 1024 * 1024;
 
+class Stream implements LinkStream {
+  private chunks: Uint8Array[] = [];
+  private wake: (() => void) | null = null;
+  private why: string | null = null;
+  private finish!: (why: string) => void;
+  readonly ended = new Promise<string>((ok) => { this.finish = ok; });
+  readonly channel: number;
+  private readonly link: ControlLink;
+  private readonly out: (channel: number, payload: Uint8Array) => Promise<void>;
+
+  constructor(link: ControlLink, channel: number, out: (channel: number, payload: Uint8Array) => Promise<void>) {
+    this.link = link; this.channel = channel; this.out = out;
+  }
+
+  /** a frame of this stream arrived */
+  data(b: Uint8Array) {
+    if (this.why !== null) return;
+    this.chunks.push(b);
+    this.wake?.();
+  }
+
+  end(why: string) {
+    if (this.why !== null) return;
+    this.why = why;
+    this.finish(why);
+    this.wake?.();
+  }
+
+  async send(data: Uint8Array) {
+    if (this.why !== null) throw new LinkError(`the stream ended: ${this.why}`);
+    const sent: Promise<void>[] = [];
+    for (let off = 0; off < data.length; off += STREAM_CHUNK) sent.push(this.out(this.channel, data.subarray(off, off + STREAM_CHUNK)));
+    await Promise.all(sent);
+  }
+
+  async recv(): Promise<Uint8Array> {
+    while (!this.chunks.length) {
+      if (this.why !== null) throw new LinkError(`the stream ended: ${this.why}`);
+      await new Promise<void>((ok) => { this.wake = ok; });
+      this.wake = null;
+    }
+    return this.chunks.shift()!;
+  }
+
+  async close() {
+    if (this.why !== null) return;
+    this.end("closed");
+    await this.link.closeStream(this.channel);
+  }
+}
+
 export class ControlLink {
   private reader = new FrameReader();
-  private queue: Uint8Array[] = [];
+  private queue: Frame[] = [];
+  private streams = new Map<number, Stream>();
+  /** stream frames waiting: one is in flight at a time, so a control frame (sent at once) waits
+   *  for at most that one */
+  private streamOut: { channel: number; data: Uint8Array; ok: () => void; fail: (e: Error) => void }[] = [];
+  private streamBusy = false;
   private nextId = 1;
   private pending = new Map<number, { ok: (r: Response) => void; fail: (e: Error) => void }>();
   private listeners = new Set<(e: LinkEvent) => void>();
@@ -231,7 +301,17 @@ export class ControlLink {
           const m = (await this.next()).body;
           if (m?.$case === "response") {
             const done = this.pending.get(m.value.id);
+            // the stream exists before its first frame can arrive; a StreamOpen nobody waits for
+            // any more (its timeout) is closed again
+            if (m.value.body?.$case === "streamOpened") {
+              const ch = m.value.body.value.channel;
+              if (done) this.streams.set(ch, new Stream(this, ch, (c, d) => this.sendStream(c, d)));
+              else void this.closeStream(ch);
+            }
             if (done) { this.pending.delete(m.value.id); done.ok(m.value); }
+          } else if (m?.$case === "event" && m.value.body?.$case === "streamClosed") {
+            const { channel, reason } = m.value.body.value;
+            this.dropStream(channel, reason);
           } else if (m?.$case === "event" && m.value.body?.$case === "progress") {
             const p: Progress = m.value.body.value;
             this.progress.get(p.request)?.(p.step, p.writing);
@@ -265,14 +345,64 @@ export class ControlLink {
         for (const s of this.shellPty.values()) s.fail(gone);
         this.shellPty.clear();
         this.earlyShell.clear();
+        for (const ch of [...this.streams.keys()]) this.dropStream(ch, this.closed ? "closed" : `the control link is gone: ${this.lost.message}`);
         if (!this.closed) for (const l of this.listeners) l({ $case: "closing", value: { reason: this.lost.message } });
       }
     })();
   }
 
+  /** The next control message; stream frames on the way go to their stream. */
   private async next(): Promise<ServerMessage> {
-    while (!this.queue.length) this.queue.push(...this.reader.push(await this.pipe.recv()));
-    return ServerMessage.decode(this.queue.shift()!);
+    for (;;) {
+      while (!this.queue.length) this.queue.push(...this.reader.push(await this.pipe.recv()));
+      const f = this.queue.shift()!;
+      if (f.channel === 0) return ServerMessage.decode(f.payload);
+      this.streams.get(f.channel)?.data(f.payload);
+    }
+  }
+
+  private sendStream(channel: number, data: Uint8Array): Promise<void> {
+    return new Promise<void>((ok, fail) => {
+      this.streamOut.push({ channel, data, ok, fail });
+      this.flushStreams();
+    });
+  }
+
+  private flushStreams() {
+    if (this.streamBusy) return;
+    const next = this.streamOut.shift();
+    if (!next) return;
+    this.streamBusy = true;
+    this.pipe.send(frame(next.data, next.channel)).then(next.ok, next.fail).finally(() => {
+      this.streamBusy = false;
+      this.flushStreams();
+    });
+  }
+
+  /** The stream ended: its waiting frames fail, its reader hears why. */
+  private dropStream(channel: number, why: string) {
+    const s = this.streams.get(channel);
+    this.streams.delete(channel);
+    s?.end(why);
+    const gone = new LinkError(`the stream ended: ${why}`);
+    this.streamOut = this.streamOut.filter((o) => o.channel !== channel || (o.fail(gone), false));
+  }
+
+  /** LinkStream.close(): the goggles end the mod's side too (an error answer is a stream that ended already). */
+  async closeStream(channel: number) {
+    this.dropStream(channel, "closed");
+    if (this.lost || this.closed) return;
+    await this.request({ $case: "streamClose", value: { channel } }, TIMEOUTS.read, "closing a stream").catch(() => {});
+  }
+
+  /** A byte stream to `service` (a mod id) on this connection; the mod must be listening on its
+   *  stream socket (tg_stream.h), so a bridge is launched first. */
+  async openStream(service: string): Promise<LinkStream> {
+    const what = `opening a stream to ${service}`;
+    const ch = reply(await this.ok({ $case: "streamOpen", value: { service } }, what), "streamOpened")?.channel;
+    const s = ch ? this.streams.get(ch) : undefined;
+    if (!s) throw new LinkError(`${what}: no channel in the answer`);
+    return s;
   }
 
   /** Hello → Welcome; afterwards a reader runs for answers and events. A goggle without a
@@ -293,8 +423,8 @@ export class ControlLink {
     // program touching the device) is not the same as a goggles side that does not reply
     let timer: ReturnType<typeof setTimeout> | undefined;
     const cut = new Promise<never>((_, no) => { timer = setTimeout(() => no(new LinkError(step === "write"
-      ? "the USB write to the control interface never completed: the mods are not running, or the USB connection is stuck (replug the goggles)"
-      : "the goggles took the hello but did not answer on the control interface: are the tinkerglass mods running?")), timeoutMs); });
+      ? "the USB write to the link interface never completed: the mods are not running, or the USB connection is stuck (replug the goggles)"
+      : "the goggles took the hello but did not answer on the link interface: are the tinkerglass mods running?")), timeoutMs); });
     try {
       this.welcome = await Promise.race([exchange, cut]);
     } finally {
@@ -548,7 +678,7 @@ export class ControlLink {
     return { out: new TextDecoder().decode(all), code: exitCode };
   }
 
-  /** Open an interactive PTY shell on this link (at most one per interface). */
+  /** Open an interactive PTY shell on this link (at most one per connection). */
   async openShell(opts: {
     command?: string;
     rows?: number;
@@ -612,6 +742,7 @@ export class ControlLink {
   /** Let go of the interface; the reader's pending read ends without a "closing" event. */
   close() {
     this.closed = true;
+    for (const ch of [...this.streams.keys()]) this.dropStream(ch, "closed");
     return this.pipe.close();
   }
 }
@@ -622,11 +753,6 @@ export interface UsbInterface extends Pipe {
   readonly interfaceNumber: number;
   readonly packetSize: number;
 }
-
-/** Devices whose video interface a pipe of this page holds. A second claimInterface() of the
- *  same USBDevice succeeds without a claim of its own, so one mod's failed start would release
- *  another's interface (PC Display and Screen Cast share it). */
-const videoHeld = new WeakSet<USBDevice>();
 
 /** Chrome's refusal of any interface or device state change while another one is in flight — after
  *  this page's own release or close (the link and its ADB share one USBDevice), or another tab's —
@@ -652,54 +778,61 @@ async function retried<T>(fn: () => Promise<T>): Promise<T> {
   }
 }
 
-/** Claim one tinkerglass interface (by class/subclass/protocol, never by number) of an open or
- *  closed device and make a pipe of its bulk pair. Other interfaces stay untouched (Chrome
- *  claims per interface, so the web app's ADB and another program's interfaces keep working). */
-export async function openInterface(dev: USBDevice, protocol: number, what = "interface"): Promise<UsbInterface> {
-  const video = protocol === USB_PROTOCOL.video;
-  if (video && videoHeld.has(dev)) throw new LinkError(`The goggles' ${what} is in use in this page (PC Display or Screen Cast): stop that first`);
-  if (video) videoHeld.add(dev);           // before the first await: two starts at once must not both pass
-  try {
-    return await claim(dev, protocol, what, () => { if (video) videoHeld.delete(dev); });
-  } catch (e) {
-    if (video) videoHeld.delete(dev);
-    throw e;
-  }
-}
+/** The busy message when no link interface is free: who usually holds them. */
+export const LINKS_BUSY = "Both link interfaces of the goggles are in use; stop one of these programs, then try again:\n" +
+  "- another tab or window with this app\n" +
+  "- eyepiece-pc, or a tinkerglass command in a terminal (tg screencast, tg shell)\n" +
+  "- none of these: replug the goggles";
 
-async function claim(dev: USBDevice, protocol: number, what: string, released: () => void): Promise<UsbInterface> {
+/** A link interface of the device (class/subclass/protocol, never by number). */
+const isLink = (i: USBInterface) => {
+  const a = i.alternates[0];
+  return !!a && a.interfaceClass === USB_CLASS && a.interfaceSubclass === USB_SUBCLASS && a.interfaceProtocol === USB_LINK_PROTOCOL;
+};
+
+/** Does the device offer link interfaces (is it in the tinkerglass USB mode)? */
+export const hasLink = (dev: USBDevice) => dev.configurations.some((c) => c.interfaces.some(isLink));
+
+/** Claim the lowest free link interface of an open or closed device and make a pipe of its bulk
+ *  pair. One this page holds already is skipped; one another program holds refuses the claim.
+ *  Other interfaces stay untouched (Chrome claims per interface, so the web app's ADB and another
+ *  program's interfaces keep working). */
+export async function openLink(dev: USBDevice): Promise<UsbInterface> {
   await retried(async () => {
     if (!dev.opened) await dev.open();
     if (!dev.configuration) await dev.selectConfiguration(1);
   });
-  const iface = dev.configuration!.interfaces.find((i) => {
-    const a = i.alternates[0];
-    return a && a.interfaceClass === USB_CLASS && a.interfaceSubclass === USB_SUBCLASS && a.interfaceProtocol === protocol;
-  });
-  if (!iface) throw new LinkError(`the goggles have no tinkerglass ${what}: they are not in the tinkerglass USB mode (start the mods at power-on)`);
+  const links = dev.configuration!.interfaces.filter(isLink).sort((a, b) => a.interfaceNumber - b.interfaceNumber);
+  if (!links.length) throw new LinkError("the goggles have no tinkerglass link interface: they are not in the tinkerglass USB mode (start the mods at power-on)");
+  for (const iface of links) {
+    if (iface.claimed) continue;
+    try {
+      return await claim(dev, iface);
+    } catch (e) {
+      // a state change in flight that did not settle is not a holder: say so
+      if (usbStateBusy(e)) throw new LinkError(`The goggles' link interface could not be claimed: ${(e as Error).message}`);
+      if (!(e instanceof InterfaceBusy)) throw e;
+    }
+  }
+  throw new InterfaceBusy(LINKS_BUSY);
+}
+
+async function claim(dev: USBDevice, iface: USBInterface): Promise<UsbInterface> {
   const alt = iface.alternates[0];
   const epIn = alt.endpoints.find((e) => e.direction === "in" && e.type === "bulk");
   const epOut = alt.endpoints.find((e) => e.direction === "out" && e.type === "bulk");
-  if (!epIn || !epOut) throw new LinkError(`the tinkerglass ${what} has no bulk endpoint pair`);
+  if (!epIn || !epOut) throw new LinkError("the tinkerglass link interface has no bulk endpoint pair");
   try {
     // open/select again as well: another path of this page (its ADB) may have closed the device
-    // between the lookup above and now
+    // between the lookup and now
     await retried(async () => {
       if (!dev.opened) await dev.open();
       if (!dev.configuration) await dev.selectConfiguration(1);
       await dev.claimInterface(iface.interfaceNumber);
     });
   } catch (e) {
-    // Chrome claims per interface: only a program that claims this very interface is meant.
-    // Control 1 is eyepiece-pc's, the video interface the streamers'; DJI Assistant never
-    // claims ours (it takes the device for its own interfaces).
-    if (usbStateBusy(e)) throw new LinkError(`The goggles' ${what} could not be claimed: ${(e as Error).message}`);
-    const holder = protocol === USB_PROTOCOL.control1 ? "eyepiece-pc streaming to the goggles"
-      : protocol === USB_PROTOCOL.video ? "PC Display or Screen Cast streaming (this page or eyepiece-pc)"
-      : "another tab or window with this app, or a tinkerglass command in a terminal";
-    throw new InterfaceBusy(`The goggles' ${what} is in use by another program; stop it, then try again:\n` +
-      `- ${holder}\n` +
-      "- none of these: replug the goggles");
+    if (usbStateBusy(e)) throw e;
+    throw new InterfaceBusy(`link interface ${iface.interfaceNumber} is in use by another program`);
   }
   const packetSize = epOut.packetSize || 512;
   let closing: Promise<void> | undefined;
@@ -712,7 +845,7 @@ async function claim(dev: USBDevice, protocol: number, what: string, released: (
       if (data.length % packetSize === 0) await dev.transferOut(epOut.endpointNumber, new Uint8Array(0));
     },
     async recv() {
-      const r = await dev.transferIn(epIn.endpointNumber, 64 * 1024);
+      const r = await dev.transferIn(epIn.endpointNumber, RECV_MAX);
       if (r.status !== "ok") throw new LinkError(`USB read: ${r.status}`);
       return r.data ? new Uint8Array(r.data.buffer, r.data.byteOffset, r.data.byteLength) : new Uint8Array(0);
     },
@@ -720,13 +853,12 @@ async function claim(dev: USBDevice, protocol: number, what: string, released: (
       // one promise: a caller that closed the device first waits for this very release to settle
       return closing ??= (async () => {
         try { await dev.releaseInterface(iface.interfaceNumber); } catch { /* already gone */ }
-        released();
       })();
     },
   };
 }
 
-/** How to connect: the control link on control 0 (the web app's) or 1, after Hello. */
+/** How to connect: Hello on the lowest free link interface. */
 export interface ConnectOpts {
   /** How long the Hello may take (the default 2 s; tests use less). */
   helloMs?: number;
@@ -734,8 +866,8 @@ export interface ConnectOpts {
   closeMs?: number;
 }
 
-export async function connectControl(dev: USBDevice, which: 0 | 1, role: Role, client: string, opts: ConnectOpts = {}): Promise<ControlLink> {
-  const pipe = await openInterface(dev, which === 0 ? USB_PROTOCOL.control0 : USB_PROTOCOL.control1, `control ${which} interface`);
+export async function connectLink(dev: USBDevice, role: Role, client: string, opts: ConnectOpts = {}): Promise<ControlLink> {
+  const pipe = await openLink(dev);
   const link = new ControlLink(pipe);
   try {
     await link.hello(role, client, opts.helloMs);
@@ -756,4 +888,31 @@ export async function connectControl(dev: USBDevice, which: 0 | 1, role: Role, c
     throw e;
   }
   return link;
+}
+
+/** A stream to `service` on a link interface of its own while one is free (a connection of its
+ *  own: its traffic does not queue behind `link`'s), else on `link`, the caller's connection
+ *  (over ADB always: `dev` is null then). Its own connection closes with the stream. */
+export async function streamLink(dev: USBDevice | null, link: ControlLink, service: string, role: Role, client: string): Promise<LinkStream> {
+  let own: ControlLink | null = null;
+  if (dev) {
+    try {
+      own = await connectLink(dev, role, client);
+    } catch (e) {
+      if (!(e instanceof InterfaceBusy)) throw e;
+    }
+  }
+  if (!own) return link.openStream(service);
+  const conn = own;
+  try {
+    const s = await conn.openStream(service);
+    void s.ended.then(() => conn.close().catch(() => {}));
+    return {
+      channel: s.channel, ended: s.ended, send: (b) => s.send(b), recv: () => s.recv(),
+      close: async () => { await s.close(); await conn.close().catch(() => {}); },
+    };
+  } catch (e) {
+    await conn.close().catch(() => {});
+    throw e;
+  }
 }

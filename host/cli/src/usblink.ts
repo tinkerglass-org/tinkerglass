@@ -1,19 +1,19 @@
-// CLI control link over USB (control 0 only, leaving control 1 for PC apps like eyepiece-pc).
+// CLI control link over USB, on the lowest free link interface (as every host).
 // Uses koffi + WinUSB on Windows (per-interface, avoiding libusb's whole-device open) and
 // node-usb's WebUSB layer on Linux/macOS. Any failure returns null so the caller falls back to ADB.
 import { device } from "../../core/src/contract.ts";
-import { ControlLink, Role, USB_PROTOCOL, connectControl } from "../../core/src/link.ts";
+import { ControlLink, Role, connectLink } from "../../core/src/link.ts";
 import { LinkGoggles } from "../../core/src/goggles.ts";
-import { openWindowsControlPipe } from "./winusb-pipe.ts";
+import { openWindowsLinkPipe } from "./winusb-pipe.ts";
 
 const HELLO_CLOSE_MS = 1500;
 
-/** Open the goggles' control 0 interface over USB and complete Hello. Returns null when the goggles
- *  are absent, not in tinkerglass USB mode, control 0 is held by another program, or the protocol
- *  version does not match (caller falls back to ADB with its own server). */
+/** Open a link interface of the goggles over USB and complete Hello. Returns null when the goggles
+ *  are absent, not in tinkerglass USB mode, both link interfaces are held by other programs, or the
+ *  protocol version does not match (caller falls back to ADB with its own server). */
 export async function connectCliUsb(client: string): Promise<ControlLink | null> {
   if (process.platform === "win32") {
-    const pipe = await openWindowsControlPipe(USB_PROTOCOL.control0).catch(() => null);
+    const pipe = await openWindowsLinkPipe().catch(() => null);
     if (!pipe) return null;
     const link = new ControlLink(pipe);
     try {
@@ -40,7 +40,7 @@ export async function connectCliUsb(client: string): Promise<ControlLink | null>
   }
   if (!dev) return null;
   try {
-    return await connectControl(dev, 0, Role.CLI, client);
+    return await connectLink(dev, Role.CLI, client);
   } catch {
     try { if (dev.opened) await dev.close(); } catch { /* ignore */ }
     return null;
@@ -56,7 +56,7 @@ export interface FallbackDeps {
   sleep?: (ms: number) => Promise<void>;
 }
 
-/** Connect via USB control 0 when allowed, falling back to ADB (same rule as the web app).
+/** Connect via a USB link interface when allowed, falling back to ADB (same rule as the web app).
  *  Returns the link and a `reconnect` function that follows the same rule. */
 export async function openCliGoggles(deps: FallbackDeps): Promise<{ g: LinkGoggles; reconnect: () => Promise<LinkGoggles> }> {
   const sleep = deps.sleep ?? ((ms) => new Promise<void>((r) => setTimeout(r, ms)));

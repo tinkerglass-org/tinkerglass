@@ -14,7 +14,7 @@ import { buildHostLink, buildHostTgd, fakeMem, MEM_B } from "../../../runtime/tg
 import { BootMode, ClientMessage, Code, ControlLink, FILE_CHUNK, FRAME_HEADER, FrameReader, LinkError, PROTOCOL, PowerAction, SessionMode, Role, ServerMessage, Topic, frame, settings, type LinkEvent, type Pipe } from "../../../../host/core/src/link.ts";
 import { LinkGoggles } from "../../../../host/core/src/goggles.ts";
 import { readyLine, socketPipe } from "../../../../host/cli/src/adb.ts";
-import { connect as netConnect } from "node:net";
+import { connect as netConnect, createServer, type Socket } from "node:net";
 import { randomBytes } from "node:crypto";
 import { killAll, tmpDir } from "../../../../host/leftovers.ts";
 import { fromLink, isHealthy } from "../../../../host/core/src/tgd.ts";
@@ -29,6 +29,7 @@ const TGD = join(BIN, "tgd");
 // the apps: our own programs, compiled here. Not copies of sleep/true: where coreutils is one
 // multi-call binary (uutils, Ubuntu 26.04) a copy named "app" is neither.
 const APPS = { demo: join(BIN, "sleeper"), quick: join(BIN, "exiter") };
+const MOD_STREAM = join(BIN, "mod_stream");
 const APP_SRC = {
   // a second argument "worker": also a child running this same program, as a network Screen Cast session is
   demo: "#include <stdlib.h>\n#include <unistd.h>\nint main(int c, char **v) { if (c > 2 && fork() == 0) { sleep(30); _exit(0); } sleep(c > 1 ? (unsigned)atoi(v[1]) : 30); return 0; }\n",
@@ -49,6 +50,8 @@ before(() => {
     writeFileSync(`${out}.c`, APP_SRC[m as keyof typeof APPS]);
     execFileSync("cc", ["-O1", "-o", out, `${out}.c`], { stdio: "inherit" });
   }
+  execFileSync("cc", ["-O1", "-Wall", "-Werror", "-I", join(REPO, "device/sdk"), "-o", MOD_STREAM,
+    join(REPO, "device/core/link/test/mod_stream.c"), "-lpthread"], { stdio: "inherit" });
 });
 after(async () => {
   await killAll(procs);
@@ -181,16 +184,16 @@ async function connect(r: Root, n: 0 | 1 = 1): Promise<ControlLink & { fifo: Ret
 
 // a timeout for the suite (~10 s): a read on a fifo waits for ever, so a broken link would hang the run
 describe("core.link", { timeout: 60_000 }, () => {
-  test("hello on either interface: the same server, the interface's number", async () => {
+  test("hello on either interface: the same server, the same answer", async () => {
     const r = makeRoot();
     startLink(r);
     for (const n of [0, 1] as const) {
       const l = await connect(r, n);
       const w = await l.hello(Role.PC_APP, "test 1.0", 4000);
-      assert.deepEqual(w, { protocol: PROTOCOL, version: "test", interface: n });
+      assert.deepEqual(w, { protocol: PROTOCOL, version: "test" });
       await l.close();
     }
-    assert.match(readFileSync(join(r.dir, "data/tinkerglass/log/tinkerglass.log"), "utf8"), /control 1: hello from "test 1.0" \(role 2, protocol 2\)/);
+    assert.match(readFileSync(join(r.dir, "data/tinkerglass/log/tinkerglass.log"), "utf8"), /link 1: hello from "test 1.0" \(role 2, protocol 2\)/);
   });
 
   test("status on both interfaces at once: each reads the index on its own", async () => {
@@ -324,7 +327,7 @@ describe("core.link", { timeout: 60_000 }, () => {
     // the next client gets a fresh start
     await sleep(700);
     const l2 = await connect(r);
-    assert.equal((await l2.hello(Role.WEB_APP, "again", 4000)).interface, 1);
+    assert.equal((await l2.hello(Role.WEB_APP, "again", 4000)).version, "test");
     await l2.close();
   });
 
@@ -620,7 +623,7 @@ const exited = (p: ChildProcess) => (p.exitCode !== null || p.signalCode !== nul
 function messages(pipe: Pipe) {
   const reader = new FrameReader(), queue: Uint8Array[] = [];
   return async () => {
-    while (!queue.length) queue.push(...reader.push(await pipe.recv()));
+    while (!queue.length) queue.push(...reader.push(await pipe.recv()).filter((f) => !f.channel).map((f) => f.payload));
     return ServerMessage.decode(queue.shift()!).body;
   };
 }
@@ -663,7 +666,7 @@ describe("core.link --socket (the host's server over ADB)", { timeout: 60_000 },
     const current = join(r.dir, "vendor/tinkerglass/current");
     unlinkSync(current);
     const { p, link: l } = await serverLink(r);
-    assert.deepEqual(await l.hello(Role.CLI, "tg test", 4000), { protocol: PROTOCOL, version: "test", interface: 0 });
+    assert.deepEqual(await l.hello(Role.CLI, "tg test", 4000), { protocol: PROTOCOL, version: "test" });
     const g = new LinkGoggles(l, "adb");
     assert.equal(await g.status(), null, "nothing installed");
     for (const req of [l.getConfig("demo"), l.getSchema("demo"), l.launch({ entry: "demo" })])
@@ -794,7 +797,7 @@ describe("core.link --socket (the host's server over ADB)", { timeout: 60_000 },
     const usb = await connect(r, 1);
     const next = messages(usb.fifo);
     usb.fifo.raw(hello(PROTOCOL + 1, "eyepiece-pc 9.0"));
-    assert.deepEqual(await next(), { $case: "welcome", value: { protocol: PROTOCOL, version: "test", interface: 1 } });
+    assert.deepEqual(await next(), { $case: "welcome", value: { protocol: PROTOCOL, version: "test" } });
     const closing = await next();
     assert.ok(closing?.$case === "event" && closing.value.body?.$case === "closing", JSON.stringify(closing));
     assert.match(closing.value.body.value.reason, new RegExp(`speaks control protocol ${PROTOCOL}, "eyepiece-pc 9\\.0" speaks ${PROTOCOL + 1}: update tinkerglass on the goggles`));
@@ -803,7 +806,7 @@ describe("core.link --socket (the host's server over ADB)", { timeout: 60_000 },
     assert.equal(nothing, "nothing", "no request is served after the refusal");
     // a subsequent client with the right protocol still gets answered on the same interface
     usb.fifo.raw(hello(PROTOCOL, "tg"));
-    assert.deepEqual(await next(), { $case: "welcome", value: { protocol: PROTOCOL, version: "test", interface: 1 } });
+    assert.deepEqual(await next(), { $case: "welcome", value: { protocol: PROTOCOL, version: "test" } });
     await usb.fifo.close();
     // --socket: the same, then the server ends
     const s = await startServer(r);
@@ -1076,3 +1079,203 @@ describe("core.link --socket (the host's server over ADB)", { timeout: 60_000 },
   });
 });
 
+
+/** A mod that offers streams: listens on run/<mod>/stream.sock as tg_stream.h does; `next` is the
+ *  next connection core.link made for a StreamOpen. */
+async function fakeMod(r: Root, mod = "demo") {
+  const conns: Socket[] = [], waiting: ((s: Socket) => void)[] = [];
+  const server = createServer((c) => {
+    c.on("error", () => {});                     // a dropped stream: EPIPE on the next write
+    const w = waiting.shift();
+    if (w) w(c); else conns.push(c);
+  });
+  await new Promise<void>((ok) => server.listen(join(r.run, mod, device.files.stream_socket), ok));
+  return {
+    next: () => conns.length ? Promise.resolve(conns.shift()!) : new Promise<Socket>((ok) => waiting.push(ok)),
+    close: () => new Promise<void>((ok) => server.close(() => ok())),
+  };
+}
+
+/** Exactly `n` bytes from the mod's side of a stream. */
+function readN(c: Socket, n: number): Promise<Buffer> {
+  return new Promise((ok, fail) => {
+    const got: Buffer[] = [];
+    let have = 0;
+    const on = (b: Buffer) => {
+      got.push(b);
+      have += b.length;
+      if (have >= n) { c.off("data", on); ok(Buffer.concat(got).subarray(0, n)); }
+    };
+    c.on("data", on);
+    c.once("error", fail);
+  });
+}
+
+/** Exactly `n` bytes from the host's side of a stream. */
+async function recvN(s: { recv(): Promise<Uint8Array> }, n: number): Promise<Buffer> {
+  const got: Uint8Array[] = [];
+  let have = 0;
+  while (have < n) { const b = await s.recv(); got.push(b); have += b.length; }
+  return Buffer.concat(got).subarray(0, n);
+}
+
+/** The test mod of mod_stream.c in its own process (tg_stream.h), listening once this resolves. */
+async function modStream(r: Root, mode: "timeout" | "echo" | "flood", mod = "demo") {
+  const p = spawn(MOD_STREAM, [mod, mode], { env: { ...r.env, TG_RUN_ROOT: r.run }, stdio: ["ignore", "pipe", "inherit"] });
+  procs.push(p);
+  let out = "";
+  p.stdout!.on("data", (b: Buffer) => { out += b.toString(); });
+  await until(() => out.includes("listening\n"), 5000, "the mod to listen");
+  return { p, out: () => out };
+}
+
+const ended = (c: Socket) => new Promise<void>((ok) => { if (c.readableEnded) ok(); else { c.once("end", ok); c.resume(); } });
+
+describe("core.link streams", { timeout: 120_000 }, () => {
+  test("bytes both ways on each stream's own channel; either side ends it", async () => {
+    const r = makeRoot();
+    startLink(r);
+    const mod = await fakeMod(r);
+    const l = await connect(r, 0);
+    await l.hello(Role.WEB_APP, "test", 4000);
+    const a = await l.openStream("demo"), ma = await mod.next();
+    const b = await l.openStream("demo"), mb = await mod.next();
+    assert.ok(a.channel >= 1 && b.channel >= 1 && a.channel !== b.channel, `channels ${a.channel}, ${b.channel}`);
+    // more than a frame's worth each way, on both at once: nothing mixes
+    const up = [randomBytes(3 * device.limits.link_stream_chunk + 17), randomBytes(100_000)];
+    const down = [randomBytes(200_000), randomBytes(5)];
+    const got = [readN(ma, up[0].length), readN(mb, up[1].length)];
+    await Promise.all([a.send(up[0]), b.send(up[1])]);
+    ma.write(down[0]); mb.write(down[1]);
+    assert.ok((await got[0]).equals(up[0]) && (await got[1]).equals(up[1]), "host to mod");
+    assert.ok((await recvN(a, down[0].length)).equals(down[0]) && (await recvN(b, down[1].length)).equals(down[1]), "mod to host");
+    // a frame of a channel no stream has is dropped; the connection goes on
+    l.fifo.raw(frame(Uint8Array.of(1, 2, 3), 200));
+    await l.status();
+    // the host closes: the mod sees EOF at once
+    const t0 = Date.now();
+    await a.close();
+    await ended(ma);
+    assert.ok(Date.now() - t0 < 1000);
+    assert.equal(await a.ended, "closed");
+    // the mod closes: the host hears why, and its reads end
+    mb.end();
+    assert.equal(await b.ended, "the mod closed the stream");
+    await assert.rejects(b.recv(), /the stream ended: the mod closed the stream/);
+    await assert.rejects(b.send(Uint8Array.of(1)), /the stream ended/);
+    await l.close();
+    await mod.close();
+  });
+
+  test("StreamOpen: a service without a socket, a bad name, and the limit per connection", async () => {
+    const r = makeRoot();
+    startLink(r);
+    const l = await connect(r, 0);
+    await l.hello(Role.WEB_APP, "test", 4000);
+    const code = async (p: Promise<unknown>) => { try { await p; return -1; } catch (e) { return (e as LinkError).code; } };
+    assert.equal(await code(l.openStream("quick")), Code.NOT_FOUND);
+    assert.equal(await code(l.openStream("../demo")), Code.INVALID);
+    const mod = await fakeMod(r);
+    const max = device.limits.link_streams_max;
+    const open = await Promise.all(Array.from({ length: max }, () => l.openStream("demo")));
+    assert.equal(await code(l.openStream("demo")), Code.BUSY);
+    await open[0].close();
+    const again = await l.openStream("demo");
+    assert.ok(!open.some((s) => s.channel === again.channel), "a channel is not handed out again right away");
+    await l.close();
+    await mod.close();
+  });
+
+  test("a mod that stops reading loses its stream, not the connection", async () => {
+    const r = makeRoot();
+    startLink(r);
+    const mod = await fakeMod(r);
+    const l = await connect(r, 0);
+    await l.hello(Role.WEB_APP, "test", 4000);
+    const s = await l.openStream("demo");
+    const c = await mod.next();
+    c.pause();                                     // reads nothing more
+    const chunk = randomBytes(device.limits.link_stream_chunk);
+    const sending = (async () => { for (let i = 0; i < 256; i++) await s.send(chunk); })();
+    sending.catch(() => {});
+    assert.equal(await Promise.race([s.ended, sleep(20_000).then(() => "still open")]), "the mod stopped reading");
+    await assert.rejects(sending, /the stream ended/);
+    await ended(c);
+    assert.equal((await l.status()).version, "test", "the connection still answers");
+    await l.close();
+    await mod.close();
+  });
+
+  test("streams end with their connection: a new Hello, the client leaving", async () => {
+    const r = makeRoot();
+    startLink(r);
+    const mod = await fakeMod(r);
+    const l = await connect(r, 1);
+    await l.hello(Role.PC_APP, "test", 4000);
+    await l.openStream("demo");
+    const c = await mod.next();
+    l.fifo.raw(hello(PROTOCOL, "the next client"));
+    await ended(c);
+    await l.close();
+    // over --socket: the client's end
+    const { p, link: s } = await serverLink(r);
+    await s.hello(Role.CLI, "tg test", 4000);
+    const st = await s.openStream("demo");
+    const c2 = await mod.next();
+    c2.write(Buffer.from("over adb"));
+    assert.equal(Buffer.from(await st.recv()).toString(), "over adb");
+    await s.close();
+    await ended(c2);
+    await exited(p);
+    await mod.close();
+  });
+
+  test("control requests are answered while a stream runs at full rate both ways", async () => {
+    const r = makeRoot();
+    startLink(r);
+    await modStream(r, "flood");
+    const l = await connect(r, 0);
+    await l.hello(Role.WEB_APP, "test", 4000);
+    const s = await l.openStream("demo");
+    let running = true, down = 0, up = 0;
+    const block = randomBytes(device.limits.link_stream_chunk);
+    const reader = (async () => { while (running) down += (await s.recv()).length; })();
+    reader.catch(() => {});
+    const sender = (async () => { while (running) { await s.send(block); up += block.length; } })();
+    sender.catch(() => {});
+    await until(() => down > 16 * block.length && up > 16 * block.length, 10_000, "the stream to run")
+      .catch((e) => { running = false; throw new Error(`${e.message}: down ${down}, up ${up}`); });
+    const times: number[] = [];
+    for (let i = 0; i < 20; i++) {
+      const t0 = performance.now();
+      assert.equal((await l.status()).version, "test");
+      times.push(performance.now() - t0);
+    }
+    const flowing = down;
+    await until(() => down > flowing + 16 * block.length, 10_000, "the stream to go on");
+    running = false;
+    assert.ok(Math.max(...times) < 2000, `status took ${times.map((t) => t.toFixed(0)).join(", ")} ms`);
+    await s.close();
+    await l.close();
+  });
+
+  test("tg_stream.h: a mod's socket, its stream echoed, EOF when the host closes, accept's timeout", async () => {
+    const r = makeRoot();
+    startLink(r);
+    const waiting = await modStream(r, "timeout");
+    await exited(waiting.p);
+    assert.equal(waiting.out(), "listening\ntimeout\n");
+    const echo = await modStream(r, "echo");
+    const l = await connect(r, 0);
+    await l.hello(Role.WEB_APP, "test", 4000);
+    const s = await l.openStream("demo");
+    const data = randomBytes(300_000);
+    const back = recvN(s, data.length);
+    await s.send(data);
+    assert.ok((await back).equals(data));
+    await s.close();
+    await exited(echo.p);
+    assert.equal(echo.out(), "listening\neof\n");
+    await l.close();
+  });
+});

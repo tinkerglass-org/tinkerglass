@@ -20,8 +20,8 @@ function fakeServer(answer: (q: Request) => ServerMessage[]) {
   const pipe: Pipe = {
     async send(data) {
       for (const f of reader.push(data)) {
-        const m = ClientMessage.decode(f).body;
-        if (m?.$case === "hello") push({ body: { $case: "welcome", value: { protocol: PROTOCOL, version: "test", interface: 0 } } });
+        const m = ClientMessage.decode(f.payload).body;
+        if (m?.$case === "hello") push({ body: { $case: "welcome", value: { protocol: PROTOCOL, version: "test" } } });
         if (m?.$case === "request") { requests.push(m.value); for (const r of answer(m.value)) push(r); }
       }
     },

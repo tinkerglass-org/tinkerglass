@@ -2,8 +2,8 @@
 // methods. Everything device-related goes through the host core.
 //
 // Two ways to the goggles, one at a time, both speaking the control protocol for everything a
-// user sees and changes, installs and updates included: the control link (control 0 of the
-// tinkerglass USB mode, served by core.link while the mods run), or ADB, where the page starts its
+// user sees and changes, installs and updates included: the control link (the lowest free link
+// interface of the tinkerglass USB mode, served by core.link while the mods run), or ADB, where the page starts its
 // bundle's own server (`tinkerglass_link --socket`); ADB's shell only starts that server (and the
 // developer tools use it). Connect uses the link when the goggles are in the tinkerglass mode and
 // the mods run. What the link cannot do (start stopped mods, move between a RAM try and /vendor,
@@ -22,7 +22,8 @@ import { canSwitch, enterUsbMode, install, maybeEnterUsbMode, reloadSession, set
 import { StaysEnforcing } from "#core/selinux.ts";
 import { connectAdb, serverOf } from "#core/adblink.ts";
 import { LinkGoggles, dataPath } from "#core/goggles.ts";
-import { InterfaceBusy, OutdatedGoggles, Role, Topic, USB_CLASS, USB_PROTOCOL, USB_SUBCLASS, connectControl, type ControlLink, type LinkEvent } from "#core/link.ts";
+import { InterfaceBusy, OutdatedGoggles, Role, Topic, connectLink, hasLink, streamLink, type ControlLink, type LinkEvent, type LinkStream } from "#core/link.ts";
+import { holdLink, otherTabHolds, releaseLink, TAB_BUSY } from "#web/tabs.ts";
 import { isCore } from "#core/mod/manifest.ts";
 import { readInstalledLocalMod, readInstalledMods, readInstalledPanel, type InstalledMod, type InstalledMods } from "#core/mod/installed.ts";
 import {
@@ -75,12 +76,12 @@ class App {
   stage = $state<ConnectStage>("usb");
   /** ADB, while connected without the control link (never with it) */
   dev = $state<WebAdbDevice | null>(null);
-  /** the control link on control 0, while the mods run in the tinkerglass USB mode */
+  /** the control link on a link interface, while the mods run in the tinkerglass USB mode */
   link = $state<ControlLink | null>(null);
   /** the goggles' link speaks an older control protocol than this app: until an update has
    *  installed a newer tinkerglass, the app stays on ADB and offers nothing but the update */
   outdated = $state<{ version: string; protocol: number } | null>(null);
-  /** the goggles' USBDevice (the link, ADB and PC Display's video interface share it) */
+  /** the goggles' USBDevice (the link, a stream's own link connection and ADB share it) */
   usb = $state<USBDevice | null>(null);
   /** status, settings, files, logs: over the link, or over ADB through the page's own server */
   g = $state<LinkGoggles | null>(null);
@@ -93,7 +94,7 @@ class App {
   error = $state<string | null>(null);
   /** set when WebUSB cannot claim the DUML interface (Connect shows the combined driver/udev help box) */
   claimError = $state<string | null>(null);
-  /** the control link is held by another program (another tab, DJI Assistant, eyepiece-pc):
+  /** no link interface for this page (another tab has the link, or other programs hold both):
    *  this page uses ADB and does not try the link again until Reconnect */
   linkBusy = $state<string | null>(null);
   /** the session is ending because this page asked (stop, pause): the link will not answer */
@@ -300,11 +301,10 @@ class App {
 
   // ---- the control link ------------------------------------------------------------------
 
-  /** A granted device in the tinkerglass USB mode (it has control 0). */
+  /** A granted device in the tinkerglass USB mode (it has link interfaces). */
   private async tinkerglassDevice(): Promise<USBDevice | undefined> {
     const ds = typeof navigator !== "undefined" && navigator.usb ? await navigator.usb.getDevices() : [];
-    return ds.find((d) => d.configurations.some((c) => c.interfaces.some((i) => i.alternates.some((a) =>
-      a.interfaceClass === USB_CLASS && a.interfaceSubclass === USB_SUBCLASS && a.interfaceProtocol === USB_PROTOCOL.control0))));
+    return ds.find(hasLink);
   }
 
   /** ADB again after a link attempt closed it: the link is held by another program, so this page
@@ -320,13 +320,16 @@ class App {
     }
   }
 
-  /** Hello on control 0, then the status and settings events. Throws when nothing answers
-   *  (the mods are not running). ADB is let go first: one transport at a time. */
+  /** Hello on the lowest free link interface, then the status and settings events. Throws when
+   *  nothing answers (the mods are not running), and InterfaceBusy when another tab of the app
+   *  has the link. ADB is let go first: one transport at a time. */
   private async openLink(d: USBDevice) {
     await this.closeAdb();
+    releaseLink();
+    if (await otherTabHolds()) throw new InterfaceBusy(TAB_BUSY);
     let link: ControlLink;
     try {
-      link = await connectControl(d, 0, Role.WEB_APP, CLIENT);
+      link = await connectLink(d, Role.WEB_APP, CLIENT);
     } catch (e) {
       if (e instanceof OutdatedGoggles) this.outdated = { version: e.version, protocol: e.protocol };
       throw e;
@@ -334,12 +337,21 @@ class App {
     this.outdated = null;
     this.usb = d;
     this.link = link;
+    holdLink();
     this.g = new LinkGoggles(link, "usb");
     link.onEvent((e) => this.onLinkEvent(link, e));
     await link.subscribe([Topic.STATUS, Topic.CONFIG]);
     this.linkBusy = null;
     this.ended = false;
-    this.log(`control link: tinkerglass ${link.welcome?.version ?? "?"} on control 0`);
+    this.log(`control link: tinkerglass ${link.welcome?.version ?? "?"} over USB`);
+  }
+
+  /** A stream to a mod (its id), whose bridge listens for it: on a link interface of its own
+   *  while one is free, else on this page's connection (the link, or the server over ADB). */
+  async streamLink(service: string): Promise<LinkStream> {
+    const g = this.g;
+    if (!g) throw new Error("goggles disconnected");
+    return streamLink(g.via === "usb" ? this.usb : null, g.link, service, Role.WEB_APP, CLIENT);
   }
 
   private onLinkEvent(link: ControlLink, e: LinkEvent) {
@@ -379,6 +391,7 @@ class App {
   private async closeLink() {
     const link = this.link;
     this.link = null;
+    releaseLink();
     if (this.g?.via === "usb") this.g = null;
     await link?.close().catch(() => {});
   }
