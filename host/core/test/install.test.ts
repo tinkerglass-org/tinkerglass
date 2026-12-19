@@ -249,6 +249,7 @@ test("fresh install: staged, committed, started, healthy; no config written (the
   assert.equal(res.ok, true, res.error);
   const s = await status(dev);
   assert.equal(s?.version, "0.1.0");
+  assert.equal(s?.indexed_bytes, res.plan.files.reduce((sum, f) => sum + f.data.length, 0));
   assert.equal(s?.session.running, true);
   assert.deepEqual(s?.mods?.map((m) => m.id), ["core.display", "background"]);
   assert.ok(!existsSync(join(dev.root, "data/tinkerglass/config/background.conf")));
@@ -582,6 +583,7 @@ test("RAM try: tgd mounts it, nothing persistent on /vendor; data dirs get the c
   assert.equal(res.ok, true, res.error);
   const s = await status(dev);
   assert.equal(s?.ram, true);
+  assert.equal(s?.indexed_bytes, res.plan.files.reduce((sum, f) => sum + f.data.length, 0));
   assert.equal(s?.tree, null);
   assert.ok(!existsSync(join(dev.root, "mounts/remount.log")), "/vendor never remounted");
   assert.equal((statSync(join(dev.root, "data/tinkerglass")).mode & 0o777).toString(8), "771");

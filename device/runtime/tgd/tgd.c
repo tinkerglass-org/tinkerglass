@@ -174,6 +174,13 @@ static int cmd_status(void) {
     if (installed) {
         kv_str("version", x.version, &first);
         kv_str("dir", cur, &first);
+        /* Logical sizes from the active index. Omit totals that JSON clients cannot represent exactly. */
+        long long bytes = 0;
+        for (int i = 0; i < x.nfiles; i++) {
+            if (x.files[i].size > 9007199254740991LL - bytes) { bytes = -1; break; }
+            bytes += x.files[i].size;
+        }
+        if (bytes >= 0) printf(",\"indexed_bytes\":%lld", bytes);
         printf(",\"mods\":[");
         for (int i = 0; i < x.nmods; i++) {
             printf("%s{\"id\":", i ? "," : "");
