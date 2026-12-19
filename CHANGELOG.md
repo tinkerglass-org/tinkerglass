@@ -12,6 +12,8 @@ Newest first.
 
 ### Changed
 
+- `core.settings` 1.7.0 shows SD card usage on Home. The reading disappears when the card is unavailable.
+
 - Web app: centralize update, star, and status colors in CSS tokens and share mod icons across catalog and overview.
 - Web app: cache verified mod attestations with bounded concurrency, avoid polling settings for hidden mod tabs, and pre-index catalog lookups.
 

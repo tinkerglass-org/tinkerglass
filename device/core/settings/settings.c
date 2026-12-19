@@ -238,11 +238,18 @@ static void uptime_text(char *out, size_t n) {
 
 static void storage_text(char *out, size_t n) {
     char p[TGC_PATH_MAX];
+    struct stat card, parent;
     struct statvfs v;
     out[0] = 0;
-    if (statvfs(tgc_path(p, sizeof p, TG_PATH_DATA_ROOT), &v) < 0 || !v.f_blocks) return;
-    unsigned long long used = v.f_blocks - v.f_bfree;
-    snprintf(out, n, "Data %llu%% used", used * 100 / v.f_blocks);
+    /* The mount directory can survive card removal. Pin the filesystem while reading it. */
+    int fd = open(tgc_path(p, sizeof p, TG_PATH_SDCARD), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (fd < 0) return;
+    if (fstat(fd, &card) == 0 && fstatat(fd, "..", &parent, 0) == 0 && card.st_dev != parent.st_dev &&
+        fstatvfs(fd, &v) == 0 && v.f_blocks && v.f_bfree <= v.f_blocks) {
+        unsigned long long used = v.f_blocks - v.f_bfree;
+        snprintf(out, n, "SD %llu%% used", used * 100 / v.f_blocks);
+    }
+    close(fd);
 }
 
 static void load_apps(void) {
