@@ -15,6 +15,13 @@ Newest first.
 - `tg_ui_open`, `tg_ui_open_popup` and `tg_ui_open_popup_at` load the shared palette when they open,
   so the OSD of the analog and Doom mods follows the theme, not only the console.
 
+### SDK 1.5.0
+
+- [tg_stream.h](device/sdk/tg_stream.h): a mod offers byte streams to host clients
+  (`tg_stream_listen`, `tg_stream_accept`): a client opens one on its connection to the goggles
+  (`StreamOpen` with the mod's id) and the mod sees a connected socket, without a USB interface
+  of its own.
+
 ### SDK 1.4.0
 
 - `tg_style` in [tg_palette.h](device/sdk/tg_palette.h) and `tg_ui_set_style`: a theme can change the

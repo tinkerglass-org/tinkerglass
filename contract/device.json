@@ -2,7 +2,7 @@
   "$comment": "Single source of truth for device paths, labels, keys and limits. C: generated device/sdk/tg_contract.h (written by tg dev build). TS: import this file.",
   "name": "tinkerglass",
   "platform": "zv902",
-  "sdk": "1.4.0",
+  "sdk": "1.5.0",
   "index_format": 1,
   "paths": {
     "vendor_mount": "/vendor",
@@ -100,7 +100,9 @@
     "hub_imu_on": "hub/imu_on",
     "link": "core/bin/tinkerglass_link",
     "link_lock": "link/link.lock",
-    "app_ready": "ready"
+    "app_ready": "ready",
+    "$stream_socket": "In a mod's run dir: a mod that offers a link stream listens there (tg_stream.h); core.link connects once per StreamOpen naming the mod and relays the stream's bytes both ways.",
+    "stream_socket": "stream.sock"
   },
   "labels": {
     "exec": "u:object_r:dji_services_exec:s0",
@@ -176,6 +178,9 @@
     "link_accept_ms": 10000,
     "link_shell_execs_max": 4,
     "link_shell_exec_ms": 60000,
+    "link_stream_chunk": 65536,
+    "link_streams_max": 4,
+    "link_stream_buffer": 1048576,
     "menu_entries": 32,
     "settings_fields": 32,
     "settings_strings": 6,

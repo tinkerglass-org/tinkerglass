@@ -4,9 +4,9 @@
 
 #define TG_NAME "tinkerglass"
 #define TG_SDK_MAJOR 1
-#define TG_SDK_MINOR 4
+#define TG_SDK_MINOR 5
 #define TG_SDK_PATCH 0
-#define TG_SDK_VERSION "1.4.0"
+#define TG_SDK_VERSION "1.5.0"
 #define TG_INDEX_FORMAT 1
 
 #define TG_PATH_VENDOR_MOUNT "/vendor"
@@ -101,6 +101,7 @@
 #define TG_FILE_LINK "core/bin/tinkerglass_link"
 #define TG_FILE_LINK_LOCK "link/link.lock"
 #define TG_FILE_APP_READY "ready"
+#define TG_FILE_STREAM_SOCKET "stream.sock"
 
 #define TG_LABEL_EXEC "u:object_r:dji_services_exec:s0"
 #define TG_LABEL_LIB "u:object_r:vendor_file:s0"
@@ -172,6 +173,9 @@
 #define TG_LIMIT_LINK_ACCEPT_MS 10000
 #define TG_LIMIT_LINK_SHELL_EXECS_MAX 4
 #define TG_LIMIT_LINK_SHELL_EXEC_MS 60000
+#define TG_LIMIT_LINK_STREAM_CHUNK 65536
+#define TG_LIMIT_LINK_STREAMS_MAX 4
+#define TG_LIMIT_LINK_STREAM_BUFFER 1048576
 #define TG_LIMIT_MENU_ENTRIES 32
 #define TG_LIMIT_SETTINGS_FIELDS 32
 #define TG_LIMIT_SETTINGS_STRINGS 6
