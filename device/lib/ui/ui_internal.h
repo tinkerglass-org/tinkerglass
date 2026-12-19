@@ -35,6 +35,16 @@ struct tg_ui {
     tg_style style_buf;
     int pal_loaded, style_loaded, pal_warned;   /* loaded: that part came from the palette file */
     long long pal_stamp;
+    /* language (<run>/ui/language): its lines, cut in place, and a hash per English text */
+    char *lang_buf;
+    struct ui_lang_ent { const char *en, *tr; uint32_t hash; } *lang;
+    char *lang_old_buf;              /* the dictionary before the last change, freed at the next one, */
+    struct ui_lang_ent *lang_old;    /* so a text drawn from it stays valid while a frame is drawn */
+    int lang_n;
+    long long lang_stamp;
+    int64_t lang_checked_ms;
+    char lang_out[8][320];           /* translations put together from pieces, a few at a time */
+    int lang_next;
     ui_font font[TG_FONT_COUNT];
     /* buttons */
     int key_fd[2];

@@ -23,6 +23,8 @@ FACES = {"regular": ("AtkinsonHyperlegible-Regular.ttf", None), "bold": ("Atkins
 FONTS = {"body": ("regular", 34), "strong": ("bold", 34), "small": ("regular", 26), "title": ("bold", 52),
          "mono": ("mono", 26)}
 EXTRA = "·…–—‹›°×"
+# the letters of the UI's translations (German, French, Italian, Spanish)
+EXTRA += "ÀÂÄÇÈÉÊËÎÏÔÖÙÛÜàâäçèéêëîïôöùûüßÁÍÑÓÚáíñóúìòÌÒ¡¿«»’œŒ"
 CHARS = [chr(c) for c in range(32, 127)] + list(EXTRA)
 
 

@@ -9,6 +9,10 @@ Newest first.
 ### Added
 
 - Web app: manual light, dark, and system theme switcher in the header, synced across tabs and sandboxed mod panels.
+- Translated menus: a mod can write `<run>/ui/language` (UTF-8 lines `English<TAB>translation`), and
+  every `tg_ui` program draws the texts it finds there translated, live, without a restart. A text not
+  found whole is looked up in pieces (between ` · `, a label and its value). No file: English. The UI
+  fonts carry the accented letters of German, French, Italian and Spanish.
 
 ### Changed
 
