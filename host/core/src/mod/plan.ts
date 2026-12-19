@@ -57,6 +57,7 @@ async function resolveRequestedMods(
   sources: MarketplaceRequest[],
   readLatest: (source: ModSource, selection?: MarketplaceRequestSelection) => Promise<GitHubRelease>,
   trustedReleases?: WeakSet<GitHubRelease>,
+  allowPrerelease = false,
 ): Promise<Map<string, GitHubRelease>> {
   const keys = new Set<string>();
   const normalized = sources.map((request) => {
@@ -94,7 +95,7 @@ async function resolveRequestedMods(
       throw new Error(`${selection.id}: selected marketplace variant changed`);
     trustedReleases?.delete(release);
     const id = verified.mod.meta.manifest.id;
-    if (prerelease(verified.mod.meta.manifest.version)) throw new Error(`${id}: latest release is a prerelease`);
+    if (!allowPrerelease && prerelease(verified.mod.meta.manifest.version)) throw new Error(`${id}: latest release is a prerelease`);
     const other = requested.get(id);
     if (other) throw new Error(`mod id ${id} is provided by both ${other.source.url} and ${source.url}`);
     requested.set(id, verified);
@@ -278,6 +279,7 @@ export async function planMarketplaceUpdates(
   readExact: (source: ModSource, identity: ModReleaseIdentity) => Promise<GitHubRelease>,
   readLatest: (source: ModSource, selection?: MarketplaceUpdateSelection) => Promise<GitHubRelease>,
   readLocal?: (mod: InstalledMod) => Promise<LocalModRelease>,
+  options: { allowPrerelease?: boolean } = {},
 ): Promise<MarketplacePlan> {
   const removed = new Set(remove);
   const legacy = (installed?.mods ?? []).filter((mod) => !removed.has(mod.id) && !mod.release && !mod.local);
@@ -420,6 +422,6 @@ export async function planMarketplace(
   readLocal?: (mod: InstalledMod) => Promise<LocalModRelease>,
 ): Promise<MarketplacePlan> {
   const selection = validateMarketplaceInput(platform, installed, remove);
-  const requested = await resolveRequestedMods(sources, readLatest);
+  const requested = await resolveRequestedMods(sources, readLatest, undefined, options.allowPrerelease);
   return planMarketplaceResolved(platform, installed, requested, selection, firmware, readExact, local, readLocal);
 }

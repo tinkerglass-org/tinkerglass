@@ -327,7 +327,7 @@ test("marketplace preview fails closed on omissions, duplicate IDs, cache and co
   await assert.rejects(planMarketplace(platform, installed, [alpha.source], ["alpha"], null, missing, byUrl), /cannot remove and select/);
   await assert.rejects(planMarketplace(platform, installed, [beta.source], [], null, async () => alpha, latest), /requires alpha/);
   await assert.rejects(planMarketplace(platform, null, [alpha.source], [], null, missing, async () => other), /source changed/);
-  await assert.rejects(planMarketplace(platform, null, [alpha.source], [], null, missing, async () => preview), /prerelease/);
+  await assert.rejects(planMarketplace(platform, null, [alpha.source], [], null, missing, async () => preview), /prerelease/);\n  const allowed = await planMarketplace(platform, null, [alpha.source], [], null, missing, async () => preview, [], undefined, { allowPrerelease: true });\n  assert.equal(allowed.changes[0]?.id, alpha.mod.meta.manifest.id);
   await assert.rejects(planMarketplace({ ...platform, meta: { ...platform.meta, mods: [{ manifest: alpha.mod.meta.manifest, files: [] }] } },
     null, [], [], null, missing, latest), /core-only/);
   await assert.rejects(planMarketplace({ ...platform, files: new Map() }, null, [], [], null, missing, latest), /lacks valid/);
