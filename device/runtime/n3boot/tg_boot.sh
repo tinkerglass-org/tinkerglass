@@ -236,6 +236,7 @@ if [ -f $S/ui.pid ] && kill -0 "$(cat $S/ui.pid 2>/dev/null)" 2>/dev/null; then
     log "modded UI already running (pid $(cat $S/ui.pid))"
     exit 0
 fi
+[ -f "$S/cancel" ] && { rm -f "$S/cancel"; log "start cancelled, stay stock"; exit 0; }
 rm -f $S/stop
 
 # Wait for the stock UI so DJI finishes its own start-up first.

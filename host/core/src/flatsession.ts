@@ -131,9 +131,13 @@ export async function stopFlatSession(dev: Device, opts: FlatSessionOpts = {}): 
     const deadline = Date.now() + timeoutMs;
     // The launcher clears stale requests on entry. Keep the request visible until it exits.
     do {
+      if (!(await exists(dev, "cancel"))) await shOk(dev, `touch ${shq(`${FLAT_STATE_DIR}/cancel`)}`);
       if (!(await exists(dev, "stop"))) await shOk(dev, `touch ${shq(`${FLAT_STATE_DIR}/stop`)}`);
       await defaultSleep(pollMs);
-      if (!(await exists(dev, "launch.lock"))) return true;
+      if (!(await exists(dev, "launch.lock"))) {
+        await dev.sh(`rm -f ${shq(`${FLAT_STATE_DIR}/cancel`)}`).catch(() => undefined);
+        return true;
+      }
     } while (Date.now() <= deadline);
     throw new Error(`could not confirm cancellation within ${timeoutMs} ms; the launcher may still be active`);
   }
