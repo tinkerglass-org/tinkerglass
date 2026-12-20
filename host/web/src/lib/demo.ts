@@ -20,9 +20,34 @@ Filesystem              1K-blocks    Used Available Use% Mounted on
 /dev/block/vold/sdcard0  15564032 4121600  11442432  27% /mnt/media_rw/sdcard0
 `;
 
+const DEMO_LOG = [
+  "2026-12-18T19:40:01.012Z D core.hub[184] subscribed client pcdisplay to imu:2",
+  "2026-12-18T19:40:01.148Z I tgd[100] start: launching dji_glasses with 4 mods",
+  "2026-12-18T19:40:02.410Z I core.display[200] overlay card ready (1920x1080)",
+  "2026-12-18T19:40:04.885Z W core.hub[184] imu sample stale for 42ms; retrying sync",
+  "2026-12-18T19:40:05.902Z I tgd[100] health: loaded=4 expected=4 frames=310",
+  "2026-12-18T19:40:08.114Z W pcdisplay[200] dropped 2 audio frames under USB load",
+  "2026-12-18T19:40:12.309Z E pcdisplay[200] encoder init failed: resource busy",
+].join("\n");
+
+const DEMO_BRIDGE_LOG = [
+  "1700000000 listening on 127.0.0.1:47800",
+  "1700000012 control handshake retry after timeout",
+  "1700000025 video stream open failed: pipe closed",
+].join("\n");
+
 const fakeDev = {
   label: "USB demo",
-  sh: async (cmd: string) => ({ out: cmd.includes("/proc/meminfo") ? SYSINFO : "", code: 0 }),
+  sh: async (cmd: string) => ({
+    out: cmd.includes("/proc/meminfo")
+      ? SYSINFO
+      : cmd.includes("log -n")
+        ? JSON.stringify({ ok: true, log: DEMO_LOG })
+        : cmd.includes("bridge.log")
+          ? DEMO_BRIDGE_LOG
+          : "",
+    code: 0,
+  }),
   push: async () => {},
   pull: async () => new Uint8Array(),
   close: async () => {},
@@ -53,7 +78,11 @@ export async function demo(name: string) {
     connection.fw = fw;
     connection.connected = true;
   };
-  app.lines = ["connected (USB demo)", "tinkerglass 0.1.0 found"];
+  app.lines = [
+    "connected (USB demo)",
+    "tinkerglass 0.1.0 found",
+    "control link: retrying while nothing else uses USB",
+  ];
   const now = Date.now();
   const base = name.replace(/-untested$/, "");
   switch (base) {
