@@ -1,6 +1,6 @@
 import type { Disk } from "./sysinfo.ts";
 
-interface Payload { dest: string; data: Uint8Array; sha256: string; mode: string }
+interface Payload { dest: string; data: Uint8Array; sha256: string; mode: string; actualMode?: string }
 
 /** Peak extra file bytes during the flat install. Removed mods remain until the new UI starts. */
 export function checkFlatSpace(

@@ -61,7 +61,7 @@ export async function readFlatSnapshot(dev: Device, fw: FirmwareInfo, log: Log =
   const vendor = files.filter(inVendor);
   if (vendor.length) {
     const modes = (await dev.sh(`stat -c '%a %n' ${vendor.map((f) => shq(f.dest)).join(" ")} 2>/dev/null`)).out
-      .split("\\n").map((line) => line.trim().split(" ")).filter((x) => x.length >= 2);
+      .split("\n").map((line) => line.trim().split(" ")).filter((x) => x.length >= 2);
     const actual = new Map(modes.map(([mode, path]) => [path, mode?.padStart(4, "0")]));
     for (const file of vendor) file.actualMode = actual.get(file.dest);
   }
