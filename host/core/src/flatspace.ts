@@ -16,7 +16,7 @@ export function checkFlatSpace(
       data += extra;
       continue;
     }
-    if (prior?.sha256 === f.sha256 && prior.mode === f.mode) continue;
+    if (prior?.sha256 === f.sha256 && (prior.actualMode ?? prior.mode) === f.mode) continue;
     // One staged copy in /data and a temporary vendor file coexist with the old file.
     stage = Math.max(stage, size);
     vendorPeak = Math.max(vendorPeak, growth + size);

@@ -24,7 +24,7 @@ export interface FlatInstallResult {
   flat: FlatPlan;
 }
 
-interface FlatFile { dest: string; data: Uint8Array; mode: string; sha256: string }
+interface FlatFile { dest: string; data: Uint8Array; mode: string; sha256: string; actualMode?: string }
 
 /** An installed version, complete and checked. */
 export interface FlatSnapshot {
@@ -57,6 +57,13 @@ export async function readFlatSnapshot(dev: Device, fw: FirmwareInfo, log: Log =
   } catch (e) {
     log(`the installed version is damaged and can't be returned to: ${e instanceof Error ? e.message : String(e)}`);
     return null;
+  }
+  const vendor = files.filter(inVendor);
+  if (vendor.length) {
+    const modes = (await dev.sh(`stat -c '%a %n' ${vendor.map((f) => shq(f.dest)).join(" ")} 2>/dev/null`)).out
+      .split("\\n").map((line) => line.trim().split(" ")).filter((x) => x.length >= 2);
+    const actual = new Map(modes.map(([mode, path]) => [path, mode?.padStart(4, "0")]));
+    for (const file of vendor) file.actualMode = actual.get(file.dest);
   }
   // Returning null permits replacement without rollback. Keep a valid legacy
   // install intact when the writer would refuse one of its saved modes.
