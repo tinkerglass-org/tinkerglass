@@ -95,6 +95,8 @@
     "ui_state": "ui.state",
     "ui_state_req": "ui.state.req",
     "ui_palette": "ui/palette",
+    "$ui_language": "The UI's language, written by a language mod: UTF-8 lines \"English<TAB>translation\". Every tg_ui app draws a text it finds there in its translation, live; no file is English.",
+    "ui_language": "ui/language",
     "$ui_state": "What an open tg_ui app shows, as tab-separated lines (docs/dev.md \"Driving the UI\"), for tg ui. Written only while ui_state_req exists and was touched within limits.ui_state_req_s (the host writes a token into it, refreshes it while it drives and removes it at the end), and then only when the content changes: nothing reaches flash without a host.",
     "hub": "core/bin/tinkerglass_hub",
     "hub_socket": "hub/hub.sock",
