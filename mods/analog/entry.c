@@ -246,6 +246,7 @@ static char g_dir[96], g_cmd[192], g_conf[192], g_status[192];
 static char g_enter[192], g_menu[192], g_launch[192], g_leave[192];
 static char g_flying[192];
 static char g_lock[192], g_radio[192], g_view[300], g_hook[300], g_out[300], g_home[300];
+static char g_wallpaper_gate[256];
 
 /* One consumed press. Returns 0 on a clean decision, -1 when nothing should
  * happen (the files are consumed either way: a press is a press). */
@@ -511,6 +512,28 @@ static void flying_step(void)
     was = now;
 }
 
+/* The wallpaper owns the shared native video plane while it is active.
+ * Analog entry, exit and service transitions wait on the same nonblocking lock. */
+static void wallpaper_gated_mode_steps(void)
+{
+    int fd=open(g_wallpaper_gate,O_RDWR|O_CREAT|O_CLOEXEC|O_NOFOLLOW,0600);
+    if(fd<0) {
+        /* If the shared lock cannot be created, Background cannot start either. */
+        leave_step(); entry_step(); service_step();
+        return;
+    }
+    if(flock(fd,LOCK_EX|LOCK_NB)==0) {
+        leave_step();
+        entry_step();
+        service_step();
+        (void)flock(fd,LOCK_UN);
+    } else if(errno!=EWOULDBLOCK && errno!=EAGAIN) {
+        /* A lock error is not proof that the decoder is free. Retry next poll. */
+        TG_LOG(H,TG_WARN,"wallpaper arbitration lock unavailable (%d); deferring Analog transition",errno);
+    }
+    close(fd);
+}
+
 static void *worker(void *arg)
 {
     econf_t c;
@@ -527,9 +550,7 @@ static void *worker(void *arg)
     service_resume();
     for (;;) {
         flying_step();
-        leave_step();
-        entry_step();
-        service_step();
+        wallpaper_gated_mode_steps();
         stock_ui_step();
         home_step();
         usleep(POLL_MS * 1000);
@@ -541,7 +562,10 @@ static void entry_run_paths(const tg_host *host, const char *fallback)
 {
     char run[200];
     const int have_run = host->path(TG_PATH_KIND_RUN, NULL, run, sizeof run) > 0;
-    if (have_run) snprintf(g_home, sizeof g_home, "%s/" TG_HOME_STATUS, run);
+    if (have_run) {
+        snprintf(g_home, sizeof g_home, "%s/" TG_HOME_STATUS, run);
+        snprintf(g_wallpaper_gate, sizeof g_wallpaper_gate, "%s/background/wallpaper.lock", TG_PATH_RUN);
+    }
     snprintf(g_out, sizeof g_out, "%s/service.log", have_run ? run : fallback);
 }
 

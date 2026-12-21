@@ -3,7 +3,7 @@
   "sdk": "^1.0.0",
   "id": "analog",
   "name": "Analog FPV",
-  "version": "0.3.2",
+  "version": "0.3.3",
   "summary": "Analog 5.8 GHz video, received by the goggles' own radio.",
   "description": "Analog video without a receiver module: the goggles' own O4 radio receives it. All four antennas are combined on the goggles (maximum-ratio combining), so the picture holds up better on a weak link; the 20 MHz bandwidth gives more colour and less grain. A band search lists the active channels. ANALOG is one more aircraft in the stock Select Aircraft menu; recording, the Album and switching back to O4 work as usual. Push the joystick up for a quick bar with band, channel and signal. Beta: Goggles 3 with firmware 01.00.1600 only.",
   "authors": [
@@ -29,7 +29,8 @@
     "ignores the double tap for DJI's camera view while analog is on, and closes the view before analog starts",
     "adds an Analog FPV page to the tinkerglass console's Mods, the channel list first, and a row on its Home",
     "takes the joystick pushed up over the analog picture for a quick bar of band, channel, frequency and signal",
-    "shows a reception HUD of antennas, signal bars and channel over the analog picture, through core.display's overlay card"
+    "shows a reception HUD of antennas, signal bars and channel over the analog picture, through core.display's overlay card",
+    "arbitrates the shared native wallpaper video plane"
   ],
   "assets": ["assets/icon.rgba", "assets/tile.rgba"],
   "build": {
