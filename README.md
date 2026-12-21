@@ -64,7 +64,7 @@ Install trusted mods from the catalog in the web app: connect the goggles, selec
 
 In the web app, to install a mod from a repository URL, turn on Developer mode and then
 **Show and install untrusted mods** (this page session only); that setting is also needed for
-untrusted mods and ZIP files. On freshly connected goggles the app opens the install screen,
+untrusted mods and ZIP files that are not installed yet (installed mods stay and update without it). On freshly connected goggles the app opens the install screen,
 which has no Developer settings, and **Cancel** is missing until something is installed.
 Install a first selection, which always includes the core; then open **More** in the
 Overview, turn on **Developer mode**, tick **Show and install untrusted mods**, and return

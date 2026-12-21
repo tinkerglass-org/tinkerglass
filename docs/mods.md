@@ -215,9 +215,10 @@ the CLI do, from the SHA-256 of the downloaded bytes and the Sigstore bundles st
 
 Only the first two are trusted. The catalog and installs accept only trusted mods by default; the web app's
 Developer setting (this page session) and the CLI's `--allow-untrusted` also allow the rest, including mods without any
-attestation and ZIPs. The CLI checks every release it reads, through a proxy or straight from GitHub
-(for GitHub it asks the API for the repository's and the maintainers' attestations itself), including the installed
-releases `tg install` reads again. The catalog filters by trust; `tg mod list` lists trusted mods
+attestation and ZIPs. An installed mod needs neither: whatever its origin (an untrusted release, a local
+checkout, a ZIP) it stays shown and kept, and it updates from its own source; the setting only gates mods that are
+not installed. The CLI checks every other release it reads, through a proxy or straight from GitHub
+(for GitHub it asks the API for the repository's and the maintainers' attestations itself). The catalog filters by trust; `tg mod list` lists trusted mods
 and takes `--allow-untrusted` and `--trust=provenance|org|maintainer`.
 Any workflow in a repository can satisfy a check for that repository, so trust proves who built or vouched for the
 archive, not that the workflow or the mod is safe.
@@ -355,7 +356,7 @@ Entries removed while the catalog loads are omitted and logged; refresh to load 
 The catalog groups cached releases by repository and offers non-yanked versions compatible with the connected
 firmware and selected platform SDK. Without connected goggles, the public catalog shows trusted non-yanked versions and cannot check compatibility.
 Installed releases are selected at their installed version; unselect them to remove them with the next install.
-Installed mods without a visible trusted release remain installed but are hidden until the untrusted-mod setting is enabled.
+Installed mods stay listed whatever their trust, and so do newer releases from their own source.
 Cards show newer compatible, non-yanked releases already known to the marketplace. Keep the installed version or
 select an update per mod; the review rejects incompatible dependencies instead of updating them automatically.
 Same-tag variants are identified by their archive digests. The selected tag and digest are pinned for the review; mod dependencies and conflicts are checked
