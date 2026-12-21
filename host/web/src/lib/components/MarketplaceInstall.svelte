@@ -35,7 +35,7 @@
       directory,
       manifest: app.localBundle?.meta.mods.find((mod) => mod.manifest.id === id)
         ?.manifest,
-      sha256: localCheckoutSha256(app.localBundle, id),
+      sha256: localCheckoutSha256(app.localBundle, id, app.fw?.platform),
     })),
   );
   const selected = $derived(marketplaceDraft.selectedMods.map(modSelectionKey));

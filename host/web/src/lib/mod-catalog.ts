@@ -19,7 +19,10 @@ export const INSTALLED_LOCAL_VERSION = "installed-local";
 
 export interface VersionOption { value: string; label: string; disabled?: boolean }
 
-export function localCheckoutSha256(bundle: Bundle | null, id: string): string | undefined {
+/** The digest a local install of this checkout records. Release archives are built for one goggles model: a live
+ *  bundle built for another model says nothing about the installed build. */
+export function localCheckoutSha256(bundle: Bundle | null, id: string, platform?: string): string | undefined {
+  if (platform && bundle?.meta.platform && bundle.meta.platform !== platform) return undefined;
   const bytes = bundle?.files.get(`mods/${id}/${device.files.mod_release}`);
   if (!bytes) return undefined;
   try {

@@ -70,6 +70,8 @@ test("local checkout update detection distinguishes identical, version-bumped, a
   assert.equal(localCheckoutSha256(bundle, "missing"), undefined);
   assert.equal(localCheckoutSha256(bundle, "badjson"), undefined);
   assert.equal(localCheckoutSha256(null, "alpha"), undefined);
+  assert.equal(localCheckoutSha256({ ...bundle, meta: { ...bundle.meta, platform: "zv902" } }, "alpha", "zv902"), sha);
+  assert.equal(localCheckoutSha256({ ...bundle, meta: { ...bundle.meta, platform: "zv902" } }, "alpha", "other"), undefined);
 
   const installedSame = { id: "alpha", version: "0.3.0", local: { sha256: sha, meta: { schema: 1 as const, sdk: "1.0.0", manifest: manifest("alpha", "0.3.0"), files: [] } } };
   const installedOld = { id: "alpha", version: "0.2.1", local: { sha256: sha, meta: { schema: 1 as const, sdk: "1.0.0", manifest: manifest("alpha", "0.2.1"), files: [] } } };
