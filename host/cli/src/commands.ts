@@ -35,8 +35,6 @@ import { embeddedBundle } from "./packaged.ts";
 import { containerRuntime, nativeComplete, noRuntimeReason } from "./devtest.ts";
 import { ciBundle } from "./ci.ts";
 import { treeServer } from "./treeserver.ts";
-import { screencast } from "./screencast.ts";
-import { serveNetwork, stopServing } from "./serve.ts";
 import { installedNetwork, NETWORK_USAGE, networkChanges, networkJson, networkText } from "./network.ts";
 import { toConfig } from "../../../mods/network/web/settings.ts";
 import { explainUnopenable, windowsDrivers } from "./winusb.ts";
@@ -985,76 +983,6 @@ register("network", {
     return 0;
   }),
 });
-
-register("screencast", {
-  summary: "watch the goggles' H.264 liveview (drone video + OSD) or the drone's own picture (raw NV12) here (Screen Cast mod, over USB or the network)",
-  usage: "tg screencast [--serial=S | --host=HOST[:PORT] | --discover [--discovery-port=PORT]] [--source=liveview|drone] [--scale=1|2|4] [--fps=1..30] [--out=FILE | --stdout | --tcp[=PORT]]\n       tg screencast --serve [--serial=S]   start the goggles' bridge on the Network link (needs it up; no USB fallback), then watch with --discover\n       tg screencast --stop [--serial=S]    stop the running bridge",
-  run: (a, out) => stdoutErrors(a, async () => {
-    if (a.flags.has("serve") || a.flags.has("stop")) {
-      const serve = shows(a, "serve"), stop = shows(a, "stop");
-      if (serve === stop) throw new Error(serve ? "use --serve or --stop, not both" : "--serve and --stop take no value");
-      const which = serve ? "serve" : "stop";
-      for (const k of a.flags.keys()) if (!["serve", "stop", "adb", "serial", "json"].includes(k)) throw new Error(`--${which} takes only --adb/--serial (got --${k})`);
-      if (a.pos.length) throw new Error(`unexpected screencast argument: ${a.pos[0]}`);
-      return withGoggles(a, async ({ dev }) => {
-        if (which === "serve") {
-          const line = await serveNetwork(dev, progress(a, out));
-          out(line, { ok: true, serving: true });
-        } else {
-          const was = await stopServing(dev);
-          out(was ? "stopped the Screen Cast bridge" : "no Screen Cast bridge was running", { ok: true, stopped: was });
-        }
-        return 0;
-      });
-    }
-    // a flag that takes a value must have one: `--fps` alone is an error, not the default
-    for (const k of ["source", "scale", "fps", "out", "serial"])
-      if (a.flags.has(k) && typeof a.flags.get(k) !== "string") throw new Error(`--${k} needs a value (--${k}=…)`);
-    const num = (k: string, ok: (n: number) => boolean, what: string) => {
-      const v = flagStr(a, k);
-      if (v === undefined) return undefined;
-      const n = Number(v);
-      if (!Number.isInteger(n) || !ok(n)) throw new Error(`--${k} must be ${what}`);
-      return n;
-    };
-    const scale = num("scale", (n) => device.limits.screencap_scales.includes(n), device.limits.screencap_scales.join(", ")) as 1 | 2 | 4 | undefined;
-    const fps = num("fps", (n) => n >= 1 && n <= device.limits.screencast_fps_max, `1..${device.limits.screencast_fps_max}`);
-    // the liveview unless a drone option (size, rate) asks for the drone's picture
-    const source = flagStr(a, "source") ?? (scale !== undefined || fps !== undefined ? "drone" : "liveview");
-    if (source !== "liveview" && source !== "drone") throw new Error("--source must be liveview or drone");
-    if (source === "liveview" && (scale !== undefined || fps !== undefined))
-      throw new Error("--source=liveview is H.264 at the size and rate the goggles encode it: no --scale or --fps");
-    const format = source === "drone" ? "nv12" : "h264";
-    const host = flagStr(a, "host");
-    const discover = a.flags.has("discover");
-    if (a.flags.has("host") && !host) throw new Error("--host needs HOST or HOST:PORT");
-    if (host && discover) throw new Error("use --host or --discover, not both");
-    const discoveryPort = num("discovery-port", (n) => n >= 1 && n <= 65535, "a port (1..65535)");
-    if (a.flags.has("discovery-port") && (discoveryPort === undefined || !discover)) throw new Error("--discovery-port=PORT goes with --discover");
-    const networked = !!host || discover;
-    if (networked && serial(a)) throw new Error("--serial selects a USB device; use it without --host or --discover");
-    if (a.pos.length) throw new Error(`unexpected screencast argument: ${a.pos[0]}`);
-    if (networked && format === "nv12" && scale !== undefined && scale !== 4) throw new Error("NV12 over the network needs --scale=4");
-    const castScale = networked && format === "nv12" ? 4 : scale;
-    const tcp = a.flags.get("tcp");
-    const port = typeof tcp === "string" ? num("tcp", (n) => n >= 1 && n <= 65535, "a port (1..65535)") : undefined;
-    const file = flagStr(a, "out");
-    const sink = tcp !== undefined ? "tcp" : file ? "file" : a.flags.has("stdout") ? "stdout" : "ffplay";
-    // with --stdout the frames own stdout: say everything else on stderr
-    const log = sink === "stdout" ? (s: string) => void process.stderr.write(`${s}\n`) : progress(a, out);
-    const why = await screencast({ want: { format, scale: castScale, fps }, sink, file, port, serial: serial(a), host, discover, discoveryPort, log });
-    if (sink === "stdout") log(`screen cast ended: ${why}`);
-    else out(`screen cast ended: ${why}`, { ok: true, ended: why });
-    return 0;
-  }),
-});
-
-/** With --stdout the frames own stdout: errors (bad flags, no goggles, a broken sink) go to stderr. */
-async function stdoutErrors(a: Args, run: () => Promise<number>): Promise<number> {
-  if (!a.flags.has("stdout") || a.flags.has("tcp") || flagStr(a, "out")) return run();
-  try { return await run(); }
-  catch (e) { process.stderr.write(`error: ${e instanceof Error ? e.message : String(e)}\n`); return 1; }
-}
 
 register("adb", {
   summary: "enable root ADB over USB (DUML); --scan: also try unknown cmd_ids (risky)",

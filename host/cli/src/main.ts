@@ -7,6 +7,7 @@ import "./compat.ts";
 import "./commands.ts";
 import "./desktop.ts";
 import "./host-cmd.ts";
+import { buildHostModule } from "./host-module-build.ts";
 import "./mod-attest.ts";
 import "./devtest.ts";
 import "./mod-fetch.ts";
@@ -133,6 +134,20 @@ register(`${DEV}proto-mod`, {
   },
 });
 
+register(`${DEV}host-module`, {
+  summary: "bundle a standalone mod's host/index.ts into the single-file ESM asset declared by host.module.file",
+  usage: "tg dev host-module --dir=<mod checkout>",
+  run: async (a, out) => {
+    for (const flag of a.flags.keys())
+      if (!["dir", "json"].includes(flag)) throw new Error(`unknown host-module option --${flag}`);
+    const dir = a.flags.get("dir");
+    if (typeof dir !== "string" || !dir) throw new Error("--dir needs a mod checkout");
+    const r = await buildHostModule(ROOT, dir);
+    out(r.outFile, { ok: true, ...r });
+    return 0;
+  },
+});
+
 register(`${DEV}schema`, {
   summary: "regenerate JSON Schema validators",
   usage: "tg dev schema",
@@ -184,7 +199,7 @@ function help(out: Out) {
 }
 
 /** What builds or generates from the sources; the old top-level names of the moved ones count too. */
-const CHECKOUT_ONLY = new Set(["build", "desktop", "pack", "panel", "proto", "proto-mod", "schema", "test"].map((c) => DEV + c));
+const CHECKOUT_ONLY = new Set(["build", "desktop", "host-module", "pack", "panel", "proto", "proto-mod", "schema", "test"].map((c) => DEV + c));
 
 export async function main(argv: string[]): Promise<number> {
   const a = parseArgs(argv);
@@ -192,10 +207,10 @@ export async function main(argv: string[]): Promise<number> {
     if (a.json) process.stdout.write(JSON.stringify(data ?? { ok: true, message: human }) + "\n");
     else if (human) process.stdout.write(human + "\n");
   };
-  if (a.cmd === "help" || a.flags.has("help")) { help(out); return 0; }
+  if (a.cmd === "help") { help(out); return 0; }
   const c = commands[a.cmd];
   if (!c) {
-    // Allow running cached mod host CLI modules/binaries directly as `tg <mod-id> ...`
+    // Forward unknown commands (including `--help`) to a cached mod's host CLI module/binary.
     try {
       const { runCachedModCli } = await import("./host-runtime.ts");
       const rawArgs = process.argv.slice(2);
@@ -207,9 +222,11 @@ export async function main(argv: string[]): Promise<number> {
       out(`error: ${msg}`, { ok: false, error: msg });
       return 1;
     }
+    if (a.flags.has("help")) { help(out); return 0; }
     out(`unknown command: ${a.cmd} (see tg help)`, { ok: false, error: `unknown command ${a.cmd}` });
     return 2;
   }
+  if (a.flags.has("help")) { help(out); return 0; }
   try {
     if (CHECKOUT_ONLY.has(DEV + a.cmd) || CHECKOUT_ONLY.has(a.cmd)) requireCheckout(`tg ${a.cmd}`);
     return await c.run(a, out);

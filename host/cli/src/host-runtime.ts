@@ -4,6 +4,7 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import {
   chmodSync,
+  copyFileSync,
   existsSync,
   mkdirSync,
   readdirSync,
@@ -14,9 +15,10 @@ import {
 } from "node:fs";
 import { createServer } from "node:net";
 import { homedir } from "node:os";
-import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { gunzipSync, unzipSync } from "fflate";
+import { sha256Hex } from "../../core/src/bundle.ts";
 import {
   expandCompanionArgs,
   fetchGitHubHostAsset,
@@ -26,7 +28,7 @@ import {
   parsePosixTar,
   safeArchivePath,
 } from "../../core/src/mod/host-artifact.ts";
-import type { HostBinDecl, HostModuleDecl, HostPlatformKey } from "../../core/src/mod/manifest.ts";
+import type { HostBinDecl, HostBinUi, HostModuleDecl, HostPlatformKey } from "../../core/src/mod/manifest.ts";
 import type { ModSource } from "../../core/src/mod/source.ts";
 import { isTrusted, untrustedError, type ModTrust, type TrustPolicy } from "../../core/src/mod/trust.ts";
 
@@ -122,6 +124,45 @@ export function listCachedHostArtifacts(cacheDir = hostCacheDir()): (CachedHostM
     }
   }
   return results.sort((a, b) => a.modId.localeCompare(b.modId) || a.version.localeCompare(b.version) || a.kind.localeCompare(b.kind));
+}
+
+/** Stage a locally built `.mjs` host module or binary executable into the host cache for dev/testing. */
+export async function linkLocalHostArtifact(opts: {
+  modId: string;
+  version: string;
+  kind: "bin" | "module";
+  path: string;
+  ui?: HostBinUi;
+  cacheDir?: string;
+}): Promise<{ dir: string; targetPath: string; meta: CachedHostMeta }> {
+  const srcPath = resolve(opts.path);
+  if (!existsSync(srcPath)) throw new Error(`host artifact not found: ${srcPath}`);
+  const cacheDir = opts.cacheDir ?? hostCacheDir();
+  const key = opts.kind === "module" ? "any" : (hostPlatformKey(process.platform, process.arch) ?? `${process.platform}-${process.arch}`);
+  const dir = artifactDir(cacheDir, opts.modId, opts.version, opts.kind, key);
+  const fileName = basename(srcPath);
+  const sha256 = await sha256Hex(readFileSync(srcPath));
+  mkdirSync(dir, { recursive: true });
+  const targetPath = ensureInside(dir, join(dir, fileName));
+  copyFileSync(srcPath, targetPath);
+  if (opts.kind === "bin" && process.platform !== "win32") chmodSync(targetPath, 0o755);
+  const meta: CachedHostMeta = {
+    modId: opts.modId,
+    version: opts.version,
+    kind: opts.kind,
+    platformKey: key,
+    source: "local",
+    tag: `v${opts.version}`,
+    asset: fileName,
+    sha256,
+    trust: { provenance: false, org: false, maintainer: false },
+    ...(opts.kind === "module" ? { entry: fileName } : { exe: fileName }),
+    ...(opts.kind === "bin" && opts.ui ? { ui: opts.ui } : {}),
+    installedAt: new Date().toISOString(),
+  };
+  writeFileSync(join(dir, "meta.json"), JSON.stringify(meta, null, 2) + "\n");
+  cleanHostCache({ modId: opts.modId, keepVersion: opts.version, cacheDir });
+  return { dir, targetPath, meta };
 }
 
 /** Remove cached host artifacts for one mod (optionally keeping one version) or all mods. */
