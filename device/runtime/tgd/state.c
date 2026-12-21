@@ -181,7 +181,6 @@ void tgd_status_fill(tgd_status *st) {
     } else if (cur[0]) {
         SET(st->index_error, err);
     }
-    st->ram = tgd_is_ram();
 
     /* other version dirs (a previous one waits for finalize/rollback) */
     P(p, TG_PATH_VENDOR_ROOT);
@@ -230,9 +229,3 @@ void tgd_status_fill(tgd_status *st) {
     st->vendor_ro = ro == 1;
 }
 
-
-int tgd_is_ram(void) {
-    char root[TGC_PATH_MAX];
-    P(root, TG_PATH_VENDOR_ROOT);
-    return plat_is_tmpfs(root);
-}

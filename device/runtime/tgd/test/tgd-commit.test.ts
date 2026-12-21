@@ -151,8 +151,6 @@ describe("commit", () => {
     const r = makeRoot();
     const a = tgd(r, "commit", stage(r)).dir;
     const b = tgd(r, "commit", stage(r, { version: "0.2.0" }));
-    const ram = tgd(r, "commit", stage(r, { version: "0.3.0" }), "--ram");
-    assert.equal(ram.ok, false, "a RAM try cannot erase the pending real rollback receipt");
     const retry = tgd(r, "commit", stage(r, { version: "0.2.0" }));
     assert.equal(retry.previous, a);
     assert.equal(tgd(r, "revert", String(b.dir), String(b.install_id), String(a)).ok, false);
@@ -571,27 +569,6 @@ describe("commit", () => {
     assert.ok(!published(r, b));
   });
 
-  test("in a RAM try, an idle replaced version is deleted at once", () => {
-    const r = makeRoot();
-    tgd(r, "commit", stage(r, { version: "0.1.0" }), "--ram");
-    const b = tgd(r, "commit", stage(r, { version: "0.2.0" }), "--ram").dir;
-    tgd(r, "commit", stage(r, { version: "0.3.0" }), "--ram");
-    assert.ok(!published(r, b), "unsettled and no rollback target");
-    assert.equal(tgd(r, "leave-ram").ok, true);
-    assert.deepEqual(vendorEntries(r), []);
-  });
-
-  test("a full RAM try refuses a new version but takes one it already holds", () => {
-    const r = withEnv(makeRoot(), { TG_TEST_RAM_BYTES: "600000" }), pad = { binaries: { menu: Buffer.alloc(200_000) } };
-    const a = tgd(r, "commit", stage(r, { version: "0.1.0", ...pad }), "--ram").dir;
-    assert.equal(tgd(r, "commit", stage(r, { version: "0.2.0", ...pad }), "--ram").ok, true);
-    const full = tgd(r, "commit", stage(r, { version: "0.3.0", ...pad }), "--ram");
-    assert.match(String(full.error), /the RAM try is full/);
-    const again = tgd(r, "commit", stage(r, { version: "0.1.0", ...pad }), "--ram");
-    assert.equal(again.ok, true, JSON.stringify(again));
-    assert.equal(again.dir, a);
-  });
-
   test("uninstall --purge from the installed tgd works past a broken data dir", () => {
     const r = makeRoot();
     const v = tgd(r, "commit", stage(r, { binaries: { "bin/tgd": readFileSync(TGD) } })).dir;
@@ -790,7 +767,7 @@ describe("commit", () => {
     assert.equal(triggerFiles(r).tag.match(/upgrade_tag:client_saved_cmd_size/g)?.length, 1);
   });
 
-  test("arm refuses while the kill switch is on, and needs a real install", () => {
+  test("arm refuses while the kill switch is on", () => {
     const r = makeRoot();
     tgd(r, "commit", stage(r));
     assert.equal(tgd(r, "safe", "on").ok, true);
@@ -798,10 +775,6 @@ describe("commit", () => {
     assert.equal(res.ok, false);
     assert.match(String(res.error), /kill switch/);
     assert.equal(tgd(r, "safe", "off").ok, true);
-    tgd(r, "commit", stage(r, { version: "0.2.0" }), "--ram");
-    const ram = tgd(r, "arm");
-    assert.equal(ram.ok, false);
-    assert.match(String(ram.error), /RAM/);
   });
 
   test("uninstall removes /vendor files and state, keeps config and data", () => {
