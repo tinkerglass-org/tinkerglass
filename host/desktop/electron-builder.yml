@@ -1,0 +1,30 @@
+appId: org.tinkerglass.desktop
+productName: tinkerglass
+asar: false
+directories:
+  app: ../../out/desktop/app
+  output: ../../out/desktop/dist
+files:
+  - dist/**/*
+  - site/**/*
+  - package.json
+  - LICENSE
+  - NOTICE
+  - THIRD-PARTY-NOTICES
+extraFiles:
+  - from: ../../out/desktop/bin
+    to: bin
+    filter:
+      - "**/*"
+linux:
+  target:
+    - AppImage
+    - deb
+  category: Utility
+win:
+  target:
+    - nsis
+mac:
+  target:
+    - dmg
+  category: public.app-category.utilities

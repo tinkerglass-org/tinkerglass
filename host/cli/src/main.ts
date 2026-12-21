@@ -5,6 +5,8 @@
 import { build, packMod } from "./build.ts";
 import "./compat.ts";
 import "./commands.ts";
+import "./desktop.ts";
+import "./host-cmd.ts";
 import "./mod-attest.ts";
 import "./devtest.ts";
 import "./mod-fetch.ts";
@@ -182,7 +184,7 @@ function help(out: Out) {
 }
 
 /** What builds or generates from the sources; the old top-level names of the moved ones count too. */
-const CHECKOUT_ONLY = new Set(["build", "pack", "panel", "proto", "proto-mod", "schema", "test"].map((c) => DEV + c));
+const CHECKOUT_ONLY = new Set(["build", "desktop", "pack", "panel", "proto", "proto-mod", "schema", "test"].map((c) => DEV + c));
 
 export async function main(argv: string[]): Promise<number> {
   const a = parseArgs(argv);
@@ -193,6 +195,18 @@ export async function main(argv: string[]): Promise<number> {
   if (a.cmd === "help" || a.flags.has("help")) { help(out); return 0; }
   const c = commands[a.cmd];
   if (!c) {
+    // Allow running cached mod host CLI modules/binaries directly as `tg <mod-id> ...`
+    try {
+      const { runCachedModCli } = await import("./host-runtime.ts");
+      const rawArgs = process.argv.slice(2);
+      const rest = rawArgs.slice(rawArgs.indexOf(a.cmd) + 1);
+      const rc = await runCachedModCli(a.cmd, rest);
+      if (rc !== null) return rc;
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      out(`error: ${msg}`, { ok: false, error: msg });
+      return 1;
+    }
     out(`unknown command: ${a.cmd} (see tg help)`, { ok: false, error: `unknown command ${a.cmd}` });
     return 2;
   }

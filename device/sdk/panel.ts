@@ -6,6 +6,25 @@ export interface PanelManifest {
   version: string;
   config?: Record<string, { type: string; label: string; default: unknown; options?: string[]; help?: string }>;
   data?: Record<string, { label: string; accept: string; max_kb: number }>;
+  host?: { hasBin: boolean; hasModule: boolean; binName?: string; embedPath?: string };
+}
+
+export interface PanelHostStatus {
+  available: boolean;
+  hasBin: boolean;
+  hasModule: boolean;
+  state: "unavailable" | "missing" | "downloading" | "cached" | "starting" | "running";
+  version?: string;
+  progress?: { loaded: number; total: number | null };
+  url?: string;
+  embedUrl?: string;
+}
+
+export interface PanelHostClient {
+  status(): Promise<PanelHostStatus>;
+  startCompanion(opts?: { allowUntrusted?: boolean }): Promise<{ url: string; embedUrl: string }>;
+  stopCompanion(): Promise<void>;
+  call(method: string, params?: unknown): Promise<unknown>;
 }
 
 /** A screen capture the app made for this panel (a sandboxed panel may not ask the browser itself). */
@@ -50,6 +69,8 @@ export interface PanelClient {
     /** Asks the browser to share a screen or window (call it from a click); one capture at a time. */
     start(opts: { fps: number; width: number; height: number }): Promise<PanelCapture>;
   };
+  /** Present only inside the tinkerglass Desktop App (native companions & ESM host modules). */
+  host?: PanelHostClient;
   close(): void;
 }
 
@@ -156,6 +177,19 @@ export function connectPanel(): Promise<PanelClient> {
             manifest.data[key] = { label: slot.label, accept: slot.accept, max_kb: slot.max_kb };
         }
       }
+      if (record(m.host)) {
+        const bin = record(m.host.bin) ? m.host.bin : undefined;
+        const hasModule = record(m.host.module);
+        if (bin || hasModule) {
+          manifest.host = {
+            hasBin: !!bin,
+            hasModule,
+            ...(bin && typeof bin.name === "string" ? { binName: bin.name } : {}),
+            ...(bin && record(bin.ui) && typeof bin.ui.embed_path === "string" ? { embedPath: bin.ui.embed_path } : {}),
+          };
+        }
+      }
+      const hostAvailable = event.data.hostAvailable === true;
       clearTimeout(timer);
       window.removeEventListener("message", init);
       const port = event.ports[0];
@@ -291,6 +325,15 @@ export function connectPanel(): Promise<PanelClient> {
             }
           },
         },
+        ...(hostAvailable ? {
+          host: {
+            status: async () => (await request("host.status")) as PanelHostStatus,
+            startCompanion: async (opts = {}) =>
+              (await request("host.companion.start", opts.allowUntrusted ? { allowUntrusted: true } : {})) as { url: string; embedUrl: string },
+            stopCompanion: () => done("host.companion.stop"),
+            call: (method, params) => request("host.module.call", { method, params }),
+          },
+        } : {}),
         close,
       });
     }

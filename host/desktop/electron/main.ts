@@ -1,0 +1,179 @@
+// Thin Electron main process: serves the offline-first cached web UI over loopback HTTP,
+// auto-grants DJI WebUSB devices (VID 0x2CA3), exposes DesktopBridgeController over IPC,
+// manages the tray icon, and cleans up USB handles and companions on exit.
+import { existsSync, readFileSync, statSync } from "node:fs";
+import { createServer, type Server } from "node:http";
+import { dirname, extname, isAbsolute, join, relative, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { app, BrowserWindow, Menu, nativeImage, ipcMain, session, shell, Tray } from "electron";
+import { device } from "../../core/src/contract.ts";
+import { DesktopBridgeController } from "../src/bridge.ts";
+
+const __dirname = dirname(fileURLToPath(import.meta.url));
+const APP_ROOT = resolve(__dirname, "..");
+const BUNDLED_SITE = join(APP_ROOT, "site");
+const SITE_CACHE = join(app.getPath("userData"), "site-cache");
+
+const MIME: Record<string, string> = {
+  ".html": "text/html; charset=utf-8",
+  ".js": "text/javascript; charset=utf-8",
+  ".mjs": "text/javascript; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".json": "application/json; charset=utf-8",
+  ".svg": "image/svg+xml",
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".webp": "image/webp",
+  ".woff2": "font/woff2",
+  ".wasm": "application/wasm",
+  ".zip": "application/zip",
+};
+
+let mainWindow: BrowserWindow | null = null;
+let tray: Tray | null = null;
+let httpServer: Server | null = null;
+let quitting = false;
+let siteRoot = BUNDLED_SITE;
+
+const controller = new DesktopBridgeController({
+  appVersion: app.getVersion(),
+  bundledSiteDir: BUNDLED_SITE,
+  siteCacheDir: SITE_CACHE,
+  openExternal: (url) => shell.openExternal(url),
+  onSiteChanged: () => {
+    siteRoot = controller.activeSite().activeDir;
+    mainWindow?.reload();
+  },
+});
+
+function resolveStaticFile(root: string, urlPath: string): string | null {
+  const clean = decodeURIComponent(urlPath.split("?")[0] ?? "/");
+  if (clean.includes("\0")) return null;
+  const relPath = clean.replace(/^\/+/, "");
+  const tryPaths = relPath ? [join(root, relPath), join(root, relPath, "index.html")] : [join(root, "index.html")];
+  for (const candidate of tryPaths) {
+    const rel = relative(resolve(root), resolve(candidate));
+    if (rel.startsWith("..") || isAbsolute(rel)) return null;
+    if (existsSync(candidate) && statSync(candidate).isFile()) return candidate;
+  }
+  const fallback = join(root, "index.html");
+  return existsSync(fallback) ? fallback : null;
+}
+
+function startStaticServer(): Promise<string> {
+  return new Promise((ok, fail) => {
+    siteRoot = controller.activeSite().activeDir;
+    const srv = createServer((req, res) => {
+      const file = resolveStaticFile(siteRoot, req.url ?? "/");
+      if (!file) { res.writeHead(404); res.end("not found"); return; }
+      const ext = extname(file).toLowerCase();
+      res.writeHead(200, {
+        "Content-Type": MIME[ext] ?? "application/octet-stream",
+        "Cache-Control": file.endsWith(".html") ? "no-store" : "public, max-age=3600",
+      });
+      res.end(readFileSync(file));
+    });
+    srv.on("error", fail);
+    srv.listen(0, "127.0.0.1", () => {
+      const addr = srv.address();
+      if (!addr || typeof addr === "string") { fail(new Error("failed to bind loopback server")); return; }
+      httpServer = srv;
+      ok(`http://127.0.0.1:${addr.port}`);
+    });
+  });
+}
+
+function registerUsbPermissions(): void {
+  const ses = session.defaultSession;
+  ses.setDevicePermissionHandler((details) => {
+    if (details.deviceType !== "usb") return false;
+    return details.device.vendorId === device.usb.vid;
+  });
+  ses.on("select-usb-device", (event, details, callback) => {
+    event.preventDefault();
+    const match = details.deviceList.find((d) => d.vendorId === device.usb.vid);
+    callback(match ? match.deviceId : "");
+  });
+}
+
+function setupTray(): void {
+  const icon = nativeImage.createEmpty();
+  tray = new Tray(icon);
+  tray.setToolTip("tinkerglass");
+  tray.setContextMenu(Menu.buildFromTemplate([
+    { label: "Open tinkerglass", click: () => { mainWindow?.show(); mainWindow?.focus(); } },
+    { type: "separator" },
+    { label: "Quit", click: () => { quitting = true; app.quit(); } },
+  ]));
+  tray.on("click", () => { mainWindow?.show(); mainWindow?.focus(); });
+}
+
+function createWindow(url: string): BrowserWindow {
+  const win = new BrowserWindow({
+    width: 1200,
+    height: 820,
+    title: "tinkerglass",
+    webPreferences: {
+      preload: join(__dirname, "desktop-preload.cjs"),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: false,
+    },
+  });
+
+  win.webContents.setWindowOpenHandler(({ url: target }) => {
+    if (/^https?:\/\//.test(target)) void shell.openExternal(target);
+    return { action: "deny" };
+  });
+
+  win.on("close", (e) => {
+    if (!quitting && controller.hostRuntime.activePorts().length > 0) {
+      e.preventDefault();
+      win.hide();
+    }
+  });
+
+  void win.loadURL(`${url}/app/`);
+  return win;
+}
+
+if (!app.requestSingleInstanceLock()) {
+  app.quit();
+} else {
+  app.on("second-instance", () => {
+    if (mainWindow) {
+      if (mainWindow.isMinimized()) mainWindow.restore();
+      mainWindow.show();
+      mainWindow.focus();
+    }
+  });
+
+  app.whenReady().then(async () => {
+    for (const [channel, handler] of Object.entries(controller.handlers())) {
+      ipcMain.handle(channel, (_event, ...args: unknown[]) => handler(...args));
+    }
+    registerUsbPermissions();
+    setupTray();
+    const url = await startStaticServer();
+    mainWindow = createWindow(url);
+    void controller.handlers()["site:checkUpdate"]();
+  }).catch((err) => {
+    console.error("tinkerglass desktop failed to start:", err);
+    app.quit();
+  });
+
+  app.on("before-quit", (e) => {
+    if (quitting) return;
+    quitting = true;
+    e.preventDefault();
+    httpServer?.close();
+    void controller.closeAll().finally(() => app.exit(0));
+  });
+
+  app.on("window-all-closed", () => {
+    if (process.platform !== "darwin" && controller.hostRuntime.activePorts().length === 0) {
+      app.quit();
+    }
+  });
+}

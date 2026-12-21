@@ -23,7 +23,7 @@ import { canSwitch, enterUsbMode, maybeEnterUsbMode, type SessionOpts, type Sess
 import { StaysEnforcing } from "#core/selinux.ts";
 import { connectAdb, serverOf } from "#core/adblink.ts";
 import { LinkGoggles, dataPath } from "#core/goggles.ts";
-import { CommitUnconfirmed, InterfaceBusy, OutdatedGoggles, Role, Topic, connectLink, hasLink, type ControlLink, type LinkEvent } from "#core/link.ts";
+import { CommitUnconfirmed, ControlLink, InterfaceBusy, OutdatedGoggles, Role, Topic, connectLink, hasLink, type LinkEvent } from "#core/link.ts";
 import { isCore } from "#core/mod/manifest.ts";
 import { readInstalledLocalMod, readInstalledMods, readInstalledPanel, type InstalledMod, type InstalledMods } from "#core/mod/installed.ts";
 import {
@@ -38,6 +38,7 @@ import { reportEnvironment } from "#core/report-environment.ts";
 import { blackboxLinkOn, enableAdb, UsbClaimError } from "#core/usb.ts";
 import { makeBlackboxServiceRunner } from "#core/blackbox.ts";
 import { connection } from "./connection.svelte.ts";
+import { desktopDumlUsb, desktopLinkPipe, getDesktopBridge } from "./desktop.ts";
 import { keptLog, keepLog } from "./keptlog.ts";
 import { linkCanTakeOver } from "./transport.ts";
 import { timeline, type Timeline } from "./progress.ts";
@@ -608,7 +609,10 @@ class App {
       let dev: WebAdbDevice | null = null;
       if (await grantedAdbDevice()) dev = await this.connectAdb(null);
       else {
-        const r = await enableAdb(navigator.usb, {
+        const bridge = getDesktopBridge();
+        const desktopDuml = bridge ? await bridge.usb.dumlList().catch(() => []) : [];
+        const usbApi = bridge && desktopDuml.length > 0 ? desktopDumlUsb(bridge) : navigator.usb;
+        const r = await enableAdb(usbApi, {
           log: this.log,
           allowScan: this.devMode && stored("tg.scan", false),
           confirmFirmware: (fw) => fw.status === "supported" ? Promise.resolve(true) : this.askFirmware(fw, "connect"),
@@ -659,6 +663,37 @@ class App {
 
   /** The link, if a granted device is in the tinkerglass mode and the mods answer. */
   private async tryLink(): Promise<boolean> {
+    const bridge = getDesktopBridge();
+    if (bridge) {
+      this.stage = "reading";
+      const pipe = await desktopLinkPipe(bridge).catch(() => null);
+      if (pipe) {
+        const link = new ControlLink(pipe);
+        try {
+          await link.hello(Role.WEB_APP, CLIENT);
+          link.onEvent((e) => this.onLinkEvent(link, e));
+          await link.subscribe([Topic.STATUS, Topic.CONFIG]);
+          this.outdated = null;
+          this.link = link;
+          this.g = new LinkGoggles(link, "usb");
+          this.linkBusy = null;
+          this.ended = false;
+          this.log(`control link: tinkerglass ${link.welcome?.version ?? "?"} over desktop USB`);
+          this.status = await this.g.status();
+          connection.connected = true;
+          this.startHealth();
+          if (!this.fw?.version && this.status?.build.current) {
+            const platform = this.fw?.platform ?? detectPlatform(this.status.build.current) ?? targetPlatform();
+            this.setFw(firmwareInfo(firmwareFromBuild(this.status.build.current, platform), platform));
+          }
+          return true;
+        } catch (e) {
+          if (e instanceof OutdatedGoggles) this.outdated = { version: e.version, protocol: e.protocol };
+          this.log(`desktop control link: ${e instanceof Error ? e.message : String(e)}; trying WebUSB/ADB`);
+          await link.close().catch(() => {});
+        }
+      }
+    }
     const d = await this.tinkerglassDevice();
     if (!d) return false;
     this.stage = "reading";

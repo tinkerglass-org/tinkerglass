@@ -1,0 +1,15 @@
+{
+  "name": "tinkerglass-desktop",
+  "private": true,
+  "type": "module",
+  "description": "Electron packaging shell for tinkerglass (reuses the normal tinkerglass npm package with zero duplicated dependencies)",
+  "scripts": {
+    "build": "node build.mjs",
+    "check": "node build.mjs --check-only",
+    "dist": "node build.mjs && electron-builder --config electron-builder.yml"
+  },
+  "devDependencies": {
+    "electron": "^35.0.0",
+    "electron-builder": "^26.0.0"
+  }
+}

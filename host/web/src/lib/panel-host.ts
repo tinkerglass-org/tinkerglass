@@ -1,6 +1,7 @@
 import { device } from "#core/contract.ts";
 import type { FileEntry } from "#core/bundle.ts";
 import type { Manifest } from "#core/mod/manifest.ts";
+import type { PanelHostStatus } from "../../../../device/sdk/panel.ts";
 
 export interface PanelStream {
   send(bytes: Uint8Array): Promise<void>;
@@ -15,6 +16,13 @@ export interface PanelCaptureSource {
   frames: ReadableStream<VideoFrame>;   // closes when the capture ends
   frameRate: number | null;
   stop(): void;
+}
+
+export interface PanelHostOperations {
+  status(): Promise<PanelHostStatus>;
+  startCompanion(opts?: { allowUntrusted?: boolean }): Promise<{ url: string; embedUrl: string }>;
+  stopCompanion(): Promise<void>;
+  callModule(method: string, params: unknown): Promise<unknown>;
 }
 
 export interface PanelOperations {
@@ -32,6 +40,7 @@ export interface PanelOperations {
   launch(index: number, args: string[]): Promise<{ pid: number }>;
   openStream(pid: number): Promise<PanelStream>;
   startCapture(opts: PanelCaptureOptions): Promise<PanelCaptureSource>;
+  host?: PanelHostOperations;
 }
 
 type Emit = (message: Record<string, unknown>, transfer: Transferable[]) => void;
@@ -262,6 +271,32 @@ export class PanelSession {
         // one still waiting for the browser is stopped as soon as it arrives
         else if (this.captureOpening !== null && this.captureOpening === params.capture) this.captureCancelled = true;
         return null;
+      case "host.status":
+        if (!this.ops.host) {
+          return {
+            available: false,
+            hasBin: !!this.manifest.host?.bin,
+            hasModule: !!this.manifest.host?.module,
+            state: "unavailable",
+          } satisfies PanelHostStatus;
+        }
+        return await this.ops.host.status();
+      case "host.companion.start": {
+        if (!this.ops.host) throw new Error("desktop app required to launch mod companions");
+        if (!this.manifest.host?.bin) throw new Error("mod does not declare a host binary");
+        return await this.ops.host.startCompanion(params.allowUntrusted === true ? { allowUntrusted: true } : {});
+      }
+      case "host.companion.stop":
+        if (!this.ops.host) throw new Error("desktop app required to stop mod companions");
+        await this.ops.host.stopCompanion();
+        return null;
+      case "host.module.call": {
+        if (!this.ops.host) throw new Error("desktop app required to run mod host modules");
+        if (!this.manifest.host?.module) throw new Error("mod does not declare a host module");
+        if (typeof params.method !== "string" || !/^[A-Za-z][A-Za-z0-9_]{0,63}$/.test(params.method))
+          throw new Error("invalid host module RPC method");
+        return await this.ops.host.callModule(params.method, params.params);
+      }
       default:
         throw new Error("unknown panel operation");
     }

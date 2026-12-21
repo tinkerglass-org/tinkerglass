@@ -89,6 +89,37 @@ export interface PageDecl {
   hint?: string;          // the line under it
 }
 
+export type HostPlatformKey =
+  | "win32-x64" | "win32-arm64"
+  | "linux-x64" | "linux-arm64"
+  | "darwin-x64" | "darwin-arm64";
+
+export interface HostBinAsset {
+  file: string;           // GitHub release asset filename
+  exe: string;            // executable path inside extracted archive (or raw file name)
+}
+
+export interface HostBinUi {
+  args: string[];         // launch args supporting {port} and {serial}
+  health: string;         // loopback HTTP path polled until 2xx
+  embed_path?: string;    // optional path to embed in the panel iframe (default "/")
+}
+
+export interface HostBinDecl {
+  name?: string;          // display/binary name (defaults to mod id)
+  assets: Partial<Record<HostPlatformKey, HostBinAsset>>;
+  ui?: HostBinUi;
+}
+
+export interface HostModuleDecl {
+  file: string;           // single-file ESM release asset (*.mjs)
+}
+
+export interface HostDecl {
+  bin?: HostBinDecl;
+  module?: HostModuleDecl;
+}
+
 /** SDK libraries a program can use (device/lib/<name>). */
 export const SDK_LIBS = ["ui", "nanopb"] as const;
 
@@ -139,6 +170,7 @@ interface ManifestFields {
   home?: HomeDecl;
   page?: PageDecl;
   web?: { panel?: string };
+  host?: HostDecl;
 }
 
 export type Manifest = ManifestFields & (
@@ -250,7 +282,30 @@ export function validateManifest(m: unknown, where = "mod.json"): Manifest {
   }
   if (x.home !== undefined) validateHome(x.home, fail);
   if (x.page?.status && !x.home) fail("page: status needs a home block: the card shows home's status file");
+  if (x.host !== undefined) validateHost(x.host, fail);
   return x;
+}
+
+const HOST_PLATFORM_KEYS = new Set<string>([
+  "win32-x64", "win32-arm64", "linux-x64", "linux-arm64", "darwin-x64", "darwin-arm64",
+]);
+
+function validateHost(h: HostDecl, fail: (msg: string) => never) {
+  if (h.bin) {
+    for (const [key, asset] of Object.entries(h.bin.assets)) {
+      if (!HOST_PLATFORM_KEYS.has(key)) fail(`host.bin.assets: unsupported platform ${key}`);
+      if (!asset) continue;
+      if (asset.exe.startsWith("/") || asset.exe.includes("..") || asset.exe.includes("\\"))
+        fail(`host.bin.assets.${key}.exe must be a relative POSIX path`);
+    }
+    if (h.bin.ui) {
+      if (!h.bin.ui.health.startsWith("/")) fail("host.bin.ui.health must start with /");
+      if (h.bin.ui.embed_path !== undefined && !h.bin.ui.embed_path.startsWith("/"))
+        fail("host.bin.ui.embed_path must start with /");
+    }
+  }
+  if (h.module && !h.module.file.endsWith(".mjs"))
+    fail("host.module.file must end with .mjs");
 }
 
 /** Glyph names a mod's home may use; device/lib/ui and core.display draw them. */

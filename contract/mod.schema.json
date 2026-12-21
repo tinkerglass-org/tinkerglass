@@ -87,7 +87,8 @@
     "web": {
       "type": "object",
       "properties": { "panel": { "$ref": "#/$defs/relativePath" } }
-    }
+    },
+    "host": { "$ref": "#/$defs/host" }
   },
   "allOf": [
     {
@@ -331,6 +332,71 @@
         "max_kb": { "type": "number" },
         "help": { "type": "string" }
       }
+    },
+    "hostFileName": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9._-]{1,128}$",
+      "not": { "enum": [".", ".."] }
+    },
+    "hostBinAsset": {
+      "type": "object",
+      "required": ["file", "exe"],
+      "additionalProperties": false,
+      "properties": {
+        "file": { "$ref": "#/$defs/hostFileName" },
+        "exe": { "$ref": "#/$defs/relativePath" }
+      }
+    },
+    "hostBinUi": {
+      "type": "object",
+      "required": ["args", "health"],
+      "additionalProperties": false,
+      "properties": {
+        "args": { "type": "array", "items": { "type": "string", "maxLength": 256 } },
+        "health": { "type": "string", "pattern": "^/[^\\s]*$" },
+        "embed_path": { "type": "string", "pattern": "^/[^\\s]*$" }
+      }
+    },
+    "hostBin": {
+      "type": "object",
+      "required": ["assets"],
+      "additionalProperties": false,
+      "properties": {
+        "name": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "assets": {
+          "type": "object",
+          "minProperties": 1,
+          "propertyNames": { "pattern": "^(win32|linux|darwin)-(x64|arm64)$" },
+          "additionalProperties": { "$ref": "#/$defs/hostBinAsset" }
+        },
+        "ui": { "$ref": "#/$defs/hostBinUi" }
+      }
+    },
+    "hostModule": {
+      "type": "object",
+      "required": ["file"],
+      "additionalProperties": false,
+      "properties": {
+        "file": {
+          "allOf": [
+            { "$ref": "#/$defs/hostFileName" },
+            { "pattern": "\\.mjs$" }
+          ]
+        }
+      }
+    },
+    "host": {
+      "description": "Optional PC-side companion binary and/or single-file ESM host module attached to the same GitHub release.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "bin": { "$ref": "#/$defs/hostBin" },
+        "module": { "$ref": "#/$defs/hostModule" }
+      },
+      "anyOf": [
+        { "required": ["bin"] },
+        { "required": ["module"] }
+      ]
     }
   }
 }

@@ -1061,16 +1061,28 @@ register("adb", {
   usage: "tg adb [--serial=S] [--scan] [--yes]",
   run: async (a, out) => {
     const ser = serial(a) ?? process.env.ANDROID_SERIAL;
-    let usbMod: UsbModule;
+    const { enableAdb } = await import("../../core/src/usb.ts");
+    let usb: USB | null = null;
+    let d: USBDevice | undefined;
+    let usbMod: UsbModule | undefined;
     try {
       usbMod = (await import("usb")) as unknown as UsbModule;
     } catch {
-      throw new Error("the 'usb' package is not installed (pnpm install; it needs libusb on Linux)");
+      usbMod = undefined;
     }
-    const { enableAdb } = await import("../../core/src/usb.ts");
-    const usb = new usbMod.WebUSB({ allowAllDevices: true });
-    const d = pickGoggles(await usb.getDevices(), ser);
-    if (!d) throw new Error(unopenedReason(usbMod));
+    if (usbMod) {
+      usb = new usbMod.WebUSB({ allowAllDevices: true });
+      d = pickGoggles(await usb.getDevices(), ser);
+    }
+    if (!d && process.platform === "win32") {
+      // DJI Assistant binds interface 4 (DUML) to libusb0.sys, which node-usb drops.
+      const { getLibUsb0Devices, makeLibUsb0WebUsb } = await import("./libusb0-pipe.ts");
+      const libusb0Devices = await getLibUsb0Devices(device.usb.vid);
+      d = pickGoggles(libusb0Devices, ser);
+      if (d) usb = makeLibUsb0WebUsb(device.usb.vid);
+    }
+    if (!usbMod && !d) throw new Error("the 'usb' package is not installed (pnpm install; it needs libusb on Linux)");
+    if (!d || !usb) throw new Error(usbMod ? unopenedReason(usbMod) : "no DJI device on USB");
     const r = await enableAdb(usb, {
       log: progress(a, out),
       pick: async () => d,

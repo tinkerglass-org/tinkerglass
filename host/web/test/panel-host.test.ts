@@ -470,3 +470,68 @@ test("a capture queue retries a release that failed", async () => {
   await queue.end(true);
   assert.equal(attempts, 2);
 });
+
+test("panel host operations report unavailable outside desktop and dispatch inside desktop", async () => {
+  const browser = fixture();
+  try {
+    const st = await browser.request("host.status");
+    assert.equal(st.ok, true);
+    assert.equal((st.result as { available: boolean; state: string }).available, false);
+    assert.equal((st.result as { state: string }).state, "unavailable");
+    assert.equal((await browser.request("host.companion.start")).ok, false);
+    assert.equal((await browser.request("host.module.call", { method: "ping" })).ok, false);
+  } finally { await browser.host.close(); browser.port.close(); }
+
+  const calls: string[] = [];
+  const manifest = validateManifest({
+    schema: 3, id: "alpha", name: "Alpha", version: "1.0.0", summary: "test",
+    platforms: { zv902: "1.0.1600" }, sdk: "^1.0.0",
+    build: { bins: { tool: { src: ["main.c"] } } },
+    web: { panel: "web/Panel.svelte" },
+    host: {
+      bin: { assets: { "linux-x64": { file: "a.tar.gz", exe: "a" } }, ui: { args: ["--port", "{port}"], health: "/api/hello" } },
+      module: { file: "tinkerglass-host.mjs" },
+    },
+  });
+  const ch = new MessageChannel();
+  const host = new PanelHost(ch.port1, manifest, {
+    readAsset: async () => new Uint8Array(),
+    getStatus: async () => ({ installed: true, version: "1.0.0", running: true }),
+    getConfig: async () => ({}),
+    setConfig: async () => {},
+    readData: async () => null,
+    writeData: async () => {},
+    removeData: async () => {},
+    readFile: async () => new Uint8Array(),
+    getPreference: async () => null,
+    setPreference: async () => {},
+    requestRestart: async () => false,
+    launch: async () => ({ pid: 1 }),
+    openStream: async () => { throw new Error("unused"); },
+    startCapture: async () => { throw new Error("unused"); },
+    host: {
+      status: async () => ({ available: true, hasBin: true, hasModule: true, state: "cached", version: "1.0.0" }),
+      startCompanion: async (o) => { calls.push(`start:${!!o?.allowUntrusted}`); return { url: "http://127.0.0.1:4174", embedUrl: "http://127.0.0.1:4174/" }; },
+      stopCompanion: async () => { calls.push("stop"); },
+      callModule: async (m, p) => { calls.push(`call:${m}`); return { ok: true, m, p }; },
+    },
+  });
+  let seq = 1;
+  const req = (method: string, params: object = {}) => new Promise<Record<string, unknown>>((resolve) => {
+    const id = seq++;
+    const onMsg = (e: MessageEvent<Record<string, unknown>>) => {
+      if (e.data.id === id) { ch.port2.removeEventListener("message", onMsg); resolve(e.data); }
+    };
+    ch.port2.addEventListener("message", onMsg);
+    ch.port2.start();
+    ch.port2.postMessage({ version: 1, id, method, params });
+  });
+  try {
+    assert.equal(((await req("host.status")).result as { state: string }).state, "cached");
+    assert.equal(((await req("host.companion.start", { allowUntrusted: true })).result as { url: string }).url, "http://127.0.0.1:4174");
+    assert.equal((await req("host.companion.stop")).ok, true);
+    assert.equal((await req("host.module.call", { method: "../bad" })).ok, false);
+    assert.deepEqual((await req("host.module.call", { method: "discover", params: { port: 47801 } })).result, { ok: true, m: "discover", p: { port: 47801 } });
+    assert.deepEqual(calls, ["start:true", "stop", "call:discover"]);
+  } finally { await host.close(); ch.port2.close(); }
+});
