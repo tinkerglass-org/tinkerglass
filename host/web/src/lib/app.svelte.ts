@@ -1024,7 +1024,7 @@ class App {
     if (files.length && !allowUntrusted) throw new Error("mod ZIPs require the Developer setting for untrusted mods");
     const local = [];
     for (const file of files) {
-      if (file.size > device.limits.ram_bytes) throw new Error(`${file.name}: mod archive exceeds size limit`);
+      if (file.size > device.limits.archive_bytes) throw new Error(`${file.name}: mod archive exceeds size limit`);
       const archive = new Uint8Array(await file.arrayBuffer());
       local.push(await readLocalModRelease(archive));
     }

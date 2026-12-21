@@ -205,16 +205,16 @@ test("standalone releases reject executable names inherited from Object.prototyp
 });
 
 test("standalone archives enforce total unpacked size at the limit", async () => {
-  const half = Math.floor(device.limits.ram_bytes / 2);
+  const half = Math.floor(device.limits.archive_bytes / 2);
   const first = new Uint8Array(half);
   const metadata = strToU8("{}");
   const archive = (secondLength: number) => zipSync({
     "release.json": metadata, "files/one": first, "files/two": new Uint8Array(secondLength),
   }, { level: 6 });
-  const remaining = device.limits.ram_bytes - first.length - metadata.length;
+  const remaining = device.limits.archive_bytes - first.length - metadata.length;
   await assert.rejects(readModRelease(archive(remaining)), /release\.json/);
   await assert.rejects(readModRelease(archive(remaining + 1)), /mod archive exceeds unpacked limits/);
-  const oversized = zipSync({ "files/large": new Uint8Array(device.limits.ram_bytes + 1) }, { level: 6 });
+  const oversized = zipSync({ "files/large": new Uint8Array(device.limits.archive_bytes + 1) }, { level: 6 });
   await assert.rejects(readModRelease(oversized), /mod archive exceeds unpacked limits/);
 });
 

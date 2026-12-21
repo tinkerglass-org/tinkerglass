@@ -150,7 +150,7 @@ export async function readInstalledModsFrom(
     const path = `mods/${mod.id}/${device.files.mod_release}`;
     const entry = find(path, "file");
     if (!entry) { mods.push({ id: mod.id, version: mod.version, release: null }); continue; }
-    if (entry.mode !== "0644" || entry.label !== "file" || entry.size > device.limits.ram_bytes)
+    if (entry.mode !== "0644" || entry.label !== "file" || entry.size > device.limits.archive_bytes)
       throw new Error(`invalid installed metadata entry for ${mod.id}`);
     const text = await bounded(`${root}/${path}`, entry.size);
     const bytes = new TextEncoder().encode(text);
@@ -215,7 +215,7 @@ export async function readInstalledModsFrom(
         const images: FileEntry[] = (manifest.images ?? []).map((image) => {
           const imagePath = `mods/${mod.id}/${device.files.mod_images}/${image}`;
           const indexed = find(imagePath, "file");
-          if (!indexed || indexed.mode !== "0644" || indexed.label !== "file" || indexed.size > device.limits.ram_bytes ||
+          if (!indexed || indexed.mode !== "0644" || indexed.label !== "file" || indexed.size > device.limits.archive_bytes ||
               paths.has(imagePath)) throw new Error(`invalid local image for ${mod.id}: ${image}`);
           paths.add(imagePath);
           return { path: imagePath, sha256: indexed.hash, size: indexed.size, mode: "0644", label: "file" };
@@ -251,7 +251,7 @@ export async function readInstalledModsFrom(
               file.path.split("/").some((part) => part === "." || part === "..") || panelPaths.has(file.path) ||
               typeof file.size !== "number" || !Number.isSafeInteger(file.size) || file.size < 0 ||
               typeof file.sha256 !== "string" || !/^[0-9a-f]{64}$/.test(file.sha256) ||
-              (total += file.size) > device.limits.ram_bytes)
+              (total += file.size) > device.limits.archive_bytes)
             throw new Error(`invalid panel file for ${mod.id}`);
           panelPaths.add(file.path);
           const path = `mods/${mod.id}/${device.files.mod_panel}/${file.path}`;
@@ -307,7 +307,7 @@ export async function readInstalledPanel(
   const files = new Map<string, Uint8Array>();
   let total = 0;
   for (const file of panel.files) {
-    if ((total += file.size) > device.limits.ram_bytes) throw new Error("installed panel exceeds size limit");
+    if ((total += file.size) > device.limits.archive_bytes) throw new Error("installed panel exceeds size limit");
     const bytes = await read(installedPath(snapshot, `${root}/${file.path}`), file.size);
     if (!bytes || bytes.length !== file.size || await sha256Hex(bytes) !== file.sha256)
       throw new Error(`installed panel hash mismatch for ${file.path}`);
@@ -330,7 +330,7 @@ export async function readInstalledLocalMod(
   const imageData = new Map<string, Uint8Array>();
   let total = 0;
   const take = async (path: string, file: { size: number; sha256: string }): Promise<Uint8Array> => {
-    if (!Number.isSafeInteger(file.size) || file.size < 0 || (total += file.size) > device.limits.ram_bytes)
+    if (!Number.isSafeInteger(file.size) || file.size < 0 || (total += file.size) > device.limits.archive_bytes)
       throw new Error(`local mod exceeds size limit: ${mod.id}`);
     const bytes = await read(installedPath(snapshot, path), file.size);
     if (!bytes || bytes.length !== file.size || await sha256Hex(bytes) !== file.sha256)

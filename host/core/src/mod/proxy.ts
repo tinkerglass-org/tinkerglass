@@ -365,7 +365,7 @@ export async function downloadProxiedMod(proxy: string, input: ModSource, tag?: 
     const release = positiveId(releaseId);
     const asset = positiveId(assetId);
     if (release === null || asset === null) throw new Error("mod proxy returned invalid release identity");
-    const archive = await boundedBody(response, device.limits.ram_bytes);
+    const archive = await boundedBody(response, device.limits.archive_bytes);
     const verified = await verifyModReleaseIdentity(source, {
       schema: 1, source: source.url, tag: resolved, releaseId: release, assetId: asset, sha256,
     }, archive);

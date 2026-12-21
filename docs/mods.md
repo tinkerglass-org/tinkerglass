@@ -275,8 +275,8 @@ Builds flatten source asset globs, so use `assets/<basename>` for installed asse
 data slots and menu entries are limited to the mod's manifest;
 data and stream payloads have size limits; a panel has one stream at a time, to its own mod. Close
 the client when finished. See [panel.ts](../device/sdk/panel.ts) for types.
-Any panel can call `readFile(path)` to read an absolute device path, bounded by the platform RAM
-limit. This exposes device files to panel code without confirmation; install panels you trust.
+Any panel can call `readFile(path)` to read an absolute device path, bounded by the platform's archive
+limit (`limits.archive_bytes`, 32 MiB). This exposes device files to panel code without confirmation; install panels you trust.
 `panelPaths.stockBackground` names the stock JPEG path.
 `getPreference(key)` and `setPreference(key, value)` store small browser-local preferences
 separately for each mod; they are not stored on the goggles. Keys contain 1–64 ASCII letters,

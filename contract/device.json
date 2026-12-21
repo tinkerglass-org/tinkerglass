@@ -161,7 +161,7 @@
     "stop_timeout_ms": 5000,
     "max_files": 512,
     "max_path": 200,
-    "ram_bytes": 33554432,
+    "archive_bytes": 33554432,
     "screencap_scales": [1, 2, 4],
     "screencast_fps_max": 30,
     "screencast_first_client_s": 30,

@@ -124,7 +124,7 @@ export function readModImages(dir: string, manifest: Manifest): Map<string, Uint
   for (const path of manifest.images ?? []) {
     const file = join(dir, path);
     const size = statSync(file).size;
-    if ((total += size) > device.limits.ram_bytes) throw new Error(`${manifest.id}: images exceed release limits`);
+    if ((total += size) > device.limits.archive_bytes) throw new Error(`${manifest.id}: images exceed release limits`);
     images.set(path, new Uint8Array(readFileSync(file)));
   }
   return images;
@@ -595,7 +595,7 @@ export async function packMod(root: string, dir: string, panelDir?: string, log?
         if (entry.isDirectory()) await collect(path);
         else if (entry.isFile()) {
           panelBytes += statSync(join(base, path)).size;
-          if (panelBytes > device.limits.ram_bytes || panelFiles.length >= device.limits.max_files)
+          if (panelBytes > device.limits.archive_bytes || panelFiles.length >= device.limits.max_files)
             throw new Error("panel exceeds release limits");
           const bytes = new Uint8Array(readFileSync(join(base, path)));
           panel.set(path, bytes);
