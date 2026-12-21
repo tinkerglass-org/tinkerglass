@@ -95,6 +95,7 @@ async function withCatalog(scenario: string, body: (page: Page) => Promise<void>
         { find: /^#web\/app\.svelte\.ts$/, replacement: `${ui}app.ts` },
         { find: "$app/paths", replacement: `${ui}paths.ts` },
         { find: "$app/navigation", replacement: `${ui}navigation.ts` },
+        { find: "$app/state", replacement: `${ui}state.svelte.ts` },
       ] },
       define: { "import.meta.env.VITE_TG_MOD_PROXY": JSON.stringify("https://proxy.example") },
       server: { host: "127.0.0.1", port: 0, fs: { allow: [root] }, hmr: false },
@@ -251,6 +252,15 @@ test("a mod's details open in a dialog over the installer, which keeps its choic
     assert.equal(await page.eval<string>("location.search"), "?scenario=installed", "the installer page stays");
     await page.eval(`document.querySelector("dialog[open] button[aria-label='Close']").click()`);
     await page.until("the dialog closed", `!document.querySelector("dialog")`);
+    await page.until("its history entry gone", "window.shallow.entries === 0");
+
+    // Back closes the dialog, not the page; the close button took the dialog's history entry with it
+    await page.eval(`${CARD}.querySelector("h3 a").click()`);
+    await page.until("the dialog again", `document.querySelector("dialog[open]")`);
+    await page.eval("history.back()");
+    await page.until("the dialog closed by Back", `!document.querySelector("dialog")`);
+    assert.equal(await page.eval<string>("location.search"), "?scenario=installed", "Back stayed on the installer");
+    assert.equal(await page.eval<number>("window.shallow.entries"), 0, "no entry was left behind");
     const shown = await card(page);
     assert.deepEqual([shown.repository, shown.checked], [B, true], "B's release is still chosen");
     assert.deepEqual(await preview(page), { selections: [`${B}@v1.0.0`], remove: [], local: [] });
