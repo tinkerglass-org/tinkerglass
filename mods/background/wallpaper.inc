@@ -118,7 +118,7 @@ static int wallpaper_mode_available(void) {
 #define AW 1920
 #define AH 1080
 #define AB ((size_t)AW*AH*4)
-static unsigned int alpha_used, alpha_cancel, alpha_state, pilot_user_stop;
+static unsigned int alpha_used, alpha_cancel, alpha_state;
 static int pilot_success, pilot_run, pilot_analog_yield, pilot_gallery_yield, pilot_cleanup_verified;
 /* Published only after our own verified restore/release. */
 static void *pilot_rearm_manager;
@@ -134,7 +134,7 @@ static void native_alpha_hide_on_ui(void *arg) {
     (void)arg;
     void *o=NULL,*b=NULL,*r=NULL;
     p0_xrect a={0,0,AW,AH};
-    if (__atomic_load_n(&alpha_cancel,__ATOMIC_ACQUIRE) || r2a_live_bitmap(&o,&b,&r)<0) goto fail;
+    if (__atomic_load_n(&alpha_cancel,__ATOMIC_ACQUIRE) || wallpaper_live_bitmap(&o,&b,&r)<0) goto fail;
     p0_xbitmap_lock *l=g_p0_lock_bitmap(b,0,a,1,1);
     if (!alpha_valid(l)) { if(l) g_p0_unlock_bitmap(l); goto fail; }
     for(int y=0;y<AH;y++) {
@@ -154,7 +154,7 @@ static void alpha_restore(void *arg) {
     (void)arg;
     void *o=NULL,*b=NULL,*r=NULL;
     p0_xrect a={0,0,AW,AH};
-    if(r2a_live_bitmap(&o,&b,&r)<0 || o!=alpha_obj || b!=alpha_bitmap || r!=alpha_root) goto fail;
+    if(wallpaper_live_bitmap(&o,&b,&r)<0 || o!=alpha_obj || b!=alpha_bitmap || r!=alpha_root) goto fail;
     p0_xbitmap_lock *l=g_p0_lock_bitmap(b,0,a,0,1);
     if(!alpha_valid(l)) { if(l)g_p0_unlock_bitmap(l); goto fail; }
     for(int y=0;y<AH;y++) memcpy((unsigned char*)l->pixel1+(size_t)y*l->pitch1y,alpha_backup+(size_t)y*AW*4,AW*4);
@@ -338,9 +338,9 @@ static void gallery_clear(int replay) {
     gallery_pending=NULL;gallery_sender=NULL;
     void *root=__atomic_load_n(&g_x1_root,__ATOMIC_ACQUIRE);
     int budget=1024;
-    uint64_t now=e0_clock_ns(CLOCK_MONOTONIC);
+    uint64_t now=wallpaper_clock_ns(CLOCK_MONOTONIC);
     int valid=replay && !__atomic_load_n(&alpha_cancel,__ATOMIC_ACQUIRE) &&
-        !__atomic_load_n(&pilot_user_stop,__ATOMIC_ACQUIRE) && now-gallery_requested_ns<=5000000000ULL &&
+now-gallery_requested_ns<=5000000000ULL &&
         life_mode()!=1 && access(TG_PATH_ANALOG_DIR "/analog-enter",F_OK)!=0 &&
         access(TG_PATH_ANALOG_DIR "/analog.cmd",F_OK)!=0 &&
         access(TG_PATH_RUN "/" TG_FILE_GUI_HIDE,F_OK)!=0 &&
@@ -370,7 +370,7 @@ static void gallery_entry(void *o,void *sender) {
     if(!model || !*(void**)((char*)model+0x30)) return;
     gallery_lock(o);gallery_lock(model);gallery_pending=o;gallery_sender=sender;
     gallery_model=model;gallery_uuid=*(void**)((char*)model+0x30);
-    gallery_requested_ns=e0_clock_ns(CLOCK_MONOTONIC);
+    gallery_requested_ns=wallpaper_clock_ns(CLOCK_MONOTONIC);
     ALPHA_LOG(TG_INFO,"GALLERY GUARD deferred: run=%d stage=%d",pilot_run,pilot_stage);
     if(pilot_stage!=4) {
         pilot_gallery_yield=1;
@@ -387,14 +387,14 @@ static void pilot_finish(void) {
         else ALPHA_LOG(TG_ERROR,"Manager identity changed: reboot; no release attempted");
     }
     pilot_stage=4;
-    pilot_release_time=e0_clock_ns(CLOCK_MONOTONIC);
+    pilot_release_time=wallpaper_clock_ns(CLOCK_MONOTONIC);
     pilot_deadline=pilot_release_time+20000000000ULL;
     pilot_idle_since=0; pilot_release_log=0;
     pilot_release_state=-2; pilot_release_plane=-2; pilot_release_owner=-2;
 }
 static void pilot_tick(void *arg) {
     (void)arg;
-    uint64_t now=e0_clock_ns(CLOCK_MONOTONIC);
+    uint64_t now=wallpaper_clock_ns(CLOCK_MONOTONIC);
     if(pilot_stage==4) {
         /* A mode transition can arrive while the EOF release is in flight. */
         if(pilot_eof_yield && pilot_started) {
@@ -465,15 +465,6 @@ static void pilot_tick(void *arg) {
             pilot_finish(); goto ack;
         }
     }
-    if(__atomic_load_n(&pilot_user_stop,__ATOMIC_ACQUIRE)) {
-        if(pilot_stage==3 && pilot_slot && *pilot_slot==pilot_manager &&
-           pilot_state(pilot_manager)==5 && !pilot_idle_display() &&
-           now-pilot_last_advance<1500000000ULL) {
-            pilot_window_ok=1;
-            ALPHA_LOG(TG_INFO,"RUN %d manual stop accepted after %d loops",pilot_run,pilot_loops);
-        } else ALPHA_LOG(TG_WARN,"Manual stop before stable loop confirmation; no rearm");
-        pilot_finish(); goto ack;
-    }
     if(pilot_stage==5) {
         if(!pilot_slot || *pilot_slot!=pilot_manager || !pilot_released_state(pilot_state(pilot_manager)) || !pilot_idle_display()) {
             ALPHA_LOG(TG_WARN,"Inter-cycle idle check failed; no restart");
@@ -497,7 +488,7 @@ static void pilot_tick(void *arg) {
         pilot_release=(void(*)(void))pilot_symbol("gls_player_stop");
         pilot_seek=(void(*)(int))pilot_symbol("gls_player_seek");
         if(!pilot_seek) pilot_inplace_disabled=1;
-        if(!pilot_slot || !(pilot_manager=*pilot_slot) || !pilot_state || !pilot_pos || !pilot_source || !pilot_play || !pilot_release || !pilot_idle_display() || r2a_live_bitmap(&o,&b,&r)<0 || (!pilot_released_state(pilot_state(pilot_manager)) || (pilot_rearm_manager && pilot_manager!=pilot_rearm_manager))) {
+        if(!pilot_slot || !(pilot_manager=*pilot_slot) || !pilot_state || !pilot_pos || !pilot_source || !pilot_play || !pilot_release || !pilot_idle_display() || wallpaper_live_bitmap(&o,&b,&r)<0 || (!pilot_released_state(pilot_state(pilot_manager)) || (pilot_rearm_manager && pilot_manager!=pilot_rearm_manager))) {
             ALPHA_LOG(TG_WARN,"SKIP: existing idle manager, symbols, bitmap or video plane not verified"); pilot_finish(); goto ack;
         }
         ALPHA_LOG(TG_INFO,"Existing manager idle/released state=%d; source request queued (native reset path)",pilot_state(pilot_manager));
@@ -529,7 +520,7 @@ static void pilot_tick(void *arg) {
         }
     } else if(pilot_stage==3) {
         void *o=NULL,*b=NULL,*r=NULL;
-        if(r2a_live_bitmap(&o,&b,&r)<0 || o!=alpha_obj || b!=alpha_bitmap || r!=alpha_root) {
+        if(wallpaper_live_bitmap(&o,&b,&r)<0 || o!=alpha_obj || b!=alpha_bitmap || r!=alpha_root) {
             ALPHA_LOG(TG_WARN,"Bitmap changed during playback; cleanup"); pilot_finish(); goto ack;
         }
         if(state==PILOT_EOF_STATE) {
@@ -571,9 +562,9 @@ static void pilot_tick(void *arg) {
             pilot_seeking=1; pilot_seek_time=now;
             ALPHA_LOG(TG_INFO,"INPLACE seek queued: pos=%d remaining_ms=%llu",pos,
                       (unsigned long long)(pilot_duration_ms>(uint64_t)pos?pilot_duration_ms-(uint64_t)pos:0ULL));
-            uint64_t seek_call_start=e0_clock_ns(CLOCK_MONOTONIC);
+            uint64_t seek_call_start=wallpaper_clock_ns(CLOCK_MONOTONIC);
             pilot_seek(0);
-            uint64_t seek_call_ms=(e0_clock_ns(CLOCK_MONOTONIC)-seek_call_start)/1000000ULL;
+            uint64_t seek_call_ms=(wallpaper_clock_ns(CLOCK_MONOTONIC)-seek_call_start)/1000000ULL;
             ALPHA_LOG(TG_INFO,"INPLACE seek call returned: call_ms=%llu",(unsigned long long)seek_call_ms);
         }
     }
@@ -590,16 +581,6 @@ static long pilot_mem_available(void) {
     }
     fclose(f); return kb;
 }
-static int handoff_wait_home(void) {
-    /* The Analog worker has released its mode marker. The next start attempt
-     * performs the native manager/video-plane ownership check on the UI thread. */
-    return !__atomic_load_n(&pilot_user_stop,__ATOMIC_ACQUIRE);
-}
-
-static int gallery_wait_home(void) {
-    return !__atomic_load_n(&pilot_user_stop,__ATOMIC_ACQUIRE);
-}
-
 /* Initial startup: no fixed delay, no decoder/gate held while waiting.
  * Check readiness on the UI thread; RAM and media availability off it. */
 static unsigned int boot_probe_ack;
@@ -635,7 +616,7 @@ static void boot_probe_tick(void *arg) {
     void *o=NULL,*b=NULL,*r=NULL;
     int bitmap_ok=-1;
     if(mode_ok && plane_idle && manager && player_state_fn && released)
-        bitmap_ok=(r2a_live_bitmap(&o,&b,&r)>=0);
+        bitmap_ok=(wallpaper_live_bitmap(&o,&b,&r)>=0);
 
     if(!diag_seen || mode!=diag_mode || gallery!=diag_gallery || gallery_reason!=diag_gallery_reason || gui_markers!=diag_gui_hide ||
        enter!=diag_enter || cmd!=diag_cmd || plane_owner!=diag_plane || manager!=diag_manager ||
@@ -655,11 +636,10 @@ static void boot_probe_tick(void *arg) {
 }
 static int boot_wait_ready(int resume) {
     uint64_t last_log=0;
-    uint64_t begin=e0_clock_ns(CLOCK_MONOTONIC);
+    uint64_t begin=wallpaper_clock_ns(CLOCK_MONOTONIC);
     uint64_t first_mem=0,first_media=0,first_root=0,first_ui=0;
     for(;;) {
-        if(__atomic_load_n(&pilot_user_stop,__ATOMIC_ACQUIRE)) return 0;
-        uint64_t check_ns=e0_clock_ns(CLOCK_MONOTONIC);
+        uint64_t check_ns=wallpaper_clock_ns(CLOCK_MONOTONIC);
         long kb=pilot_mem_available();
         char candidate[WALLPAPER_PATH_CAP];
         struct stat candidate_stat;
@@ -680,18 +660,18 @@ static int boot_wait_ready(int resume) {
         if(root && !first_root) first_root=check_ns;
         if(kb>=73728 && media && root) {
             __atomic_store_n(&boot_probe_ack,0U,__ATOMIC_RELEASE);
-            if(r2a_post_retry(boot_probe_tick,40)<0) {
+            if(wallpaper_post_retry(boot_probe_tick,40)<0) {
                 ALPHA_LOG(TG_ERROR,"BOOT UI queue failed; no playback");return 0;
             }
             for(int n=0;!__atomic_load_n(&boot_probe_ack,__ATOMIC_ACQUIRE);n++) {
                 if(n>=100) { ALPHA_LOG(TG_ERROR,"BOOT UI probe stalled; no playback");return 0; }
-                r2a_sleep_ms(20);
+                wallpaper_sleep_ms(20);
             }
             if(boot_probe_result && boot_probe_manager) {
                 if(pilot_rearm_manager && boot_probe_manager!=pilot_rearm_manager) {
                     ALPHA_LOG(TG_ERROR,"Manager identity changed after release; reboot");return 0;
                 }
-                first_ui=e0_clock_ns(CLOCK_MONOTONIC);
+                first_ui=wallpaper_clock_ns(CLOCK_MONOTONIC);
                 uint64_t ready_ns=first_ui;
                 ALPHA_LOG(TG_INFO,"%s ready: elapsed_ms=%llu available_kb=%ld mem_ms=%llu media_ms=%llu root_ms=%llu ui_ms=%llu",
                     resume?"REARM":"BOOT",
@@ -703,12 +683,12 @@ static int boot_wait_ready(int resume) {
                 return 1;
             }
         }
-        uint64_t now=e0_clock_ns(CLOCK_MONOTONIC);
+        uint64_t now=wallpaper_clock_ns(CLOCK_MONOTONIC);
         if(!last_log || now-last_log>=10000000000ULL) {
             ALPHA_LOG(TG_INFO,"BOOT waiting: available_kb=%ld media=%d root=%d",kb,media,root);
             last_log=now;
         }
-        r2a_sleep_ms((kb>=73728 && media && root)?100:200);
+        wallpaper_sleep_ms((kb>=73728 && media && root)?100:200);
     }
 }
 
@@ -717,16 +697,14 @@ static void *alpha_worker(void *arg) {
     int run=1;
     for(;;) {
         if(!boot_wait_ready(pilot_rearm_manager!=NULL)) return NULL;
-        if(__atomic_load_n(&pilot_user_stop,__ATOMIC_ACQUIRE)) return NULL;
         int gate=open(WALLPAPER_LOCK,O_RDWR|O_CREAT|O_CLOEXEC|O_NOFOLLOW,0600);
         if(gate<0) { ALPHA_LOG(TG_ERROR,"HANDOFF gate open failed; no playback");return NULL; }
         int held=0;
         for(int i=0;i<20;i++) {
             if(flock(gate,LOCK_EX|LOCK_NB)==0) { held=1;break; }
-            r2a_sleep_ms(50);
+            wallpaper_sleep_ms(50);
         }
         if(!held) { close(gate); ALPHA_LOG(TG_INFO,"WALLPAPER ownership lock busy; waiting for readiness");continue; }
-        if(__atomic_load_n(&pilot_user_stop,__ATOMIC_ACQUIRE)) { close(gate);return NULL; }
         long kb=pilot_mem_available(), min_kb=kb;
         if(kb<73728) { close(gate); ALPHA_LOG(TG_INFO,"MEMORY WAIT: available_kb=%ld need=73728",kb);continue; }
         pilot_run=run; pilot_success=0; pilot_stage=0; pilot_started=0; pilot_window_ok=0;
@@ -739,7 +717,7 @@ static void *alpha_worker(void *arg) {
         alpha_backup=malloc(AB);
         if(!alpha_backup) { close(gate); ALPHA_LOG(TG_ERROR,"allocation failed");return NULL; }
         while(!__atomic_load_n(&pilot_done,__ATOMIC_ACQUIRE)) {
-            uint64_t now=e0_clock_ns(CLOCK_MONOTONIC);
+            uint64_t now=wallpaper_clock_ns(CLOCK_MONOTONIC);
             if(pilot_started && now>=next_media_check) {
                 next_media_check=now+500000000ULL;
                 char candidate[WALLPAPER_PATH_CAP];
@@ -756,22 +734,21 @@ static void *alpha_worker(void *arg) {
                     ALPHA_LOG(TG_WARN,"MEMORY STOP: available_kb=%ld",kb);
             }
             __atomic_store_n(&pilot_ack,0U,__ATOMIC_RELEASE);
-            if(r2a_post_retry(pilot_tick,40)<0) { ALPHA_LOG(TG_ERROR,"UI queue failed; gate held; reboot");return NULL; }
+            if(wallpaper_post_retry(pilot_tick,40)<0) { ALPHA_LOG(TG_ERROR,"UI queue failed; gate held; reboot");return NULL; }
             for(int i=0;!__atomic_load_n(&pilot_ack,__ATOMIC_ACQUIRE);i++) {
                 if(i==100) { __atomic_store_n(&alpha_cancel,1U,__ATOMIC_RELEASE);ALPHA_LOG(TG_ERROR,"UI stalled; reboot if frozen"); }
-                r2a_sleep_ms(50);
+                wallpaper_sleep_ms(50);
             }
             /* Read UI-owned fields only after its release/acquire acknowledgement. */
-            r2a_sleep_ms(pilot_stage==3 && (pilot_seeking || pilot_last_pos>=pilot_fast_at_ms) ? 25 : 100);
+            wallpaper_sleep_ms(pilot_stage==3 && (pilot_seeking || pilot_last_pos>=pilot_fast_at_ms) ? 25 : 100);
         }
         ALPHA_LOG(TG_INFO,"MEMORY minimum_available_kb=%ld",min_kb);
         unsigned st=__atomic_load_n(&alpha_state,__ATOMIC_ACQUIRE);
         if(st!=6U) {free(alpha_backup);alpha_backup=NULL;}
         if(!pilot_success) {
-            if(pilot_preempted && !pilot_started && !__atomic_load_n(&alpha_cancel,__ATOMIC_ACQUIRE) && !__atomic_load_n(&pilot_user_stop,__ATOMIC_ACQUIRE)) {close(gate);continue;}
+            if(pilot_preempted && !pilot_started && !__atomic_load_n(&alpha_cancel,__ATOMIC_ACQUIRE)) {close(gate);continue;}
             if(pilot_started && pilot_cleanup_verified &&
-               !__atomic_load_n(&alpha_cancel,__ATOMIC_ACQUIRE) &&
-               !__atomic_load_n(&pilot_user_stop,__ATOMIC_ACQUIRE)) {
+               !__atomic_load_n(&alpha_cancel,__ATOMIC_ACQUIRE)) {
                 char failed_path[WALLPAPER_PATH_CAP];
                 struct stat failed_stat=pilot_active_stat;
                 snprintf(failed_path,sizeof failed_path,"%s",pilot_active_path);
@@ -779,14 +756,13 @@ static void *alpha_worker(void *arg) {
                 close(gate);
                 ALPHA_LOG(TG_WARN,"Playback did not reach a qualified run; waiting for a different valid media file");
                 for(;;) {
-                    if(__atomic_load_n(&pilot_user_stop,__ATOMIC_ACQUIRE) ||
-                       __atomic_load_n(&alpha_cancel,__ATOMIC_ACQUIRE)) return NULL;
+                    if(__atomic_load_n(&alpha_cancel,__ATOMIC_ACQUIRE)) return NULL;
                     char candidate[WALLPAPER_PATH_CAP];
                     struct stat candidate_stat;
                     uint64_t candidate_duration=0;
                     if(bg_wallpaper_media_probe(WALLPAPER_PRIMARY,WALLPAPER_LEGACY,candidate,sizeof candidate,&candidate_stat,&candidate_duration) &&
                        !bg_wallpaper_media_same(&failed_stat,failed_path,&candidate_stat,candidate)) break;
-                    r2a_sleep_ms(500);
+                    wallpaper_sleep_ms(500);
                 }
                 if(run<2147483647) ++run;
                 continue;
@@ -797,14 +773,11 @@ static void *alpha_worker(void *arg) {
         }
         close(gate);
         ALPHA_LOG(TG_INFO,"RUN %d PASS: cleanup verified; backup freed; HANDOFF gate released",run);
-        if(__atomic_load_n(&alpha_cancel,__ATOMIC_ACQUIRE) ||
-           __atomic_load_n(&pilot_user_stop,__ATOMIC_ACQUIRE)) return NULL;
+        if(__atomic_load_n(&alpha_cancel,__ATOMIC_ACQUIRE)) return NULL;
         if(pilot_eof_yield) pilot_eof_pending=1;
         if(pilot_analog_yield) {
-            if(!handoff_wait_home()) return NULL;
             ALPHA_LOG(TG_INFO,"HANDOFF digital return stable; attempting automatic resume");
         } else if(pilot_gallery_yield) {
-            if(!gallery_wait_home()) return NULL;
             ALPHA_LOG(TG_INFO,"GALLERY returned; attempting automatic resume");
         } else if(pilot_eof_yield) {
             ALPHA_LOG(TG_INFO,"EOF release complete; attempting playback restart");
@@ -815,7 +788,7 @@ static void *alpha_worker(void *arg) {
 }
 static void *alpha_worker_entry(void *arg) {
     void *result=alpha_worker(arg);
-    ALPHA_LOG(TG_INFO,"WORKER EXIT stop=%u cancel=%u cleanup=%d",__atomic_load_n(&pilot_user_stop,__ATOMIC_ACQUIRE),__atomic_load_n(&alpha_cancel,__ATOMIC_ACQUIRE),pilot_cleanup_verified);
+    ALPHA_LOG(TG_INFO,"WORKER EXIT cancel=%u cleanup=%d",__atomic_load_n(&alpha_cancel,__ATOMIC_ACQUIRE),pilot_cleanup_verified);
     return result;
 }
 static void native_start(void *ctx) {
@@ -828,7 +801,6 @@ static void native_start(void *ctx) {
     __atomic_store_n(&pilot_replace_pending,0U,__ATOMIC_RELEASE);
     __atomic_store_n(&alpha_state,0U,__ATOMIC_RELEASE);
     __atomic_store_n(&alpha_cancel,0U,__ATOMIC_RELEASE);
-    __atomic_store_n(&pilot_user_stop,0U,__ATOMIC_RELEASE);
     __atomic_store_n(&pilot_done,0U,__ATOMIC_RELEASE);
     __atomic_store_n(&pilot_ack,0U,__ATOMIC_RELEASE);
     ALPHA_LOG(TG_INFO,"RUN %d START",pilot_run);
@@ -837,6 +809,4 @@ static void native_start(void *ctx) {
     pthread_detach(th);
     ALPHA_LOG(TG_INFO,"BOOT armed; uses TinkerGlass UI lifecycle and existing DJI player when idle");
 }
-static void native_stop(void *ctx) { (void)ctx; if(__atomic_load_n(&alpha_used,__ATOMIC_ACQUIRE)) { __atomic_store_n(&pilot_user_stop,1U,__ATOMIC_RELEASE); ALPHA_LOG(TG_INFO,"MANUAL STOP requested"); } }
-static const tg_menu_item NATIVE_STOP_MENU_ITEM={.id="background.wallpaper.stop",.label="Stop video wallpaper",.subtitle="Restore static background",.on_select=native_stop,.priority=894};
 static int native_init(void) { native_start(NULL); return 0; }
