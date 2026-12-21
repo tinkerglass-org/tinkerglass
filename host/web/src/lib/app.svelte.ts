@@ -153,7 +153,11 @@ class App {
     // silently) would otherwise look connected until the next click
     if (typeof navigator === "undefined" || !navigator.usb) return;
     navigator.usb.addEventListener("disconnect", (e) => this.usbGone(e.device));
-    navigator.usb.addEventListener("connect", () => { if (this.lost && !this.busy) void this.restore(); });
+    // other goggles than the lost ones: forget these and connect anew, as Reconnect does
+    navigator.usb.addEventListener("connect", (e) => {
+      if (!this.lost || this.busy) return;
+      void (this.usb && !sameUsbDevice(e.device, this.usb) ? this.reconnect() : this.restore());
+    });
   }
 
   /** the page's own log, kept across a reload of the page (sessionStorage, bounded) */
@@ -835,13 +839,16 @@ class App {
   }
 
   /** The goggles are on the bus again (or the user asked): the link first, else ADB, which can
-   *  read the status also when the mods are stopped. Never throws: a still failing attempt is
-   *  just logged and the next USB connect event or click tries again. */
-  private async restore(skipLink = false): Promise<void> {
-    if (this.disconnected || this.restoring) return;
+   *  read the status also when the mods are stopped. Only the same goggles: what this page knows
+   *  (model, firmware, a reviewed plan) is theirs; other goggles are a new Connect (`reconnect`).
+   *  Never throws: a still failing attempt is just logged and the next USB connect event or click
+   *  tries again. True when the goggles answer again. */
+  private async restore(skipLink = false): Promise<boolean> {
+    if (this.disconnected || this.restoring) return false;
     this.restoring = true;
+    const same = this.usb ?? undefined;
     try {
-      const d = skipLink ? undefined : await this.tinkerglassDevice();
+      const d = skipLink ? undefined : await this.tinkerglassDevice(same);
       if (d) {
         try {
           await this.openLink(d);
@@ -850,35 +857,37 @@ class App {
           this.lost = false;
           this.healthFails = 0;
           this.log("the control link is back");
-          return;
+          return true;
         } catch (e) { /* the mods are not running: ADB reads the status */
           if (e instanceof InterfaceBusy) this.linkBusy = e.message;
           await this.closeLink();
         }
       }
-      if (!(await grantedAdbDevice().catch(() => undefined))) return;
+      if (!(await grantedAdbDevice(same).catch(() => undefined))) return false;
       await this.closeAdb();
-      this.adopt(await this.connectAdb(null));
+      this.adopt(await this.connectAdb(same ?? null));
       connection.connected = true;
       this.status = await this.adbStatus(this.dev!);
       this.lost = false;
       this.healthFails = 0;
       this.log("reconnected over ADB");
+      return true;
     } catch (e) {
       if (!(e instanceof StaysEnforcing)) this.log(`reconnect: ${e instanceof Error ? e.message : String(e)}`);
+      return false;
     } finally {
       this.restoring = false;
     }
   }
 
-  /** The Reconnect button after a lost connection (and after another program held the link). Goggles
-   *  that were switched off and on come back without ADB; only a click may switch it on again, so
-   *  then this is a new Connect. */
+  /** The Reconnect button after a lost connection (and after another program held the link), and
+   *  other goggles on the bus: the same goggles again, else a new Connect, which forgets what this
+   *  page knew. Goggles that were switched off and on come back without ADB; only a click may
+   *  switch it on again, so then this is a new Connect too. */
   reconnect = () => this.guard("Reconnecting", async () => {
     this.linkBusy = null;
     while (this.restoring) await sleep(100);
-    await this.restore();
-    if (!this.lost || this.disconnected) return;
+    if (await this.restore() || this.disconnected) return;
     await this.disconnect();
     await this.connect();
   });
