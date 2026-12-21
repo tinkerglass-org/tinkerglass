@@ -24,7 +24,7 @@ import { connectAdb, serverOf } from "#core/adblink.ts";
 import { LinkGoggles, dataPath } from "#core/goggles.ts";
 import { CommitUnconfirmed, InterfaceBusy, OutdatedGoggles, Role, Topic, connectLink, hasLink, type ControlLink, type LinkEvent } from "#core/link.ts";
 import { isCore } from "#core/mod/manifest.ts";
-import { readInstalledLocalMod, readInstalledMods, readInstalledPanel, type InstalledMod, type InstalledMods } from "#core/mod/installed.ts";
+import { installedFrom, readInstalledLocalMod, readInstalledMods, readInstalledPanel, type InstalledMod, type InstalledMods } from "#core/mod/installed.ts";
 import {
   localPlatformBundle, planMarketplace,
   type MarketplaceModSelection, type MarketplacePlan,
@@ -1005,18 +1005,21 @@ class App {
     const platform = bundle.meta.mods.some((mod) => !isCore(mod.manifest.id)) ? localPlatformBundle(bundle) : bundle;
     const downgrade = this.previewDowngrade(snapshot, platform);
     const trustedIds = new Set<string>();
-    const noteTrust = async (release: GitHubRelease) => {
+    // an installed mod stays and updates from its own source without the untrusted setting
+    const allowed = (source: { url: string }, id?: string) => allowUntrusted || installedFrom(snapshot?.mods, source.url, id);
+    const noteTrust = async (release: GitHubRelease, untrusted: boolean) => {
       const id = release.mod.meta.manifest.id;
-      if (!allowUntrusted || await trustedMod(release.source, release.tag, id, release.digest)) trustedIds.add(id);
+      if (!untrusted || await trustedMod(release.source, release.tag, id, release.digest)) trustedIds.add(id);
       return release;
     };
     const exact = async (source: Parameters<typeof downloadBrowserMod>[0], identity: { tag: string; sha256: string }) =>
-      noteTrust(await downloadBrowserMod(source, identity.tag, allowUntrusted, { sha256: identity.sha256 }));
+      noteTrust(await downloadBrowserMod(source, identity.tag, allowed(source), { sha256: identity.sha256 }), allowed(source));
     const latest = async (source: Parameters<typeof downloadBrowserMod>[0],
       selection?: Pick<MarketplaceModSelection, "id"> & Partial<Pick<MarketplaceModSelection, "tag" | "sha256">>) => {
       if (!selection?.id) throw new Error(`Select a marketplace variant for ${source.url}.`);
       if (!selection.tag || !selection.sha256) throw new Error(`Select a marketplace version for ${selection.id}.`);
-      return noteTrust(await downloadSelectedMod({ source, ...selection, tag: selection.tag, sha256: selection.sha256 }, allowUntrusted));
+      const untrusted = allowed(source, selection.id);
+      return noteTrust(await downloadSelectedMod({ source, ...selection, tag: selection.tag, sha256: selection.sha256 }, untrusted), untrusted);
     };
     if (files.length && !allowUntrusted) throw new Error("mod ZIPs require the Developer setting for untrusted mods");
     const local = [];
@@ -1027,7 +1030,6 @@ class App {
     }
     const readLocal = (mod: InstalledMod) => {
       if (!snapshot) throw new Error("installed snapshot unavailable");
-      if (!allowUntrusted) throw new Error(`${mod.id}: installed locally; uncheck it to remove it, select a marketplace release to replace it, or enable untrusted mods in Developer settings`);
       return this.localRelease(snapshot, mod);
     };
     const prepared = await planMarketplace(platform, snapshot, selections, remove, this.fw?.version ?? null, exact, latest, local, readLocal, this.fw?.platform);

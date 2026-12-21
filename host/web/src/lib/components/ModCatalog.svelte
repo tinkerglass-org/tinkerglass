@@ -5,7 +5,7 @@
   import { PREVIEW_PR } from "#web/site.ts";
   import { device, targetPlatform } from "#core/contract.ts";
   import type { ModMaturity } from "#core/mod/manifest.ts";
-  import type { InstalledMod } from "#core/mod/installed.ts";
+  import { installedFrom, type InstalledMod } from "#core/mod/installed.ts";
   import {
     listKnownMods,
     type CatalogMod,
@@ -82,7 +82,7 @@
   );
   let loadRevision = 0;
   const permitted = $derived(
-    mods.filter((mod) => app.allowUntrusted || mod.trusted),
+    mods.filter((mod) => app.allowUntrusted || mod.trusted || installedFrom(installed, mod.source.url, mod.id)),
   );
   const choices = $derived(
     catalogChoices(
@@ -145,17 +145,10 @@
     if (localActive(mod.id)) onselect?.(mod, false);
     else onversion?.(mod);
   }
-  // installed before the marketplace or built for another tinkerglass version (both without a release), or installed
-  // locally without Developer mode: replaced by a marketplace release, or removed
+  // installed before the marketplace or built for another tinkerglass version (both without a release): replaced by a
+  // marketplace release, or removed
   const legacyIds = $derived(
     new Set(installed.filter(needsReplacement).map((mod) => mod.id)),
-  );
-  const localUntrustedIds = $derived(
-    new Set(
-      installed
-        .filter((mod) => !!mod.local && !app.allowUntrusted)
-        .map((mod) => mod.id),
-    ),
   );
   // one release per repository and mod ID
   const releases = $derived(
@@ -190,7 +183,7 @@
       ...(onselectInstalled
         ? installed
             .filter((mod) =>
-              needsReplacement(mod) || localUntrustedIds.has(mod.id)
+              needsReplacement(mod)
                 ? !remote.some((item) => item.id === mod.id)
                 : !permitted.some(
                     (item) =>
@@ -229,7 +222,7 @@
         item.kind === "installed" ||
         (item.kind === "remote" &&
           installed.some((mod) => mod.id === item.mod.id && !!mod.release)) ||
-        (item.kind === "remote" && (legacyIds.has(item.mod.id) || localUntrustedIds.has(item.mod.id)))
+        (item.kind === "remote" && legacyIds.has(item.mod.id))
       );
     return (
       item.kind === "remote" &&
@@ -282,7 +275,7 @@
       status.length > 0 ||
       trust.length > 0,
   );
-  // a legacy, incompatible or locally-installed mod (without Developer mode) starts out migrating to its marketplace release
+  // a legacy or incompatible mod starts out migrating to its marketplace release
   const preselected = new Set<string>();
   $effect(() => {
     if (!onselect || loading || error) return;
@@ -290,7 +283,7 @@
       if (
         item.kind !== "remote" ||
         item.mod.yanked !== undefined ||
-        (!legacyIds.has(item.mod.id) && !localUntrustedIds.has(item.mod.id)) ||
+        !legacyIds.has(item.mod.id) ||
         preselected.has(item.mod.id)
       )
         continue;
@@ -317,14 +310,12 @@
   function migration(
     item: ListedMod,
     isSelected: boolean,
-  ): "migrate" | "remove" | "unlisted" | "local-untrusted" | "incompatible" | undefined {
+  ): "migrate" | "remove" | "unlisted" | "incompatible" | undefined {
     const id = item.mod.id;
     if (removed.includes(id)) return "remove";
     if (item.kind === "installed" && item.mod.incompatible) return "incompatible";
     if (legacyIds.has(id))
       return !isSelected ? "remove" : item.kind === "installed" ? "unlisted" : "migrate";
-    if (localUntrustedIds.has(id))
-      return !isSelected ? "remove" : item.kind === "installed" ? "local-untrusted" : "migrate";
     return undefined;
   }
   function itemSelected(item: ListedMod): boolean {
@@ -648,8 +639,8 @@
   <div class="untrusted-head">
     <h3>Untrusted ({untrustedVisible.length})</h3>
     <p class="small muted">
-      Not built in the {TRUST_POLICY.org} organization or trusted by maintainers; shown because
-      untrusted mods are allowed in Developer settings.
+      Not built in the {TRUST_POLICY.org} organization or trusted by maintainers. Installed ones
+      stay; the others are shown because untrusted mods are allowed in Developer settings.
     </p>
   </div>
   <ul class="mods" aria-label="Untrusted mods">
