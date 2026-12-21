@@ -1,6 +1,7 @@
 // Thin Electron main process: serves the offline-first cached web UI over loopback HTTP,
 // auto-grants DJI WebUSB devices (VID 0x2CA3), exposes DesktopBridgeController over IPC,
 // manages the tray icon, and cleans up USB handles and companions on exit.
+import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { dirname, extname, isAbsolute, join, relative, resolve } from "node:path";
@@ -8,10 +9,21 @@ import { fileURLToPath } from "node:url";
 import { app, BrowserWindow, Menu, nativeImage, ipcMain, session, shell, Tray } from "electron";
 import { device } from "../../core/src/contract.ts";
 import { DesktopBridgeController, type DesktopShellUpdater, type ShellUpdateStatus } from "../src/bridge.ts";
+import { extractCliArgs } from "../src/cli-shim.ts";
 import { applySiteUpdate } from "../src/site-cache.ts";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const APP_ROOT = resolve(__dirname, "..");
+
+const cliArgs = extractCliArgs(process.argv, Boolean(process.defaultApp));
+if (cliArgs !== null) {
+  const r = spawnSync(process.execPath, [join(APP_ROOT, "dist/tg.js"), ...cliArgs], {
+    env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" },
+    stdio: "inherit",
+  });
+  process.exit(r.status ?? 1);
+}
+
 const BUNDLED_SITE = join(APP_ROOT, "site");
 const SITE_CACHE = join(app.getPath("userData"), "site-cache");
 

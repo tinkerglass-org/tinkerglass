@@ -21,3 +21,16 @@ export function windowsTgShim(execRelPath = "..\\tinkerglass.exe", tgJsRelPath =
     "",
   ].join("\r\n");
 }
+
+const CHROMIUM_FLAG = /^(?:--no-sandbox|--disable-.*|--enable-.*|--inspect(?:=|-.*)?|--remote-debugging-.*|--user-data-dir(?:=.*)?|--gpu-.*|--ozone-.*|--headless|--gui)$/;
+
+/**
+ * Extract CLI arguments when the Electron binary itself is invoked as a command-line tool.
+ * Returns null when launched with no CLI args (or explicit `--gui`) so the GUI starts instead.
+ */
+export function extractCliArgs(argv: readonly string[], defaultApp: boolean): string[] | null {
+  const userArgs = argv.slice(defaultApp ? 2 : 1);
+  if (userArgs.includes("--gui")) return null;
+  const filtered = userArgs.filter((arg) => !arg.startsWith("-psn_") && !arg.startsWith("--squirrel-") && !CHROMIUM_FLAG.test(arg));
+  return filtered.length > 0 ? filtered : null;
+}

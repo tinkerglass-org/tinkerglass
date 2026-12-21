@@ -9,7 +9,7 @@ import { strToU8, zipSync } from "fflate";
 import { sha256Hex } from "../../core/src/bundle.ts";
 import { HostRuntime } from "../../cli/src/host-runtime.ts";
 import { DesktopBridgeController } from "../src/bridge.ts";
-import { posixTgShim, windowsTgShim } from "../src/cli-shim.ts";
+import { extractCliArgs, posixTgShim, windowsTgShim } from "../src/cli-shim.ts";
 import { applySiteUpdate, checkSiteUpdate, resolveActiveSite, SITE_ARCHIVE_NAME } from "../src/site-cache.ts";
 
 test("cli shims launch dist/tg.js via ELECTRON_RUN_AS_NODE=1", () => {
@@ -18,6 +18,15 @@ test("cli shims launch dist/tg.js via ELECTRON_RUN_AS_NODE=1", () => {
   const cmd = windowsTgShim();
   assert.match(cmd, /set ELECTRON_RUN_AS_NODE=1/);
   assert.match(cmd, /resources\\app\\dist\\tg\.js/);
+});
+
+test("extractCliArgs separates direct CLI invocations from GUI launches", () => {
+  assert.equal(extractCliArgs(["tinkerglass"], false), null);
+  assert.equal(extractCliArgs(["electron", "out/desktop/app"], true), null);
+  assert.equal(extractCliArgs(["tinkerglass", "-psn_0_12345", "--no-sandbox"], false), null);
+  assert.equal(extractCliArgs(["tinkerglass", "status", "--gui"], false), null);
+  assert.deepEqual(extractCliArgs(["tinkerglass", "status", "--json"], false), ["status", "--json"]);
+  assert.deepEqual(extractCliArgs(["electron", "out/desktop/app", "--no-sandbox", "screencast", "--help"], true), ["screencast", "--help"]);
 });
 
 test("site cache falls back to bundled dir, rejects unattested updates and promotes valid ones", async () => {
