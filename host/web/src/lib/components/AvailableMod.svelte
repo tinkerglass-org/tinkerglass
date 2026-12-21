@@ -10,7 +10,7 @@
   import ModFacts from "./ModFacts.svelte";
   import VersionSelect from "./VersionSelect.svelte";
 
-  let { id, manifest, version, source, tag, versions = [], versionValue = "", onversion, repositories = [], repository = "", onrepository, stars = null, downloads = null, attestations = null, trust, origin, replaces, migration, yanked, update, local = false, selected = false, disabled = false, onselect, detailHref, children }: {
+  let { id, manifest, version, source, tag, versions = [], versionValue = "", onversion, repositories = [], repository = "", onrepository, stars = null, downloads = null, attestations = null, trust, origin, replaces, migration, yanked, update, local = false, selected = false, disabled = false, onselect, detailHref, ondetails, children }: {
     id: string;
     manifest?: Manifest;
     version?: string;
@@ -41,6 +41,8 @@
     disabled?: boolean;
     onselect?: () => void;
     detailHref?: string;
+    /** a plain click on the name shows the details in a dialog; a new tab or window opens `detailHref` */
+    ondetails?: () => void;
     children?: Snippet;
   } = $props();
 
@@ -52,7 +54,11 @@
   <div class="top">
     <span class="mod-icon"><Icon name={icon} size={22} /></span>
     <div class="heading">
-      <h3>{#if detailHref}<a href={detailHref}>{name}</a>{:else}{name}{/if}</h3>
+      <h3>{#if detailHref}<a href={detailHref} onclick={(e) => {
+        if (!ondetails || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+        e.preventDefault();
+        ondetails();
+      }}>{name}</a>{:else}{name}{/if}</h3>
       {#if origin}<p class="origin" class:untrusted={!!trust && !isTrusted(trust)}>from {#if source}<a href={source.url} title={source.url}
         target="_blank" rel="noopener noreferrer">{origin}</a>{:else}<strong>{origin}</strong>{/if}</p>{/if}
       {#if manifest?.authors?.length}<p class="byline">by <AuthorLinks authors={manifest.authors} /></p>{/if}

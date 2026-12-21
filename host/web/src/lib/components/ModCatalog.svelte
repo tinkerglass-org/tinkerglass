@@ -1,6 +1,5 @@
 <script lang="ts">
   import { onMount, tick, untrack } from "svelte";
-  import { snapshot as historySnapshot } from "$app/navigation";
   import { resolve } from "$app/paths";
   import { app } from "#web/app.svelte.ts";
   import { device, targetPlatform } from "#core/contract.ts";
@@ -42,6 +41,8 @@
   import ErrorNote from "./ErrorNote.svelte";
   import MultiSelect from "./MultiSelect.svelte";
   import Icon from "./Icon.svelte";
+  import ModDetailDialog from "./ModDetailDialog.svelte";
+  import type { ModDetailsTarget } from "#web/mod-details.ts";
 
   let {
     onselect,
@@ -96,21 +97,8 @@
     "name",
   );
   let loadRevision = 0;
-  // Back from a mod's details brings the filters and the shown versions and repositories back, and
-  // which mods were preselected already (the restored selection holds the user's answer to that)
-  historySnapshot({
-    id: "mod-catalog",
-    capture: () => ({
-      ...$state.snapshot({ variants, repositories, query, origin, status, trust, sort }),
-      preselected: [...preselected],
-      recommendedDone: [...recommendedDone],
-    }),
-    restore: (value) => {
-      ({ variants, repositories, query, origin, status, trust, sort } = value);
-      for (const id of value.preselected) preselected.add(id);
-      for (const key of value.recommendedDone) recommendedDone.add(key);
-    },
-  });
+  /** the mod whose details show in a dialog over the catalogue */
+  let details = $state<ModDetailsTarget | null>(null);
   const permitted = $derived(
     mods.filter((mod) => app.allowUntrusted || mod.trusted),
   );
@@ -702,6 +690,7 @@
           ? { dir: encodeURIComponent(item.mod.directory) }
           : {},
       )}
+      ondetails={() => { details = { kind: "local", directory: item.mod.directory }; }}
       {disabled}
       onselect={onselectLocal
         ? () => toggleLocalItem(item.mod.id)
@@ -783,6 +772,7 @@
         if (mod) chooseVersion(mod);
       }}
       detailHref={`${resolve("/mod/[host]/[owner]/[repo]/[tag]", { host: new URL(item.mod.source.url).hostname, owner: item.mod.source.owner, repo: item.mod.source.repo, tag: item.mod.tag })}?mod=${encodeURIComponent(item.mod.id)}&sha256=${item.mod.sha256}`}
+      ondetails={() => { details = { kind: "remote", source: item.mod.source.url, tag: item.mod.tag, id: item.mod.id, sha256: item.mod.sha256 }; }}
       yanked={item.mod.yanked}
       update={change && item.local?.manifest
         ? { version: item.local.manifest.version, chosen: chosenLocal, local: change }
@@ -871,6 +861,7 @@
     {/each}
   </ul>
 {/if}
+{#if details}<ModDetailDialog target={details} onclose={() => { details = null; }} />{/if}
 
 <style>
   .catalog-controls {

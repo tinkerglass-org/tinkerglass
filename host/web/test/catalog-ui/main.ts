@@ -3,11 +3,10 @@
 // ?scenario=installed: alpha is installed from repository A at
 // a release the marketplace lists; ?scenario=unlisted: from A at a release it no longer lists. Repositories A and
 // B both list alpha 1.0.0.
-import { mount, unmount } from "svelte";
+import { mount } from "svelte";
 import { validateManifest } from "../../../core/src/mod/manifest.ts";
 import MarketplaceInstall from "../../src/lib/components/MarketplaceInstall.svelte";
 import { app, localMods } from "./app.ts";
-import { captureSnapshots } from "./navigation.ts";
 
 const A = "https://github.com/owner-a/alpha-mod";
 const B = "https://github.com/owner-b/alpha-mod";
@@ -48,16 +47,4 @@ app.snapshot = {
   }],
 };
 (globalThis as unknown as { app: typeof app }).app = app;
-const target = document.getElementById("app")!;
-let page = mount(MarketplaceInstall, { target });
-// a look at a mod's details and history Back: SvelteKit captures the page's snapshot, then restores it
-const remount = async () => {
-  await unmount(page);
-  page = mount(MarketplaceInstall, { target });
-};
-// the installer shows again in the same history entry (after an install, the overview shows instead of it)
-(globalThis as unknown as { remount: () => Promise<void> }).remount = remount;
-(globalThis as unknown as { leaveAndComeBack: () => Promise<void> }).leaveAndComeBack = async () => {
-  captureSnapshots();
-  await remount();
-};
+mount(MarketplaceInstall, { target: document.getElementById("app")! });

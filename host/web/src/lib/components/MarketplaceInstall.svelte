@@ -1,8 +1,7 @@
 <script lang="ts">
   import { onDestroy, onMount } from "svelte";
-  import { goto, snapshot as historySnapshot } from "$app/navigation";
+  import { goto } from "$app/navigation";
   import { resolve } from "$app/paths";
-  import { page } from "$app/state";
   import { app, localMods, type MarketplacePreview } from "#web/app.svelte.ts";
   import { fitsRamInstall } from "#core/plan.ts";
   import type { KnownMod } from "#core/mod/proxy.ts";
@@ -53,16 +52,6 @@
   const sources = $derived([
     ...new Set(selectedMods.map((mod) => mod.source.url)),
   ]);
-  // Back from a mod's details brings the choices back (not the files, nor a prepared plan: it is reviewed again)
-  historySnapshot({
-    id: "marketplace-install",
-    capture: () => $state.snapshot({ selectedMods, selectedLocal, remove }),
-    restore: (value) => {
-      ({ selectedMods, selectedLocal, remove } = value);
-      preview = null;
-    },
-  });
-
   async function loadInstalled() {
     snapshotLoading = true;
     snapshotError = "";
@@ -184,10 +173,6 @@
       downgrade: !!preview.downgrade,
     }).finally(() => {
       preview = null;
-      // after a successful install nothing comes back: SvelteKit would restore this history entry's
-      // choices when the installer shows again in it, and replacing the entry drops them
-      if (app.error === null && app.claimError === null)
-        void goto(page.url.href, { shallow: true, replace: true, state: page.state });
     });
   }
 </script>

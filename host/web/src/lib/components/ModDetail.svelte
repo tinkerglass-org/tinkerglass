@@ -1,15 +1,7 @@
-<script module lang="ts">
-  // `history`: the page before is the installer, which brings its choices back on a history Back
-  type BackTarget = { href: string; label: string; history?: boolean };
-  // kept across /mod/… route changes (version dropdown or tag redirect, which replace their history
-  // entry) so "Back" still points where the user came from
-  let returnTo = $state<BackTarget | null>(null);
-</script>
-
 <script lang="ts">
   import { untrack } from "svelte";
   import { resolve } from "$app/paths";
-  import { afterNavigate, goto } from "$app/navigation";
+  import { goto } from "$app/navigation";
   import AuthorLinks from "./AuthorLinks.svelte";
   import { targetPlatform } from "#core/contract.ts";
   import { app, localMods } from "#web/app.svelte.ts";
@@ -21,34 +13,22 @@
   import ModAttestations from "#web/components/ModAttestations.svelte";
   import { highlightJson } from "#web/json-highlight.ts";
 
-  let { target }: { target: ModDetailsTarget } = $props();
+  // `ontarget`: shown in a dialog over the page: another release replaces the target there instead of
+  // opening its page, and the dialog has no back link or page title
+  let { target, ontarget }: { target: ModDetailsTarget; ontarget?: (target: ModDetailsTarget) => void } = $props();
 
   let detail = $state<ModDetails | null>(null);
   let loading = $state(true);
   let error = $state("");
   let retry = $state(0);
   const installed = $derived(target.kind === "installed");
-  const back = $derived<BackTarget>(
-    returnTo ?? (installed
-      ? { href: resolve("/app"), label: "Back to app" }
-      : { href: resolve("/mods"), label: "All mods" }),
-  );
-
-  afterNavigate((nav) => {
-    const from = nav.from?.route.id;
-    if (!from) {
-      returnTo = null;
-    } else if (from.startsWith("/mod/")) {
-      return;
-    } else if (from === "/app/install") {
-      returnTo = { href: resolve("/app/install"), label: "Back to installer", history: true };
-    } else if (from === "/app") {
-      const installer = app.screen === "install" || app.screen === "marketplace";
-      returnTo = { href: resolve("/app"), label: installer ? "Back to installer" : "Back to app", history: installer };
-    } else {
-      returnTo = null;
-    }
-  });
+  /** Another release of this mod: in place in a dialog, else its own page instead of this one in the history. */
+  const showRelease = (source: NonNullable<ModDetails["source"]>, id: string, tag: string, sha256: string) => {
+    if (ontarget) ontarget({ kind: "remote", source: source.url, tag, id, sha256 });
+    else void goto(`${resolve("/mod/[host]/[owner]/[repo]/[tag]", {
+      host: new URL(source.url).hostname, owner: source.owner, repo: source.repo, tag,
+    })}?mod=${encodeURIComponent(id)}&sha256=${sha256}`, { replace: true });
+  };
   const manifest = $derived(detail?.manifest);
   const licenseUrl = $derived(
     manifest?.license ? spdxLicenseUrl(manifest.license) : null,
@@ -83,10 +63,8 @@
         (value) => {
           if (!active) return;
           detail = value;
-          if (current.kind === "remote" && !current.tag && value.source && value.tag)
-            void goto(`${resolve("/mod/[host]/[owner]/[repo]/[tag]", {
-              host: new URL(value.source.url).hostname, owner: value.source.owner, repo: value.source.repo, tag: value.tag,
-            })}?mod=${encodeURIComponent(value.id ?? value.manifest.id)}&sha256=${value.digest}`, { replaceState: true });
+          if (current.kind === "remote" && !current.tag && value.source && value.tag && value.digest)
+            showRelease(value.source, value.id ?? value.manifest.id, value.tag, value.digest);
         },
         (e) => {
           if (active) error = e instanceof Error ? e.message : String(e);
@@ -102,27 +80,19 @@
 </script>
 
 <svelte:head>
-  <title
+  {#if !ontarget}<title
     >{manifest
       ? `${manifest.name} — tinkerglass`
       : "Mod details — tinkerglass"}</title
-  >
+  >{/if}
 </svelte:head>
 
-<section class="wrap stack page">
-  <div>
-    <a
-      href={back.href}
-      onclick={(e) => {
-        // a new tab or window opens the link itself
-        if (!back.history || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
-        e.preventDefault();
-        history.back();
-      }}
-    >
-      ← {back.label}
+<section class="stack" class:wrap={!ontarget} class:page={!ontarget}>
+  {#if !ontarget}<div>
+    <a href={installed ? resolve("/app") : resolve("/mods")}>
+      ← {installed ? "Back to app" : "All mods"}
     </a>
-  </div>
+  </div>{/if}
   {#if loading}
     <p role="status" class="muted">Loading mod details…</p>
   {:else if error}
@@ -142,10 +112,7 @@
           if (!detail?.source) return;
           const selected = detail.versions?.find((version) => modVariantKey(version) === value);
           if (!selected) return;
-          void goto(`${resolve("/mod/[host]/[owner]/[repo]/[tag]", {
-            host: new URL(detail.source.url).hostname, owner: detail.source.owner, repo: detail.source.repo,
-            tag: selected.tag,
-          })}?mod=${encodeURIComponent(detail.id ?? detail.manifest.id)}&sha256=${selected.sha256}`, { replaceState: true });
+          showRelease(detail.source, detail.id ?? detail.manifest.id, selected.tag, selected.sha256);
         }} /></div>
       {/if}
       <ModFacts {manifest} source={detail.source} tag={detail.tag} stars={detail.stars} downloads={detail.downloads} attestations={detail.attestations} trust={detail.trust} />
