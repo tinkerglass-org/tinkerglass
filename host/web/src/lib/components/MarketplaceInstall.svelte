@@ -59,7 +59,11 @@
     if (marketplaceDraft.snapshot === null) snapshotLoading = true;
     snapshotError = "";
     try {
-      marketplaceDraft.snapshot = await app.installedSnapshot();
+      const snapshot = await app.installedSnapshot();
+      // the goggles changed since the plan was prepared (another tab, the CLI): it must be prepared again
+      if (marketplaceDraft.preview && JSON.stringify(snapshot) !== JSON.stringify(marketplaceDraft.preview.snapshot))
+        marketplaceDraft.invalidate();
+      marketplaceDraft.snapshot = snapshot;
     } catch (e) {
       snapshotError = e instanceof Error ? e.message : String(e);
     } finally {
