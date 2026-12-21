@@ -47,7 +47,7 @@ export interface BuildUnit {
   libs?: string[];        // -l<lib>
   cflags?: string[];
   include?: string[];     // -I directories relative to the mod directory
-  use?: ("ui" | "nanopb" | "usbvideo")[];   // SDK libraries compiled in (device/lib/<name>)
+  use?: ("ui" | "nanopb")[];   // SDK libraries compiled in (device/lib/<name>)
 }
 
 /** Code for another processor of the goggles (the radio's Cortex-M7): one C file, linked at fixed
@@ -56,6 +56,8 @@ export interface ImageUnit {
   src: string;            // relative to the mod directory
   ld: string;             // linker script
   max: number;            // bytes
+  cflags?: string[];      // extra compiler flags for this image
+  ldflags?: string[];     // extra linker flags for this image
 }
 
 export interface BuildProto {
@@ -88,7 +90,7 @@ export interface PageDecl {
 }
 
 /** SDK libraries a program can use (device/lib/<name>). */
-export const SDK_LIBS = ["ui", "nanopb", "usbvideo"] as const;
+export const SDK_LIBS = ["ui", "nanopb"] as const;
 
 export interface ModAuthor {
   name: string;
@@ -151,6 +153,10 @@ export function validateManifest(m: unknown, where = "mod.json"): Manifest {
   const fail = (msg: string): never => { throw new Error(`${where}: ${msg}`); };
   validateModSchema(m, where);
   const x = m;
+  // installed as manifests/<id>.json and sent whole in one control-link answer (get_manifest)
+  const size = new TextEncoder().encode(JSON.stringify(x)).length;
+  if (size > device.limits.mod_manifest_max)
+    fail(`${size} bytes as compact JSON, more than the ${device.limits.mod_manifest_max} the goggles keep (limits.mod_manifest_max)`);
   const imagePaths = new Set<string>();
   for (const path of x.images ?? []) {
     if (imagePaths.has(path)) fail(`images: duplicate path ${JSON.stringify(path)}`);
@@ -269,10 +275,17 @@ export const isCore = (id: string) => id.startsWith("core.");
 export const modMaturity = (manifest: Manifest): ModMaturity =>
   manifest.schema === 3 ? manifest.maturity ?? "stable" : manifest.experimental ? "alpha" : "stable";
 /** "01.00.1600" → "1.0.1600": firmware versions carry leading zeros SemVer forbids. */
-const firmwareSemver = (version: string) => version.split(".").map((part) => String(Number(part))).join(".");
+function firmwareSemver(version: string): string {
+  // Number() also accepts empty components, exponents and hex. Never turn those
+  // into a compatibility match, even for a mod that declares a wildcard.
+  if (!/^\d+\.\d+\.\d+$/.test(version)) return "";
+  return version.split(".").map((part) => part.replace(/^0+(?=\d)/, "")).join(".");
+}
+export const supportsPlatform = (manifest: Manifest, platform: string): boolean =>
+  manifest.schema === 3 ? Object.hasOwn(manifest.platforms, platform) : true;
 export const supportsFirmware = (manifest: Manifest, platform: string, version: string): boolean =>
   manifest.schema === 3
-    ? Object.hasOwn(manifest.platforms, platform) && satisfies(firmwareSemver(version), manifest.platforms[platform])
+    ? supportsPlatform(manifest, platform) && satisfies(firmwareSemver(version), manifest.platforms[platform])
     : !manifest.firmware || manifest.firmware.includes(version);
 export const isAlpha = (manifest: Manifest) => modMaturity(manifest) === "alpha";
 export const isExperimental = (manifest: Manifest) => ["alpha", "beta"].includes(modMaturity(manifest));

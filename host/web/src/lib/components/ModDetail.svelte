@@ -9,7 +9,7 @@
   import { resolve } from "$app/paths";
   import { afterNavigate, goto } from "$app/navigation";
   import AuthorLinks from "./AuthorLinks.svelte";
-  import { device } from "#core/contract.ts";
+  import { targetPlatform } from "#core/contract.ts";
   import { app, localMods } from "#web/app.svelte.ts";
   import { modVariantKey, safeModLink, spdxLicenseUrl, versionOptions } from "#web/mod-catalog.ts";
   import { loadModDetails, type ModDetails, type ModDetailsTarget } from "#web/mod-details.ts";
@@ -72,7 +72,7 @@
     detail = null;
     untrack(() => loadModDetails(current, {
       locals: localMods,
-      platform: device.platform,
+      platform: app.fw?.platform ?? targetPlatform(),
       firmware: app.fw?.version ?? "",
       listKnownMods,
       loadBundle: () => app.loadBundle(),

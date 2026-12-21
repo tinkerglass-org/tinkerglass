@@ -15,6 +15,8 @@ export class CatalogDraft {
   /** Owner of the latest load: a response from an older component instance must not replace it. */
   loadRevision = 0;
   variants = $state<Record<string, string>>({});
+  /** The repository a card shows for a mod ID that more than one repository lists. */
+  repositories = $state<Record<string, string>>({});
   query = $state("");
   origin = $state<CatalogOrigin[]>([]);
   status = $state<ModMaturity[]>([]);
@@ -25,6 +27,7 @@ export class CatalogDraft {
 
   reset() {
     this.variants = {};
+    this.repositories = {};
     this.query = "";
     this.origin = [];
     this.status = [];
