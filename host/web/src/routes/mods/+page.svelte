@@ -4,7 +4,6 @@
   import { modsCatalogDraft } from "#web/marketplace-draft.svelte.ts";
   import ModCatalog from "#web/components/ModCatalog.svelte";
 
-  let localError = $state("");
   const locals = $derived(
     localMods.map(({ id, directory }) => ({
       id,
@@ -14,26 +13,21 @@
     })),
   );
 
-  async function loadLocalMods() {
-    localError = "";
-    try {
-      await app.loadLiveBundle();
-    } catch (e) {
-      localError = e instanceof Error ? e.message : String(e);
-    }
-  }
-  onMount(() => {
-    if (localModIds.length) void loadLocalMods();
-  });
+  // a rebuild while the page is open shows when the user comes back to it
+  const loadLocalMods = (ifChanged = false) => {
+    if (localModIds.length) void app.loadLiveBundle(ifChanged).catch(() => {});
+  };
+  onMount(() => loadLocalMods());
 </script>
 
 <svelte:head><title>tinkerglass — mods</title></svelte:head>
+<svelte:window onfocus={() => loadLocalMods(true)} />
 
 <section class="wrap stack page">
   <h1>Mods</h1>
-  {#if localError}<div>
-      <p role="alert">Local mod details: {localError}</p>
-      <button onclick={loadLocalMods}>Retry</button>
+  {#if localModIds.length && app.live.error}<div>
+      <p role="alert">Local mod details: {app.live.error}</p>
+      <button onclick={() => loadLocalMods()}>Retry</button>
     </div>{/if}
   <ModCatalog {locals} browseAllWhenDisconnected draft={modsCatalogDraft} />
 </section>

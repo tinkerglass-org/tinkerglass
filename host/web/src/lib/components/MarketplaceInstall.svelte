@@ -66,9 +66,13 @@
       snapshotLoading = false;
     }
   }
+  // a rebuild while the page is open shows when the user comes back to it
+  const loadLocalMods = (ifChanged = false) => {
+    if (localMods.length) void app.loadLiveBundle(ifChanged).catch(() => {});
+  };
   onMount(() => {
     void loadInstalled();
-    if (localMods.length) void app.loadLiveBundle().catch(() => {});
+    loadLocalMods();
   });
   onDestroy(() => {
     void app.releaseMarketplace();
@@ -175,6 +179,8 @@
   }
 </script>
 
+<svelte:window onfocus={() => loadLocalMods(true)} />
+
 <div class="install-page">
   <header class="card intro">
     <div class="heading">
@@ -213,6 +219,11 @@
         to remove it instead.
       </p>
     {/if}
+    {#if localMods.length && app.live.error}<ErrorNote
+        title="Could not load the local mods"
+        text={app.live.error}
+        onretry={() => loadLocalMods()}
+      />{/if}
     {#if snapshotLoading}<p class="small muted" role="status">
         Loading installed mods…
       </p>

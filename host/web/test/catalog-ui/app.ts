@@ -7,6 +7,7 @@ export const app = {
   allowUntrusted: true,
   fw: { version: "01.00.1600" },
   bundle: null as { meta: { sdk: string; mods: { manifest: unknown }[] } } | null,
+  live: { error: null as string | null },
   localBundle: null as { meta: { sdk: string; mods: { manifest: unknown }[] }; files: Map<string, Uint8Array> } | null,
   busy: null,
   status: { installed: true },
