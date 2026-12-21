@@ -51,8 +51,13 @@ app.snapshot = {
 const target = document.getElementById("app")!;
 let page = mount(MarketplaceInstall, { target });
 // a look at a mod's details and history Back: SvelteKit captures the page's snapshot, then restores it
-(globalThis as unknown as { leaveAndComeBack: () => Promise<void> }).leaveAndComeBack = async () => {
-  captureSnapshots();
+const remount = async () => {
   await unmount(page);
   page = mount(MarketplaceInstall, { target });
+};
+// the installer shows again in the same history entry (after an install, the overview shows instead of it)
+(globalThis as unknown as { remount: () => Promise<void> }).remount = remount;
+(globalThis as unknown as { leaveAndComeBack: () => Promise<void> }).leaveAndComeBack = async () => {
+  captureSnapshots();
+  await remount();
 };

@@ -2,6 +2,7 @@
   import { onDestroy, onMount } from "svelte";
   import { goto, snapshot as historySnapshot } from "$app/navigation";
   import { resolve } from "$app/paths";
+  import { page } from "$app/state";
   import { app, localMods, type MarketplacePreview } from "#web/app.svelte.ts";
   import { fitsRamInstall } from "#core/plan.ts";
   import type { KnownMod } from "#core/mod/proxy.ts";
@@ -176,7 +177,6 @@
     const selected = preview.prepared.plan.mods
       .filter((mod) => !mod.manifest.id.startsWith("core."))
       .map((mod) => mod.manifest.id);
-    // a successful install shows its progress instead of this page, so the choices go with it;
     // whatever happened, a plan is prepared again for the goggles as they are now
     void app.install(selected, {
       ram,
@@ -184,6 +184,10 @@
       downgrade: !!preview.downgrade,
     }).finally(() => {
       preview = null;
+      // after a successful install nothing comes back: SvelteKit would restore this history entry's
+      // choices when the installer shows again in it, and replacing the entry drops them
+      if (app.error === null && app.claimError === null)
+        void goto(page.url.href, { shallow: true, replace: true, state: page.state });
     });
   }
 </script>

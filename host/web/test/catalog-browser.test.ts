@@ -95,6 +95,7 @@ async function withCatalog(scenario: string, body: (page: Page) => Promise<void>
         { find: /^#web\/app\.svelte\.ts$/, replacement: `${ui}app.ts` },
         { find: "$app/paths", replacement: `${ui}paths.ts` },
         { find: "$app/navigation", replacement: `${ui}navigation.ts` },
+        { find: "$app/state", replacement: `${ui}state.ts` },
       ] },
       define: { "import.meta.env.VITE_TG_MOD_PROXY": JSON.stringify("https://proxy.example") },
       server: { host: "127.0.0.1", port: 0, fs: { allow: [root] }, hmr: false },
@@ -256,5 +257,28 @@ test("back from a mod's details, the choices and filters are restored", { skip: 
     assert.deepEqual([shown.repository, shown.checked, shown.selected], [B, true, "1 mod selected"], "B's release is still chosen");
     assert.equal(await page.eval<string>(`document.querySelector('input[type="search"]').value`), "useful", "the search is kept");
     assert.deepEqual(await preview(page), { selections: [`${B}@v1.0.0`], remove: [], local: [] });
+  });
+});
+
+test("after a successful install, the installer starts empty when it shows again in the same history entry", { skip: !chrome && "needs Chrome or Chromium (CHROME)", timeout: 120000 }, async () => {
+  await withCatalog("installed", async (page) => {
+    await page.until("the alpha card", `${CARD}?.querySelector('select[name="repository"]')`);
+    await chooseRepository(page, B);
+    await page.eval("window.leaveAndComeBack()");
+    await page.until("B restored", `${CARD}?.querySelector('h3 a')?.getAttribute("href").startsWith("/mod/github.com/owner-b/")`);
+
+    await page.eval("window.app.previewOk = true");
+    await page.eval(`[...document.querySelectorAll("button")].find((b) => b.textContent.trim() === "Preview").click()`);
+    await page.until("the plan", `[...document.querySelectorAll("button")].some((b) => b.textContent.trim() === "Install permanently")`);
+    await page.eval(`[...document.querySelectorAll("button")].find((b) => b.textContent.trim() === "Install permanently").click()`);
+    await page.until("the install", "window.app.installs === 1");
+    await page.until("the plan dropped", `[...document.querySelectorAll("button")].some((b) => b.textContent.trim() === "Preview")`);
+
+    await page.eval("window.app.previewOk = false");
+    await page.eval("window.remount()");
+    await page.until("the alpha card again", `${CARD}?.querySelector('select[name="repository"]')`);
+    const shown = await card(page);
+    assert.deepEqual([shown.repository, shown.checked], [A, true], "the installed release is shown, not the installed choice of B");
+    assert.deepEqual(await preview(page), { selections: [], remove: [], local: [] });
   });
 });
