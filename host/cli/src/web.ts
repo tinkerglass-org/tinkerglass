@@ -191,7 +191,7 @@ export function staticServer(dir: string) {
     if (!p.startsWith(root)) { res.writeHead(403).end(); return; }
     if (existsSync(p) && statSync(p).isDirectory()) p = join(p, "index.html");
     if (!existsSync(p) && existsSync(`${p}.html`)) p = `${p}.html`;
-    if (!existsSync(p) && /^\/mod\/(?:local(?:\/[^/]+)?|installed\/[^/]+|[^/]*\.[^/]+\/[^/]+\/[^/]+(?:\/[^/]+)?)\/?$/.test(url)) p = join(root, "fallback.html");
+    if (!existsSync(p) && /^\/mod\/(?:installed\/[^/]+|[^/]*\.[^/]+\/[^/]+\/[^/]+(?:\/[^/]+)?)\/?$/.test(url)) p = join(root, "fallback.html");
     if (!existsSync(p)) { res.writeHead(404).end("not found"); return; }
     res.writeHead(200, { "content-type": TYPES[extname(p)] ?? "application/octet-stream", "cache-control": "no-store" });
     res.end(readFileSync(p));

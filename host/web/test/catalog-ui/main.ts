@@ -1,12 +1,11 @@
 // The marketplace page of the web app, mounted with a fake marketplace proxy and a fake installed snapshot, for
-// the browser test of the catalog's repository dropdown. ?scenario=local: as installed, with a local checkout of alpha.
-// ?scenario=installed: alpha is installed from repository A at
+// the browser test of the catalog's repository dropdown. ?scenario=installed: alpha is installed from repository A at
 // a release the marketplace lists; ?scenario=unlisted: from A at a release it no longer lists. Repositories A and
 // B both list alpha 1.0.0.
 import { mount } from "svelte";
 import { validateManifest } from "../../../core/src/mod/manifest.ts";
 import MarketplaceInstall from "../../src/lib/components/MarketplaceInstall.svelte";
-import { app, localMods } from "./app.ts";
+import { app } from "./app.ts";
 
 const A = "https://github.com/owner-a/alpha-mod";
 const B = "https://github.com/owner-b/alpha-mod";
@@ -31,10 +30,6 @@ globalThis.fetch = async (input) => {
 
 const scenario = new URLSearchParams(location.search).get("scenario");
 const listed = scenario !== "unlisted";
-if (scenario === "local") {
-  localMods.push({ id: "alpha", directory: "alpha" });
-  app.bundle = { meta: { sdk: "1.4.0", mods: [{ manifest: manifest("2.0.0") }] } };
-}
 app.snapshot = {
   dir: "/data/tinkerglass", version: "1.0.0",
   mods: [{

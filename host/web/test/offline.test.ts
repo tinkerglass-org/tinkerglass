@@ -71,8 +71,6 @@ test("pages, code and bundle come from the cache only, offline too", async () =>
   assert.equal(await (await w.fetch(`${BASE}mod/github.com/example/horizon_guide?x=1`, "navigate"))!.text(), "<html>shell 4</html>");
   assert.equal(await (await w.fetch(`${BASE}mod/github.com/example/horizon_guide/`, "navigate"))!.text(), "<html>shell 4</html>");
   assert.equal(await (await w.fetch(`${BASE}mod/github.com/example/horizon_guide/v1.0.0`, "navigate"))!.text(), "<html>shell 4</html>");
-  assert.equal(await (await w.fetch(`${BASE}mod/local/my%20mod`, "navigate"))!.text(), "<html>shell 4</html>");
-  assert.equal(await (await w.fetch(`${BASE}mod/local`, "navigate"))!.text(), "<html>shell 4</html>");
   const r = (await w.fetch(`${BASE}app?x=1`, "navigate"))!;   // as the static host: /app → /app/
   assert.equal(r.status, 301);
   assert.equal(r.headers.get("location"), `${BASE}app/?x=1`);
@@ -82,7 +80,7 @@ test("pages, code and bundle come from the cache only, offline too", async () =>
   assert.equal(await w.fetch(`${BASE}app/`, "cors", "POST"), undefined);
   assert.equal(await w.fetch(`${BASE}mod/github.com/example/horizon_guide`, "cors"), undefined);
   assert.equal(await w.fetch(`${BASE}mod/github.com/example/horizon_guide/extra/path`, "navigate"), undefined);
-  assert.equal(await w.fetch(`${BASE}mod/local/my-mod/extra`, "navigate"), undefined);
+  assert.equal(await w.fetch(`${BASE}mod/local/my-mod`, "navigate"), undefined);
   assert.equal(await w.fetch("https://other.test/tinkerglass/mod/github.com/example/horizon_guide", "navigate"), undefined);
 });
 

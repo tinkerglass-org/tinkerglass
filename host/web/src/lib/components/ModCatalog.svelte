@@ -4,7 +4,7 @@
   import { app } from "#web/app.svelte.ts";
   import { PREVIEW_PR } from "#web/site.ts";
   import { device, targetPlatform } from "#core/contract.ts";
-  import type { Manifest, ModMaturity } from "#core/mod/manifest.ts";
+  import type { ModMaturity } from "#core/mod/manifest.ts";
   import type { InstalledMod } from "#core/mod/installed.ts";
   import {
     listKnownMods,
@@ -15,7 +15,6 @@
     availableUpdates,
     catalogChoices,
     catalogReleases,
-    compatibleManifest,
     filterMods,
     isInstalledRelease,
     needsReplacement,
@@ -27,7 +26,6 @@
     repositoryOptions,
     sourceLabel,
     versionOptions,
-    LOCAL_VERSION,
     type ListedMod,
   } from "#web/mod-catalog.ts";
   import AvailableMod from "./AvailableMod.svelte";
@@ -36,7 +34,6 @@
   import MultiSelect from "./MultiSelect.svelte";
   import Icon from "./Icon.svelte";
 
-  type LocalMod = { id: string; directory: string; manifest?: Manifest };
   let {
     onselect,
     onversion,
@@ -45,9 +42,6 @@
     disabled = false,
     selected = [],
     revision = 0,
-    locals = [],
-    selectedLocal = [],
-    onselectLocal,
     browseAllWhenDisconnected = false,
     installed = [],
     removed = [],
@@ -61,9 +55,6 @@
     disabled?: boolean;
     selected?: string[];
     revision?: number;
-    locals?: LocalMod[];
-    selectedLocal?: string[];
-    onselectLocal?: (id: string) => void;
     browseAllWhenDisconnected?: boolean;
     installed?: InstalledMod[];
     removed?: string[];
@@ -141,19 +132,13 @@
   function versionsFor(mod: KnownMod) {
     return choicesByMod.get(modSelectionKey(mod)) ?? [];
   }
-  // a local build counts as chosen when picked, or when it is installed and nothing else replaces it
+  // an installed local build stays chosen while nothing removes or replaces it
   function localActive(id: string): boolean {
     return (
-      selectedLocal.includes(id) ||
-      (installed.some((mod) => mod.id === id && !!mod.local) &&
-        !removed.includes(id) &&
-        !selected.some((key) => key.endsWith(`\0${id}`)))
+      installed.some((mod) => mod.id === id && !!mod.local) &&
+      !removed.includes(id) &&
+      !selected.some((key) => key.endsWith(`\0${id}`))
     );
-  }
-  function toggleLocalItem(id: string) {
-    if (!selectedLocal.includes(id) && localActive(id))
-      onselectInstalled?.(id, true);
-    else onselectLocal?.(id);
   }
   function chooseVersion(mod: KnownMod) {
     variants = { ...variants, [modSelectionKey(mod)]: modVariantKey(mod) };
@@ -168,21 +153,8 @@
   const localUntrustedIds = $derived(
     new Set(
       installed
-        .filter((mod) => !!mod.local && !app.allowUntrusted && !locals.some((item) => item.id === mod.id))
+        .filter((mod) => !!mod.local && !app.allowUntrusted)
         .map((mod) => mod.id),
-    ),
-  );
-  const localMods = $derived(
-    locals.filter(
-      (mod) =>
-        !!mod.manifest &&
-        compatibleManifest(
-          mod.manifest,
-          platform,
-          firmwareVersion,
-          browseAllWhenDisconnected,
-          sdk,
-        ),
     ),
   );
   // one release per repository and mod ID
@@ -197,15 +169,11 @@
   );
   const releaseItems = $derived(
     releases.map(
-      (mod): ListedMod => ({
-        kind: "remote",
-        mod,
-        local: localMods.find((item) => item.id === mod.id),
-      }),
+      (mod): ListedMod => ({ kind: "remote", mod }),
     ),
   );
   // a card shows the repository that is selected, else the installed one while it stays installed, its release is one
-  // of the choices and no local checkout is active (cancelling a replacement returns to it), else the one picked in
+  // of the choices and no installed local build is active (cancelling a replacement returns to it), else the one picked in
   // its dropdown
   function shownRepository(id: string): string | undefined {
     const key = selected.find((value) => value.split("\0")[1] === id);
@@ -219,18 +187,12 @@
     if (!loaded) return [];
     const remote = mergeRepositories(releases, shownRepository);
     return [
-      // a local checkout of a listed mod is one more version in that mod's dropdown
-      ...localMods
-        .filter((mod) => !remote.some((item) => item.id === mod.id))
-        .map((mod): ListedMod => ({ kind: "local", mod })),
       ...(onselectInstalled
         ? installed
             .filter((mod) =>
               needsReplacement(mod) || localUntrustedIds.has(mod.id)
-                ? !remote.some((item) => item.id === mod.id) &&
-                  !localMods.some((item) => item.id === mod.id)
-                : !(mod.local && localMods.some((item) => item.id === mod.id)) &&
-                  !permitted.some(
+                ? !remote.some((item) => item.id === mod.id)
+                : !permitted.some(
                     (item) =>
                       item.id === mod.id &&
                       item.source.url === mod.release?.identity.source &&
@@ -240,13 +202,7 @@
             )
             .map((mod): ListedMod => ({ kind: "installed", mod }))
         : []),
-      ...remote.map(
-        (mod): ListedMod => ({
-          kind: "remote",
-          mod,
-          local: localMods.find((item) => item.id === mod.id),
-        }),
-      ),
+      ...remote.map((mod): ListedMod => ({ kind: "remote", mod })),
     ];
   });
   const previousOf = (mod: KnownMod) => installedBySourceKey.get(modSelectionKey(mod));
@@ -273,9 +229,7 @@
         item.kind === "installed" ||
         (item.kind === "remote" &&
           installed.some((mod) => mod.id === item.mod.id && !!mod.release)) ||
-        (item.kind === "remote" && (legacyIds.has(item.mod.id) || localUntrustedIds.has(item.mod.id))) ||
-        (item.kind === "local" &&
-          installed.some((mod) => mod.id === item.mod.id))
+        (item.kind === "remote" && (legacyIds.has(item.mod.id) || localUntrustedIds.has(item.mod.id)))
       );
     return (
       item.kind === "remote" &&
@@ -298,21 +252,14 @@
         bySource.has(item) || states.some((state) => matchesState(item, state)),
     );
   });
-  // a card switched to its local checkout installs the user's own build, not the untrusted release
-  const shownUntrusted = (item: ListedMod) =>
-    isUntrustedItem(item) && !(item.kind === "remote" && item.local && localActive(item.mod.id));
   const visible = $derived(
-    filterMods(stateFiltered, query, "all", status, sort, "all", trust, shownUntrusted),
+    filterMods(stateFiltered, query, "all", status, sort, "all", trust),
   );
-  const trustedVisible = $derived(visible.filter((item) => !shownUntrusted(item)));
-  const untrustedVisible = $derived(visible.filter(shownUntrusted));
+  const trustedVisible = $derived(visible.filter((item) => !isUntrustedItem(item)));
+  const untrustedVisible = $derived(visible.filter(isUntrustedItem));
   const itemKey = (item: ListedMod) =>
-    item.kind === "local"
-      ? `local:${item.mod.id}`
-      : item.kind === "installed"
-        ? `installed:${item.mod.id}`
-        : `remote:${item.mod.id}`;
-  // switching to a local checkout or another repository can move a card between the lists, which draws it anew
+    item.kind === "installed" ? `installed:${item.mod.id}` : `remote:${item.mod.id}`;
+  // switching to another repository can move a card between the lists, which draws it anew
   function keepFocus(item: ListedMod, dropdown: "version" | "repository") {
     const card = encodeURIComponent(itemKey(item));
     void tick().then(() => {
@@ -384,31 +331,18 @@
     const id = item.mod.id;
     const other = (key: string | null) =>
       selected.some((value) => value !== key && value.endsWith(`\0${id}`));
-    if (item.kind === "local") return localActive(id);
-    if (item.kind === "installed")
-      return (
-        !removed.includes(id) && !selectedLocal.includes(id) && !other(null)
-      );
+    if (item.kind === "installed") return !removed.includes(id) && !other(null);
     const key = modSelectionKey(item.mod);
     return (
-      (!!item.local && localActive(id)) ||
       selected.includes(key) ||
-      (!!installedVariants[key] &&
-        !removed.includes(id) &&
-        !selectedLocal.includes(id) &&
-        !other(key))
+      (!!installedVariants[key] && !removed.includes(id) && !other(key))
     );
   }
   // what select all acts on: the shown mods that can be toggled, one per mod ID
   const toggleable = $derived.by(() => {
     const ids = new Set<string>();
     return visible.filter((item) => {
-      const handler =
-        item.kind === "local"
-          ? onselectLocal
-          : item.kind === "installed"
-            ? onselectInstalled
-            : onselect || onselectLocal;
+      const handler = item.kind === "installed" ? onselectInstalled : onselect;
       if (
         !handler ||
         ids.has(item.mod.id) ||
@@ -428,10 +362,7 @@
       (entry) => itemSelected(entry) !== select,
     )) {
       const id = item.mod.id;
-      if (item.kind === "local") toggleLocalItem(id);
-      else if (item.kind === "installed")
-        onselectInstalled?.(id, itemSelected(item));
-      else if (item.local && localActive(id)) toggleLocalItem(id);
+      if (item.kind === "installed") onselectInstalled?.(id, itemSelected(item));
       else onselect?.(item.mod, itemSelected(item));
     }
   }
@@ -598,27 +529,7 @@
     No mods match these filters.
   </p>{/if}
 {#snippet card(item: ListedMod)}
-  {#if item.kind === "local"}
-    <AvailableMod
-      id={item.mod.id}
-      manifest={item.mod.manifest}
-      local
-      selected={localActive(item.mod.id)}
-      versions={versionOptions([], () => false, item.mod)}
-      versionValue={LOCAL_VERSION}
-      migration={migration(item, localActive(item.mod.id))}
-      detailHref={resolve(
-        "/mod/local/[[dir]]",
-        item.mod.directory
-          ? { dir: encodeURIComponent(item.mod.directory) }
-          : {},
-      )}
-      {disabled}
-      onselect={onselectLocal
-        ? () => toggleLocalItem(item.mod.id)
-        : undefined}
-    />
-  {:else if item.kind === "installed"}
+  {#if item.kind === "installed"}
     {@const isSelected = itemSelected(item)}
     <AvailableMod
       id={item.mod.id}
@@ -636,7 +547,6 @@
     {@const previous = previousOf(item.mod)}
     {@const updates = updatesOf(item.mod)}
     {@const versions = versionsFor(item.mod)}
-    {@const localSelected = !!item.local && localActive(item.mod.id)}
     {@const isSelected = itemSelected(item)}
     <AvailableMod
       id={item.mod.id}
@@ -645,9 +555,9 @@
       tag={item.mod.tag}
       stars={item.mod.stars}
       downloads={item.mod.downloads}
-      attestations={localSelected ? null : item.mod.attestations}
-      trust={localSelected ? undefined : item.mod.trust}
-      origin={localSelected ? undefined : sourceLabel(item.mod) ?? undefined}
+      attestations={item.mod.attestations}
+      trust={item.mod.trust}
+      origin={sourceLabel(item.mod) ?? undefined}
       replaces={replacedOwner(item.mod, installed) ?? undefined}
       migration={migration(item, isSelected)}
       versions={versionOptions(
@@ -656,20 +566,13 @@
           installedReleaseKeys.has(
             `${item.mod.source.url}\0${item.mod.id}\0${modVariantKey(release)}`,
           ),
-        item.local,
       )}
-      versionValue={localSelected
-        ? LOCAL_VERSION
-        : modVariantKey(item.mod)}
+      versionValue={modVariantKey(item.mod)}
       repositories={repositoryOptions(releases, item.mod.id)}
       repository={item.mod.source.url}
       onrepository={(url) => chooseRepository(item, url)}
       onversion={(variant) => {
         keepFocus(item, "version");
-        if (variant === LOCAL_VERSION) {
-          if (item.local && !localSelected) onselectLocal?.(item.mod.id);
-          return;
-        }
         const mod = versions.find(
           (choice) => modVariantKey(choice) === variant,
         );
@@ -685,13 +588,9 @@
         : undefined}
       selected={isSelected}
       {disabled}
-      onselect={localSelected
-        ? () => toggleLocalItem(item.mod.id)
-        : onselect
-          ? () => onselect?.(item.mod, isSelected)
-          : undefined}
+      onselect={onselect ? () => onselect?.(item.mod, isSelected) : undefined}
     >
-      {#if isSelected && !localSelected && selectedVariants[key] && selectedVariants[key] !== modVariantKey(item.mod)}
+      {#if isSelected && selectedVariants[key] && selectedVariants[key] !== modVariantKey(item.mod)}
         <ErrorNote
           title="Version unavailable"
           text="Selected release variant is no longer available or compatible. Select another version."

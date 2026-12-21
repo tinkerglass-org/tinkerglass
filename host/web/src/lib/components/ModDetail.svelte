@@ -4,7 +4,7 @@
   import { goto } from "$app/navigation";
   import AuthorLinks from "./AuthorLinks.svelte";
   import { targetPlatform } from "#core/contract.ts";
-  import { app, localMods } from "#web/app.svelte.ts";
+  import { app } from "#web/app.svelte.ts";
   import { modVariantKey, safeModLink, spdxLicenseUrl, versionOptions } from "#web/mod-catalog.ts";
   import { loadModDetails, type ModDetails, type ModDetailsTarget } from "#web/mod-details.ts";
   import { listKnownMods, proxiedArchiveUrl } from "#web/mod-proxy.ts";
@@ -42,11 +42,9 @@
     error = "";
     detail = null;
     untrack(() => loadModDetails(current, {
-      locals: localMods,
       platform: app.fw?.platform ?? targetPlatform(),
       firmware: app.fw?.version ?? "",
       listKnownMods,
-      loadBundle: () => app.loadBundle(),
       installedSnapshot: () => app.installedSnapshot(),
       currentBundle: () => app.bundle,
     }))

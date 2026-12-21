@@ -8,7 +8,6 @@ import type { ModTrust } from "#core/mod/trust.ts";
 import { compatibleReleases, modVariantKey } from "#web/mod-catalog.ts";
 
 export type ModDetailsTarget =
-  | { kind: "local"; directory: string }
   | { kind: "remote"; source: string; tag?: string; id?: string; sha256?: string }
   | { kind: "installed"; id: string };
 
@@ -21,8 +20,8 @@ export type ModDetails = {
 };
 
 export async function loadModDetails(target: ModDetailsTarget, deps: {
-  locals: { id: string; directory: string }[]; platform: string; firmware: string;
-  listKnownMods: () => Promise<(KnownMod & { trust?: ModTrust })[]>; loadBundle: () => Promise<Bundle>;
+  platform: string; firmware: string;
+  listKnownMods: () => Promise<(KnownMod & { trust?: ModTrust })[]>;
   installedSnapshot: () => Promise<InstalledMods | null>; currentBundle: () => Bundle | null;
 }): Promise<ModDetails> {
   checkTarget(target);
@@ -44,14 +43,6 @@ export async function loadModDetails(target: ModDetailsTarget, deps: {
       versions: compatible.filter((item) => item.id === mod.id)
         .map(({ tag, version, sha256 }) => ({ tag, version, sha256 })) };
   }
-  if (target.kind === "local") {
-    const local = deps.locals.find((item) => item.directory === target.directory);
-    if (!local) throw new Error("This local checkout is not available on this server.");
-    const bundle = await deps.loadBundle();
-    const mod = bundle.meta.mods.find((item) => item.manifest.id === local.id);
-    if (!mod) throw new Error("Local mod details are missing from the current bundle.");
-    return { manifest: mod.manifest, origin: "Local checkout" };
-  }
   const snapshot = await deps.installedSnapshot();
   const mod = snapshot?.mods.find((item) => item.id === target.id);
   if (!mod) throw new Error("This mod is not installed on the connected goggles.");
@@ -71,8 +62,5 @@ function checkTarget(target: ModDetailsTarget): void {
     if (target.tag !== undefined && !/^v?\d[0-9A-Za-z.+-]{0,63}$/.test(target.tag)) throw new Error("Invalid release tag.");
     if (target.id !== undefined && !/^[a-z][a-z0-9_]{1,31}$/.test(target.id)) throw new Error("Invalid mod ID.");
     if (target.sha256 !== undefined && !/^[0-9a-f]{64}$/.test(target.sha256)) throw new Error("Invalid archive digest.");
-  } else if (target.kind === "local") {
-    if (target.directory === "." || target.directory === ".." || /[\/\0]/.test(target.directory))
-      throw new Error("Invalid local mod directory.");
   } else if (!/^[a-z][a-z0-9_]{1,31}$/.test(target.id)) throw new Error("Invalid mod ID.");
 }

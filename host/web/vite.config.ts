@@ -33,8 +33,6 @@ export default defineConfig({
         async adapt(builder) {
           await staticAdapter.adapt(builder);
           writeFileSync(fileURLToPath(new URL("build/_redirects", import.meta.url)),
-            `${base}/mod/local ${base}/fallback 200\n${base}/mod/local/ ${base}/fallback 200\n` +
-            `${base}/mod/local/:dir ${base}/fallback 200\n${base}/mod/local/:dir/ ${base}/fallback 200\n` +
             `${base}/mod/installed/:id ${base}/fallback 200\n${base}/mod/installed/:id/ ${base}/fallback 200\n` +
             `${base}/mod/:host/:owner/:repo ${base}/fallback 200\n${base}/mod/:host/:owner/:repo/ ${base}/fallback 200\n` +
             `${base}/mod/:host/:owner/:repo/:tag ${base}/fallback 200\n${base}/mod/:host/:owner/:repo/:tag/ ${base}/fallback 200\n`);

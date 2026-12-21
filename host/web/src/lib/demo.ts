@@ -139,7 +139,7 @@ export async function demo(name: string) {
     }
     case "overview": connect(); app.status = status(); app.screen = "overview"; break;
     case "lost": connect(); app.status = status(); app.screen = "overview"; app.lost = true; break;
-    case "try": connect(); app.status = status({ ram: true }); app.screen = "overview"; break;
+    case "temporary": connect(); app.status = status({ ram: true }); app.screen = "overview"; break;
     case "boot-on": connect(); app.status = status({ armed: true, boot_trigger: true, last_boot: "2026-11-23T08:12:40.000Z ok" }); app.screen = "overview"; break;
     case "boot-paused": connect(); app.status = status({ armed: true, attempts: 2, last_boot: "2026-11-23T08:12:40.000Z failed: boot start paused until `tg arm`" }, false); app.screen = "overview"; break;
     case "crash": connect(); app.status = status({ last_crash: "2026-11-23T08:12:40Z SIGSEGV in dji_glasses; suspect=pcdisplay; breadcrumb init" }, false); app.screen = "overview"; break;

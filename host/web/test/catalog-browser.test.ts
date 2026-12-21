@@ -1,6 +1,6 @@
 // The marketplace page in a real browser: a Vite dev server serves it (catalog-ui/) over a fake marketplace proxy
 // and a fake installed snapshot, and Chromium is driven over the DevTools protocol (select changes, checkbox clicks,
-// the Preview button). Skipped where there is no Chrome or Chromium (set CHROME to point at one).
+// the Review button). Skipped where there is no Chrome or Chromium (set CHROME to point at one).
 import assert from "node:assert/strict";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { test } from "node:test";
@@ -162,12 +162,12 @@ const chooseVersion = async (page: Page, value: string) => {
   await page.until(`${value} chosen`, `${CARD}.querySelector('select[name="version"]').value === ${JSON.stringify(value)}`);
 };
 const toggle = (page: Page) => page.eval(`${CARD}.querySelector('input[type="checkbox"]').click()`);
-/** what the Preview button would send: the selected releases and the mods to remove */
+/** what the Review button would send: the selected releases and the mods to remove */
 async function preview(page: Page) {
   const before = await page.eval<number>("window.app.previews.length");
-  await page.eval(`[...document.querySelectorAll("button")].find((b) => b.textContent.trim() === "Preview").click()`);
-  await page.until("a preview request", `window.app.previews.length > ${before}`);
-  return page.eval<{ selections: string[]; remove: string[]; local: string[] }>("window.app.previews.at(-1)");
+  await page.eval(`[...document.querySelectorAll("button")].find((b) => b.textContent.trim() === "Review").click()`);
+  await page.until("a review request", `window.app.previews.length > ${before}`);
+  return page.eval<{ selections: string[]; remove: string[] }>("window.app.previews.at(-1)");
 }
 
 test("cancelling a replacement shows the installed repository again; removing the install keeps the remembered one", { skip: !chrome && "needs Chrome or Chromium (CHROME)", timeout: 120000 }, async () => {
@@ -181,7 +181,7 @@ test("cancelling a replacement shows the installed repository again; removing th
     shown = await card(page);
     assert.deepEqual([shown.repository, shown.checked], [B, true], "switching a kept mod to B selects B's release");
     assert.match(shown.text, /installing this replaces it/);
-    assert.deepEqual(await preview(page), { selections: [`${B}@v1.0.0`], remove: [], local: [] });
+    assert.deepEqual(await preview(page), { selections: [`${B}@v1.0.0`], remove: [] });
 
     await toggle(page);
     await page.until("the installed repository again", `${CARD}.querySelector('h3 a').getAttribute("href").startsWith("/mod/github.com/owner-a/")`);
@@ -189,13 +189,13 @@ test("cancelling a replacement shows the installed repository again; removing th
     assert.equal(shown.selectValue, A, "and the dropdown agrees");
     assert.deepEqual([shown.repository, shown.checked, shown.selected], [A, true, "1 mod selected"], "unchecking B restores A, selected");
     assert.doesNotMatch(shown.text, /installing this replaces it/);
-    assert.deepEqual(await preview(page), { selections: [], remove: [], local: [] }, "no replacement by B is pending");
+    assert.deepEqual(await preview(page), { selections: [], remove: [] }, "no replacement by B is pending");
 
     await toggle(page);
     await page.until("A removed", `/Will be removed/.test(${CARD}.innerText)`);
     shown = await card(page);
     assert.deepEqual([shown.repository, shown.checked, shown.selected], [B, false, ""], "with A removed, the remembered B is shown");
-    assert.deepEqual(await preview(page), { selections: [], remove: ["alpha"], local: [] });
+    assert.deepEqual(await preview(page), { selections: [], remove: ["alpha"] });
   });
 });
 
@@ -211,33 +211,6 @@ test("an installed release the marketplace no longer lists does not pin the repo
     assert.deepEqual([shown.repository, shown.checked], [A, false]);
     await chooseRepository(page, B);
     assert.equal((await card(page)).repository, B);
-    assert.deepEqual(await preview(page), { selections: [], remove: [], local: [] });
-  });
-});
-
-test("choosing another repository while a local checkout is selected shows its releases and keeps the checkout", { skip: !chrome && "needs Chrome or Chromium (CHROME)", timeout: 120000 }, async () => {
-  await withCatalog("local", async (page) => {
-    await page.until("the alpha card", `${CARD}?.querySelector('select[name="repository"]')`);
-    let shown = await card(page);
-    const release = (letter: string) => `v1.0.0:${letter.repeat(64)}`;
-    assert.deepEqual([shown.repository, shown.version, shown.checked], [A, release("a"), true]);
-    assert.ok(shown.versions.includes("local"), "the card offers the local checkout");
-
-    await chooseVersion(page, "local");
-    shown = await card(page);
-    assert.deepEqual([shown.repository, shown.version, shown.checked, shown.selected], [A, "local", true, "1 mod selected"]);
-    assert.deepEqual(await preview(page), { selections: [], remove: [], local: ["alpha"] });
-
-    await chooseRepository(page, B);
-    shown = await card(page);
-    assert.equal(shown.selectValue, B);
-    assert.deepEqual(shown.versions.filter((value) => value !== "local"), [release("b")], "B's releases are listed");
-    assert.deepEqual([shown.version, shown.checked, shown.selected], ["local", true, "1 mod selected"], "the local checkout stays selected");
-    assert.deepEqual(await preview(page), { selections: [], remove: [], local: ["alpha"] }, "and nothing of B is staged");
-
-    await chooseVersion(page, release("b"));
-    shown = await card(page);
-    assert.deepEqual([shown.repository, shown.version, shown.checked], [B, release("b"), true], "choosing B's release replaces the checkout");
-    assert.deepEqual(await preview(page), { selections: [`${B}@v1.0.0`], remove: [], local: [] });
+    assert.deepEqual(await preview(page), { selections: [], remove: [] });
   });
 });

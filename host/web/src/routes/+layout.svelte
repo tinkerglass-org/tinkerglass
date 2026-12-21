@@ -65,11 +65,11 @@
           {/if}
         </span></div>
         {#if IS_DEV}
-          <span class="pv-body">This build may be unstable; use <a href={SITE_URL}>tinkerglass.org</a> for normal use. "Try" runs it until the goggles restart.</span>
+          <span class="pv-body">This build may be unstable; use <a href={SITE_URL}>tinkerglass.org</a> for normal use.</span>
           <!-- Temporary notice during the mod marketplace rollout; remove once settled. -->
           <span class="pv-body pv-note"><strong>Temporary notice:</strong> Expect occasional issues and breakage here while the mod marketplace is being rolled out. The current state is already on <a href={SITE_URL}>tinkerglass.org</a>, so please use that instead.</span>
         {:else}
-          <span class="pv-body">Nobody has reviewed it yet. Use it only if you trust the change. "Try" runs it until the goggles restart.</span>
+          <span class="pv-body">Nobody has reviewed it yet. Use it only if you trust the change.</span>
         {/if}
       </div>
     </div>

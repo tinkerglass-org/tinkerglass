@@ -2,8 +2,7 @@
   import { onDestroy, onMount } from "svelte";
   import { goto } from "$app/navigation";
   import { resolve } from "$app/paths";
-  import { app, localMods, type MarketplacePreview } from "#web/app.svelte.ts";
-  import { fitsRamInstall } from "#core/plan.ts";
+  import { app, type MarketplacePreview } from "#web/app.svelte.ts";
   import type { KnownMod } from "#core/mod/proxy.ts";
   import type { InstalledMods } from "#core/mod/installed.ts";
   import {
@@ -22,7 +21,6 @@
   import UsbClaimNote from "./UsbClaimNote.svelte";
 
   let selectedMods = $state<KnownMod[]>([]);
-  let selectedLocal = $state<string[]>([]);
   let files = $state<File[]>([]);
   let remove = $state<string[]>([]);
   let busy = $state(false);
@@ -34,14 +32,6 @@
   let snapshotLoading = $state(true);
   let snapshotError = $state("");
   const installed = $derived(snapshot?.mods ?? []);
-  const locals = $derived(
-    localMods.map(({ id, directory }) => ({
-      id,
-      directory,
-      manifest: app.bundle?.meta.mods.find((mod) => mod.manifest.id === id)
-        ?.manifest,
-    })),
-  );
   const selected = $derived(selectedMods.map(modSelectionKey));
   const selectedVariants = $derived(
     Object.fromEntries(
@@ -65,7 +55,6 @@
   }
   onMount(() => {
     void loadInstalled();
-    if (localMods.length) void app.loadBundle().catch(() => {});
   });
   onDestroy(() => {
     void app.releaseMarketplace();
@@ -81,19 +70,6 @@
     );
     selectedMods = next.requests;
     remove = next.removed;
-    selectedLocal = selectedLocal.filter((id) => id !== mod.id);
-    preview = null;
-  }
-  function toggleLocal(id: string) {
-    const wasSelected = selectedLocal.includes(id);
-    selectedLocal = wasSelected
-      ? selectedLocal.filter((item) => item !== id)
-      : [...selectedLocal, id];
-    selectedMods = selectedMods.filter((item) => item.id !== id);
-    remove =
-      wasSelected && installed.some((item) => item.id === id)
-        ? [...new Set([...remove, id])]
-        : remove.filter((item) => item !== id);
     preview = null;
   }
   function selectVersion(mod: KnownMod) {
@@ -104,7 +80,7 @@
     );
     if (
       selected.includes(key) ||
-      (previous && !remove.includes(mod.id) && !selectedLocal.includes(mod.id))
+      (previous && !remove.includes(mod.id))
     ) {
       selectedMods = selectedMods.filter((item) => item.id !== mod.id);
       if (
@@ -122,7 +98,6 @@
         ...selectedMods.filter((item) => item.id !== mod.id),
         mod,
       ];
-      selectedLocal = selectedLocal.filter((id) => id !== mod.id);
       remove = remove.filter((id) => id !== mod.id);
     }
     preview = null;
@@ -141,11 +116,11 @@
     busy = true;
     error = "";
     preview = null;
-    const requested = selectedMods, removals = remove, chosenFiles = files, installed = snapshot, local = selectedLocal;
+    const requested = selectedMods, removals = remove, chosenFiles = files, installed = snapshot;
     try {
-      const ready = await app.previewMarketplace(requested, removals, chosenFiles, installed, local);
-      // a selection that changed while it ran makes this plan stale
-      if (requested !== selectedMods || removals !== remove || chosenFiles !== files || installed !== snapshot || local !== selectedLocal) return;
+      const ready = await app.previewMarketplace(requested, removals, chosenFiles, installed);
+      // a selection that changed while it ran makes this review stale
+      if (requested !== selectedMods || removals !== remove || chosenFiles !== files || installed !== snapshot) return;
       preview = ready;
     } catch (e) {
       error = e instanceof Error ? e.message : String(e);
@@ -154,13 +129,12 @@
       catalogRevision++;
     }
   }
-  function apply(ram: boolean) {
+  function install() {
     if (!preview) return;
     const selected = preview.prepared.plan.mods
       .filter((mod) => !mod.manifest.id.startsWith("core."))
       .map((mod) => mod.manifest.id);
     void app.install(selected, {
-      ram,
       marketplace: preview,
       downgrade: !!preview.downgrade,
     });
@@ -173,7 +147,7 @@
       <span class="eyebrow">Marketplace</span>
       <h2>{installed.length ? "Install or remove mods" : "Install mods"}</h2>
       <p class="muted">
-        Check mods to install or keep them, uncheck installed mods to remove them, then review the plan.
+        Check mods to install or keep them, uncheck installed mods to remove them, then review the changes.
       </p>
     </div>
     {#if !app.status?.installed}<ExperimentalWarning />{/if}
@@ -223,16 +197,12 @@
         disabled={busy || adding}
         {selected}
         {installed}
-        {locals}
-        {selectedLocal}
-        onselectLocal={toggleLocal}
         removed={remove}
         onselectInstalled={(id, isSelected) => {
           remove = isSelected
             ? [...new Set([...remove, id])]
             : remove.filter((item) => item !== id);
           selectedMods = selectedMods.filter((item) => item.id !== id);
-          selectedLocal = selectedLocal.filter((item) => item !== id);
           preview = null;
         }}
         revision={catalogRevision}
@@ -280,11 +250,8 @@
       <div class="heading">
         <span class="eyebrow">Next step</span>
         <h2 id="review-heading">Review changes</h2>
-        <p class="small muted">Check the exact plan before anything is installed.</p>
+        <p class="small muted">See exactly what changes before anything is installed.</p>
       </div>
-      {#if selectedLocal.length}<p class="small muted">
-          Local checkouts can only be tried until restart.
-        </p>{/if}
       <div class="row">
         <button
           class="primary"
@@ -295,7 +262,7 @@
             snapshotLoading ||
             !!snapshotError}
         >
-          Preview
+          Review
         </button>
         {#if app.status?.installed}<button
             class="ghost"
@@ -309,7 +276,7 @@
           </button>{/if}
       </div>
       {#if error}<ErrorNote
-          title="Could not prepare the preview"
+          title="Could not prepare the review"
           text={error}
           ondismiss={() => {
             error = "";
@@ -326,7 +293,7 @@
         />{/if}
     </section>
   {:else}
-    <section class="card options" aria-label="Prepared plan">
+    <section class="card options" aria-label="Review">
       {#if preview.downgrade}
         <p class="note warn" role="alert">
           Platform downgrade: {preview.downgrade.from} → {preview.downgrade.to}.
@@ -335,37 +302,21 @@
       {/if}
       <ModReview
         prepared={preview.prepared}
-        localIds={selectedLocal}
         trustedIds={preview.trustedIds}
         currentVersion={preview.snapshot?.version ?? null}
         downgrade={!!preview.downgrade}
-        endsTry={!!preview.snapshot?.ram}
+        endsTemporary={!!preview.snapshot?.ram}
       />
       {#if !preview.localBuild}<InstallSpace plan={preview.prepared.plan} />{/if}
       <div class="row">
-        {#if !preview.localBuild}<button
-            class:primary={!preview.downgrade}
-            class:danger={!!preview.downgrade}
-            onclick={() => apply(false)}
-            disabled={busy ||
-              adding ||
-              !!app.busy}
-          >
-            {preview.downgrade
-              ? "Downgrade permanently"
-              : preview.snapshot?.ram
-                ? "End try and apply this plan"
-                : "Apply this plan"}
-          </button>{/if}
-        {#if app.backend.ram}<button
-          onclick={() => apply(true)}
-          disabled={busy ||
-            adding ||
-            !!app.busy ||
-            !fitsRamInstall(preview.prepared.plan)}
+        <button
+          class:primary={!preview.downgrade}
+          class:danger={!!preview.downgrade}
+          onclick={install}
+          disabled={busy || adding || !!app.busy}
         >
-          Try until restart
-        </button>{/if}
+          {preview.downgrade ? "Downgrade permanently" : "Install"}
+        </button>
         <button
           class="ghost"
           onclick={() => {
@@ -376,10 +327,6 @@
           Cancel
         </button>
       </div>
-      {#if !fitsRamInstall(preview.prepared.plan)}<ErrorNote
-          title="Too large for a temporary install"
-          text="This plan exceeds the RAM install size limit."
-        />{/if}
       {#if app.claimError !== null}<UsbClaimNote scroll />{/if}
       {#if app.error}<ErrorNote
           text={app.error}
