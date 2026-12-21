@@ -39,6 +39,7 @@ import { blackboxLinkOn, enableAdb, UsbClaimError } from "#core/usb.ts";
 import { makeBlackboxServiceRunner } from "#core/blackbox.ts";
 import { connection } from "./connection.svelte.ts";
 import { keptLog, keepLog } from "./keptlog.ts";
+import { LiveBundleLoader, type LiveBundleState } from "./live-bundle.ts";
 import { marketplaceDraft } from "./marketplace-draft.svelte.ts";
 import { linkCanTakeOver } from "./transport.ts";
 import { timeline, type Timeline } from "./progress.ts";
@@ -97,7 +98,10 @@ class App {
   status = $state<TgdStatus | null>(null);
   bundle = $state<Bundle | null>(null);
   /** The dev server's checkouts: kept apart from `bundle`, which is the build paired with this page. */
-  localBundle = $state<Bundle | null>(null);
+  live = $state<LiveBundleState>({ bundle: null, revision: null, error: null });
+  private liveLoader = new LiveBundleLoader(this.live, (method) => this.liveBundle(method),
+    (zip) => readBundle(zip, SOURCE));
+  get localBundle(): Bundle | null { return this.live.bundle; }
   lines = $state<string[]>(keptLog());
   error = $state<string | null>(null);
   /** set when WebUSB cannot claim the DUML interface (Connect shows the combined driver/udev help box) */
@@ -315,16 +319,10 @@ class App {
     return this.bundle = bundle;
   }
 
-  async loadLiveBundle(): Promise<Bundle | null> {
+  /** `ifChanged`: download only when the dev server has rebuilt since the last load. */
+  async loadLiveBundle(ifChanged = false): Promise<Bundle | null> {
     if (!import.meta.env.DEV || !import.meta.env.VITE_TG_LIVE_BUNDLE) return null;
-    try {
-      const response = await this.liveBundle();
-      this.localBundle = await readBundle(new Uint8Array(await response.arrayBuffer()), SOURCE);
-    } catch (e) {
-      this.localBundle = null;
-      throw e;
-    }
-    return this.localBundle;
+    return (await this.liveLoader.load(ifChanged)).bundle;
   }
 
   /** Run one operation: `busy` names it (an update waits for it, see UpdateNotice), errors
@@ -971,11 +969,7 @@ class App {
     let bundle: Bundle;
     let bundleRevision: string | undefined;
     if (localIds.length && import.meta.env.DEV && import.meta.env.VITE_TG_LIVE_BUNDLE) {
-      const response = await this.liveBundle();
-      bundleRevision = response.headers.get("x-tg-revision") ?? undefined;
-      if (!bundleRevision) throw new Error("local bundle has no revision");
-      bundle = await readBundle(new Uint8Array(await response.arrayBuffer()), SOURCE);
-      this.localBundle = bundle;
+      ({ bundle, revision: bundleRevision } = await this.liveLoader.load());
     } else {
       bundle = await this.loadBundle();
     }
@@ -1020,17 +1014,15 @@ class App {
       trustedIds: [...trustedIds], bundleRevision };
   }
 
-  private async liveBundle(): Promise<Response> {
-    const response = await fetch((asset as (p: string) => string)("__tg_live/bundle"), { cache: "no-store" });
-    if (!response.ok) throw new Error(await response.text());
+  private async liveBundle(method: "GET" | "HEAD" = "GET"): Promise<Response> {
+    const response = await fetch((asset as (p: string) => string)("__tg_live/bundle"), { cache: "no-store", method });
+    if (!response.ok) throw new Error((await response.text()) || `local bundle unavailable (HTTP ${response.status})`);
     return response;
   }
 
   private async checkLocalRevision(preview: MarketplacePreview): Promise<void> {
     if (!preview.bundleRevision) return;
-    const response = await this.liveBundle();
-    const revision = response.headers.get("x-tg-revision");
-    await response.body?.cancel();
+    const revision = (await this.liveBundle("HEAD")).headers.get("x-tg-revision");
     if (revision !== preview.bundleRevision)
       throw new Error("local mods changed; preview the plan again");
   }
