@@ -111,31 +111,7 @@ test("incompatible installation is rejected before device operations", async () 
   const unexpected = () => { throw new Error("device was touched"); };
   const dev: Device = { label: "test", sh: unexpected, push: unexpected, pull: unexpected };
   await assert.rejects(install(dev, bundle([mod("alpha", { sdk: "^2.0.0" })]), { mods: ["alpha"], bootStart: false },
-    { firmware: firmwareInfo("01.00.1600"), target: "vendor", log: () => {} }), /requires mod SDK/);
-});
-
-test("RAM install rejects oversized plans before preflight or device operations", async () => {
-  const unexpected = () => { throw new Error("device was touched"); };
-  const dev: Device = { label: "test", sh: unexpected, push: unexpected, pull: unexpected };
-  const b = bundle([]);
-  const selection = { mods: [], bootStart: false };
-  const initial = await makePlan(b, selection, "01.00.1600");
-  const generated = initial.files.reduce((sum, file) => sum + file.data.length, 0);
-  const limit = Math.floor(device.limits.ram_bytes / 3);
-  const path = "assets/test";
-  const data = new Uint8Array(limit - generated);
-  const entry: FileEntry = { path, size: data.length, sha256: await sha256Hex(data), mode: "0644", label: "file" };
-  b.meta.runtime.files.push(entry);
-  b.files.set(path, data);
-  let preflights = 0;
-  const options = { firmware: firmwareInfo("01.00.1600"), target: "ram" as const, log: () => {},
-    preflight: async () => { preflights++; throw new Error("preflight reached"); } };
-  await assert.rejects(install(dev, b, selection, options), /preflight reached/);
-  const oversized = new Uint8Array(data.length + 1);
-  b.meta.runtime.files[0] = { ...entry, size: oversized.length, sha256: await sha256Hex(oversized) };
-  b.files.set(path, oversized);
-  await assert.rejects(install(dev, b, selection, options), /install exceeds RAM size limit/);
-  assert.equal(preflights, 1);
+    { firmware: firmwareInfo("01.00.1600"), log: () => {} }), /requires mod SDK/);
 });
 
 test("planner enforces device file-count and path-length boundaries", async () => {
@@ -370,7 +346,7 @@ test("remote panels are indexed, read offline and rejected when incomplete or co
   await assert.rejects(incomplete.snapshot(), /incomplete installed panel/);
 });
 
-test("local checkout panel survives temporary preview with indexed metadata", async () => {
+test("local checkout panel survives a review with indexed metadata", async () => {
   const lib = strToU8("library"), html = strToU8("<p>panel</p>"), image = strToU8("image");
   const path = "mods/alpha/alpha.so";
   const meta: ModReleaseMeta = {

@@ -40,7 +40,6 @@ const knownSource = (value: unknown): string | undefined => {
 export interface InstalledMods {
   dir: string;
   version: string;
-  ram?: boolean;
   mods: InstalledMod[];
   /** flat layout (Goggles N3) only: the mod files that are not below `dir`, by bundle path */
   flat?: Record<string, string>;
@@ -52,7 +51,7 @@ export function installedPath(snapshot: Pick<InstalledMods, "dir" | "flat">, pat
 }
 
 function sameInstall(a: TgdStatus | null, b: TgdStatus | null): boolean {
-  return !!a?.installed && !!b?.installed && a.dir === b.dir && a.version === b.version && !!a.ram === !!b.ram &&
+  return !!a?.installed && !!b?.installed && a.dir === b.dir && a.version === b.version &&
     !!a.mods && !!b.mods && a.mods.length === b.mods.length &&
     a.mods.every((mod, i) => mod.id === b.mods![i].id && mod.version === b.mods![i].version && mod.kind === b.mods![i].kind);
 }
@@ -282,7 +281,7 @@ export async function readInstalledModsFrom(
     }
   }
   if (!sameInstall(current, await readStatus())) throw new Error("installed set changed while reading");
-  return { dir: current.dir, version: current.version, ram: !!current.ram, mods, ...(flat ? { flat: flatPaths } : {}) };
+  return { dir: current.dir, version: current.version, mods, ...(flat ? { flat: flatPaths } : {}) };
 }
 
 /** Read only the indexed panel files, without downloading the release or device binaries. */

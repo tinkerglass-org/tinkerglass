@@ -20,7 +20,7 @@ const st = (p: Partial<TgdStatus> & { info?: string | null; health?: string | nu
   return {
     ok: true, tgd: "x", installed: true, other_versions: [], boot_start_installed: true, boot_trigger: true,
     armed: false, disabled: false, attempts: 0, attempts_max: 2, build: { current: "b1", installed: "b1" },
-    last_boot: null, last_crash: null, stock_ui: "stopped", vendor_ro: true, ram: false, tree: null,
+    last_boot: null, last_crash: null, stock_ui: "stopped", vendor_ro: true, tree: null,
     usb: { enabled: true, active: false, restart: false }, battery: null,
     ...rest,
     session: {

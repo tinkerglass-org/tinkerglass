@@ -64,7 +64,7 @@ async function goggles() {
   const read = (path: string) => existsSync(join(root, path)) ? readFileSync(join(root, path), "utf8") : "";
   fakes.push(dev);
   return { dev, g, o, logs, root, read,
-    install: async (version: string, bootStart = false) => N3.install(g, await bundle(version), { mods: ["demo"], bootStart }, { ...o, firmware: dev.firmware, target: "vendor", healthTimeoutMs: 15000 }) };
+    install: async (version: string, bootStart = false) => N3.install(g, await bundle(version), { mods: ["demo"], bootStart }, { ...o, firmware: dev.firmware, healthTimeoutMs: 15000 }) };
 }
 
 test("install, settings, reload, start, stop and uninstall", async () => {
