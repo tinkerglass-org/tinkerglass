@@ -1,6 +1,8 @@
 <script module lang="ts">
-  type BackTarget = { href: string; label: string };
-  // kept across /mod/… route changes (version dropdown or tag redirect) so "Back" still points where the user came from
+  // `history`: the page before is the installer, which brings its choices back on a history Back
+  type BackTarget = { href: string; label: string; history?: boolean };
+  // kept across /mod/… route changes (version dropdown or tag redirect, which replace their history
+  // entry) so "Back" still points where the user came from
   let returnTo = $state<BackTarget | null>(null);
 </script>
 
@@ -39,12 +41,10 @@
     } else if (from.startsWith("/mod/")) {
       return;
     } else if (from === "/app/install") {
-      returnTo = { href: resolve("/app/install"), label: "Back to installer" };
+      returnTo = { href: resolve("/app/install"), label: "Back to installer", history: true };
     } else if (from === "/app") {
-      returnTo = {
-        href: resolve("/app"),
-        label: app.screen === "install" || app.screen === "marketplace" ? "Back to installer" : "Back to app",
-      };
+      const installer = app.screen === "install" || app.screen === "marketplace";
+      returnTo = { href: resolve("/app"), label: installer ? "Back to installer" : "Back to app", history: installer };
     } else {
       returnTo = null;
     }
@@ -111,7 +111,15 @@
 
 <section class="wrap stack page">
   <div>
-    <a href={back.href}>
+    <a
+      href={back.href}
+      onclick={(e) => {
+        // a new tab or window opens the link itself
+        if (!back.history || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+        e.preventDefault();
+        history.back();
+      }}
+    >
       ← {back.label}
     </a>
   </div>
@@ -137,7 +145,7 @@
           void goto(`${resolve("/mod/[host]/[owner]/[repo]/[tag]", {
             host: new URL(detail.source.url).hostname, owner: detail.source.owner, repo: detail.source.repo,
             tag: selected.tag,
-          })}?mod=${encodeURIComponent(detail.id ?? detail.manifest.id)}&sha256=${selected.sha256}`);
+          })}?mod=${encodeURIComponent(detail.id ?? detail.manifest.id)}&sha256=${selected.sha256}`, { replaceState: true });
         }} /></div>
       {/if}
       <ModFacts {manifest} source={detail.source} tag={detail.tag} stars={detail.stars} downloads={detail.downloads} attestations={detail.attestations} trust={detail.trust} />
