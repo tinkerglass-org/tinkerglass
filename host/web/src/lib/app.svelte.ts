@@ -6,8 +6,7 @@
 // interface of the tinkerglass USB mode, served by core.link while the mods run), or ADB, where the page starts its
 // bundle's own server (`tinkerglass_link --socket`); ADB's shell only starts that server (and the
 // developer tools use it). Connect uses the link when the goggles are in the tinkerglass mode and
-// the mods run. What the link cannot do (start stopped mods, end a temporary install from the CLI,
-// update a tinkerglass whose session cannot switch in place) closes the link, connects ADB and
+// the mods run. What the link cannot do (start stopped mods, update a tinkerglass whose session cannot switch in place) closes the link, connects ADB and
 // goes back to the link afterwards. Never both at once: ya-webadb takes the whole USB device.
 // A working transport is never switched. On a failure the page connects again in the default
 // order — the link once, then ADB — and keeps whatever answers; Reconnect does the same.
@@ -189,14 +188,14 @@ class App {
    *  need the tinkerglass mode, which only a power-on start enters by itself. */
   get usbStock(): boolean {
     const u = this.status?.usb;
-    return !!u && u.enabled && !u.active && !u.restart && !this.link && !this.status?.ram && !!this.status?.installed;
+    return !!u && u.enabled && !u.active && !u.restart && !this.link && !!this.status?.installed;
   }
   /** A boot.rc with another USB layout still loaded (an update without a restart): the switch
    *  waits for the next restart. Shown with the control link up too: the previous layout's mode
    *  can carry it. */
   get usbRestart(): boolean {
     const u = this.status?.usb;
-    return !!u?.restart && u.enabled && !u.active && !this.status?.ram && !!this.status?.installed;
+    return !!u?.restart && u.enabled && !u.active && !!this.status?.installed;
   }
   get bootState(): BootStartState { return bootStartState(this.status, !!this.fw?.bootStart); }
 
@@ -1000,7 +999,7 @@ class App {
     const goggles = this.g;
     if (!goggles) throw new Error("goggles disconnected");
     const snapshot = await this.previewSnapshot(goggles);
-    if (expected !== undefined && (snapshot?.dir !== expected?.dir || !!snapshot?.ram !== !!expected?.ram))
+    if (expected !== undefined && snapshot?.dir !== expected?.dir)
       throw new Error("installed set changed; reopen the mod catalogue");
     const bundle = await this.loadBundle();
     const platform = bundle.meta.mods.some((mod) => !isCore(mod.manifest.id)) ? localPlatformBundle(bundle) : bundle;
@@ -1044,16 +1043,12 @@ class App {
     const update = !!this.status?.installed;
     // over the USB link when the running session switches to the new version in place (its
     // supervisor hands over to a new tgd itself); else ADB with the page's server
-    const overLink = canSwitch(this.status, false);
+    const overLink = canSwitch(this.status);
     return this.guard(opts.downgrade ? "Downgrading" : update ? "Updating" : "Installing", () => this.changing(overLink, async (g0) => {
       const fw = this.fw ?? firmwareInfo(null);
       if (fw.status !== "supported" && !this.fwAccepted && !(await this.askFirmware(fw, "install"))) return;
-      let snapshot = await this.previewSnapshot(g0);
+      const snapshot = await this.previewSnapshot(g0);
       const confirmed = opts.marketplace;
-      // an install made from a reviewed set ends a temporary install (started from the CLI) as its first step
-      const endsTemporary = !!snapshot?.ram;
-      if (endsTemporary && !confirmed?.snapshot?.ram)
-        throw new Error("review the changes first: installing ends the temporary install");
       if (confirmed?.downgrade && (!this.devMode || !opts.downgrade))
         throw new Error("platform downgrades require Developer mode and an explicit downgrade confirmation");
       if (confirmed) {
@@ -1067,11 +1062,6 @@ class App {
         throw new Error("installed mods require a review of the changes; open Add or remove mods");
       }
       const bundle = confirmed?.prepared.bundle ?? await this.loadBundle();
-      if (endsTemporary) {
-        this.log("ending the temporary install");
-        await g0.link.leaveRam();
-        snapshot = await this.previewSnapshot(g0);
-      }
       this.op = {
         kind: opts.downgrade ? "downgrade" : update ? "update" : "install",
         title: opts.downgrade ? `Downgrading to ${bundle.meta.version}` : update ? `Updating to ${bundle.meta.version}` : "Installing tinkerglass",
@@ -1087,7 +1077,7 @@ class App {
       try {
         this.log(`installing over ${g.via === "usb" ? "the USB link" : "ADB"}`);
         const res = await backendOf(fw).install(g, bundle, { mods, bootStart: confirmed?.bootStart ?? !!this.status?.armed }, {
-          ...s, firmware: fw, target: "vendor",
+          ...s, firmware: fw,
           reconnected: (n) => { g = n; },
           preflight: async () => {
             if (JSON.stringify(snapshot) !== JSON.stringify(await this.previewSnapshot(g)))
@@ -1163,14 +1153,6 @@ class App {
     this.log(r.message);
     if (r.ending) this.ended = true;
     else this.status = await g.status();
-  }));
-
-  /** End a temporary install (started from the CLI) now, as a restart would: the stock UI is
-   *  back and the version on /vendor (if any) is current again. */
-  endTemporary = () => this.guard("Ending the temporary install", () => this.changing(false, async (g) => {
-    const r = await g.link.leaveRam();
-    this.log(r.message);
-    this.status = await g.status();
   }));
 
   /** Change some settings of a mod. A change that is not live reloads the UI: the goggles start

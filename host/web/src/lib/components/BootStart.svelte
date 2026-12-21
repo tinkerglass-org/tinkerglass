@@ -2,8 +2,6 @@
   // "Start automatically at power-on": the one switch that makes the mods persistent, with
   // when it turns itself off, the last boot and the failed-start counter. The text is
   // host/core's (the CLI prints the same). It sits inside the status card ("Mods are running").
-  import { goto } from "$app/navigation";
-  import { resolve } from "$app/paths";
   import { app } from "#web/app.svelte.ts";
   import { bootStartNote, bootStartPause, failedStarts, lastBoot } from "#core/bootstart.ts";
   import Icon from "./Icon.svelte";
@@ -14,29 +12,12 @@
   const pause = $derived(bootStartPause(s));
   const failed = $derived(failedStarts(s));
   const lb = $derived(lastBoot(s));
-  const ram = $derived(!!s?.ram);
   const fmt = (d: Date) => d.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
   let more = $state(false);
   // never on since this install: the step after checking the mods, so it stands out until then
   const next = $derived(bs === "off" && !!s?.installed && !s.last_boot);
-  // a temporary install (from the CLI) can't start at power-on (a restart ends it): offer what makes it possible instead
-  const keep = () => { app.screen = "install"; void goto(resolve("/app/install")); };
 </script>
 
-{#if ram}
-<div class="boot">
-  <div class="row between top">
-    <div class="title">
-      <span class="ico"><Icon name="power" size={22} /></span>
-      <div class="stack tight">
-        <h3>Temporary install</h3>
-        <span class="small muted">It runs until the goggles restart. Install it to keep it; then it can also start at power-on.</span>
-      </div>
-    </div>
-    <button class="primary" onclick={keep} disabled={!!app.busy}><Icon name="download" size={18} /> Install to keep it</button>
-  </div>
-</div>
-{:else}
 <div class="boot" class:on={bs === "on"} class:next>
   <div class="row between top">
     <div class="title">
@@ -99,7 +80,6 @@
     {/if}
   {/if}
 </div>
-{/if}
 
 <style>
   .boot { display: grid; gap: 14px; padding-top: 18px; border-top: 1px solid var(--line); }

@@ -305,7 +305,6 @@
         trustedIds={preview.trustedIds}
         currentVersion={preview.snapshot?.version ?? null}
         downgrade={!!preview.downgrade}
-        endsTemporary={!!preview.snapshot?.ram}
       />
       {#if !preview.localBuild}<InstallSpace plan={preview.prepared.plan} />{/if}
       <div class="row">

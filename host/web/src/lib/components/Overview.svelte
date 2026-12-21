@@ -20,12 +20,10 @@
 
   const s = $derived(app.status);
   const installedDir = $derived(app.status?.dir);
-  const installedRam = $derived(!!app.status?.ram);
   let marketplace = $state<InstalledMods | null>(null);
   let marketplaceError = $state("");
   $effect(() => {
     const g = app.g, dir = installedDir;
-    void installedRam;
     marketplace = null;
     marketplaceError = "";
     if (!g || !dir) return;
@@ -103,7 +101,7 @@
             {#if phase === "lost"}The page lost its connection to the goggles (the cable, the USB port,
             or another program took them over). This page picks them up again by itself once
             they are back. If the goggles were switched off and on, click Reconnect.
-            {:else if phase === "running"}Find them in the goggles' menu{s?.ram ? " until the goggles restart (a temporary install)" : app.bootState === "on" ? ", now and after every power-on" : " until you switch the goggles off"}.
+            {:else if phase === "running"}Find them in the goggles' menu{app.bootState === "on" ? ", now and after every power-on" : " until you switch the goggles off"}.
             {:else if phase === "starting"}The goggles' menu is restarting with the mods.
             {:else if phase === "paused"}Start at power-on is set to never (<code>tg boot never</code>): no mods start, here or at power-on.
             {:else}The goggles show their normal menu. Start the mods to use them.{/if}
@@ -132,9 +130,7 @@
     {#if app.finalCheck && app.progress}<Working slim />{/if}
     <div class="chips">
       <span class="chip" class:warn={!fwOk}><Icon name={fwOk ? "check" : "alert"} size={15} /> Firmware {app.fw?.version ?? "unknown"}{fwOk ? "" : " · untested"}</span>
-      <span class="chip"><Icon name="chip" size={15} /> tinkerglass {s?.version ?? ""}{s?.ram ? " · temporary" : ""}{#if s?.ram}
-          <button class="link" onclick={app.endTemporary} disabled={!!app.busy}
-            title="Ends the temporary install now, as a restart would: the stock UI comes back and the installed version on the goggles is current again.">End</button>{/if}</span>
+      <span class="chip"><Icon name="chip" size={15} /> tinkerglass {s?.version ?? ""}</span>
       {#if s?.battery}
         {@const b = s.battery}
         {@const temp = (b.temp_c10 / 10).toFixed(1)}

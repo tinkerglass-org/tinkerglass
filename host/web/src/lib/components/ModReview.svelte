@@ -3,13 +3,11 @@
   import { changeAction, platformAction, reviewWarnings } from "#web/mod-review.ts";
   import Icon from "./Icon.svelte";
 
-  let { prepared, trustedIds = [], currentVersion = null, downgrade = false, endsTemporary = false }: {
+  let { prepared, trustedIds = [], currentVersion = null, downgrade = false }: {
     prepared: LocalPlan | MarketplacePlan; trustedIds?: string[];
     /** tinkerglass' version on the goggles, null when it is not installed */
     currentVersion?: string | null;
     downgrade?: boolean;
-    /** a temporary install (started from the CLI) is running: installing ends it first */
-    endsTemporary?: boolean;
   } = $props();
   const platform = $derived(platformAction(currentVersion, prepared.plan.version, downgrade));
   const platformLabels = { install: "Install", keep: "Keep", update: "Update", downgrade: "Downgrade" };
@@ -99,21 +97,8 @@
       <span>{warnings.untrusted.join(", ")} {warnings.untrusted.length === 1 ? "does" : "do"} not come from the tinkerglass organization or a maintainer. Review their sources; mods run with device privileges.</span>
     </div>
   {/if}
-  {#if endsTemporary || platform !== "keep" || changed.length}
+  {#if platform !== "keep" || changed.length}
     <ul class="changes" aria-label="Changes">
-      {#if endsTemporary}
-        <li class="change">
-          <div class="change-head">
-            <div class="title"><strong>Temporary install</strong><span class="small muted">first step</span></div>
-            <span class="pill warn">End</span>
-          </div>
-          <p class="small muted">
-            Installing first ends the running temporary install: the stock UI returns, then these
-            changes are installed. If the install fails, the goggles keep what was on them before
-            the temporary install.
-          </p>
-        </li>
-      {/if}
       {#if platform !== "keep"}{@render platformCard()}{/if}
       {#each changed as change (change.id)}{@render modChange(change)}{/each}
     </ul>
