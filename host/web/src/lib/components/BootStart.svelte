@@ -17,7 +17,9 @@
   const ram = $derived(!!s?.ram);
   const fmt = (d: Date) => d.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
   let more = $state(false);
-  // a try can't start at power-on (a restart ends it): offer what makes it possible instead
+  // never on since this install: the step after checking the mods, so it stands out until then
+  const next = $derived(bs === "off" && !!s?.installed && !s.last_boot);
+  // a temporary install (from the CLI) can't start at power-on (a restart ends it): offer what makes it possible instead
   const keep = () => { app.screen = "install"; void goto(resolve("/app/install")); };
 </script>
 
@@ -35,7 +37,7 @@
   </div>
 </div>
 {:else}
-<div class="boot" class:on={bs === "on"}>
+<div class="boot" class:on={bs === "on"} class:next>
   <div class="row between top">
     <div class="title">
       <span class="ico"><Icon name="power" size={22} /></span>
@@ -45,6 +47,7 @@
           {#if bs === "unavailable"}Not possible on firmware {app.fw?.version ?? "unknown"}: start the mods from this app after each power-on.
           {:else if bs === "on"}On: {note.what.replace(/^The mods/, "the mods")}
           {:else if bs === "paused"}Turned itself off. It stays off until you turn it on again.
+          {:else if next}Check that the mods run as expected, then turn this on.
           {:else}Off: after a power-off the goggles start as usual, without mods, until you start them here.{/if}
         </span>
       </div>
@@ -100,6 +103,9 @@
 
 <style>
   .boot { display: grid; gap: 14px; padding-top: 18px; border-top: 1px solid var(--line); }
+  .boot.next { padding: 16px; border: 1.5px solid var(--accent); border-radius: var(--r-sm);
+    background: color-mix(in srgb, var(--accent-soft) 45%, var(--surface)); }
+  .next .ico { background: var(--accent-soft); color: var(--accent); }
   .top { align-items: flex-start; flex-wrap: nowrap; }
   .title { display: flex; gap: 14px; align-items: flex-start; min-width: 0; }
   .tight { gap: 4px; }
