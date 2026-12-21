@@ -124,6 +124,15 @@ test("local checkout update detection distinguishes identical, version-bumped, a
       { value: INSTALLED_LOCAL_VERSION, label: "v0.3.0 (installed, local)" },
     ],
   );
+  // no digest for the checkout (no release.json, or a bundle for another model): the same version is the installed build
+  const checkoutNoDigest = { manifest: manifest("alpha", "0.3.0") };
+  assert.equal(isSameLocalBuild(installedSame, checkoutNoDigest), true);
+  assert.equal(isSameLocalBuild(installedOld, checkoutNoDigest), false);
+  assert.equal(localChange(installedSame, checkoutNoDigest), undefined);
+  assert.deepEqual(
+    versionOptions([], () => false, checkoutNoDigest, installedSame),
+    [{ value: LOCAL_VERSION, label: "v0.3.0 (local, installed)" }],
+  );
 });
 
 test("catalog filters and sorts metadata without treating missing stars as zero", () => {

@@ -38,11 +38,14 @@ export function localCheckoutSha256(bundle: Bundle | null, id: string, platform?
   return undefined;
 }
 
+/** The checkout is the installed local build: same digest, or same version when the checkout's digest is unknown
+ *  (no release.json yet, or a live bundle for another goggles model). */
 export function isSameLocalBuild(
-  installed: Pick<InstalledMod, "local"> | undefined,
-  local: Pick<LocalCheckout, "sha256"> | undefined,
+  installed: Pick<InstalledMod, "version" | "local"> | undefined,
+  local: Pick<LocalCheckout, "manifest" | "sha256"> | undefined,
 ): boolean {
-  return !!installed?.local?.sha256 && !!local?.sha256 && installed.local.sha256 === local.sha256;
+  if (!installed?.local || !local) return false;
+  return local.sha256 ? installed.local.sha256 === local.sha256 : installed.version === local.manifest?.version;
 }
 
 export type LocalChange = "update" | "rebuild" | "older";
@@ -55,7 +58,7 @@ export function localChange(
 ): LocalChange | undefined {
   if (!installed?.local || !local?.manifest) return undefined;
   const next = local.manifest.version;
-  if (local.sha256 ? installed.local.sha256 === local.sha256 : installed.version === next) return undefined;
+  if (isSameLocalBuild(installed, local)) return undefined;
   const order = valid(next) && valid(installed.version) ? compare(next, installed.version) : next === installed.version ? 0 : 1;
   return order > 0 ? "update" : order === 0 ? "rebuild" : "older";
 }
