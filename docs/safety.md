@@ -209,9 +209,9 @@ mods on a few more units with the same firmware; other N3 firmware is untested.
 | Marketplace installed-release metadata | **validated on hardware** with locally built fixture releases and synthetic GitHub metadata; the on-demand download path is **not yet validated** on hardware |
 | Marketplace installation and migration | host transaction tests and **validated on hardware** with locally built fixture archives and synthetic GitHub metadata; not tested against a real GitHub release |
 | Marketplace selection and update preview | host-tested; review warnings and controls browser-tested with mocked plans; read-only on goggles and **not yet validated** on hardware; preview does not authorize or perform an install |
-| CLI temporary marketplace plans and installs | preview and target-bound confirmation host-tested; **not yet validated** on hardware |
+| CLI temporary marketplace plans and installs | review (`--dry-run`) and the question (`--yes` where it cannot ask) host-tested; **not yet validated** on hardware |
 | Marketplace plans from a local development bundle | platform extraction and selection host-tested; **not yet validated** on hardware |
-| Unified catalogue plans combining local checkouts, removals and remote releases | host-tested; temporary installs only when a checkout is selected; **not yet validated** on hardware |
+| Unified catalogue plans combining local checkouts, removals and remote releases | host-tested; temporary installs only when a checkout is selected (since the web app dropped local checkouts: `tg dev push` only); **not yet validated** on hardware |
 | Local mods upgraded to schema 3 | manifests and release/preview selection host-tested; **not yet validated** on hardware |
 | Local development temporary install with marketplace mods | **validated on hardware** with the former cache-based path; on-demand proxy downloads, explicitly selected releases and retained ZIP mods are host-tested but **not yet validated** on hardware |
 | Web app: persistent install from a temporary one (ends the try as the plan's first step, then installs the reviewed plan) | **not yet validated** on hardware |

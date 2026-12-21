@@ -1051,10 +1051,10 @@ One primary action per screen ([routes/app](../host/web/src/routes/app/+page.sve
    that needs ADB (install, stop, start, power-on start, the report, developer mode) closes the
    link and connects ADB; afterwards the app releases ADB and opens the link again when the mods
    run in the tinkerglass mode. Never both at once.
-2. **Install.** The mods as cards, the bundle's defaults ticked; Install (on `/vendor`, starts the
-   mods now; always the primary action) or "Just try it" (RAM until the goggles restart; over an
-   installed version only on previews). Boot start
+2. **Install.** The mods as cards; Review shows what changes, Install installs it (on `/vendor`,
+   starts the mods now). The app has no temporary install (that is the CLI's). Boot start
    is never switched on here: off on a first install, an armed one stays armed on an update.
+   Until it was first on, the overview highlights its switch as the step after the install.
    On an untested firmware without the connect-time question, Install asks once.
 3. **Progress.** Steps, a ring and the time left ([progress.ts](../host/web/src/lib/progress.ts)):
    the upload from measured bytes per second (an earlier upload's speed until then), the stock
@@ -1083,7 +1083,7 @@ for design work ([demo.ts](../host/web/src/lib/demo.ts); not in builds).
 
 ## Boot start
 
-Boot start is **opt-in** (`tg boot on`, or an install with `--boot-start`) and offered per firmware
+Boot start is **opt-in** (`tg boot on`, or its switch in the app) and offered per firmware
 (`contract/firmware.json`). On fw 01.00.1600 init reads no rc file from writable storage, so
 the start goes through DJI's saved-command hook: `tgd` plants one fixed command line in
 `/cache/upgrade_test`, `upgrade_test` runs it once on the next boot, it makes init parse

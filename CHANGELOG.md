@@ -6,6 +6,33 @@ Newest first.
 
 ## Unreleased
 
+### Changed
+
+- Every install is permanent, for users and developers alike: temporary installs into RAM are gone.
+  The web app's "Try until restart" is gone, `tg install --temporary` and `tg dev push --undo` are
+  removed, and `tg dev push` installs permanently through the same review, question and install as
+  `tg install` (a running session still switches to the new version in place; on the Goggles N3
+  too, which had no temporary install). Start at power-on is off after a first install, and every
+  other install leaves it as it was: while it is off, a restart brings back the stock goggles.
+  `tgd commit --ram` and `tgd leave-ram` are removed, and so are the control protocol's `LeaveRam`
+  request and its `ram` fields. A RAM try of an older version ends when the goggles restart; until
+  then installs, rollbacks and uninstalls are refused, as they would be lost with it.
+- `tg dev push --no-boot-start` turns start at power-on off before the install, so that a restart
+  brings back the stock goggles whatever the build does. Without it, the review says when a
+  development build will start at power-on.
+- The web app no longer lists or installs local mod checkouts: `tg dev push` installs them.
+- An installed mod is always kept, shown and updatable from its own source, whatever its origin
+  (an untrusted release, a local checkout, a ZIP): the web app's untrusted setting and `tg install
+  --allow-untrusted` gate mods that are not installed yet. `tg` also needs the flag to replace a
+  trusted installed release with an untrusted one, and its review names untrusted updates.
+- The web app's steps are Review (what changes) and Install; "plan" and "Preview" are gone.
+- Start at power-on stands out on the overview until the goggles first started with it on.
+- `tg install` is the one install command: it takes what `tg mod plan` and `tg mod apply` took,
+  shows the review and asks `[y/N]`. `--yes` installs without the question, `--dry-run` shows the
+  review only. `tg mod plan`, `tg mod apply`, `--confirm`,
+  and `tg install`'s `--mods`, `--boot-start` and `--no-boot-start` are removed (`tg boot on`).
+- `tg dev push`'s `--preview`/`--confirm` are now `--dry-run`/`--yes`, `--mods=a,b` is positional IDs.
+
 ### Console
 
 - Home's cards and rows can be selected: OK flips the mod's first switch or, without one,
@@ -56,7 +83,7 @@ Newest first.
   `/data/dji/tg-adb.sh` it runs when there is none (whole or not at all) and report a command that did
   not run or did not switch USB. A `boot-adb.sh` of another tool is neither run nor changed.
 - The app and `tg` read the installed mods, their panels and settings from the flat layout, so an
-  update keeps them and the plan shows what it removes. "Try until restart" is not offered there.
+  update keeps them and the plan shows what it removes.
 - Status, settings, files and logs of the Goggles N3 go through the same control protocol as the Goggles 3's:
   `tg` and the app run their own server there over ADB, with SELinux left enforcing.
 - `tg adb --serial=usb:<bus>-<port>` names one of two goggles with the same serial; a drone or a

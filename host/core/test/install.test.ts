@@ -568,7 +568,7 @@ test("a firmware without a boot trigger installs the rc but does not arm", async
   assert.equal((await status(f))?.armed, false);
 });
 
-test("install with --boot-start arms boot start and plants the trigger", async () => {
+test("an install with boot start on arms boot start and plants the trigger", async () => {
   const f = await goggles();
   const res = await install(f.g, await bundle("0.1.0"), { mods: [], bootStart: true }, f.opts());
   assert.equal(res.ok, true, res.error);

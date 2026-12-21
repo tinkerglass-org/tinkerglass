@@ -16,7 +16,7 @@ what this build supports. The O4 column describes [proposed support](https://git
 | Head tracking | MCU attitude stream through the hub | M7 MCU present, standalone head tracking unverified | No headset |
 | SELinux during a session | Permissive | Enforcing | Separate domain policy proposed |
 | Persistent install | Versioned directories under `/vendor/tinkerglass` | Flat vendor files and `/data/tinkerglass/current` | Installation proposed |
-| Try until restart | Available | Unavailable | RAM sessions proposed |
+| Temporary install until restart (CLI) | Available | Unavailable | RAM sessions proposed |
 | Start at power-on | Optional | Optional, off after installation | Unavailable |
 | tinkerglass USB mode | Available | Unavailable | Unverified |
 
