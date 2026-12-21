@@ -43,7 +43,7 @@ are never modified, and one click puts the goggles back the way they were.
 
 - **Non-destructive on-device runtime:** A 50 KB launcher/supervisor (`tgd`), preload loader, and isolated mod directories. `/system` is never written and stock files remain untouched. On any startup or health-check failure, tinkerglass rolls back to the previous version or falls back cleanly to the stock menu.
 - **Zero-install web app:** Connect via WebUSB, install in one click, and manage mods from an overview. Advanced tools (terminal, remote screen, raw status) live behind Developer mode. Works offline as an installable PWA.
-- **Scriptable CLI (`tg`):** Build, push RAM-only tries, stream unified logs, inspect status, and test pull requests from the terminal. Every command supports `--json`.
+- **Scriptable CLI (`tg`):** Build and install the working tree, stream unified logs, inspect status, and test pull requests from the terminal. Every command supports `--json`.
 
 ## Mods
 
@@ -71,7 +71,7 @@ Overview, turn on **Developer mode**, tick **Show and install untrusted mods**, 
 with **Mods** → **Add or remove mods**.
 
 The web app does not install local checkouts: place one in `mods-external/` and install it
-with `tg dev push`, until the goggles restart. See [Local mod checkouts](docs/dev.md#local-mod-checkouts).
+with `tg dev push`. See [Local mod checkouts](docs/dev.md#local-mod-checkouts).
 
 A mod is trusted when a verified attestation shows it was built in the `tinkerglass-org`
 organization or attested by a maintainer. Trust does not guarantee that a mod is safe.
@@ -116,7 +116,7 @@ The code is hosted on [github.com/tinkerglass-org](https://github.com/tinkerglas
 pnpm install            # Requires Node.js >= 24
 pnpm tg doctor          # Check local tools (adb, Android NDK, gh)
 pnpm tg web             # Build platform and start the dev app at http://localhost:5173/app/
-pnpm tg dev push        # Install the working tree until the goggles restart
+pnpm tg dev push        # Install the working tree
 pnpm tg logs -f         # Follow unified device, bridge, and kernel logs
 pnpm tg dev test        # Run host test suite (tgd safety, install flow, planner, DUML)
 ```
@@ -124,7 +124,7 @@ pnpm tg dev test        # Run host test suite (tgd safety, install flow, planner
 Development stays on a checkout with [pnpm](https://pnpm.io): `pnpm tg <command>` runs this tree's copy of `tg`; the docs write `tg`.
 The installed `tg` talks to the goggles (`tg status`, `install`, `config`, `logs`, …; `--pr=<n>` needs the [GitHub CLI](https://cli.github.com)).
 What builds from source (`tg dev build|pack|panel|proto|schema|test`, `tg web --build|--bundle|--base|--local-proxy`,
-`tg dev push` with local mods) needs a checkout; a bare `tg dev push` installs the bundle it carries until the goggles restart.
+`tg dev push` with local mods) needs a checkout; a bare `tg dev push` installs the bundle it carries.
 
 Documentation: [Development & releases](docs/dev.md) · [Writing a mod](docs/mods.md) · [Architecture](docs/architecture.md) · [Safety & hardware status](docs/safety.md) · [Agent instructions](AGENTS.md)
 

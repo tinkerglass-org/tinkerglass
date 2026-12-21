@@ -327,13 +327,6 @@ Paths are relative to the mod checkout. The build checks that each generated fil
 and options hash is current. Regenerate with `tg dev proto-mod --dir=<mod checkout>`; it
 requires the same nanopb generator as `tg dev proto`.
 
-The web app always installs permanently; a temporary install (until the goggles restart) is
-the CLI's `--temporary` and `tg dev push`. End a temporary install before `tg install` without
-`--temporary`, so the review includes the installed mod set (`tg dev push --undo`, or a
-restart). In the app an install made while a temporary one runs reviews the running set and
-lists "End the temporary install" as its first step; the install then ends it and installs
-what was reviewed. The overview's "End" next to the version does the first step alone.
-
 `tg mod fetch <URL>` downloads and
 validates a repository's latest stable release without installing it, adding it to the same
 registry and content-addressed cache as `tg mod proxy` (default `$XDG_CACHE_HOME/tinkerglass/mods`,
@@ -403,7 +396,6 @@ tg install https://github.com/owner/tinkerglass-mod-my_mod
 tg install --remove=old_mod
 tg install --updates --dry-run
 tg install ./tinkerglass-mod.zip
-tg install --updates --temporary
 pnpm tg dev build --core-only && tg install --bundle=out/tinkerglass-0.1.1.zip --updates
 ```
 
@@ -431,8 +423,7 @@ Each legacy mod must be explicitly
 removed or replaced by a repository URL or ZIP. The review reports source changes and validates the whole
 selection; `tg install` then asks `install? [y/N]` and installs the releases it just downloaded.
 Without a terminal (or with `--json`) it refuses unless given `--yes` (install without asking).
-`--temporary` installs the selection until the goggles restart; a temporary install has no
-start at power-on. The install stops if the installed set or the boot-start state changed since
+The install stops if the installed set or the boot-start state changed since
 the review.
 The web app downloads releases for its review; its Install button installs them. The new download path has not yet been validated on
 hardware or with a real private repository.
@@ -443,8 +434,7 @@ device-native mod code runs with device privileges.
 
 Goggles N3 (`zv300`, firmware `01.00.0900`) keeps SELinux enforcing and uses the flat `/vendor`
 layout: preload libraries and executables live as flat `/vendor/tg_*` files, data lives under
-`/data/tinkerglass/current`, `/vendor` cannot gain directories, and temporary installs and the
-tinkerglass USB mode are unavailable. A schema 3 mod installs there only when `platforms` lists `zv300` with a
+`/data/tinkerglass/current`, `/vendor` cannot gain directories, and the tinkerglass USB mode is unavailable. A schema 3 mod installs there only when `platforms` lists `zv300` with a
 range covering the firmware, and its code must respect those constraints.
 
 `tg dev check` is a static compatibility checker; it needs no goggles, adb or NDK:
@@ -827,6 +817,6 @@ New providers (screen grant, buttons) come through this repository as part of
 ```sh
 pnpm tg dev build --only=my_mod      # compile, ELF dependency check, size budget
 pnpm tg dev check my_mod             # static N3 compatibility check (manifest, source, built ELF with --release)
-pnpm tg dev push my_mod              # install until restart on G3 (ask before running on someone's goggles; N3 has none)
+pnpm tg dev push my_mod              # install it on the goggles (ask before running on someone's goggles)
 tg logs -f --mod=my_mod
 ```
