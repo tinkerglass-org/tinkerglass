@@ -257,7 +257,7 @@ test("license links use SPDX license pages only for single identifiers", () => {
 test("mod details reject route parameters no link produces", async () => {
   const deps = { locals: [], listKnownMods: async () => [], currentBundle: () => null, installedSnapshot: async () => null,
     platform: "zv902", firmware: "1.0.1600",
-    loadBundle: async (): Promise<Bundle> => { throw new Error("unreachable"); } };
+    loadLocalBundle: async (): Promise<Bundle> => { throw new Error("unreachable"); } };
   const targets: ModDetailsTarget[] = [
     { kind: "local", directory: "." }, { kind: "local", directory: ".." }, { kind: "local", directory: "../example" },
     { kind: "installed", id: "x" }, { kind: "installed", id: "" },
@@ -280,7 +280,7 @@ test("catalog and details preserve same-tag variant digests", async () => {
   const incompatible = { ...first, manifest: { ...base, platforms: { zv902: "^2.0.0" } } };
   const deps = { locals: [], platform: "zv902", firmware: "1.0.1600", listKnownMods: async () => [incompatible, second],
     currentBundle: () => null, installedSnapshot: async () => null,
-    loadBundle: async (): Promise<Bundle> => ({ source: "local", files: new Map(), meta: {
+    loadLocalBundle: async (): Promise<Bundle> => ({ source: "local", files: new Map(), meta: {
       schema: 1, name: "tinkerglass", version: "0.1.0", sdk: "1.0.0", runtime: { files: [] }, mods: [],
     } }) };
   const target = { kind: "remote" as const, source: source.url, tag: first.tag, id: first.id };
@@ -319,10 +319,10 @@ test("mod details resolve the exact source, checkout, or installed version", asy
     { id: "alpha", version: "1.0.0", release: null },
   ] };
   const deps = { locals: [{ id: "alpha", directory: "checkout-name" }], platform: "zv902", firmware: "1.0.1600",
-    listKnownMods: async () => [incompatible, mod, older], loadBundle: async () => bundle,
+    listKnownMods: async () => [incompatible, mod, older], loadLocalBundle: async () => bundle,
     currentBundle: () => bundle, installedSnapshot: async () => snapshot };
   assert.equal((await loadModDetails({ kind: "remote", source: source.url }, deps)).manifest.version, "2.0.0");
-  const noBundle = { ...deps, loadBundle: async (): Promise<Bundle> => { throw new Error("bundle unavailable"); } };
+  const noBundle = { ...deps, loadLocalBundle: async (): Promise<Bundle> => { throw new Error("bundle unavailable"); } };
   assert.equal((await loadModDetails({ kind: "remote", source: source.url }, noBundle)).manifest.version, "2.0.0");
   await assert.rejects(loadModDetails({ kind: "local", directory: "checkout-name" }, noBundle), /bundle unavailable/);
   assert.equal((await loadModDetails({ kind: "remote", source: source.url }, { ...deps, firmware: "" })).manifest.version, "3.0.0");
@@ -335,6 +335,10 @@ test("mod details resolve the exact source, checkout, or installed version", asy
   assert.deepEqual(otherDetails.versions?.map(({ tag }) => tag), ["v2.0.0", "v1.0.0"]);
   await assert.rejects(loadModDetails({ kind: "remote", source: source.url, tag: "v4.0.0" }, deps), /not in the marketplace/);
   assert.equal((await loadModDetails({ kind: "local", directory: "checkout-name" }, deps)).manifest.version, "1.0.0");
+  // a checkout shows what the live bundle (the catalogue's source) holds, not the page's static build
+  const rebuilt: Bundle = { ...bundle, meta: { ...bundle.meta, mods: [{ manifest: manifest("alpha", "1.1.0"), files: [] }] } };
+  assert.equal((await loadModDetails({ kind: "local", directory: "checkout-name" }, { ...deps, loadLocalBundle: async () => rebuilt })).manifest.version, "1.1.0");
+  await assert.rejects(loadModDetails({ kind: "local", directory: "checkout-name" }, { ...deps, loadLocalBundle: async () => null }), /missing/);
   assert.equal((await loadModDetails({ kind: "installed", id: "alpha" }, deps)).manifest.version, "1.0.0");
   await assert.rejects(loadModDetails({ kind: "remote", source: "https://github.com/other/example" }, deps), /not in the marketplace/);
   await assert.rejects(loadModDetails({ kind: "local", directory: "alpha" }, deps), /not available/);

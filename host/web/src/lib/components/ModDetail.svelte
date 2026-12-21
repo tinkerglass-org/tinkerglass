@@ -75,7 +75,7 @@
       platform: app.fw?.platform ?? targetPlatform(),
       firmware: app.fw?.version ?? "",
       listKnownMods,
-      loadBundle: () => app.loadBundle(),
+      loadLocalBundle: () => app.loadLiveBundle(),
       installedSnapshot: () => app.installedSnapshot(),
       currentBundle: () => app.bundle,
     }))
