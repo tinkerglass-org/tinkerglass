@@ -5,7 +5,7 @@ import { compareModCounts, type KnownMod } from "#core/mod/proxy.ts";
 import { modSource, type ModSource } from "#core/mod/source.ts";
 import type { InstalledMod } from "#core/mod/installed.ts";
 import { isTrusted, matchesTrust, TRUST_POLICY, type ModTrust, type TrustRole } from "#core/mod/trust.ts";
-import { gt, prerelease, rcompare, satisfies, valid } from "semver";
+import { compare, gt, prerelease, rcompare, satisfies, valid } from "semver";
 
 export interface LocalCheckout { id: string; directory: string; manifest?: Manifest; sha256?: string }
 
@@ -42,13 +42,45 @@ export function isSameLocalBuild(
   return !!installed?.local?.sha256 && !!local?.sha256 && installed.local.sha256 === local.sha256;
 }
 
+export type LocalChange = "update" | "rebuild" | "older";
+
+/** How a local checkout differs from the installed local build of the same mod: undefined when it is that build
+ *  or no local build is installed. */
+export function localChange(
+  installed: Pick<InstalledMod, "version" | "local"> | undefined,
+  local: Pick<LocalCheckout, "manifest" | "sha256"> | undefined,
+): LocalChange | undefined {
+  if (!installed?.local || !local?.manifest) return undefined;
+  const next = local.manifest.version;
+  if (local.sha256 ? installed.local.sha256 === local.sha256 : installed.version === next) return undefined;
+  const order = valid(next) && valid(installed.version) ? compare(next, installed.version) : next === installed.version ? 0 : 1;
+  return order > 0 ? "update" : order === 0 ? "rebuild" : "older";
+}
+
+/** A newer version or a rebuild of the installed one. An older build is no update: like a remote downgrade, it is
+ *  only offered in the dropdown, not by Update all or the update filter. */
 export function hasLocalUpdate(
   installed: Pick<InstalledMod, "version" | "local"> | undefined,
   local: Pick<LocalCheckout, "manifest" | "sha256"> | undefined,
 ): boolean {
-  if (!installed?.local || !local?.manifest) return false;
-  if (local.sha256) return installed.local.sha256 !== local.sha256;
-  return installed.version !== local.manifest.version;
+  const change = localChange(installed, local);
+  return change === "update" || change === "rebuild";
+}
+
+/** What a card shows next to its version: a newer release, or a local build that differs from the installed one. */
+export interface CardUpdate { version: string; chosen: boolean; local?: LocalChange }
+
+export function updateBadge({ version, chosen, local }: CardUpdate): string {
+  if (local === "rebuild") return chosen ? `updating to rebuilt ${version}` : "new local build";
+  if (local === "older") return chosen ? `switching to older ${version}` : "older local build";
+  return chosen ? `updating to ${version}` : `${version} available`;
+}
+
+/** The note and install button of a card's Keep/Install choice for a local build. */
+export function localChangeText(change: LocalChange, next: string, installed: string): { note: string; install: string } {
+  if (change === "rebuild") return { note: `New local build available (installed: ${installed})`, install: `Install rebuilt ${next}` };
+  if (change === "older") return { note: `Older local build: ${next} (installed: ${installed})`, install: `Install ${next}` };
+  return { note: `Update available: ${next} (installed: ${installed})`, install: `Install ${next}` };
 }
 
 /** The goggles models a release's archive is for. */

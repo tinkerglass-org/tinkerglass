@@ -4,7 +4,7 @@
   import AuthorLinks from "./AuthorLinks.svelte";
   import type { ModSource } from "#core/mod/source.ts";
   import { isTrusted, type ModTrust } from "#core/mod/trust.ts";
-  import type { VersionOption } from "#web/mod-catalog.ts";
+  import { updateBadge, type CardUpdate, type VersionOption } from "#web/mod-catalog.ts";
   import Icon from "./Icon.svelte";
   import { modIcon } from "#web/mod-icons.ts";
   import ModFacts from "./ModFacts.svelte";
@@ -35,7 +35,7 @@
     migration?: "migrate" | "remove" | "unlisted" | "local-untrusted" | "incompatible";
     yanked?: string;
     /** a newer release or local build of this installed mod: its version, and whether it is chosen */
-    update?: { version: string; chosen: boolean; rebuilt?: boolean };
+    update?: CardUpdate;
     local?: boolean;
     selected?: boolean;
     disabled?: boolean;
@@ -48,7 +48,7 @@
   const name = $derived(manifest?.name ?? id);
 </script>
 
-<article class="available" class:selected class:update={!!update}>
+<article class="available" class:selected class:update={!!update && update.local !== "older"}>
   <div class="top">
     <span class="mod-icon"><Icon name={icon} size={22} /></span>
     <div class="heading">
@@ -70,7 +70,7 @@
     <div class="meta">
     {#if repositories.length > 1}<VersionSelect label="Repository" name="repository" options={repositories} value={repository} onchange={onrepository} {disabled} />{/if}
     <VersionSelect options={versions} value={versionValue} onchange={onversion} {disabled}>
-      {#snippet note()}{#if update}<span class="badge">{update.rebuilt ? (update.chosen ? `updating to rebuilt ${update.version}` : "new local build") : update.chosen ? `updating to ${update.version}` : `${update.version} available`}</span>{/if}{/snippet}
+      {#snippet note()}{#if update}<span class="badge">{updateBadge(update)}</span>{/if}{/snippet}
     </VersionSelect>
     <ModFacts {manifest} {source} {tag} {stars} {downloads} {attestations} {trust} />
     </div>

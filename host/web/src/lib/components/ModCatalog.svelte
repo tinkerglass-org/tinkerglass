@@ -20,6 +20,9 @@
     INSTALLED_LOCAL_VERSION,
     isInstalledRelease,
     isSameLocalBuild,
+    localChange,
+    localChangeText,
+    type LocalChange,
     needsReplacement,
     isUntrustedItem,
     mergeRepositories,
@@ -611,15 +614,10 @@
   >
     No mods match these filters.
   </p>{/if}
-{#snippet localUpdateActions(installedLocal: InstalledMod, localMod: LocalCheckout, chosen: boolean)}
-  {@const nextVersion = localMod.manifest!.version}
-  {@const rebuilt = nextVersion === installedLocal.version}
+{#snippet localUpdateActions(installedLocal: InstalledMod, localMod: LocalCheckout, chosen: boolean, change: LocalChange)}
+  {@const text = localChangeText(change, localMod.manifest!.version, installedLocal.version)}
   <div class="update">
-    <p class="small">
-      {rebuilt
-        ? `New local build available (installed: ${installedLocal.version})`
-        : `Update available: ${nextVersion} (installed: ${installedLocal.version})`}
-    </p>
+    <p class="small">{text.note}</p>
     <div class="row">
       <button
         type="button"
@@ -637,7 +635,7 @@
           if (!chosen) onselectLocal?.(installedLocal.id);
         }}
       >
-        <Icon name="download" size={16} /> {rebuilt ? `Install rebuilt ${nextVersion}` : `Install ${nextVersion}`}
+        <Icon name="download" size={16} /> {text.install}
       </button>
     </div>
   </div>
@@ -645,7 +643,7 @@
 {#snippet card(item: ListedMod)}
   {#if item.kind === "local"}
     {@const installedLocal = installedLocalOf(item.mod.id)}
-    {@const localUpdate = hasLocalUpdate(installedLocal, item.mod)}
+    {@const change = localChange(installedLocal, item.mod)}
     {@const chosen = localChosen(item.mod.id)}
     {@const isSelected = localActive(item.mod.id)}
     <AvailableMod
@@ -654,7 +652,7 @@
       local
       selected={isSelected}
       versions={versionOptions([], () => false, item.mod, installedLocal)}
-      versionValue={chosen || !localUpdate ? LOCAL_VERSION : INSTALLED_LOCAL_VERSION}
+      versionValue={chosen || !change ? LOCAL_VERSION : INSTALLED_LOCAL_VERSION}
       onversion={(variant) => {
         if (variant === LOCAL_VERSION && !chosen) {
           if (isSameLocalBuild(installedLocal, item.mod)) onkeep?.(item.mod.id);
@@ -663,12 +661,8 @@
           onkeep?.(item.mod.id);
         }
       }}
-      update={localUpdate && item.mod.manifest
-        ? {
-            version: item.mod.manifest.version,
-            chosen,
-            rebuilt: item.mod.manifest.version === installedLocal?.version,
-          }
+      update={change && item.mod.manifest
+        ? { version: item.mod.manifest.version, chosen, local: change }
         : undefined}
       migration={migration(item, isSelected)}
       detailHref={resolve(
@@ -682,8 +676,8 @@
         ? () => toggleLocalItem(item.mod.id)
         : undefined}
     >
-      {#if onkeep && installedLocal && localUpdate && isSelected}
-        {@render localUpdateActions(installedLocal, item.mod, chosen)}
+      {#if onkeep && installedLocal && change && isSelected}
+        {@render localUpdateActions(installedLocal, item.mod, chosen, change)}
       {/if}
     </AvailableMod>
   {:else if item.kind === "installed"}
@@ -705,7 +699,7 @@
     {@const updates = updatesOf(item.mod)}
     {@const versions = versionsFor(item.mod)}
     {@const installedLocal = item.local ? installedLocalOf(item.mod.id) : undefined}
-    {@const localUpdate = hasLocalUpdate(installedLocal, item.local)}
+    {@const change = localChange(installedLocal, item.local)}
     {@const chosenLocal = !!item.local && localChosen(item.mod.id)}
     {@const keptLocal = !!item.local && installedLocalKept(item.mod.id)}
     {@const localSelected = chosenLocal || keptLocal}
@@ -734,7 +728,7 @@
       versionValue={chosenLocal
         ? LOCAL_VERSION
         : keptLocal
-          ? (localUpdate ? INSTALLED_LOCAL_VERSION : LOCAL_VERSION)
+          ? (change ? INSTALLED_LOCAL_VERSION : LOCAL_VERSION)
           : modVariantKey(item.mod)}
       repositories={repositoryOptions(releases, item.mod.id)}
       repository={item.mod.source.url}
@@ -759,12 +753,8 @@
       }}
       detailHref={`${resolve("/mod/[host]/[owner]/[repo]/[tag]", { host: new URL(item.mod.source.url).hostname, owner: item.mod.source.owner, repo: item.mod.source.repo, tag: item.mod.tag })}?mod=${encodeURIComponent(item.mod.id)}&sha256=${item.mod.sha256}`}
       yanked={item.mod.yanked}
-      update={localUpdate && item.local?.manifest
-        ? {
-            version: item.local.manifest.version,
-            chosen: chosenLocal,
-            rebuilt: item.local.manifest.version === installedLocal?.version,
-          }
+      update={change && item.local?.manifest
+        ? { version: item.local.manifest.version, chosen: chosenLocal, local: change }
         : updates.length
           ? {
               version: updates[0].version,
@@ -792,8 +782,8 @@
           <Icon name="refresh" size={16} /> Use {item.mod.tag}
         </button>
       {/if}
-      {#if onkeep && installedLocal && item.local && localUpdate && isSelected}
-        {@render localUpdateActions(installedLocal, item.local, chosenLocal)}
+      {#if onkeep && installedLocal && item.local && change && isSelected}
+        {@render localUpdateActions(installedLocal, item.local, chosenLocal, change)}
       {/if}
       {#if onkeep && previous && updates.length && isSelected}
         <div class="update">

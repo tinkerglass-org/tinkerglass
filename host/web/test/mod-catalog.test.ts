@@ -5,7 +5,7 @@ import { modSource } from "../../core/src/mod/source.ts";
 import type { Bundle } from "../../core/src/bundle.ts";
 import type { InstalledMods } from "../../core/src/mod/installed.ts";
 import type { KnownMod } from "../../core/src/mod/proxy.ts";
-import { availableUpdates, catalogChoices, catalogReleases, compatibleManifest, compatibleReleases, filterMods, hasLocalUpdate, INSTALLED_LOCAL_VERSION, isInstalledRelease, isLegacyMod, isSameLocalBuild, isUntrustedItem, LOCAL_VERSION, localCheckoutSha256, marketplaceSelection, needsReplacement, mergeRepositories, modSelectionKey, modVariantKey, replacedOwner, repositoryOptions, sourceLabel, spdxLicenseUrl, versionOptions, type ListedMod } from "../src/lib/mod-catalog.ts";
+import { availableUpdates, catalogChoices, catalogReleases, compatibleManifest, compatibleReleases, filterMods, hasLocalUpdate, INSTALLED_LOCAL_VERSION, localChange, localChangeText, updateBadge, isInstalledRelease, isLegacyMod, isSameLocalBuild, isUntrustedItem, LOCAL_VERSION, localCheckoutSha256, marketplaceSelection, needsReplacement, mergeRepositories, modSelectionKey, modVariantKey, replacedOwner, repositoryOptions, sourceLabel, spdxLicenseUrl, versionOptions, type ListedMod } from "../src/lib/mod-catalog.ts";
 import { changeAction, platformAction, reviewWarnings } from "../src/lib/mod-review.ts";
 import { loadModDetails, type ModDetailsTarget } from "../src/lib/mod-details.ts";
 import { highlightJson } from "../src/lib/json-highlight.ts";
@@ -88,6 +88,21 @@ test("local checkout update detection distinguishes identical, version-bumped, a
   assert.equal(hasLocalUpdate(installedRemote, checkout030), false);
   assert.equal(hasLocalUpdate(installedOld, { manifest: manifest("alpha", "0.3.0") }), true);
   assert.equal(hasLocalUpdate(installedSame, { manifest: manifest("alpha", "0.3.0") }), false);
+
+  // a checkout older than the installed local build is a different build, not an update
+  const checkout020 = { manifest: manifest("alpha", "0.2.0"), sha256: sha2 };
+  assert.equal(localChange(installedSame, checkout020), "older");
+  assert.equal(hasLocalUpdate(installedSame, checkout020), false);
+  assert.equal(localChange(installedSame, { manifest: manifest("alpha", "0.2.0") }), "older");
+  assert.equal(localChange(installedOld, checkout030), "update");
+  assert.equal(localChange(installedSame, checkout030), "rebuild");
+  assert.equal(localChange(installedSame, checkoutSame), undefined);
+  assert.equal(localChange(installedRemote, checkout030), undefined);
+  assert.equal(updateBadge({ version: "0.2.0", chosen: false, local: "older" }), "older local build");
+  assert.equal(updateBadge({ version: "0.3.0", chosen: true, local: "rebuild" }), "updating to rebuilt 0.3.0");
+  assert.equal(updateBadge({ version: "0.4.0", chosen: false }), "0.4.0 available");
+  assert.deepEqual(localChangeText("older", "0.2.0", "0.3.0"), { note: "Older local build: 0.2.0 (installed: 0.3.0)", install: "Install 0.2.0" });
+  assert.deepEqual(localChangeText("update", "0.3.0", "0.2.1"), { note: "Update available: 0.3.0 (installed: 0.2.1)", install: "Install 0.3.0" });
 
   assert.deepEqual(
     versionOptions([], () => false, checkoutSame, installedSame),
