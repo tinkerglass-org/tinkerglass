@@ -3,10 +3,11 @@
 // ?scenario=installed: alpha is installed from repository A at
 // a release the marketplace lists; ?scenario=unlisted: from A at a release it no longer lists. Repositories A and
 // B both list alpha 1.0.0.
-import { mount } from "svelte";
+import { mount, unmount } from "svelte";
 import { validateManifest } from "../../../core/src/mod/manifest.ts";
 import MarketplaceInstall from "../../src/lib/components/MarketplaceInstall.svelte";
 import { app, localMods } from "./app.ts";
+import { captureSnapshots } from "./navigation.ts";
 
 const A = "https://github.com/owner-a/alpha-mod";
 const B = "https://github.com/owner-b/alpha-mod";
@@ -47,4 +48,11 @@ app.snapshot = {
   }],
 };
 (globalThis as unknown as { app: typeof app }).app = app;
-mount(MarketplaceInstall, { target: document.getElementById("app")! });
+const target = document.getElementById("app")!;
+let page = mount(MarketplaceInstall, { target });
+// a look at a mod's details and history Back: SvelteKit captures the page's snapshot, then restores it
+(globalThis as unknown as { leaveAndComeBack: () => Promise<void> }).leaveAndComeBack = async () => {
+  captureSnapshots();
+  await unmount(page);
+  page = mount(MarketplaceInstall, { target });
+};

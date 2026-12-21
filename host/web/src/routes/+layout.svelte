@@ -1,7 +1,6 @@
 <script lang="ts">
   import "../app.css";
   import { onMount } from "svelte";
-  import { afterNavigate } from "$app/navigation";
   import { resolve } from "$app/paths";
   import { page } from "$app/state";
   import { app } from "#web/app.svelte.ts";
@@ -9,7 +8,6 @@
   import UpdateNotice from "#web/components/UpdateNotice.svelte";
   import { connection } from "#web/connection.svelte.ts";
   import { firmwareWarning } from "#web/firmware.ts";
-  import { marketplaceDraft } from "#web/marketplace-draft.svelte.ts";
   import { COLORS, DARK } from "#web/pwa.ts";
   import { DISCORD_URL, IS_DEV, PREVIEW_PR, PREVIEW_TITLE, PREVIEW_URL, REPO_URL, SITE_URL, SOURCE, VERSION } from "#web/site.ts";
   import { nextThemeMode, themeColorFor, themeLabel } from "#web/theme.ts";
@@ -22,11 +20,6 @@
     updates.idle = () => !app.g && !app.busy;   // nothing connected, nothing running: a switch costs nothing
     void updates.start();
     return stopTheme;
-  });
-  // the installer's selections survive a look at a mod's details in the same tab, not a visit to another page
-  afterNavigate(({ to }) => {
-    const route = to?.route.id ?? "";
-    if (route !== "/app" && !route.startsWith("/app/") && !route.startsWith("/mod/")) marketplaceDraft.reset();
   });
   // phones: the firmware warning stays on screen, its explanation opens on a tap
   let explain = $state(typeof matchMedia === "undefined" || matchMedia("(min-width: 600px)").matches);

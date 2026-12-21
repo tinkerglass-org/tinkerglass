@@ -1,10 +1,11 @@
 <script lang="ts">
   import { onMount, tick, untrack } from "svelte";
+  import { snapshot as historySnapshot } from "$app/navigation";
   import { resolve } from "$app/paths";
   import { app } from "#web/app.svelte.ts";
   import { device, targetPlatform } from "#core/contract.ts";
+  import type { ModMaturity } from "#core/mod/manifest.ts";
   import type { InstalledMod } from "#core/mod/installed.ts";
-  import { CatalogDraft } from "#web/marketplace-draft.svelte.ts";
   import {
     listKnownMods,
     type CatalogMod,
@@ -37,7 +38,7 @@
     type LocalCheckout,
   } from "#web/mod-catalog.ts";
   import AvailableMod from "./AvailableMod.svelte";
-  import { TRUST_POLICY } from "#core/mod/trust.ts";
+  import { TRUST_POLICY, type TrustRole } from "#core/mod/trust.ts";
   import ErrorNote from "./ErrorNote.svelte";
   import MultiSelect from "./MultiSelect.svelte";
   import Icon from "./Icon.svelte";
@@ -58,7 +59,6 @@
     removed = [],
     onselectInstalled,
     recommended = [],
-    draft = new CatalogDraft(),
   }: {
     onselect?: (mod: KnownMod, selected: boolean) => void;
     onversion?: (mod: KnownMod) => void;
@@ -75,19 +75,48 @@
     removed?: string[];
     onselectInstalled?: (id: string, selected: boolean) => void;
     recommended?: string[];
-    draft?: CatalogDraft;
   } = $props();
+  let mods = $state<CatalogMod[]>([]);
   const firmwareVersion = $derived(app.fw?.version ?? "");
   const platform = $derived(app.fw?.platform ?? targetPlatform());
   const sdk = $derived(app.bundle?.meta.sdk ?? device.sdk);
+  let variants = $state<Record<string, string>>({});
+  // the repository a card shows for a mod ID that more than one repository lists
+  let repositories = $state<Record<string, string>>({});
   let loading = $state(true);
+  // the list stays as it is while a reload runs, and stays hidden until the first load is done
+  let loaded = $state(false);
   let error = $state("");
+  let query = $state("");
+  // each filter is the set of checked values; none checked means no restriction
+  let origin = $state<("local" | "remote" | "installed" | "updates")[]>([]);
+  let status = $state<ModMaturity[]>([]);
+  let trust = $state<TrustRole[]>([]);
+  let sort = $state<"name" | "stars" | "downloads" | "attestations" | "author">(
+    "name",
+  );
+  let loadRevision = 0;
+  // Back from a mod's details brings the filters and the shown versions and repositories back, and
+  // which mods were preselected already (the restored selection holds the user's answer to that)
+  historySnapshot({
+    id: "mod-catalog",
+    capture: () => ({
+      ...$state.snapshot({ variants, repositories, query, origin, status, trust, sort }),
+      preselected: [...preselected],
+      recommendedDone: [...recommendedDone],
+    }),
+    restore: (value) => {
+      ({ variants, repositories, query, origin, status, trust, sort } = value);
+      for (const id of value.preselected) preselected.add(id);
+      for (const key of value.recommendedDone) recommendedDone.add(key);
+    },
+  });
   const permitted = $derived(
-    draft.mods.filter((mod) => app.allowUntrusted || mod.trusted),
+    mods.filter((mod) => app.allowUntrusted || mod.trusted),
   );
   const choices = $derived(
     catalogChoices(
-      draft.mods,
+      mods,
       installed,
       app.allowUntrusted,
       platform,
@@ -156,7 +185,7 @@
     else onselectLocal?.(id);
   }
   function chooseVersion(mod: KnownMod) {
-    draft.variants = { ...draft.variants, [modSelectionKey(mod)]: modVariantKey(mod) };
+    variants = { ...variants, [modSelectionKey(mod)]: modVariantKey(mod) };
     if (localActive(mod.id)) onselect?.(mod, false);
     else onversion?.(mod);
   }
@@ -187,9 +216,9 @@
   );
   // one release per repository and mod ID
   const releases = $derived(
-    draft.loaded && !error
+    loaded && !error
       ? catalogReleases(choices, {
-          ...draft.variants,
+          ...variants,
           ...installedVariants,
           ...selectedVariants,
         })
@@ -213,10 +242,10 @@
     const own = installed.find((mod) => mod.id === id);
     const source = own?.release?.identity.source ?? own?.incompatible?.source;
     if (source && !removed.includes(id) && !localActive(id) && `${source}\0${id}` in installedVariants) return source;
-    return draft.repositories[id] || source;
+    return repositories[id] || source;
   }
   const available = $derived.by<ListedMod[]>(() => {
-    if (!draft.loaded) return [];
+    if (!loaded) return [];
     const remote = mergeRepositories(releases, shownRepository);
     return [
       // a local checkout of a listed mod is one more version in that mod's dropdown
@@ -301,12 +330,12 @@
     );
   }
   const stateFiltered = $derived.by(() => {
-    if (!draft.origin.length) return available;
-    const sources = draft.origin.filter((value) => value === "local" || value === "remote");
+    if (!origin.length) return available;
+    const sources = origin.filter((value) => value === "local" || value === "remote");
     const bySource = sources.length
       ? new Set(filterMods(available, "", sources, "all", "name"))
       : new Set<ListedMod>();
-    const states = draft.origin.filter(
+    const states = origin.filter(
       (value) => value === "installed" || value === "updates",
     );
     return available.filter(
@@ -318,7 +347,7 @@
   const shownUntrusted = (item: ListedMod) =>
     isUntrustedItem(item) && !(item.kind === "remote" && item.local && localActive(item.mod.id));
   const visible = $derived(
-    filterMods(stateFiltered, draft.query, "all", draft.status, draft.sort, "all", draft.trust, shownUntrusted),
+    filterMods(stateFiltered, query, "all", status, sort, "all", trust, shownUntrusted),
   );
   const trustedVisible = $derived(visible.filter((item) => !shownUntrusted(item)));
   const untrustedVisible = $derived(visible.filter(shownUntrusted));
@@ -342,16 +371,17 @@
     if (!mod) return;
     keepFocus(item, "repository");
     const moves = itemSelected(item) && !localActive(id);
-    draft.repositories = { ...draft.repositories, [id]: url };
+    repositories = { ...repositories, [id]: url };
     if (moves) onselect?.(mod, false);
   }
   const filtered = $derived(
-    !!draft.query.trim() ||
-      draft.origin.length > 0 ||
-      draft.status.length > 0 ||
-      draft.trust.length > 0,
+    !!query.trim() ||
+      origin.length > 0 ||
+      status.length > 0 ||
+      trust.length > 0,
   );
   // a legacy, incompatible or locally-installed mod (without Developer mode) starts out migrating to its marketplace release
+  const preselected = new Set<string>();
   $effect(() => {
     if (!onselect || loading || error) return;
     for (const item of available) {
@@ -359,24 +389,25 @@
         item.kind !== "remote" ||
         item.mod.yanked !== undefined ||
         (!legacyIds.has(item.mod.id) && !localUntrustedIds.has(item.mod.id)) ||
-        draft.preselected.has(item.mod.id)
+        preselected.has(item.mod.id)
       )
         continue;
-      draft.preselected.add(item.mod.id);
+      preselected.add(item.mod.id);
       untrack(() => onselect(item.mod, false));
     }
   });
   // recommended: repository URLs; their mods start out selected (once, so unselecting one sticks)
+  const recommendedDone = new Set<string>();
   $effect(() => {
     if (!onselect || loading || error || !recommended.length) return;
     for (const item of releaseItems) {
       if (
         item.kind !== "remote" ||
         !recommended.includes(item.mod.source.url) ||
-        draft.recommendedDone.has(modSelectionKey(item.mod))
+        recommendedDone.has(modSelectionKey(item.mod))
       )
         continue;
-      draft.recommendedDone.add(modSelectionKey(item.mod));
+      recommendedDone.add(modSelectionKey(item.mod));
       if (item.mod.yanked === undefined && !untrack(() => itemSelected(item)))
         untrack(() => onselect(item.mod, false));
     }
@@ -451,26 +482,26 @@
   }
   const selectedCount = $derived(available.filter(itemSelected).length);
   function resetFilters() {
-    draft.query = "";
-    draft.origin = [];
-    draft.status = [];
-    draft.trust = [];
+    query = "";
+    origin = [];
+    status = [];
+    trust = [];
   }
 
   async function load() {
-    const current = ++draft.loadRevision;
+    const current = ++loadRevision;
     loading = true;
     error = "";
     try {
       const result = await listKnownMods();
-      if (current === draft.loadRevision) draft.mods = result;
+      if (current === loadRevision) mods = result;
     } catch (e) {
-      if (current === draft.loadRevision)
+      if (current === loadRevision)
         error = e instanceof Error ? e.message : String(e);
     } finally {
-      if (current === draft.loadRevision) {
+      if (current === loadRevision) {
         loading = false;
-        draft.loaded = true;
+        loaded = true;
       }
     }
   }
@@ -494,14 +525,14 @@
     Search mods
     <input
       type="search"
-      bind:value={draft.query}
+      bind:value={query}
       placeholder="Name, author, description…"
     />
   </label>
   <MultiSelect
     label="Source"
     placeholder="All sources"
-    bind:selected={draft.origin}
+    bind:selected={origin}
     options={[
       { value: "local", label: "Local" },
       { value: "remote", label: "Remote" },
@@ -512,7 +543,7 @@
   <MultiSelect
     label="Stability"
     placeholder="All mods"
-    bind:selected={draft.status}
+    bind:selected={status}
     options={[
       { value: "stable", label: "Stable" },
       { value: "alpha", label: "Alpha" },
@@ -523,7 +554,7 @@
   <MultiSelect
     label="Trust"
     placeholder="Any"
-    bind:selected={draft.trust}
+    bind:selected={trust}
     options={[
       { value: "provenance", label: "Built by GitHub Actions" },
       { value: "org", label: "Built by tinkerglass" },
@@ -532,7 +563,7 @@
   />
   <label>
     Sort by
-    <select bind:value={draft.sort}>
+    <select bind:value={sort}>
       <option value="name">Name</option><option value="stars">
         Stars
       </option><option value="downloads">Downloads</option><option
@@ -549,7 +580,7 @@
     text={error}
     onretry={load}
   />
-{:else if draft.loaded && !available.length}<p class="empty small muted" role="status">
+{:else if loaded && !available.length}<p class="empty small muted" role="status">
     No mods available.
   </p>
 {/if}

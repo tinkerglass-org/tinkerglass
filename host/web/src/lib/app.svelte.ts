@@ -40,7 +40,6 @@ import { makeBlackboxServiceRunner } from "#core/blackbox.ts";
 import { connection } from "./connection.svelte.ts";
 import { keptLog, keepLog } from "./keptlog.ts";
 import { LiveBundleLoader, type LiveBundleState } from "./live-bundle.ts";
-import { marketplaceDraft } from "./marketplace-draft.svelte.ts";
 import { linkCanTakeOver } from "./transport.ts";
 import { timeline, type Timeline } from "./progress.ts";
 import { BUNDLES, PREVIEW_PR, SOURCE } from "./site.ts";
@@ -1062,8 +1061,6 @@ class App {
       if (endsTry) {
         this.log("ending the temporary install");
         await g0.link.leaveRam();
-        // the previewed snapshot included the try: whatever fails next, the plan must be prepared again
-        marketplaceDraft.invalidate();
         snapshot = await this.previewSnapshot(g0);
       }
       this.op = {
@@ -1118,8 +1115,6 @@ class App {
           const rate = (u.done - u.firstDone) / Math.max(0.001, (Date.now() - u.firstAt) / 1000);
           if (rate > 0) store("tg.rate", String(Math.round(rate)));
         }
-        if (res.ok) marketplaceDraft.reset();
-        else marketplaceDraft.invalidate();
         if (!res.ok)
           this.error = this.finalCheck && res.suspect !== undefined
             ? `The mods started, but stopped before their final check${res.suspect ? ` (most likely ${res.suspect})` : ""}.${res.rolledBack ? " The previous version is back." : ""}${res.rollbackError ? ` ${res.rollbackError}.` : ""}`
@@ -1167,7 +1162,6 @@ class App {
   endTry = () => this.guard("Ending the try", () => this.changing(false, async (g) => {
     const r = await g.link.leaveRam();
     this.log(r.message);
-    marketplaceDraft.reset();
     this.status = await g.status();
   }));
 
@@ -1285,7 +1279,6 @@ class App {
 
   remove = (purge: boolean) => this.guard("Uninstalling", () => this.changing(true, async (g) => {
     this.status = (await this.backend.uninstall(g, purge, this.session())).status;
-    marketplaceDraft.reset();
     this.screen = "install";
   }));
 
@@ -1335,7 +1328,6 @@ class App {
     this.fwAccepted = false;
     connection.connected = false;
     this.setFw(null);
-    marketplaceDraft.reset();
     this.screen = "start";
   };
 }

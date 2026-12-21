@@ -241,3 +241,20 @@ test("choosing another repository while a local checkout is selected shows its r
     assert.deepEqual(await preview(page), { selections: [`${B}@v1.0.0`], remove: [], local: [] });
   });
 });
+
+test("back from a mod's details, the choices and filters are restored", { skip: !chrome && "needs Chrome or Chromium (CHROME)", timeout: 120000 }, async () => {
+  await withCatalog("installed", async (page) => {
+    await page.until("the alpha card", `${CARD}?.querySelector('select[name="repository"]')`);
+    await chooseRepository(page, B);
+    await page.eval(`(() => { const input = document.querySelector('input[type="search"]');
+      input.value = "useful"; input.dispatchEvent(new Event("input", { bubbles: true })); })()`);
+    assert.deepEqual(await preview(page), { selections: [`${B}@v1.0.0`], remove: [], local: [] });
+
+    await page.eval("window.leaveAndComeBack()");
+    await page.until("the alpha card again", `${CARD}?.querySelector('select[name="repository"]')`);
+    const shown = await card(page);
+    assert.deepEqual([shown.repository, shown.checked, shown.selected], [B, true, "1 mod selected"], "B's release is still chosen");
+    assert.equal(await page.eval<string>(`document.querySelector('input[type="search"]').value`), "useful", "the search is kept");
+    assert.deepEqual(await preview(page), { selections: [`${B}@v1.0.0`], remove: [], local: [] });
+  });
+});

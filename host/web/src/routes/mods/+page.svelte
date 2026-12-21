@@ -1,7 +1,6 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import { app, localModIds, localMods } from "#web/app.svelte.ts";
-  import { modsCatalogDraft } from "#web/marketplace-draft.svelte.ts";
   import ModCatalog from "#web/components/ModCatalog.svelte";
 
   const locals = $derived(
@@ -29,7 +28,7 @@
       <p role="alert">Local mod details: {app.live.error}</p>
       <button onclick={() => loadLocalMods()}>Retry</button>
     </div>{/if}
-  <ModCatalog {locals} browseAllWhenDisconnected draft={modsCatalogDraft} />
+  <ModCatalog {locals} browseAllWhenDisconnected />
 </section>
 
 <style>
