@@ -45,6 +45,13 @@ export interface InstalledMods {
   flat?: Record<string, string>;
 }
 
+/** Whether a release from `source` (and of mod `id`, when known) is installed. An installed mod
+ *  stays, and updates from its own source, whatever its trust: the untrusted setting only gates
+ *  what is not installed. */
+export function installedFrom(mods: readonly InstalledMod[] | undefined, source: string, id?: string): boolean {
+  return !!mods?.some((mod) => mod.release?.identity.source === source && (id === undefined || mod.id === id));
+}
+
 /** Where an installed file is on the goggles. */
 export function installedPath(snapshot: Pick<InstalledMods, "dir" | "flat">, path: string): string {
   return snapshot.flat ? snapshot.flat[path] ?? `${snapshot.dir}/${path}` : `${device.paths.vendor_root}/${snapshot.dir}/${path}`;
