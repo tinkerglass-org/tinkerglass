@@ -7,10 +7,15 @@ directories:
 files:
   - dist/**/*
   - site/**/*
+  - node_modules/electron-updater/**/*
   - package.json
   - LICENSE
   - NOTICE
   - THIRD-PARTY-NOTICES
+publish:
+  - provider: github
+    owner: tinkerglass-org
+    repo: tinkerglass
 extraFiles:
   - from: ../../out/desktop/bin
     to: bin

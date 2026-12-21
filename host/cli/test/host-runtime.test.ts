@@ -161,6 +161,17 @@ test("ensureHostModule caches and executes cli() and rpc methods", async () => {
     assert.equal(await runCachedModCli("castmod", ["ok"], cacheDir), 0);
     assert.equal(await runCachedModCli("castmod", ["fail"], cacheDir), 7);
     assert.equal(await runCachedModCli("notcached", [], cacheDir), null);
+
+    // Updating the module to a newer version prunes the older cached version.
+    await ensureHostModule({
+      ...modOpts,
+      version: "0.6.0",
+      tag: "v0.6.0",
+      fetcher: makeMockFetcher("v0.6.0", { "tinkerglass-host.mjs": code }),
+    });
+    const castCached = listCachedHostArtifacts(cacheDir).filter((a) => a.modId === "castmod");
+    assert.equal(castCached.length, 1);
+    assert.equal(castCached[0].version, "0.6.0");
   } finally {
     rmSync(cacheDir, { recursive: true, force: true });
   }

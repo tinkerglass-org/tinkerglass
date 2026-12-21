@@ -17,6 +17,12 @@ export interface SiteUpdateResult {
   error?: string;
 }
 
+export interface ShellUpdateStatus {
+  state: "idle" | "checking" | "available" | "downloaded" | "error";
+  version?: string;
+  error?: string;
+}
+
 export interface DesktopDumlDeviceInfo {
   id: string;
   vid: number;
@@ -49,6 +55,11 @@ export interface DesktopBridge {
     info(): Promise<SiteCacheInfo>;
     checkUpdate(): Promise<SiteUpdateResult>;
     applyUpdate(): Promise<void>;
+  };
+  updater: {
+    status(): Promise<ShellUpdateStatus>;
+    check(): Promise<ShellUpdateStatus>;
+    install(): Promise<void>;
   };
   usb: {
     linkOpen(): Promise<{ id: string } | null>;

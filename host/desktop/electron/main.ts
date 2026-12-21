@@ -7,7 +7,8 @@ import { dirname, extname, isAbsolute, join, relative, resolve } from "node:path
 import { fileURLToPath } from "node:url";
 import { app, BrowserWindow, Menu, nativeImage, ipcMain, session, shell, Tray } from "electron";
 import { device } from "../../core/src/contract.ts";
-import { DesktopBridgeController } from "../src/bridge.ts";
+import { DesktopBridgeController, type DesktopShellUpdater, type ShellUpdateStatus } from "../src/bridge.ts";
+import { applySiteUpdate } from "../src/site-cache.ts";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const APP_ROOT = resolve(__dirname, "..");
@@ -35,12 +36,65 @@ let tray: Tray | null = null;
 let httpServer: Server | null = null;
 let quitting = false;
 let siteRoot = BUNDLED_SITE;
+let shellUpdateState: ShellUpdateStatus = { state: "idle" };
+let autoUpdaterRef: {
+  autoDownload: boolean;
+  autoInstallOnAppQuit: boolean;
+  checkForUpdates(): Promise<unknown>;
+  quitAndInstall(): void;
+  on(event: string, listener: (...args: unknown[]) => void): void;
+} | null = null;
+
+const shellUpdater: DesktopShellUpdater = {
+  status: () => shellUpdateState,
+  async check() {
+    if (!app.isPackaged || !autoUpdaterRef) return shellUpdateState;
+    shellUpdateState = { state: "checking" };
+    try {
+      await autoUpdaterRef.checkForUpdates();
+    } catch (e) {
+      shellUpdateState = { state: "error", error: e instanceof Error ? e.message : String(e) };
+    }
+    return shellUpdateState;
+  },
+  async install() {
+    if (autoUpdaterRef && shellUpdateState.state === "downloaded") {
+      quitting = true;
+      autoUpdaterRef.quitAndInstall();
+    }
+  },
+};
+
+async function initAutoUpdater(): Promise<void> {
+  if (!app.isPackaged) return;
+  try {
+    const mod = await import("electron-updater") as { autoUpdater?: typeof autoUpdaterRef };
+    if (!mod.autoUpdater) return;
+    autoUpdaterRef = mod.autoUpdater;
+    autoUpdaterRef.autoDownload = true;
+    autoUpdaterRef.autoInstallOnAppQuit = true;
+    autoUpdaterRef.on("update-available", (info: unknown) => {
+      const version = (info as { version?: string } | undefined)?.version;
+      shellUpdateState = { state: "available", ...(version ? { version } : {}) };
+    });
+    autoUpdaterRef.on("update-downloaded", (info: unknown) => {
+      const version = (info as { version?: string } | undefined)?.version;
+      shellUpdateState = { state: "downloaded", ...(version ? { version } : {}) };
+    });
+    autoUpdaterRef.on("error", (err: unknown) => {
+      shellUpdateState = { state: "error", error: err instanceof Error ? err.message : String(err) };
+    });
+  } catch {
+    autoUpdaterRef = null;
+  }
+}
 
 const controller = new DesktopBridgeController({
   appVersion: app.getVersion(),
   bundledSiteDir: BUNDLED_SITE,
   siteCacheDir: SITE_CACHE,
   openExternal: (url) => shell.openExternal(url),
+  shellUpdater,
   onSiteChanged: () => {
     siteRoot = controller.activeSite().activeDir;
     mainWindow?.reload();
@@ -150,6 +204,8 @@ if (!app.requestSingleInstanceLock()) {
   });
 
   app.whenReady().then(async () => {
+    // Promote any previously verified pending site update before serving the UI.
+    applySiteUpdate(SITE_CACHE);
     for (const [channel, handler] of Object.entries(controller.handlers())) {
       ipcMain.handle(channel, (_event, ...args: unknown[]) => handler(...args));
     }
@@ -158,6 +214,8 @@ if (!app.requestSingleInstanceLock()) {
     const url = await startStaticServer();
     mainWindow = createWindow(url);
     void controller.handlers()["site:checkUpdate"]();
+    await initAutoUpdater();
+    void shellUpdater.check();
   }).catch((err) => {
     console.error("tinkerglass desktop failed to start:", err);
     app.quit();

@@ -20,11 +20,20 @@ tested alongside `host/core` and `host/cli`.
 
 ## Decoupled updates
 
-The desktop installer embeds `site/` (the SvelteKit static build + core goggles bundle) for offline
-first launch. In the background, `host/desktop/src/site-cache.ts` checks GitHub Releases for a
-newer `tinkerglass-site.zip`, verifies Sigstore provenance from `tinkerglass-org`, extracts it into
-`<userData>/site-cache/`, and promotes it on reload — so UI and goggles-bundle updates do not
-require reinstalling Electron.
+Updates are handled independently across all three layers:
+
+1. **Mod host binaries & ESM modules (`host.bin` / `host.module`):** cached per `<modId>/<version>` in
+   the host cache; updating a mod fetches the matching release artifact, verifies its Sigstore
+   attestation, and prunes older cached versions.
+2. **Web UI + core goggles bundle (`tinkerglass-site.zip`):** `release.yml` publishes and attests
+   `tinkerglass-site.zip` alongside the npm package. In the background,
+   `host/desktop/src/site-cache.ts` checks GitHub Releases, verifies Sigstore provenance from
+   `tinkerglass-org`, stages the update under `<userData>/site-cache/`, and shows the `UpdateNotice`
+   banner (or promotes it automatically on the next app launch) without reinstalling Electron.
+3. **Electron shell (`electron-updater`):** `release.yml`'s `desktop` matrix builds and publishes
+   installers (`AppImage`/`deb`, `nsis`, `dmg`) with GitHub auto-update metadata. Packaged builds
+   download updates in the background and prompt in `UpdateNotice` ("Restart & update"), or apply
+   them automatically on quit.
 
 ## Mod host binaries and CLI modules
 

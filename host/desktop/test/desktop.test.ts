@@ -143,6 +143,10 @@ test("DesktopBridgeController handles USB link, DUML libusb0, host status and cl
     assert.equal(st.hasModule, true);
     assert.equal(st.state, "missing");
 
+    assert.deepEqual(h["updater:status"](), { state: "idle" });
+    assert.deepEqual(await h["updater:check"](), { state: "idle" });
+    await h["updater:install"]();
+
     await ctrl.closeAll();
     assert.ok(closed.includes("link"));
     assert.ok(closed.includes("duml"));
@@ -180,9 +184,11 @@ test("build.mjs stages Electron desktop app reusing a synthetic npm package", ()
     const stagedPkg = JSON.parse(readFileSync(join(outDir, "app/package.json"), "utf8")) as {
       main: string;
       bin: { tg: string };
+      dependencies?: Record<string, string>;
     };
     assert.equal(stagedPkg.main, "dist/desktop-main.js");
     assert.equal(stagedPkg.bin.tg, "dist/tg.js");
+    assert.ok(stagedPkg.dependencies?.["electron-updater"], "electron-updater must be copied into staged package.json");
     for (const rel of [
       "app/dist/desktop-main.js",
       "app/dist/desktop-preload.cjs",

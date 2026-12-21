@@ -48,6 +48,18 @@ export interface DesktopHostReq {
   allowUntrusted?: boolean;
 }
 
+export interface ShellUpdateStatus {
+  state: "idle" | "checking" | "available" | "downloaded" | "error";
+  version?: string;
+  error?: string;
+}
+
+export interface DesktopShellUpdater {
+  status(): ShellUpdateStatus;
+  check(): Promise<ShellUpdateStatus>;
+  install(): Promise<void>;
+}
+
 export interface DesktopBridgeOptions {
   appVersion: string;
   bundledSiteDir: string;
@@ -57,6 +69,7 @@ export interface DesktopBridgeOptions {
   cacheDir?: string;
   openExternal?: (url: string) => Promise<void>;
   onSiteChanged?: () => void;
+  shellUpdater?: DesktopShellUpdater;
   fetcher?: typeof fetch;
 }
 
@@ -200,6 +213,9 @@ export class DesktopBridgeController {
         if (applied) this.opts.onSiteChanged?.();
         return applied;
       },
+      "updater:status": () => this.opts.shellUpdater?.status() ?? { state: "idle" as const },
+      "updater:check": async () => this.opts.shellUpdater ? await this.opts.shellUpdater.check() : { state: "idle" as const },
+      "updater:install": async () => { await this.opts.shellUpdater?.install(); },
       "usb:linkOpen": () => this.usb.linkOpen(),
       "usb:linkSend": (id: unknown, data: unknown) => this.usb.linkSend(String(id), data as Uint8Array),
       "usb:linkRecv": (id: unknown) => this.usb.linkRecv(String(id)),

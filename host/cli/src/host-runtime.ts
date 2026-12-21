@@ -315,6 +315,7 @@ export async function ensureHostModule(opts: EnsureHostModuleOpts): Promise<{ di
     writeFileSync(join(stage, "meta.json"), JSON.stringify(meta, null, 2) + "\n");
     rmSync(dir, { recursive: true, force: true });
     renameSync(stage, dir);
+    cleanHostCache({ modId: opts.modId, keepVersion: opts.version, cacheDir });
     return { dir, entryPath: ensureInside(dir, join(dir, entryRel)), meta };
   } catch (e) {
     rmSync(stage, { recursive: true, force: true });

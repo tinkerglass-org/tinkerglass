@@ -49,6 +49,13 @@ jobs:
           want="${GITHUB_REF_NAME#v}"
           got="$(node -p 'require("./out/npm/package.json").version')"
           test "$got" = "$want" || { echo "::error::npm package is $got, the tag wants $want"; exit 1; }
+      - name: Build static site archive for desktop self-updates
+        run: (cd out/npm/site && zip -rq ../../../out/tinkerglass-site.zip .)
+      - name: Upload packaged npm bundle for desktop builds
+        uses: actions/upload-artifact@v4
+        with:
+          name: npm-package
+          path: out/npm
       - name: The package installs and runs away from the checkout
         run: |
           npm pack ./out/npm --pack-destination "$RUNNER_TEMP"
@@ -72,3 +79,34 @@ jobs:
           npm install --global npm@^11.5.1
           if [[ "$GITHUB_REF_NAME" == *-* ]]; then tag=next; else tag=latest; fi
           npm publish ./out/npm --provenance --access public --tag "$tag"
+
+  desktop:
+    needs: release
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: pnpm
+      - uses: actions/download-artifact@v4
+        with:
+          name: npm-package
+          path: out/npm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --dir host/desktop install
+      - run: node host/desktop/build.mjs --npm=out/npm
+      - run: npm install --omit=dev --prefix out/desktop/app
+      - name: Build and publish Electron installers
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: pnpm --dir host/desktop exec electron-builder --config electron-builder.yml --publish always
+      - name: Attest desktop installers
+        uses: actions/attest@v4
+        with:
+          subject-path: out/desktop/dist/*.{AppImage,deb,exe,dmg}

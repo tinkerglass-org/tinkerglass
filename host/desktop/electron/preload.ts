@@ -15,6 +15,11 @@ contextBridge.exposeInMainWorld("tgDesktop", {
     checkUpdate: () => ipcRenderer.invoke("site:checkUpdate"),
     applyUpdate: () => ipcRenderer.invoke("site:applyUpdate"),
   },
+  updater: {
+    status: () => ipcRenderer.invoke("updater:status"),
+    check: () => ipcRenderer.invoke("updater:check"),
+    install: () => ipcRenderer.invoke("updater:install"),
+  },
   usb: {
     linkOpen: () => ipcRenderer.invoke("usb:linkOpen"),
     linkSend: (id: string, data: Uint8Array) => ipcRenderer.invoke("usb:linkSend", id, data),
