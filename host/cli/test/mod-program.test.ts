@@ -79,9 +79,10 @@ test("an .mjs is built from host/index.ts, pinned when packed, and runs in tg's 
   mkdirSync(join(mod, "host"));
   writeFileSync(join(mod, "mod.json"), JSON.stringify(manifest({ any: { file: "demo-test.mjs" } })));
   writeFileSync(join(mod, "host/index.ts"), `import { device } from "#tg/core/contract.ts";
+    import { panelLimits } from "#tg/panel";
     const { usb } = await import("usb");
     process.stdin.on("data", (b: Buffer) => process.stdout.write(b.toString().toUpperCase())).on("end", () => process.exit(3));
-    process.stderr.write([typeof usb, device.usb.vid, ...process.argv.slice(2)].join(","));`);
+    process.stderr.write([typeof usb, typeof panelLimits, device.usb.vid, ...process.argv.slice(2)].join(","));`);
   process.env.TG_PROGRAMS = programs;
   t.after(() => { delete process.env.TG_PROGRAMS; rmSync(join(REPO, "out/host/demo"), { recursive: true, force: true }); });
   const { dir } = await buildHost(REPO, mod);
@@ -90,5 +91,5 @@ test("an .mjs is built from host/index.ts, pinned when packed, and runs in tg's 
   const path = await ensureProgram({ id: "demo", name: "Demo", version: "1.0.0", host: m.host! });
   const c = programCommand(path, ["a b", "--json"], join(REPO, "bin/tg.js"));
   const r = spawnSync(c.command, c.args, { env: c.env, input: "hello", encoding: "utf8" });
-  assert.deepEqual([r.status, r.stdout, r.stderr], [3, "HELLO", "object,11427,a b,--json"]);
+  assert.deepEqual([r.status, r.stdout, r.stderr], [3, "HELLO", "object,object,11427,a b,--json"]);
 });

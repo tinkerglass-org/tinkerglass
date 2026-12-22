@@ -95,7 +95,7 @@ export function programCommand(path: string, args: string[], tg: string): { comm
   if (env.APPDIR && env.LD_LIBRARY_PATH)
     env.LD_LIBRARY_PATH = env.LD_LIBRARY_PATH.split(delimiter).filter((d) => d && !d.startsWith(env.APPDIR!)).join(delimiter);
   if (!path.endsWith(".mjs")) return { command: path, args, env };
-  return { command: process.execPath, args: [tg, "run-mjs", path, ...args], env: process.versions.electron ? { ...env, ELECTRON_RUN_AS_NODE: "1" } : env };
+  return { command: process.execPath, args: ["--disable-warning=ExperimentalWarning", tg, "run-mjs", path, ...args], env: process.versions.electron ? { ...env, ELECTRON_RUN_AS_NODE: "1" } : env };
 }
 
 /** `tg run-mjs <file> [args…]` (programCommand): become that program. */

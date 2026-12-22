@@ -18,7 +18,7 @@ async function buildMjs(root: string, dir: string, id: string, file: string): Pr
     // a bundled CommonJS package may still call require
     banner: { js: 'import { createRequire } from "node:module"; const require = createRequire(import.meta.url);' },
     nodePaths: [join(root, "node_modules")],
-    alias: { "#tg/core": join(root, "host/core/src"), "#tg/cli": join(root, "host/cli/src") },
+    alias: { "#tg/core": join(root, "host/core/src"), "#tg/cli": join(root, "host/cli/src"), "#tg/panel": join(root, "device/sdk/panel.ts") },
   });
   return out;
 }
