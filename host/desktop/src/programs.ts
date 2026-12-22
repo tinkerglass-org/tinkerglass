@@ -38,6 +38,8 @@ export class Programs implements DesktopPrograms {
     await new Promise<void>((ok, fail) => { child.once("spawn", ok); child.once("error", fail); });
     child.on("error", () => {});
     child.stdin.on("error", () => {});   // told by the write
+    // Node throws away what nobody listens for once the program has ended
+    for (const s of [child.stdout, child.stderr]) s.on("readable", () => {});
     const id = ++this.ids;
     this.all.set(id, {
       name: p.name, child,

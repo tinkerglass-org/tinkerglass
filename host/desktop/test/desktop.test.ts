@@ -116,6 +116,12 @@ test("a mod's program runs with its streams once it is allowed, and ends with th
   await exited;
   assert.deepEqual(programs.names(), []);
   assert.equal(await programs.read(second, "stdout"), null);
+  // what it wrote last is there after it ended
+  const last = await programs.launch(p, ["last words"]);
+  await programs.write(last, null);
+  assert.equal(await programs.exited(last), 4);
+  await new Promise((r) => setTimeout(r, 50));
+  assert.equal(Buffer.from((await programs.read(last, "stderr"))!).toString(), "last words");
   const starting = programs.launch(p, []);
   await programs.killAll();
   await assert.rejects(starting, /window was closed/);
