@@ -45,12 +45,16 @@ jobs:
           import { validateManifest } from './host/core/src/mod/manifest.ts';
           const mod = validateManifest(JSON.parse(readFileSync('../mod/mod.json', 'utf8')));
           if (mod.schema !== 3) throw new Error('external mods require manifest schema 3');
-          appendFileSync(process.env.GITHUB_OUTPUT, `id=${mod.id}\npanel=${!!mod.web?.panel}\n`);
+          appendFileSync(process.env.GITHUB_OUTPUT, `id=${mod.id}\npanel=${!!mod.web?.panel}\nhost=${mod.host?.any ? 'mjs' : ''}\n`);
           NODE
       - name: Build panel
         if: steps.mod.outputs.panel == 'true'
         working-directory: platform
         run: pnpm tg dev panel --dir=../mod
+      - name: Build the program for the PC
+        if: steps.mod.outputs.host == 'mjs'
+        working-directory: platform
+        run: pnpm tg dev host --dir=../mod
       - name: Build mod
         working-directory: platform
         env:

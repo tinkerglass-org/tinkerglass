@@ -81,8 +81,7 @@ test) are grouped under `tg dev` (`tg dev build`, `tg dev push`, …).
 - Use `--` before positional arguments that begin with `-`, such as
   `tg dev shell -- echo --help` (`tg dev shell ls -la` needs none: the shell's command starts at its first argument).
 - Every command accepts `--json` for machine-readable results. Most commands write one JSON
-  object; `logs -f` writes one object per new log line. `screencast --stdout` reserves stdout
-  for the video stream and writes diagnostics to stderr.
+  object; `logs -f` writes one object per new log line. `tg run` leaves stdout to the mod's program.
 - Exit code `0` means success; nonzero means command or runtime failure. Unknown commands return
   `2`.
 
@@ -95,6 +94,9 @@ test) are grouped under `tg dev` (`tg dev build`, `tg dev push`, …).
 | `tg dev check [mod ...] [--dir=<checkout>] [--release=<zip>] [--target=n3\|g3] [--strict] [--list-rules]` | static compatibility check for mods (default N3): manifest platform/SDK ranges, N3 source hazards and built ELF architecture/dependencies/exports/SDK; no goggles, adb or NDK needed; exit 1 on errors (`--strict` also on warnings), `--json` for CI |
 | `tg dev proto-mod --dir=<checkout>` | regenerate nanopb code declared by a standalone mod's `build.protos` |
 | `tg web --pr=<n>` | serve the site CI built for pull request n on `localhost:2xxxx` (its own origin); the PR site uses a core-only bundle |
+| `tg desktop [--bundle=zip[,zip]] [--no-site]` | build the [desktop app](desktop.md) from this checkout and start it |
+| `tg run <mod> [args…]` | run the program an installed mod has for the PC ([mods.md](mods.md#programs-for-the-pc)), e.g. `tg run screencast --out=lv.h264`; `--adb`/`--serial` go before the mod's ID |
+| `tg dev host --dir=<checkout> [--from=<dir>]` | build (an `.mjs`) or take a mod's program for the PC, for the mod's local builds |
 | `tg adb [--scan]` | enable ADB over USB (only the firmware's known command; `--scan` also tries unknown ones), then connects (permissive, as every connection) |
 | `tg status` / `tg doctor` | what is installed and running / read-only checks of this machine's tools and the goggles. `status`, `config`, `network`, `logs` (not `-f`) and `doctor`'s goggles part read through the control protocol over ADB: this tree's server, or `--bundle=<zip>` / `--pr=<n>`. With an NDK it is built and kept in `out/cache/server` with a hash of `device/`, `contract/`, the build version and the NDK, so an unchanged tree builds nothing; without one it is the CI bundle's of this commit |
 | `tg mod installed` | read installed mod release identities; identify legacy mods |
@@ -205,7 +207,7 @@ platform requirements. PC Display's bridge and hub integration tests require Lin
   `boot-on`, `boot-paused`, `crash`, `update`, `error`, `fwdialog`, `connecting`,
   `needclick`, `disconnected`, `cast`, `network`, `network-join`). The last three show Screen Cast
   playing a recorded liveview and the Network panel (a default hotspot, or join for `network-join`).
-  Run `tg web --experimental` and put a `tg screencast --out` recording at
+  Run `tg web --experimental` and put a `tg run screencast --out` recording at
   `host/web/static/demo-liveview.h264`. Append `-untested` for the firmware warning, `#logs`/`#more`
   for a tab.
 - Someone's PR, no checkout: `tg web --pr=<n>` serves the site CI built for it (Connect, then

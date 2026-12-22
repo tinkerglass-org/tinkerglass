@@ -1,6 +1,6 @@
 // Device commands of `tg`. Each prints a short human answer, or with --json
 // one JSON object; exit code 0 means success.
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { existsSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { createInterface } from "node:readline/promises";
@@ -18,7 +18,7 @@ import { installsEnforcing } from "../../core/src/selinux.ts";
 import { BOOT_MODES, enterUsbMode, maybeEnterUsbMode, type BootMode, type Reconnect, type SessionOpts } from "../../core/src/install.ts";
 import { isKey, KEYS, pressKeys, type KeyName } from "../../core/src/input.ts";
 import type { ModReleaseIdentity } from "../../core/src/mod/identity.ts";
-import { readInstalledLocalMod, readInstalledMods } from "../../core/src/mod/installed.ts";
+import { installedProgram, readInstalledLocalMod, readInstalledMods } from "../../core/src/mod/installed.ts";
 import { planLocalMods, planMarketplace, planMarketplaceUpdates } from "../../core/src/mod/plan.ts";
 import { readLocalModRelease } from "../../core/src/mod/compose.ts";
 import { modSource, type ModSource } from "../../core/src/mod/source.ts";
@@ -41,6 +41,7 @@ import { serveNetwork, stopServing } from "./serve.ts";
 import { installedNetwork, networkChanges, networkJson, networkOptions, networkText, type NetworkFlags } from "./network.ts";
 import { toConfig } from "../../../mods/network/web/settings.ts";
 import { DRIVER_HELP, explainUnopenable, windowsDrivers } from "./winusb.ts";
+import { ensureProgram, lastProgram, programCommand } from "./mod-program.ts";
 import { windowsUsb0 } from "./libusb0.ts";
 import { makeUsb0 } from "../../core/src/usb0.ts";
 import { modReader, modSelection, modSourceOptions, modVariantOptions, type ModSourceOpts, type ModVariantOpts } from "./mod-reader.ts";
@@ -218,6 +219,27 @@ deviceOptions(mod.command("installed").description("show installed mod release i
       });
       return 0;
     });
+  }));
+
+deviceOptions(program.command("run").description("run the program an installed mod has for the PC, with the arguments after its ID; without the goggles, the one that ran last"))
+  .argument("<mod>", "the mod's ID")
+  .argument("[args...]", "the program's arguments")
+  .passThroughOptions()
+  .action(act<DeviceOpts>(async (r) => {
+    const [id, ...args] = r.args;
+    const installed = await withGoggles(r, async ({ g }) => (await readInstalledMods(g))?.mods.find((m) => m.id === id) ?? null).catch((e: Error) => e);
+    const p = installed instanceof Error ? lastProgram(id) : installed ? installedProgram(installed) : undefined;
+    if (!p) throw installed instanceof Error ? installed : new Error(installed ? `${id} ${installed.version} has no program for the PC; is there an update?` : `${id} is not installed on the goggles`);
+    // the program owns stdout
+    const path = await ensureProgram(p, { log: (s) => void process.stderr.write(`${s}\n`) });
+    const c = programCommand(path, args, join(ROOT, INSTALLED ? "dist/tg.js" : "bin/tg.js"));
+    const child = spawn(c.command, c.args, { env: c.env, stdio: "inherit" });
+    // Ctrl-C reaches both: the program decides when it ends
+    const wait = () => {};
+    process.on("SIGINT", wait);
+    try {
+      return await new Promise<number>((done, fail) => { child.once("error", fail); child.once("exit", (code) => done(code ?? 1)); });
+    } finally { process.off("SIGINT", wait); }
   }));
 
 interface MarketOpts extends DeviceOpts, ModSourceOpts, ModVariantOpts {
@@ -930,7 +952,7 @@ readingOptions(program.command("doctor").description("read-only check of this ma
     return 0;
   })));
 
-networkOptions(readingOptions(program.command("network").description("show or change the Network mod's hotspot or join settings; passwords show only with --show-psk. the More → tinkerglass → Mods → Network switch turns the link on and off; More → tinkerglass → Mods → Screen Cast streams over it while it is up (tg screencast --discover)")))
+networkOptions(readingOptions(program.command("network").description("show or change the Network mod's hotspot or join settings; passwords show only with --show-psk. the More → tinkerglass → Mods → Network switch turns the link on and off; More → tinkerglass → Mods → Screen Cast streams over it while it is up (tg run screencast --discover)")))
   .option("--show-psk", "show the passwords")
   .action(act<DeviceOpts & BundleOpts & NetworkFlags & { showPsk?: boolean }>(reading(async (c) => {
     const show = !!c.opts.showPsk;
