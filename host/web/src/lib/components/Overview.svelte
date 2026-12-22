@@ -6,6 +6,7 @@
   import { resolve } from "$app/paths";
   import { app } from "#web/app.svelte.ts";
   import BootStart from "./BootStart.svelte";
+  import DesktopSettings from "./DesktopSettings.svelte";
   import Developer from "./Developer.svelte";
   import Icon from "./Icon.svelte";
   import { modIcon } from "#web/mod-icons.ts";
@@ -16,6 +17,7 @@
   import type { Manifest } from "#core/mod/manifest.ts";
   import { readInstalledMods, type InstalledMods } from "#core/mod/installed.ts";
   import { formatKb, sdCard, type SystemInfo } from "#core/sysinfo.ts";
+  import { desktopBridge } from "#web/desktop.ts";
   import { IS_DEV } from "#web/site.ts";
 
   const s = $derived(app.status);
@@ -54,7 +56,8 @@
   });
   // #logs / #more open that tab (links, screenshots)
   const hash = typeof location !== "undefined" ? location.hash.slice(1) : "";
-  let tab = $state<"mods" | "logs" | "more">(hash === "logs" || hash === "more" ? hash : "mods");
+  const desktop = !!desktopBridge();
+  let tab = $state<"mods" | "logs" | "more" | "app">(hash === "logs" || hash === "more" ? hash : "mods");
   let confirmRemove = $state(false);
   const fwOk = $derived(app.fw?.status === "supported");
 
@@ -237,6 +240,9 @@
     <button role="tab" aria-selected={tab === "mods"} class:active={tab === "mods"} onclick={() => (tab = "mods")}><Icon name="puzzle" size={17} /> Mods</button>
     <button role="tab" aria-selected={tab === "logs"} class:active={tab === "logs"} onclick={() => (tab = "logs")}><Icon name="log" size={17} /> Logs</button>
     <button role="tab" aria-selected={tab === "more"} class:active={tab === "more"} onclick={() => (tab = "more")}><Icon name="settings" size={17} /> More</button>
+    {#if desktop}
+      <button role="tab" aria-selected={tab === "app"} class:active={tab === "app"} onclick={() => (tab = "app")}><Icon name="monitor" size={17} /> App</button>
+    {/if}
   </div>
 
   {#if tab === "mods"}
@@ -284,6 +290,8 @@
     {/if}
   {:else if tab === "logs"}
     <Logs />
+  {:else if tab === "app"}
+    <DesktopSettings />
   {:else}
     <div class="stack">
       <div class="card">

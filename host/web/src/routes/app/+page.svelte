@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { onMount } from "svelte";
   import { afterNavigate } from "$app/navigation";
   import { app } from "#web/app.svelte.ts";
   import UsbClaimNote from "#web/components/UsbClaimNote.svelte";
@@ -15,6 +16,7 @@
   import ReportButtons from "#web/components/ReportButtons.svelte";
   import ErrorNote from "#web/components/ErrorNote.svelte";
   import { WRITE_UNKNOWN } from "#web/app.svelte.ts";
+  import { desktopBridge } from "#web/desktop.ts";
 
   const ua = typeof navigator !== "undefined" ? navigator.userAgent : "";
   const webusb = typeof navigator !== "undefined" && "usb" in navigator && window.isSecureContext;
@@ -30,6 +32,15 @@
   const demo = import.meta.env.DEV && typeof location !== "undefined" && location.search.includes("demo=");
   if (demo)
     void import("#web/demo.ts").then((m) => m.demo(new URLSearchParams(location.search).get("demo") ?? ""));
+
+  // the desktop app connects by itself, when it opens and when goggles are plugged in
+  onMount(() => {
+    if (!desktopBridge() || demo) return;
+    void app.autoConnect();
+    const plugged = () => void app.autoConnect();
+    navigator.usb.addEventListener("connect", plugged);
+    return () => navigator.usb.removeEventListener("connect", plugged);
+  });
 
   afterNavigate((nav) => {
     if (!demo && nav.to?.route.id === "/app" && app.status?.installed &&
