@@ -6,6 +6,12 @@ Newest first.
 
 ## Unreleased
 
+### Desktop app
+
+- tinkerglass as an app for Windows, macOS (Apple silicon) and Linux: the web app in a window of its own that connects by
+  itself, a tray icon with the goggles' state, updates, and the `tg` command without Node.js
+  ([docs/desktop.md](docs/desktop.md)). The installers are part of every release.
+
 ### Tooling
 
 - `tg dev check`: static N3 (and G3) compatibility checker for mods — manifest platform/SDK
