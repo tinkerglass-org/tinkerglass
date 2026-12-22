@@ -22,14 +22,17 @@ extraFiles:
     filter:
       - "**/*"
 linux:
+  icon: ../../out/desktop/app/site/icons/icon-512.png
   target:
     - AppImage
     - deb
   category: Utility
 win:
+  icon: ../../out/desktop/app/site/icons/icon-512.png
   target:
     - nsis
 mac:
+  icon: ../../out/desktop/app/site/icons/icon-512.png
   target:
     - dmg
   category: public.app-category.utilities

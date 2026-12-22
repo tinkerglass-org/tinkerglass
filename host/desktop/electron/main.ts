@@ -163,9 +163,24 @@ function registerUsbPermissions(): void {
   });
 }
 
+function loadAppIcon(): Electron.NativeImage {
+  const candidates = [
+    join(controller.activeSite().activeDir, "icons/icon-192.png"),
+    join(BUNDLED_SITE, "icons/icon-192.png"),
+    join(BUNDLED_SITE, "icons/icon-512.png"),
+  ];
+  for (const file of candidates) {
+    if (!existsSync(file)) continue;
+    const img = nativeImage.createFromPath(file);
+    if (!img.isEmpty()) return img;
+  }
+  return nativeImage.createEmpty();
+}
+
 function setupTray(): void {
-  const icon = nativeImage.createEmpty();
-  tray = new Tray(icon);
+  const icon = loadAppIcon();
+  const trayIcon = icon.isEmpty() ? icon : icon.resize({ width: 24, height: 24 });
+  tray = new Tray(trayIcon);
   tray.setToolTip("tinkerglass");
   tray.setContextMenu(Menu.buildFromTemplate([
     { label: "Open tinkerglass", click: () => { mainWindow?.show(); mainWindow?.focus(); } },
@@ -176,10 +191,12 @@ function setupTray(): void {
 }
 
 function createWindow(url: string): BrowserWindow {
+  const icon = loadAppIcon();
   const win = new BrowserWindow({
     width: 1200,
     height: 820,
     title: "tinkerglass",
+    ...(icon.isEmpty() ? {} : { icon }),
     webPreferences: {
       preload: join(__dirname, "desktop-preload.cjs"),
       contextIsolation: true,
