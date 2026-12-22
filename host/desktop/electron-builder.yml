@@ -1,6 +1,7 @@
 appId: org.tinkerglass.desktop
 productName: tinkerglass
 asar: false
+npmRebuild: false
 directories:
   app: ../../out/desktop/app
   output: ../../out/desktop/dist
@@ -23,6 +24,7 @@ extraFiles:
       - "**/*"
 linux:
   icon: ../../out/desktop/app/site/icons/icon-512.png
+  maintainer: tinkerglass contributors <https://github.com/tinkerglass-org/tinkerglass>
   target:
     - AppImage
     - deb

@@ -101,6 +101,9 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm --dir host/desktop install
       - run: node host/desktop/build.mjs --npm=out/npm
+      - name: Install Linux USB build headers
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libudev-dev
       - run: npm install --omit=dev --prefix out/desktop/app
       - name: Build and publish Electron installers
         env:
