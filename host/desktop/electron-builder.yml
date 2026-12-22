@@ -34,6 +34,9 @@ win:
   target:
     - nsis
 mac:
+  # Ad-hoc: packaging breaks Electron's own signature, and macOS then calls a downloaded app "damaged". Without a
+  # Developer ID and notarization the first start still needs System Settings → Privacy & Security → Open Anyway.
+  identity: "-"
   icon: ../../out/desktop/app/site/icons/icon-512.png
   target:
     - dmg
