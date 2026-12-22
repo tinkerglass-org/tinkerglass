@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { validateManifest } from "../../core/src/mod/manifest.ts";
 import { device } from "../../core/src/contract.ts";
 import { CaptureQueue } from "../../../device/sdk/panel.ts";
-import { installedPanelAsset, PanelHost, PanelPreferences, type PanelCaptureSource, type PanelOperations, type PanelStream } from "../src/lib/panel-host.ts";
+import { installedPanelAsset, PanelHost, PanelPreferences, PanelSession, type PanelCaptureSource, type PanelOperations, type PanelStream } from "../src/lib/panel-host.ts";
 import { panelDocument, panelHeight } from "../src/lib/panel-frame.ts";
 
 test("panel height messages are scoped to the current frame and bounded", () => {
@@ -470,3 +470,51 @@ test("a capture queue retries a release that failed", async () => {
   await queue.end(true);
   assert.equal(attempts, 2);
 });
+
+test("a panel runs its mod's program on the PC: arguments, output on request, input, exit, one at a time, ended with the panel", async () => {
+  const { manifest, ops } = programFixture();
+  const calls: string[] = [];
+  const outputs = [new Uint8Array([1, 2]), null];
+  let exit!: (code: number | null) => void;
+  const withProgram: PanelOperations = {
+    ...ops,
+    launchHost: async (args) => {
+      calls.push(`launch ${args.join(" ")}`);
+      return {
+        read: async (stream) => stream === "stdout" ? outputs.shift() ?? null : new Promise<null>(() => {}),
+        write: async (bytes) => { calls.push(bytes ? `write ${bytes.length}` : "eof"); },
+        exited: new Promise((resolve) => { exit = resolve; }),
+        kill: async () => { calls.push("kill"); },
+      };
+    },
+  };
+  const session = new PanelSession(manifest, withProgram);
+  await assert.rejects(session.request("host.launch", { args: ["a\0b"] }), /invalid program arguments/);
+  await assert.rejects(session.request("host.read", { run: 1, stream: "stdout" }), /has ended/);
+  assert.deepEqual(await session.request("host.launch", { args: ["--x", "1"] }), { run: 1 });
+  await assert.rejects(session.request("host.launch", { args: [] }), /already running/);
+  assert.deepEqual(await session.request("host.read", { run: 1, stream: "stdout" }), new Uint8Array([1, 2]));
+  assert.equal(await session.request("host.read", { run: 1, stream: "stdout" }), null);
+  void session.request("host.read", { run: 1, stream: "stderr" });
+  await assert.rejects(session.request("host.read", { run: 1, stream: "stderr" }), /pending/);
+  await assert.rejects(session.request("host.read", { run: 1, stream: "other" }), /invalid program stream/);
+  await session.request("host.write", { run: 1, bytes: new Uint8Array(3) });
+  await session.request("host.write", { run: 1 });
+  const exited = session.request("host.exited", { run: 1 });
+  exit(0);
+  assert.equal(await exited, 0);
+  assert.deepEqual(await session.request("host.launch", { args: [] }), { run: 2 });
+  await assert.rejects(session.request("host.write", { run: 1 }), /has ended/);
+  await session.close();
+  assert.deepEqual(calls, ["launch --x 1", "write 3", "eof", "kill", "launch ", "kill"]);
+
+  await assert.rejects(new PanelSession(manifest, ops).request("host.launch", { args: [] }), /only in the desktop app/);
+});
+
+function programFixture() {
+  const manifest = validateManifest({
+    schema: 3, id: "alpha", name: "Alpha", version: "1.0.0", summary: "test", platforms: { zv902: "1.0.1600" }, sdk: "^1.7.0",
+    build: { bins: { tool: { src: ["main.c"] } } }, web: { panel: "web/Panel.svelte" }, host: { any: { file: "alpha.mjs" } },
+  });
+  return { manifest, ops: {} as PanelOperations };
+}

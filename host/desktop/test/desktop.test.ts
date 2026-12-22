@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { cliState, commandFile, installCli, removeCli, type CliEnv } from "../src/cli-command.ts";
+import { Programs } from "../src/programs.ts";
 import { loadSettings, saveSettings } from "../src/settings.ts";
 import { siteFile } from "../src/site.ts";
 
@@ -70,7 +71,8 @@ test("the window opens at start unless that was switched off; a broken file give
   const { home } = await setup(t);
   const file = join(home, "a/settings.json");
   assert.equal(loadSettings(file).openOnStart, true);
-  saveSettings(file, { openOnStart: false });
+  saveSettings(file, { openOnStart: false, programs: ["https://github.com/o/r"] });
+  assert.deepEqual(loadSettings(file).programs, ["https://github.com/o/r"]);
   assert.equal(loadSettings(file).openOnStart, false);
   await writeFile(file, "{");
   assert.equal(loadSettings(file).openOnStart, true);
@@ -86,4 +88,35 @@ test("the site's pages and files are found, nothing outside it and no service wo
   assert.equal(siteFile(root, "/mods"), join(root, "mods.html"));
   assert.equal(siteFile(root, "/mod/github.com/a/b/"), join(root, "fallback.html"));
   for (const p of ["/service-worker.js", "/../secret", "/%2e%2e/secret", "/%", "/none"]) assert.equal(siteFile(root, p), null, p);
+});
+
+test("a mod's program runs with its streams once it is allowed, and ends with the window", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "tg-programs-")), file = join(dir, "p.mjs");
+  t.after(() => rm(dir, { recursive: true }));
+  await writeFile(file, `process.stderr.write(process.argv[2]);
+    process.stdin.on("data", (b) => process.stdout.write(b)).on("end", () => process.exit(4)); setInterval(() => {}, 1000);`);
+  const p = { id: "demo", name: "Demo", version: "1.0.0", host: { any: { file: "p.mjs" } } };
+  let allowed = false;
+  const programs = new Programs(async () => allowed, join(import.meta.dirname, "../../../bin/tg.js"), async () => file);
+  await assert.rejects(programs.launch(p, []), /not allowed/);
+  allowed = true;
+
+  const id = await programs.launch(p, ["hi there"]);
+  assert.deepEqual(programs.names(), ["Demo"]);
+  assert.equal(Buffer.from((await programs.read(id, "stderr"))!).toString(), "hi there");
+  await programs.write(id, new Uint8Array(1000).fill(7));
+  assert.equal((await programs.read(id, "stdout"))!.length, 1000);
+  await programs.write(id, null);
+  assert.equal(await programs.exited(id), 4);
+  assert.equal(await programs.read(id, "stdout"), null);
+  assert.deepEqual(programs.names(), []);
+
+  const second = await programs.launch(p, []), exited = programs.exited(second);
+  await programs.killAll();
+  await exited;
+  assert.deepEqual(programs.names(), []);
+  assert.equal(await programs.read(second, "stdout"), null);
+  const starting = programs.launch(p, []);
+  await programs.killAll();
+  await assert.rejects(starting, /window was closed/);
 });
