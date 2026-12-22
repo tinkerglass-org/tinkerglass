@@ -10,6 +10,8 @@ import { setImmediate as nextTurn } from "node:timers/promises";
 import { promisify } from "node:util";
 import { test } from "node:test";
 import type { Pipe } from "../../../host/core/src/link.ts";
+import { broadcastAddresses, parseReply, sweepAddresses } from "../../../host/cli/src/discover.ts";
+import { parseEndpoint } from "../../../host/cli/src/screencast.ts";
 import { device } from "../../../host/core/src/contract.ts";
 import { DEFAULTS, portError } from "../web/settings.ts";
 import { startCast, type CastOptions } from "../web/cast.ts";
@@ -122,6 +124,39 @@ test("a pipe read that completes after stop cannot reach the viewer", async () =
   assert.equal(cast.failed(), false);
 });
 
+test("CLI: both host spellings record the frame; EOF without DONE fails after the sink drains", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "cast-cli-"));
+  const file = join(dir, "output.h264");
+  const main = fileURLToPath(new URL("../../../host/cli/src/main.ts", import.meta.url));
+  const run = (...args: string[]) => promisify(execFile)(process.execPath, ["--import", "tsx", main, "screencast", "--json", `--out=${file}`, ...args], { timeout: 15000 });
+  let complete = true;
+  const server = createServer((s) => {
+    let input = Buffer.alloc(0);
+    s.on("error", () => {});
+    s.on("data", (chunk: Buffer) => {
+      input = Buffer.concat([input, chunk]);
+      const at = input.indexOf("HELO");
+      if (s.writableEnded || at < 0 || input.length < at + 12) return;
+      const end = complete ? record("DONE", new TextEncoder().encode("test ended")) : fram(1, deltaUnit).subarray(0, 9);
+      s.end(Buffer.concat([info(input.readUInt32BE(at + 8)), fram(0, keyUnit), end]));
+    });
+  }).listen(0, "127.0.0.1");
+  try {
+    await once(server, "listening");
+    const host = `127.0.0.1:${(server.address() as AddressInfo).port}`;
+    assert.match((await run(`--host=${host}`)).stdout, /"ok":true/);
+    assert.deepEqual(readFileSync(file), Buffer.from(keyUnit));
+    rmSync(file);
+    assert.match((await run("--host", host)).stdout, /"ok":true/);
+    assert.deepEqual(readFileSync(file), Buffer.from(keyUnit));
+    complete = false;
+    rmSync(file);
+    await assert.rejects(run(`--host=${host}`), { code: 1, stdout: /"ok":false.*network:/ });
+    assert.deepEqual(readFileSync(file), Buffer.from(keyUnit));
+    await assert.rejects(run("--host"), { code: 1, stdout: /--host.*argument missing/ });
+  } finally { server.close(); rmSync(dir, { recursive: true, force: true }); }
+});
+
 test("a bridge refusing in network mode fails the start with its reason", async () => {
   const pipe = fakeBridge((nonce) => [info(nonce), record("DONE", new TextEncoder().encode("NV12 over the network needs --scale=4"))], 16);
   await assert.rejects(startCast(options(pipe, [])), /NV12 over the network needs --scale=4/);
@@ -134,6 +169,49 @@ test("startCast needs a link or a pipe", async () => {
 
 test("CLI/manifest port defaults match the device listeners", () => {
   assert.deepEqual(DEFAULTS, { port: device.screencast_net.port, discoveryPort: device.screencast_net.discovery_port });
+});
+
+test("--host takes HOST or HOST:PORT", () => {
+  assert.deepEqual(parseEndpoint("192.168.4.1"), { host: "192.168.4.1", port: 47800 });
+  assert.deepEqual(parseEndpoint("goggles.lan:5000"), { host: "goggles.lan", port: 5000 });
+  assert.throws(() => parseEndpoint("host:0"), /--host/);
+  assert.throws(() => parseEndpoint("host:70000"), /--host/);
+  assert.throws(() => parseEndpoint(""), /--host/);
+});
+
+test("a discovery reply is exactly TGD! IPV4 PORT and a newline", () => {
+  const enc = (s: string) => new TextEncoder().encode(s);
+  assert.deepEqual(parseReply(enc("TGD! 192.168.4.1 47800\n")), { host: "192.168.4.1", port: 47800 });
+  for (const bad of ["TGD! 192.168.4.1 47800", "TGD? 192.168.4.1 47800\n", "TGD! 999.1.1.1 47800\n", "TGD! 1.2.3.4 0\n", "TGD! 1.2.3.4 65536\n", "TGD! host 80\n"])
+    assert.equal(parseReply(enc(bad)), null, bad);
+});
+
+test("a discovery reply counts only when it names the address it came from", () => {
+  const enc = (s: string) => new TextEncoder().encode(s);
+  assert.deepEqual(parseReply(enc("TGD! 192.168.4.1 47800\n"), "192.168.4.1"), { host: "192.168.4.1", port: 47800 });
+  assert.equal(parseReply(enc("TGD! 127.0.0.1 47800\n"), "192.168.4.1"), null);
+});
+
+test("discovery targets each external IPv4 interface's directed broadcast", () => {
+  const nic = (address: string, netmask: string, internal = false) => ({ address, netmask, family: "IPv4" as const, mac: "", internal, cidr: null });
+  const got = broadcastAddresses({
+    lo: [nic("127.0.0.1", "255.0.0.0", true)],
+    eth0: [nic("192.168.1.20", "255.255.255.0"), { ...nic("fe80::1", "ffff::"), family: "IPv6" as never }],
+    wlan0: [nic("10.1.2.3", "255.255.0.0")],
+    odd: [nic("172.16.5.9", "255.255.255.252")],
+  });
+  assert.deepEqual(got.sort(), ["10.1.255.255", "172.16.5.11", "192.168.1.255"]);
+});
+
+test("the sweep asks every other host of networks up to /22, nearest first", () => {
+  const nic = (address: string, netmask: string, internal = false) => ({ address, netmask, family: "IPv4" as const, mac: "", internal, cidr: null });
+  const small = sweepAddresses({ eth0: [nic("192.168.1.2", "255.255.255.248")], lo: [nic("127.0.0.1", "255.0.0.0", true)] });
+  assert.deepEqual(small, ["192.168.1.3", "192.168.1.1", "192.168.1.4", "192.168.1.5", "192.168.1.6"]);
+  const lan = sweepAddresses({ eth0: [nic("192.168.68.62", "255.255.252.0")] });
+  assert.equal(lan.length, 1021);
+  assert.deepEqual(lan.slice(0, 2), ["192.168.68.63", "192.168.68.61"]);
+  assert.ok(lan.includes("192.168.71.254") && lan.includes("192.168.68.1") && !lan.includes("192.168.71.255") && !lan.includes("192.168.68.0"));
+  assert.deepEqual(sweepAddresses({ wlan0: [nic("10.1.2.3", "255.255.248.0")], p2p: [nic("10.9.9.9", "255.255.255.255")] }), []);
 });
 
 test("a port setting is saved only when it is one", () => {

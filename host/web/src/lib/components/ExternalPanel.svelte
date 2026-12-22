@@ -6,9 +6,7 @@
   import { device } from "#core/contract.ts";
   import { installedPath, type InstalledMod, type InstalledMods } from "#core/mod/installed.ts";
   import { app } from "#web/app.svelte.ts";
-  import { getDesktopBridge } from "#web/desktop.ts";
   import { installedPanelAsset, PanelHost, PanelPreferences, type PanelOperations } from "#web/panel-host.ts";
-  import type { PanelHostStatus } from "../../../../../device/sdk/panel.ts";
   import { captureDisplay } from "#web/capture.ts";
   import { panelDocument, panelHeight } from "#web/panel-frame.ts";
   import { PANEL_THEME_MESSAGE } from "#web/theme.ts";
@@ -27,11 +25,6 @@
   let restartConfirm = $state(false);
   let restartDecision: ((approved: boolean) => void) | null = null;
   let cancelRestartButton: HTMLButtonElement | undefined = $state();
-  const desktop = getDesktopBridge();
-  let companionStatus = $state<PanelHostStatus | null>(null);
-  let companionBusy = $state(false);
-  let companionError = $state("");
-  let companionEmbedUrl = $state<string | null>(null);
   let host: PanelHost | null = null;
   let initialized = false;
   let request = 0;
@@ -64,9 +57,6 @@
     measured = false;
     release = null;
     initialized = false;
-    companionStatus = null;
-    companionEmbedUrl = null;
-    companionError = "";
     const old = host;
     host = null;
     if (old) closing = closing.then(() => old.close());
@@ -99,54 +89,12 @@
       if (!bytes) throw new Error("release has no panel entry");
       html = panelDocument(new TextDecoder("utf-8", { fatal: true }).decode(bytes), appCss, theme.mode);
       release = downloaded;
-      if (desktop && downloaded.manifest.host?.bin) {
-        companionStatus = await desktop.host.status({ modId: mod.id, version: mod.version, host: $state.snapshot(downloaded.manifest.host) }).catch(() => null);
-        companionEmbedUrl = companionStatus?.embedUrl ?? null;
-      }
     } catch (e) {
       if (!destroyed && token === request) {
         error = e instanceof Error ? e.message : String(e);
         if (!liveMod) onerror?.(error);
       }
     } finally { if (token === request) loading = false; }
-  }
-
-  function hostSourceInfo(manifest: Manifest): { sourceUrl: string; tag: string } {
-    const sourceUrl = mod.release?.identity.source ?? manifest.links?.source;
-    if (!sourceUrl) throw new Error(`${mod.id} has no source repository URL for host artifacts`);
-    const tag = mod.release?.identity.tag ?? `v${manifest.version}`;
-    return { sourceUrl, tag };
-  }
-
-  async function toggleCompanion() {
-    if (!desktop || !release?.manifest.host?.bin || companionBusy) return;
-    companionBusy = true;
-    companionError = "";
-    try {
-      if (companionStatus?.state === "running") {
-        await desktop.host.stopCompanion(mod.id);
-        companionEmbedUrl = null;
-      } else {
-        const { sourceUrl, tag } = hostSourceInfo(release.manifest);
-        const started = await desktop.host.startCompanion({
-          modId: mod.id,
-          version: release.manifest.version,
-          sourceUrl,
-          tag,
-          host: $state.snapshot(release.manifest.host),
-        });
-        companionEmbedUrl = started.embedUrl;
-      }
-      companionStatus = await desktop.host.status({
-        modId: mod.id,
-        version: release.manifest.version,
-        host: $state.snapshot(release.manifest.host),
-      });
-    } catch (e) {
-      companionError = e instanceof Error ? e.message : String(e);
-    } finally {
-      companionBusy = false;
-    }
   }
 
   function operations(manifest: Manifest, readFile: (path: string) => Promise<Uint8Array>): PanelOperations {
@@ -240,45 +188,6 @@
         try { current(); } catch (e) { source.stop(); throw e; }
         return source;
       },
-      ...(desktop && manifest.host ? (() => {
-        const hostDecl = manifest.host;
-        return {
-          host: {
-            status: () => desktop.host.status({ modId: mod.id, version: manifest.version, host: $state.snapshot(hostDecl) }),
-            startCompanion: async (opts: { allowUntrusted?: boolean } = {}) => {
-              const { sourceUrl, tag } = hostSourceInfo(manifest);
-              const res = await desktop.host.startCompanion({
-                modId: mod.id,
-                version: manifest.version,
-                sourceUrl,
-                tag,
-                host: $state.snapshot(hostDecl),
-                allowUntrusted: opts.allowUntrusted,
-              });
-              companionEmbedUrl = res.embedUrl;
-              companionStatus = await desktop.host.status({ modId: mod.id, version: manifest.version, host: $state.snapshot(hostDecl) }).catch(() => null);
-              return res;
-            },
-            stopCompanion: async () => {
-              await desktop.host.stopCompanion(mod.id);
-              companionEmbedUrl = null;
-              companionStatus = await desktop.host.status({ modId: mod.id, version: manifest.version, host: $state.snapshot(hostDecl) }).catch(() => null);
-            },
-            callModule: (method: string, params: unknown) => {
-              const { sourceUrl, tag } = hostSourceInfo(manifest);
-              return desktop.host.callModule({
-                modId: mod.id,
-                version: manifest.version,
-                sourceUrl,
-                tag,
-                host: $state.snapshot(hostDecl),
-                method,
-                params,
-              });
-            },
-          },
-        };
-      })() : {}),
     };
   }
 
@@ -301,7 +210,7 @@
         return bytes;
       }), cancelRestart);
       frame.contentWindow.postMessage({
-        type: "tinkerglass-panel", version: 1, manifest: $state.snapshot(release.manifest), hostAvailable: !!desktop,
+        type: "tinkerglass-panel", version: 1, manifest: $state.snapshot(release.manifest),
       }, "*", [channel.port2]);
       frame.contentWindow.postMessage({ type: PANEL_THEME_MESSAGE, theme: theme.mode }, "*");
     } catch (e) {
@@ -345,23 +254,6 @@
 </script>
 
 <div class="stack tight">
-  {#if desktop && release?.manifest.host?.bin?.ui}
-    <div class="companion-bar">
-      <div>
-        <strong>{release.manifest.host.bin.name ?? mod.id}</strong>
-        <span class="small muted">
-          {companionStatus?.state === "running" ? "running" : companionStatus?.state === "cached" ? "ready offline" : "not downloaded"}
-        </span>
-      </div>
-      <button class={companionStatus?.state === "running" ? "" : "primary"} disabled={companionBusy} onclick={toggleCompanion}>
-        {companionBusy ? "Working…" : companionStatus?.state === "running" ? "Stop" : companionStatus?.state === "cached" ? "Launch" : "Download & launch"}
-      </button>
-    </div>
-    {#if companionError}<p class="small" role="alert">{companionError}</p>{/if}
-    {#if companionEmbedUrl}
-      <iframe class="companion-frame" title="{release.manifest.host.bin.name ?? mod.id}" src={companionEmbedUrl}></iframe>
-    {/if}
-  {/if}
   {#if loading || (html !== null && !measured)}
     <p class="small muted" role="status">Loading panel…</p>
   {/if}
@@ -388,7 +280,4 @@
   /* laid out at a realistic size but out of flow until the first height arrives, so the page doesn't jump */
   iframe.pending { position: absolute; visibility: hidden; pointer-events: none; }
   .confirm { display: grid; gap: 10px; padding: 14px; border: 1px solid var(--line); border-radius: var(--r-sm); }
-  .companion-bar { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--r-sm); }
-  .companion-bar > div { display: flex; align-items: baseline; gap: 8px; }
-  .companion-frame { width: 100%; height: 640px; border: 1px solid var(--line); border-radius: var(--r-sm); }
 </style>

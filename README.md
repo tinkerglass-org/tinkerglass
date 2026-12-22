@@ -127,7 +127,7 @@ The installed `tg` talks to the goggles (`tg status`, `install`, `config`, `logs
 What builds from source (`tg dev build|pack|panel|proto|schema|test`, `tg web --build|--bundle|--base|--local-proxy`,
 `tg dev push` or `tg install` with named mods) needs a checkout; a bare `tg dev push` tries the bundle it carries in RAM.
 
-Documentation: [Development & releases](docs/dev.md) · [Desktop app](docs/desktop.md) · [Writing a mod](docs/mods.md) · [Architecture](docs/architecture.md) · [Safety & hardware status](docs/safety.md) · [Agent instructions](AGENTS.md)
+Documentation: [Development & releases](docs/dev.md) · [Writing a mod](docs/mods.md) · [Architecture](docs/architecture.md) · [Safety & hardware status](docs/safety.md) · [Agent instructions](AGENTS.md)
 
 Pull requests are welcome. Every PR is built by CI, and `tg dev push --pr=<n>` tries its
 bundle on your goggles without installing anything.

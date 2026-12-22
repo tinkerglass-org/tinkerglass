@@ -34,9 +34,7 @@ export function explainUnopenable(vid: number, pid: number, iface: number, openE
   if (!mine) return `${head}. Interface ${iface} has no driver entry${list ? ` (interfaces: ${list})` : ""}; see docs/dev.md (Windows).`;
   if (/^winusb$/i.test(mine.service)) return `${head}, although interface ${iface} uses WinUSB (interfaces: ${list}). Unplug and replug the goggles.`;
   const what = /^libusb0/i.test(mine.service) ? "libusb-win32 (libusb0, usually installed by DJI Assistant)" : mine.service || "no driver";
-  if (/^libusb0/i.test(mine.service))
-    return `${head}: interface ${iface} (DUML) uses ${what}. tg and the desktop app support it directly via libusb0 IOCTLs; if it still fails, check that DJI Assistant 2 is closed and replug the goggles.`;
-  return `${head}: interface ${iface} (DUML) uses ${what}, but needs WinUSB (or DJI Assistant's libusb0 driver). ` +
+  return `${head}: interface ${iface} (DUML) uses ${what}, but needs WinUSB. ` +
     `Zadig (https://zadig.akeo.ie): Options → List All Devices, pick "BULK Interface (Interface ${iface})", choose WinUSB, Replace Driver; then replug. ` +
     `See docs/dev.md (Windows). Interfaces: ${list}`;
 }

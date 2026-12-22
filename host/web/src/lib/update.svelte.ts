@@ -3,7 +3,6 @@
 // nothing runs. `tg web` (vite dev) registers none and removes any left on its origin.
 import { dev } from "$app/env";
 import { resolve } from "$app/paths";
-import { getDesktopBridge } from "./desktop.ts";
 import { SKIP_WAITING } from "./offline.ts";
 
 /** Every operation (app.svelte.ts `guard`) holds this Web Lock in shared mode, so a tab that
@@ -25,48 +24,12 @@ class Updates {
   blocked = $state(false);
   /** "Later": hidden until the next new version */
   dismissed = $state(false);
-  /** pending signed static site release staged by the desktop shell */
-  desktopSiteVersion = $state<string | null>(null);
-  /** downloaded Electron shell release ready to install on restart */
-  desktopShellVersion = $state<string | null>(null);
   private switching = false;
   /** set by the layout: nothing is connected or running (not imported here: app.svelte.ts imports this file) */
   idle: () => boolean = () => false;
   private readonly loaded = Date.now();
 
   async start() {
-    const desktop = getDesktopBridge();
-    if (desktop) {
-      this.offline = true;
-      const pollDesktop = async () => {
-        try {
-          const info = await desktop.site.info();
-          if (info.pendingVersion && info.pendingVersion !== this.desktopSiteVersion) {
-            this.desktopSiteVersion = info.pendingVersion;
-            this.dismissed = false;
-          }
-          const siteCheck = await desktop.site.checkUpdate();
-          if (siteCheck.available && siteCheck.version && siteCheck.version !== this.desktopSiteVersion) {
-            this.desktopSiteVersion = siteCheck.version;
-            this.dismissed = false;
-          }
-          const current = await desktop.updater.status();
-          if (current.state === "downloaded" && current.version && current.version !== this.desktopShellVersion) {
-            this.desktopShellVersion = current.version;
-            this.dismissed = false;
-          } else {
-            const checked = await desktop.updater.check();
-            if (checked.state === "downloaded" && checked.version && checked.version !== this.desktopShellVersion) {
-              this.desktopShellVersion = checked.version;
-              this.dismissed = false;
-            }
-          }
-        } catch { /* desktop update checks are best-effort */ }
-      };
-      void pollDesktop();
-      setInterval(() => void pollDesktop(), CHECK_MS);
-      return;
-    }
     const sw = typeof navigator !== "undefined" ? navigator.serviceWorker : undefined;
     if (!sw) return;
     if (dev) {
@@ -109,11 +72,6 @@ class Updates {
   /** Switch to the waiting version (or reload a stale page). The caller makes sure this page
    *  is idle (app.busy); other tabs are asked through the Web Lock. */
   async reload() {
-    const desktop = getDesktopBridge();
-    if (desktop) {
-      if (this.desktopShellVersion) { await desktop.updater.install(); return; }
-      if (this.desktopSiteVersion) { await desktop.site.applyUpdate(); return; }
-    }
     if (!(await othersIdle())) { this.blocked = true; return; }
     this.blocked = false;
     if (this.waiting && !this.stale) {

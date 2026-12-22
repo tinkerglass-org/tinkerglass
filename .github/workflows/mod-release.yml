@@ -59,17 +59,13 @@ jobs:
           if (process.env.GITHUB_REF_NAME !== `v${mod.version}`)
             throw new Error(`tag ${process.env.GITHUB_REF_NAME} does not match version ${mod.version} in mod.json: ` +
               `tag the release v${mod.version}, or change "version" in mod.json to match the tag`);
-          appendFileSync(process.env.GITHUB_OUTPUT, `id=${mod.id}\npanel=${!!mod.web?.panel}\nhost_module=${!!mod.host?.module?.file}\n`);
+          appendFileSync(process.env.GITHUB_OUTPUT, `id=${mod.id}\npanel=${!!mod.web?.panel}\n`);
           NODE
         id: mod
       - name: Build panel
         if: steps.mod.outputs.panel == 'true'
         working-directory: platform
         run: pnpm tg dev panel --dir=../mod
-      - name: Build host module
-        if: steps.mod.outputs.host_module == 'true'
-        working-directory: platform
-        run: pnpm tg dev host-module --dir=../mod
       - name: Build mod release
         working-directory: platform
         env:
@@ -84,21 +80,12 @@ jobs:
       - name: Attest mod provenance
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
         with:
-          subject-path: |
-            platform/out/tinkerglass-mod*.zip
-            platform/out/host/*/*.mjs
+          subject-path: platform/out/tinkerglass-mod*.zip
       - name: Publish release
         working-directory: platform
         env:
           GH_TOKEN: ${{ github.token }}
-          MOD_ID: ${{ steps.mod.outputs.id }}
-          HAS_HOST_MODULE: ${{ steps.mod.outputs.host_module }}
-        run: |
-          if [ "$HAS_HOST_MODULE" = true ]; then
-            gh release create "$GITHUB_REF_NAME" out/tinkerglass-mod*.zip "out/host/$MOD_ID"/*.mjs --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes
-          else
-            gh release create "$GITHUB_REF_NAME" out/tinkerglass-mod*.zip --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes
-          fi
+        run: gh release create "$GITHUB_REF_NAME" out/tinkerglass-mod*.zip --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes
       - name: Announce release to the mod proxy
         if: inputs.mod-proxy != ''
         env:

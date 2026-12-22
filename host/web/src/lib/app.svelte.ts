@@ -23,7 +23,7 @@ import { canSwitch, enterUsbMode, maybeEnterUsbMode, type SessionOpts, type Sess
 import { StaysEnforcing } from "#core/selinux.ts";
 import { connectAdb, serverOf } from "#core/adblink.ts";
 import { LinkGoggles, dataPath } from "#core/goggles.ts";
-import { CommitUnconfirmed, ControlLink, InterfaceBusy, OutdatedGoggles, Role, Topic, connectLink, hasLink, type LinkEvent } from "#core/link.ts";
+import { CommitUnconfirmed, InterfaceBusy, OutdatedGoggles, Role, Topic, connectLink, hasLink, type ControlLink, type LinkEvent } from "#core/link.ts";
 import { isCore } from "#core/mod/manifest.ts";
 import { readInstalledLocalMod, readInstalledMods, readInstalledPanel, type InstalledMod, type InstalledMods } from "#core/mod/installed.ts";
 import {
@@ -38,7 +38,6 @@ import { reportEnvironment } from "#core/report-environment.ts";
 import { blackboxLinkOn, enableAdb, UsbClaimError } from "#core/usb.ts";
 import { makeBlackboxServiceRunner } from "#core/blackbox.ts";
 import { connection } from "./connection.svelte.ts";
-import { desktopDumlUsb, desktopLinkPipe, getDesktopBridge } from "./desktop.ts";
 import { keptLog, keepLog } from "./keptlog.ts";
 import { linkCanTakeOver } from "./transport.ts";
 import { timeline, type Timeline } from "./progress.ts";
@@ -58,6 +57,9 @@ export type Screen = "start" | "connecting" | "install" | "marketplace" | "worki
 export type ConnectStage = "usb" | "waiting" | "reading";
 /** Shown while `writeUnknown`: a commit ended without its answer. */
 export const WRITE_UNKNOWN = "The install's write to /vendor was not confirmed, so the goggles may still be writing. Do not switch them off or unplug them; check the status before anything else (this note goes once it shows /vendor read-only).";
+
+/** set once the user accepted the risk dialog in this browser; a new key asks everyone again */
+const RISKS_KEY = "tg.risks.v1";
 
 export type OpKind = "install" | "try" | "update" | "downgrade" | "restart" | "save";
 
@@ -134,6 +136,8 @@ class App {
   fwQuestion = $state<{ fw: FirmwareInfo; when: "connect" | "install"; answer: (ok: boolean) => void } | null>(null);
   /** the user said yes to this untested firmware (asked once per connection) */
   fwAccepted = $state(false);
+  /** pending risk question: the flow waits for the user's answer */
+  riskQuestion = $state<{ answer: (ok: boolean) => void } | null>(null);
 
   /** the status poll (see HEALTH_MS); runs while a connection is open */
   private healthTimer: ReturnType<typeof setInterval> | undefined;
@@ -609,13 +613,11 @@ class App {
       let dev: WebAdbDevice | null = null;
       if (await grantedAdbDevice()) dev = await this.connectAdb(null);
       else {
-        const bridge = getDesktopBridge();
-        const desktopDuml = bridge ? await bridge.usb.dumlList().catch(() => []) : [];
-        const usbApi = bridge && desktopDuml.length > 0 ? desktopDumlUsb(bridge) : navigator.usb;
-        const r = await enableAdb(usbApi, {
+        const r = await enableAdb(navigator.usb, {
           log: this.log,
           allowScan: this.devMode && stored("tg.scan", false),
-          confirmFirmware: (fw) => fw.status === "supported" ? Promise.resolve(true) : this.askFirmware(fw, "connect"),
+          confirmEnable: () => this.acceptRisks(),
+          confirmFirmware: async (fw) => fw.status === "supported" || await this.askFirmware(fw, "connect"),
         });
         this.setFw(r.alreadyEnabled ? null : r.firmware);
         // the goggles picked just now may be in the tinkerglass mode
@@ -663,37 +665,6 @@ class App {
 
   /** The link, if a granted device is in the tinkerglass mode and the mods answer. */
   private async tryLink(): Promise<boolean> {
-    const bridge = getDesktopBridge();
-    if (bridge) {
-      this.stage = "reading";
-      const pipe = await desktopLinkPipe(bridge).catch(() => null);
-      if (pipe) {
-        const link = new ControlLink(pipe);
-        try {
-          await link.hello(Role.WEB_APP, CLIENT);
-          link.onEvent((e) => this.onLinkEvent(link, e));
-          await link.subscribe([Topic.STATUS, Topic.CONFIG]);
-          this.outdated = null;
-          this.link = link;
-          this.g = new LinkGoggles(link, "usb");
-          this.linkBusy = null;
-          this.ended = false;
-          this.log(`control link: tinkerglass ${link.welcome?.version ?? "?"} over desktop USB`);
-          this.status = await this.g.status();
-          connection.connected = true;
-          this.startHealth();
-          if (!this.fw?.version && this.status?.build.current) {
-            const platform = this.fw?.platform ?? detectPlatform(this.status.build.current) ?? targetPlatform();
-            this.setFw(firmwareInfo(firmwareFromBuild(this.status.build.current, platform), platform));
-          }
-          return true;
-        } catch (e) {
-          if (e instanceof OutdatedGoggles) this.outdated = { version: e.version, protocol: e.protocol };
-          this.log(`desktop control link: ${e instanceof Error ? e.message : String(e)}; trying WebUSB/ADB`);
-          await link.close().catch(() => {});
-        }
-      }
-    }
     const d = await this.tinkerglassDevice();
     if (!d) return false;
     this.stage = "reading";
@@ -717,6 +688,20 @@ class App {
     await this.loadBundle();
     this.screen = this.status?.installed ? "overview" : "install";
     return true;
+  }
+
+  /** The risks, accepted once per browser before ADB is first enabled over DUML. Remembered, as
+   *  DUML runs again after every restart without a running session (ADB does not persist); a
+   *  connection that needs no DUML (ADB already on, the link) was modified before and is not asked. */
+  private acceptRisks(): Promise<boolean> {
+    if (stored(RISKS_KEY, false)) return Promise.resolve(true);
+    return new Promise((resolve) => {
+      this.riskQuestion = { answer: (ok) => { this.riskQuestion = null; if (ok) store(RISKS_KEY, true); resolve(ok); } };
+    });
+  }
+
+  answerRisks(ok: boolean) {
+    this.riskQuestion?.answer(ok);
   }
 
   private askFirmware(fw: FirmwareInfo, when: "connect" | "install"): Promise<boolean> {

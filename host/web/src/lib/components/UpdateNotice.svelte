@@ -4,22 +4,14 @@
   import { updates } from "#web/update.svelte.ts";
 </script>
 
-{#if (updates.waiting || updates.stale || updates.desktopSiteVersion || updates.desktopShellVersion) && !updates.dismissed}
+{#if (updates.waiting || updates.stale) && !updates.dismissed}
   <div class="update" role="status">
     <p>
-      {#if updates.desktopShellVersion}
-        <strong>tinkerglass desktop {updates.desktopShellVersion} is ready.</strong>
-      {:else if updates.desktopSiteVersion}
-        <strong>tinkerglass {updates.desktopSiteVersion} is ready.</strong>
-      {:else}
-        <strong>{updates.stale ? "tinkerglass was updated in another tab." : "A new version of tinkerglass is ready."}</strong>
-      {/if}
-      {#if app.busy}Reload when “{app.busy}” is done.{:else if updates.blocked}Another tinkerglass tab is busy; reload when it is done.{:else if app.g}Updating disconnects the goggles; connect again afterwards.{/if}
+      <strong>{updates.stale ? "tinkerglass was updated in another tab." : "A new version of tinkerglass is ready."}</strong>
+      {#if app.busy}Reload when “{app.busy}” is done.{:else if updates.blocked}Another tinkerglass tab is busy; reload when it is done.{:else if app.g}Reloading disconnects the goggles; connect again afterwards.{/if}
     </p>
     <div class="row">
-      <button class="primary" onclick={() => updates.reload()} disabled={!!app.busy}>
-        {updates.desktopShellVersion ? "Restart & update" : "Reload"}
-      </button>
+      <button class="primary" onclick={() => updates.reload()} disabled={!!app.busy}>Reload</button>
       <button class="link" onclick={() => (updates.dismissed = true)}>Later</button>
     </div>
   </div>
