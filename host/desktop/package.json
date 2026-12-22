@@ -2,17 +2,12 @@
   "name": "tinkerglass-desktop",
   "private": true,
   "type": "module",
-  "description": "Electron packaging shell for tinkerglass (reuses the normal tinkerglass npm package with zero duplicated dependencies)",
-  "scripts": {
-    "build": "node build.mjs",
-    "check": "node build.mjs --check-only",
-    "dist": "node build.mjs && electron-builder --config electron-builder.yml"
-  },
-  "dependencies": {
-    "electron-updater": "^6.6.0"
-  },
+  "dependencies": {},
   "devDependencies": {
-    "electron": "^35.0.0",
-    "electron-builder": "^26.0.0"
+    "@types/node": "^26.6.11",
+    "electron": "45.8.2",
+    "electron-builder": "26.18.0",
+    "electron-updater": "6.8.11",
+    "typescript": "^6.0.3"
   }
 }

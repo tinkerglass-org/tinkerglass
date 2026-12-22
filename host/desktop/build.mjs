@@ -1,94 +1,57 @@
-// Stage the Electron desktop app by reusing the normal `tinkerglass` npm package (`out/npm`)
-// verbatim — zero duplicated dependencies, plus `dist/desktop-main.js`, `dist/desktop-preload.cjs`,
-// and cross-platform `bin/tg` shims that invoke Electron with ELECTRON_RUN_AS_NODE=1.
-//
-// Usage:
-//   node host/desktop/build.mjs [--npm=out/npm] [--out=out/desktop] [--check-only]
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+// The desktop app from the npm package (out/npm, host/release/pack-npm.mjs: the compiled CLI and the site with its device
+// bundles) and src/. `pnpm tg dev desktop` runs it after making that package.
+// Usage: node host/desktop/build.mjs [--npm=out/npm] [--dir]   (--dir: the app only, no installers)
+// Output: out/desktop/app (what goes in), out/desktop/dist (the installers, and the update files of a release)
+import { execFileSync } from "node:child_process";
+import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { execFileSync } from "node:child_process";
 import { build } from "esbuild";
 
-const flag = (name, fallback) =>
-  process.argv.find((a) => a.startsWith(`--${name}=`))?.slice(name.length + 3) ?? fallback;
-const hasFlag = (name) => process.argv.includes(`--${name}`);
+const here = dirname(fileURLToPath(import.meta.url)), root = resolve(here, "../..");
+const npm = resolve(process.argv.find((a) => a.startsWith("--npm="))?.slice(6) ?? join(root, "out/npm"));
+const out = join(root, "out/desktop"), app = join(out, "app"), dist = join(out, "dist");
+if (!existsSync(join(npm, "dist/tg.js"))) throw new Error(`${npm} is no npm package (host/release/pack-npm.mjs makes it)`);
 
-const desktopDir = dirname(fileURLToPath(import.meta.url));
-const root = resolve(desktopDir, "../..");
-const checkOnly = hasFlag("check-only");
-const npmDir = resolve(flag("npm", join(root, "out/npm")));
-const outDir = checkOnly ? mkdtempSync(join(tmpdir(), "tg-desktop-check-")) : resolve(flag("out", join(root, "out/desktop")));
+rmSync(out, { recursive: true, force: true });
+mkdirSync(join(app, "node_modules"), { recursive: true });
+for (const f of ["dist", "site", "LICENSE", "NOTICE", "THIRD-PARTY-NOTICES"]) cpSync(join(npm, f), join(app, f), { recursive: true });
+await build({
+  entryPoints: { main: join(here, "src/main.ts"), preload: join(here, "src/preload.ts") },
+  outdir: join(app, "dist"), outExtension: { ".js": ".cjs" },
+  bundle: true, platform: "node", format: "cjs", target: "node24", external: ["electron"], legalComments: "none", logLevel: "warning",
+});
+cpSync(join(here, "assets/trayTemplate@2x.png"), join(app, "dist/trayTemplate@2x.png"));
+const pkg = JSON.parse(readFileSync(join(npm, "package.json"), "utf8"));
+writeFileSync(join(app, "package.json"), JSON.stringify({
+  name: pkg.name, version: pkg.version, description: pkg.description, license: pkg.license, homepage: pkg.homepage, author: "tinkerglass contributors",
+  type: "module", main: "dist/main.cjs", desktopName: "tinkerglass.desktop",
+}, null, 2) + "\n");
 
-const external = ["electron", "electron-updater", "koffi", "usb"];
-
-async function bundleElectron(destDist) {
-  mkdirSync(destDist, { recursive: true });
-  await build({
-    entryPoints: [join(desktopDir, "electron/main.ts")],
-    outfile: join(destDist, "desktop-main.cjs"),
-    bundle: true,
-    platform: "node",
-    format: "cjs",
-    target: "node22",
-    external,
-    legalComments: "none",
-    logLevel: "warning",
-  });
-  await build({
-    entryPoints: [join(desktopDir, "electron/preload.ts")],
-    outfile: join(destDist, "desktop-preload.cjs"),
-    bundle: true,
-    platform: "node",
-    format: "cjs",
-    target: "node22",
-    external: ["electron"],
-    legalComments: "none",
-    logLevel: "warning",
-  });
+// the CLI's native modules, with this platform's binary alone: usb (libusb), and on Windows koffi (WinUSB)
+const from = createRequire(join(root, "package.json"));
+const modules = join(app, "node_modules"), target = `${process.platform}-${process.arch}`;
+const usb = realpathSync(dirname(from.resolve("usb/package.json")));
+const prebuild = readdirSync(join(usb, "prebuilds")).find((d) => { const [os, arch] = d.split(/-(.*)/); return os === process.platform && arch.split("+").includes(process.arch); });
+if (!prebuild) throw new Error(`usb has no binary for ${target}`);
+for (const f of ["package.json", "LICENSE", "dist", join("prebuilds", prebuild)]) if (existsSync(join(usb, f))) cpSync(join(usb, f), join(modules, "usb", f), { recursive: true });
+cpSync(realpathSync(dirname(createRequire(join(usb, "package.json")).resolve("node-gyp-build/package.json"))), join(modules, "node-gyp-build"), { recursive: true });
+if (process.platform === "win32") {
+  const koffi = realpathSync(dirname(from.resolve("koffi/package.json"))), native = `@koromix/koffi-${target}`;
+  // its JavaScript without the C sources beside it
+  cpSync(koffi, join(modules, "koffi"), { recursive: true, filter: (f) => !/[\\/](vendor|doc)$/.test(f) && (statSync(f).isDirectory() || /\.(c?js|json|txt)$/.test(f)) });
+  cpSync(realpathSync(dirname(createRequire(join(koffi, "package.json")).resolve(`${native}/package.json`))), join(modules, native), { recursive: true });
 }
 
-try {
-  if (checkOnly) {
-    await bundleElectron(join(outDir, "dist"));
-    console.log("desktop bundle check ok");
-    process.exit(0);
-  }
+const cli = join(here, "node_modules/electron-builder/cli.js");
+execFileSync(process.execPath, [cli, "--config", "electron-builder.yml", "--publish", "never", ...(process.argv.includes("--dir") ? ["--dir"] : []),
+  ...(process.platform === "win32" ? ["-c.compression=maximum"] : [])], { cwd: here, stdio: "inherit" });
 
-  if (!existsSync(join(npmDir, "package.json")) || !existsSync(join(npmDir, "dist/tg.js"))) {
-    execFileSync(process.execPath, [join(root, "host/release/pack-npm.mjs"), `--out=${npmDir}`], {
-      cwd: root,
-      stdio: "inherit",
-    });
-  }
-
-  const appDir = join(outDir, "app");
-  const binDir = join(outDir, "bin");
-  rmSync(outDir, { recursive: true, force: true });
-  cpSync(npmDir, appDir, { recursive: true });
-
-  await bundleElectron(join(appDir, "dist"));
-
-  const pkg = JSON.parse(readFileSync(join(appDir, "package.json"), "utf8"));
-  const desktopPkg = JSON.parse(readFileSync(join(desktopDir, "package.json"), "utf8"));
-  pkg.main = "dist/desktop-main.cjs";
-  if (desktopPkg.dependencies && Object.keys(desktopPkg.dependencies).length > 0) {
-    pkg.dependencies = { ...pkg.dependencies, ...desktopPkg.dependencies };
-  }
-  writeFileSync(join(appDir, "package.json"), JSON.stringify(pkg, null, 2) + "\n");
-
-  const { posixTgShim, windowsTgShim } = await import("./src/cli-shim.ts");
-  mkdirSync(binDir, { recursive: true });
-  const posixPath = join(binDir, "tg");
-  // electron-builder puts bin/ into Contents/ on macOS, beside the executable elsewhere
-  writeFileSync(posixPath, process.platform === "darwin"
-    ? posixTgShim("../MacOS/tinkerglass", "../Resources/app/dist/tg.js")
-    : posixTgShim("../tinkerglass", "../resources/app/dist/tg.js"));
-  chmodSync(posixPath, 0o755);
-  writeFileSync(join(binDir, "tg.cmd"), windowsTgShim("..\\tinkerglass.exe", "..\\resources\\app\\dist\\tg.js"));
-
-  console.log(`${outDir}: staged tinkerglass desktop ${pkg.version} (reusing ${npmDir})`);
-} finally {
-  if (checkOnly) rmSync(outDir, { recursive: true, force: true });
+// LZMA, which electron-builder does not offer: about a third smaller than its zlib
+for (const f of process.platform === "darwin" ? readdirSync(dist).filter((f) => f.endsWith(".dmg")) : []) {
+  const small = join(out, f);
+  execFileSync("hdiutil", ["convert", join(dist, f), "-format", "ULMO", "-o", small], { stdio: "inherit" });
+  renameSync(small, join(dist, f));
 }
+console.log(`${dist}: tinkerglass ${pkg.version}`);
