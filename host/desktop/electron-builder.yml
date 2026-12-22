@@ -8,7 +8,6 @@ directories:
 files:
   - dist/**/*
   - site/**/*
-  - node_modules/**/*
   - package.json
   - LICENSE
   - NOTICE
@@ -17,6 +16,11 @@ publish:
   - provider: github
     owner: tinkerglass-org
     repo: tinkerglass
+# copied, not collected: under pnpm electron-builder collects host/desktop's dependencies instead of the staged app's,
+# which leaves out usb and koffi
+extraResources:
+  - from: ../../out/desktop/app/node_modules
+    to: app/node_modules
 extraFiles:
   - from: ../../out/desktop/bin
     to: bin
