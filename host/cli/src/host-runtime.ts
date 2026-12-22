@@ -19,6 +19,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "nod
 import { pathToFileURL } from "node:url";
 import { gunzipSync, unzipSync } from "fflate";
 import { sha256Hex } from "../../core/src/bundle.ts";
+import type { Pipe } from "../../core/src/link.ts";
 import {
   expandCompanionArgs,
   fetchGitHubHostAsset,
@@ -31,6 +32,7 @@ import {
 import type { HostBinDecl, HostBinUi, HostModuleDecl, HostPlatformKey } from "../../core/src/mod/manifest.ts";
 import type { ModSource } from "../../core/src/mod/source.ts";
 import { isTrusted, untrustedError, type ModTrust, type TrustPolicy } from "../../core/src/mod/trust.ts";
+import { openWindowsLinkPipe } from "./winusb-pipe.ts";
 
 export interface CachedHostMeta {
   modId: string;
@@ -54,6 +56,23 @@ export interface HostModuleContext {
   cacheDir: string;
   serial?: string;
   log: (line: string) => void;
+  getUsbDevices?: () => Promise<USBDevice[]>;
+  openWindowsLinkPipe?: () => Promise<Pipe | null>;
+}
+
+async function defaultUsbDevices(): Promise<USBDevice[]> {
+  let mod: { WebUSB: new (o: { allowAllDevices: boolean }) => USB };
+  try { mod = await import("usb") as typeof import("usb"); }
+  catch { throw new Error("the 'usb' package is missing (pnpm install; on Linux it needs libusb)"); }
+  return await new mod.WebUSB({ allowAllDevices: true }).getDevices();
+}
+
+function withHostHelpers(ctx: HostModuleContext): HostModuleContext {
+  return {
+    ...ctx,
+    getUsbDevices: ctx.getUsbDevices ?? defaultUsbDevices,
+    openWindowsLinkPipe: ctx.openWindowsLinkPipe ?? (process.platform === "win32" ? openWindowsLinkPipe : async () => null),
+  };
 }
 
 export interface HostModuleExports {
@@ -555,13 +574,13 @@ export class HostRuntime {
     const mod = await this.loadModule(entryPath);
     const fn = mod.rpc && Object.hasOwn(mod.rpc, method) ? mod.rpc[method] : undefined;
     if (typeof fn !== "function") throw new Error(`host module ${opts.modId} has no RPC method "${method}"`);
-    return await fn(params, ctx);
+    return await fn(params, withHostHelpers(ctx));
   }
 
   async runCliModule(entryPath: string, argv: string[], ctx: HostModuleContext): Promise<number> {
     const mod = await this.loadModule(entryPath);
     if (typeof mod.cli !== "function") throw new Error(`host module ${ctx.modId} exports no cli() handler`);
-    const rc = await mod.cli(argv, ctx);
+    const rc = await mod.cli(argv, withHostHelpers(ctx));
     return typeof rc === "number" ? rc : 0;
   }
 

@@ -141,8 +141,8 @@ test("ensureHostModule caches and executes cli() and rpc methods", async () => {
   const runtime = new HostRuntime(cacheDir);
   try {
     const code = strToU8([
-      `export const rpc = { ping: async (p) => ({ echo: p }) };`,
-      `export async function cli(args) { return args[0] === "ok" ? 0 : 7; }`,
+      `export const rpc = { ping: async (p, ctx) => ({ echo: p, hasUsb: typeof ctx.getUsbDevices === "function", hasWinUsb: typeof ctx.openWindowsLinkPipe === "function" }) };`,
+      `export async function cli(args, ctx) { if (typeof ctx.getUsbDevices !== "function" || typeof ctx.openWindowsLinkPipe !== "function") return 9; return args[0] === "ok" ? 0 : 7; }`,
     ].join("\n") + "\n");
     const modOpts = {
       modId: "castmod",
@@ -157,7 +157,7 @@ test("ensureHostModule caches and executes cli() and rpc methods", async () => {
     const ensured = await ensureHostModule(modOpts);
     assert.equal(ensured.meta.kind, "module");
     const reply = await runtime.callModuleRpc(modOpts, "ping", { n: 42 }, { modId: "castmod", version: "0.5.0", cacheDir, log() {} });
-    assert.deepEqual(reply, { echo: { n: 42 } });
+    assert.deepEqual(reply, { echo: { n: 42 }, hasUsb: true, hasWinUsb: true });
     assert.equal(await runCachedModCli("castmod", ["ok"], cacheDir), 0);
     assert.equal(await runCachedModCli("castmod", ["fail"], cacheDir), 7);
     assert.equal(await runCachedModCli("notcached", [], cacheDir), null);
