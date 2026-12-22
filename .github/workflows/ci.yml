@@ -94,6 +94,13 @@ jobs:
           npm pack ./out/npm --pack-destination "$RUNNER_TEMP"
           npm install --global --prefix "$RUNNER_TEMP/prefix" "$RUNNER_TEMP"/tinkerglass-*.tgz
           "$RUNNER_TEMP/prefix/bin/tg" doctor
+      - name: Upload npm package for desktop build
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@v7
+        with:
+          name: npm-package
+          path: out/npm
+          retention-days: 7
       - name: The built site works offline (service worker precaches all of it, manifest and icons)
         run: ./node_modules/.bin/tsx --test host/web/test/site.test.ts
         env:
@@ -128,6 +135,7 @@ jobs:
   # the same tests in host/dev/Dockerfile's container, the way Windows and macOS developers run
   # them (pnpm tg dev test): keeps that image and the copy-and-install script working
   container-tests:
+    if: github.event_name != 'workflow_dispatch'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -139,3 +147,43 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - name: Tests in the container
         run: pnpm tg dev test --container
+  desktop:
+    needs: build
+    if: github.event_name == 'workflow_dispatch'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: pnpm
+      - uses: actions/download-artifact@v8
+        with:
+          name: npm-package
+          path: out/npm
+      - name: Install Linux USB build headers
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libudev-dev
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --dir host/desktop install
+      - run: node host/desktop/build.mjs --npm=out/npm
+      - run: npm install --omit=dev --prefix out/desktop/app
+      - name: Build Electron desktop installers
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: "false"
+        run: pnpm --dir host/desktop exec electron-builder --config electron-builder.yml --publish never
+      - uses: actions/upload-artifact@v7
+        with:
+          name: desktop-${{ matrix.os }}
+          path: |
+            out/desktop/dist/*.AppImage
+            out/desktop/dist/*.deb
+            out/desktop/dist/*.exe
+            out/desktop/dist/*.dmg
+          if-no-files-found: error
+          retention-days: 7

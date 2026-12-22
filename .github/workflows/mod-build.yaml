@@ -45,12 +45,16 @@ jobs:
           import { validateManifest } from './host/core/src/mod/manifest.ts';
           const mod = validateManifest(JSON.parse(readFileSync('../mod/mod.json', 'utf8')));
           if (mod.schema !== 3) throw new Error('external mods require manifest schema 3');
-          appendFileSync(process.env.GITHUB_OUTPUT, `id=${mod.id}\npanel=${!!mod.web?.panel}\n`);
+          appendFileSync(process.env.GITHUB_OUTPUT, `id=${mod.id}\npanel=${!!mod.web?.panel}\nhost_module=${!!mod.host?.module?.file}\n`);
           NODE
       - name: Build panel
         if: steps.mod.outputs.panel == 'true'
         working-directory: platform
         run: pnpm tg dev panel --dir=../mod
+      - name: Build host module
+        if: steps.mod.outputs.host_module == 'true'
+        working-directory: platform
+        run: pnpm tg dev host-module --dir=../mod
       - name: Build mod
         working-directory: platform
         env:
@@ -62,3 +66,11 @@ jobs:
           else
             pnpm tg dev pack --dir=../mod
           fi
+      - uses: actions/upload-artifact@v7
+        with:
+          name: mod-${{ steps.mod.outputs.id }}
+          path: |
+            platform/out/tinkerglass-mod*.zip
+            platform/out/host/*/*.mjs
+          if-no-files-found: error
+          retention-days: 7
