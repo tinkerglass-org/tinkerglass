@@ -81,7 +81,10 @@ try {
   const { posixTgShim, windowsTgShim } = await import("./src/cli-shim.ts");
   mkdirSync(binDir, { recursive: true });
   const posixPath = join(binDir, "tg");
-  writeFileSync(posixPath, posixTgShim("../tinkerglass", "../resources/app/dist/tg.js"));
+  // electron-builder puts bin/ into Contents/ on macOS, beside the executable elsewhere
+  writeFileSync(posixPath, process.platform === "darwin"
+    ? posixTgShim("../MacOS/tinkerglass", "../Resources/app/dist/tg.js")
+    : posixTgShim("../tinkerglass", "../resources/app/dist/tg.js"));
   chmodSync(posixPath, 0o755);
   writeFileSync(join(binDir, "tg.cmd"), windowsTgShim("..\\tinkerglass.exe", "..\\resources\\app\\dist\\tg.js"));
 
