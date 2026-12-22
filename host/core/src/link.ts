@@ -893,7 +893,7 @@ async function retried<T>(fn: () => Promise<T>): Promise<T> {
 /** The busy message when no link interface is free: who usually holds them. */
 export const LINKS_BUSY = "Both link interfaces of the goggles are in use; stop one of these programs, then try again:\n" +
   "- another tab or window with this app\n" +
-  "- eyepiece-pc, or a tinkerglass command in a terminal (tg screencast, tg dev shell)\n" +
+  "- eyepiece-pc, or a tinkerglass command in a terminal (tg run screencast, tg dev shell)\n" +
   "- none of these: replug the goggles";
 
 /** The busy message when the first link interface, the only one the web app takes, is held. */
@@ -911,7 +911,7 @@ export const hasLink = (dev: USBDevice) => dev.configurations.some((c) => c.inte
 
 /** Which link interface to claim: by default the lowest free one. "first-only" (the web app): the
  *  lowest-numbered one or none (FIRST_LINK_BUSY), so a holder in any tab, browser or program is
- *  seen by the claim itself. "last-first" (`tg screencast`): the highest free one, which leaves
+ *  seen by the claim itself. "last-first" (`tg run screencast`): the highest free one, which leaves
  *  the first to the web app. */
 export type LinkOrder = "lowest-free" | "first-only" | "last-first";
 
