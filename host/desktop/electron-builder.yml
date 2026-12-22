@@ -7,7 +7,7 @@ directories:
 files:
   - dist/**/*
   - site/**/*
-  - node_modules/electron-updater/**/*
+  - node_modules/**/*
   - package.json
   - LICENSE
   - NOTICE
