@@ -155,6 +155,9 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
     runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
+      actions: read
     steps:
       - uses: actions/checkout@v7
       - uses: pnpm/action-setup@v6
@@ -177,6 +180,42 @@ jobs:
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: "false"
         run: pnpm --dir host/desktop exec electron-builder --config electron-builder.yml --publish never
+      - name: Sizes, and the packaged tg runs
+        shell: bash
+        run: |
+          ls -l out/desktop/dist
+          case "$RUNNER_OS" in
+            Linux) out/desktop/dist/linux-unpacked/bin/tg --version ;;
+            Windows) ./out/desktop/dist/win-unpacked/bin/tg.cmd --version ;;
+          esac
+      - name: The dmg's app is validly signed, starts and runs tg
+        if: runner.os == 'macOS'
+        run: |
+          hdiutil attach -nobrowse -mountpoint "$RUNNER_TEMP/dmg" out/desktop/dist/*.dmg
+          cp -R "$RUNNER_TEMP/dmg/tinkerglass.app" "$RUNNER_TEMP/"
+          app="$RUNNER_TEMP/tinkerglass.app"
+          codesign --verify --deep --strict --verbose=2 "$app"
+          codesign -dv "$app"
+          xattr -w com.apple.quarantine "0081;00000000;Firefox;" "$app"
+          spctl --assess --type execute -vv "$app" || true
+          xattr -d com.apple.quarantine "$app"
+          "$app/Contents/bin/tg" --version
+          "$app/Contents/MacOS/tinkerglass" --gui > "$RUNNER_TEMP/gui.log" 2>&1 & pid=$!
+          sleep 15; cat "$RUNNER_TEMP/gui.log"
+          kill -0 $pid
+          lsof -nP -a -p $pid -iTCP -sTCP:LISTEN
+          kill $pid
+      - name: "Comparison: signature of PR 300's dmg"
+        if: runner.os == 'macOS'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh run download 50936557825 -n desktop-macos-arm64 -D "$RUNNER_TEMP/pr300"
+          hdiutil attach -nobrowse -mountpoint "$RUNNER_TEMP/dmg300" "$RUNNER_TEMP"/pr300/*.dmg
+          codesign --verify --deep --strict --verbose=2 "$RUNNER_TEMP"/dmg300/*.app || true
+          codesign -dv "$RUNNER_TEMP"/dmg300/*.app || true
+          spctl --assess --type execute -vv "$RUNNER_TEMP"/dmg300/*.app || true
       - uses: actions/upload-artifact@v7
         with:
           name: desktop-${{ matrix.os }}
