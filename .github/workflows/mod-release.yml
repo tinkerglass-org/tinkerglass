@@ -66,6 +66,10 @@ jobs:
           appendFileSync(process.env.GITHUB_OUTPUT, `id=${mod.id}\npanel=${!!mod.web?.panel}\nhost=${mod.host?.any ? 'mjs' : mod.host ? 'files' : ''}\n`);
           NODE
         id: mod
+      - name: Install the mod's packages
+        if: hashFiles('mod/pnpm-lock.yaml') != ''
+        working-directory: mod
+        run: pnpm install --frozen-lockfile --ignore-scripts
       - name: Build panel
         if: steps.mod.outputs.panel == 'true'
         working-directory: platform

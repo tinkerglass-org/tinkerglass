@@ -214,6 +214,9 @@ component that takes a `client: PanelClient` prop (`import type { PanelClient } 
 calls `connectPanel()` from `#tg/panel` in the iframe, mounts the component with the client, and
 may import shared styles from `#tg/panel.css`.
 
+A panel or an `.mjs` program may use npm packages: list them in a `package.json` with its `pnpm-lock.yaml` in the root of the
+mod's repository. The workflows install them (without their install scripts) before building; locally run `pnpm install` there.
+
 The in-tree Network and Screen Cast panels are legacy site-bundled panels, not standalone
 release panels. They use `web/LegacyPanel.svelte` and their manifests do not declare
 `web.panel`; an app without those bundled panels shows generic settings instead.
