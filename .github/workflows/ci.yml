@@ -188,6 +188,17 @@ jobs:
             Linux) out/desktop/dist/linux-unpacked/bin/tg --version ;;
             Windows) ./out/desktop/dist/win-unpacked/bin/tg.cmd --version ;;
           esac
+      - name: The packaged app loads usb and koffi
+        shell: bash
+        env:
+          ELECTRON_RUN_AS_NODE: "1"
+        run: |
+          case "$RUNNER_OS" in
+            Linux) exe=out/desktop/dist/linux-unpacked/tinkerglass res=out/desktop/dist/linux-unpacked/resources ;;
+            Windows) exe=out/desktop/dist/win-unpacked/tinkerglass.exe res=out/desktop/dist/win-unpacked/resources ;;
+            macOS) app=$(echo out/desktop/dist/mac*/tinkerglass.app); exe=$app/Contents/MacOS/tinkerglass res=$app/Contents/Resources ;;
+          esac
+          "$exe" -e 'const r=require("module").createRequire(require("path").resolve(process.argv[1],"app/dist/tg.js")); r("usb"); console.log("usb and koffi", r("koffi").version)' "$res"
       - name: The dmg's app is validly signed, starts and runs tg
         if: runner.os == 'macOS'
         run: |
