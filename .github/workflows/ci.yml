@@ -228,12 +228,30 @@ jobs:
           codesign -dv "$RUNNER_TEMP"/dmg300/*.app || true
           spctl --assess --type execute -vv "$RUNNER_TEMP"/dmg300/*.app || true
       - uses: actions/upload-artifact@v7
+        if: runner.os == 'Linux'
         with:
-          name: desktop-${{ matrix.os }}
-          path: |
-            out/desktop/dist/*.AppImage
-            out/desktop/dist/*.deb
-            out/desktop/dist/*.exe
-            out/desktop/dist/*.dmg
+          name: desktop-linux-appimage
+          path: out/desktop/dist/*.AppImage
+          if-no-files-found: error
+          retention-days: 7
+      - uses: actions/upload-artifact@v7
+        if: runner.os == 'Linux'
+        with:
+          name: desktop-linux-deb
+          path: out/desktop/dist/*.deb
+          if-no-files-found: error
+          retention-days: 7
+      - uses: actions/upload-artifact@v7
+        if: runner.os == 'Windows'
+        with:
+          name: desktop-windows
+          path: out/desktop/dist/*.exe
+          if-no-files-found: error
+          retention-days: 7
+      - uses: actions/upload-artifact@v7
+        if: runner.os == 'macOS'
+        with:
+          name: desktop-macos-arm64
+          path: out/desktop/dist/*.dmg
           if-no-files-found: error
           retention-days: 7
