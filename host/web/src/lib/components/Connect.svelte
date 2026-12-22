@@ -3,6 +3,7 @@
   // click is asked for only when the browser needs a fresh permission for the ADB device.
   import { app, type ConnectStage } from "#web/app.svelte.ts";
   import Icon from "./Icon.svelte";
+  import WindowsDriver from "./WindowsDriver.svelte";
   import UsbClaimNote from "./UsbClaimNote.svelte";
 
   const ua = typeof navigator !== "undefined" ? navigator.userAgent : "";
@@ -72,9 +73,7 @@
       {#if !mobile && app.claimError === null}
         <details>
           <summary>Windows: the goggles don't show up in the list</summary>
-          <p class="small">Install the WinUSB driver once: open <a href="https://zadig.akeo.ie">Zadig</a>, Options → List All Devices, choose
-            <b>BULK Interface (Interface 4)</b> (USB ID 2CA3 0020 04), WinUSB, Install or Replace Driver. Only interface 4 is needed.
-            Then replug the goggles and reload this page.</p>
+          <p class="small"><WindowsDriver /></p>
           <p class="small">Still missing after Connect? Close other programs that use the goggles, e.g. a running <code>adb</code>
             (<code>adb kill-server</code>): on Windows only one program can use them at a time.</p>
         </details>
