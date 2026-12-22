@@ -27,10 +27,10 @@ async function bundleElectron(destDist) {
   mkdirSync(destDist, { recursive: true });
   await build({
     entryPoints: [join(desktopDir, "electron/main.ts")],
-    outfile: join(destDist, "desktop-main.js"),
+    outfile: join(destDist, "desktop-main.cjs"),
     bundle: true,
     platform: "node",
-    format: "esm",
+    format: "cjs",
     target: "node22",
     external,
     legalComments: "none",
@@ -72,7 +72,7 @@ try {
 
   const pkg = JSON.parse(readFileSync(join(appDir, "package.json"), "utf8"));
   const desktopPkg = JSON.parse(readFileSync(join(desktopDir, "package.json"), "utf8"));
-  pkg.main = "dist/desktop-main.js";
+  pkg.main = "dist/desktop-main.cjs";
   if (desktopPkg.dependencies && Object.keys(desktopPkg.dependencies).length > 0) {
     pkg.dependencies = { ...pkg.dependencies, ...desktopPkg.dependencies };
   }

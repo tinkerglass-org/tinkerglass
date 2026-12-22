@@ -5,17 +5,17 @@ import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { dirname, extname, isAbsolute, join, relative, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
 import { app, BrowserWindow, Menu, nativeImage, ipcMain, session, shell, Tray } from "electron";
 import { device } from "../../core/src/contract.ts";
 import { DesktopBridgeController, type DesktopShellUpdater, type ShellUpdateStatus } from "../src/bridge.ts";
 import { extractCliArgs } from "../src/cli-shim.ts";
 import { applySiteUpdate } from "../src/site-cache.ts";
 
-const __dirname = dirname(fileURLToPath(import.meta.url));
+// Bundled to CJS (`desktop-main.cjs`) where __dirname is provided by Node.
 const APP_ROOT = resolve(__dirname, "..");
 
-const cliArgs = extractCliArgs(process.argv, Boolean(process.defaultApp));
+const isAppArg = Boolean(process.defaultApp) || (process.argv.length > 1 && resolve(process.argv[1]) === APP_ROOT);
+const cliArgs = extractCliArgs(process.argv, isAppArg);
 if (cliArgs !== null) {
   const r = spawnSync(process.execPath, [join(APP_ROOT, "dist/tg.js"), ...cliArgs], {
     env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" },

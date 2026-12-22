@@ -195,11 +195,11 @@ test("build.mjs stages Electron desktop app reusing a synthetic npm package", ()
       bin: { tg: string };
       dependencies?: Record<string, string>;
     };
-    assert.equal(stagedPkg.main, "dist/desktop-main.js");
+    assert.equal(stagedPkg.main, "dist/desktop-main.cjs");
     assert.equal(stagedPkg.bin.tg, "dist/tg.js");
     assert.ok(stagedPkg.dependencies?.["electron-updater"], "electron-updater must be copied into staged package.json");
     for (const rel of [
-      "app/dist/desktop-main.js",
+      "app/dist/desktop-main.cjs",
       "app/dist/desktop-preload.cjs",
       "app/dist/tg.js",
       "app/site/index.html",
