@@ -14,7 +14,7 @@
   const lb = $derived(lastBoot(s));
   const fmt = (d: Date) => d.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
   let more = $state(false);
-  // never on since this install: the step after checking the mods, so it stands out until then
+  // the goggles never started with it on: the step after checking the mods, so it stands out until then
   const next = $derived(bs === "off" && !!s?.installed && !s.last_boot);
 </script>
 
