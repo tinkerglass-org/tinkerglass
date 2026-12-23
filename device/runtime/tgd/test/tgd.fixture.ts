@@ -133,7 +133,7 @@ export interface TgdResult {
   [k: string]: unknown;
 }
 
-const currentOf = (r: Root) => { try { return readlinkSync(join(r.dir, "vendor/tinkerglass/current")); } catch { return ""; } };
+export const currentOf = (r: Root) => { try { return readlinkSync(join(r.dir, "vendor/tinkerglass/current")); } catch { return ""; } };
 const versionDirs = (r: Root) => { try { return readdirSync(join(r.dir, "vendor/tinkerglass")).filter((d) => d.startsWith("v")).length; } catch { return 0; } };
 
 /** `tgd status`'s "name: value" lines, typed back ("-" none, yes/no booleans, lists split). */

@@ -23,6 +23,10 @@ int plat_set_label(const char *path, const char *label);
  * Host builds always answer -1. */
 int plat_get_label(const char *path, char *out, size_t n);
 
+/* 1 when a tmpfs is mounted at `path` (0.4.0 and earlier ran a RAM try in one). Host builds: when
+ * $TG_TEST_TMPFS is set. */
+int plat_is_tmpfs(const char *path);
+
 /* Bytes still free for us on the filesystem at `mountpoint`; LLONG_MAX if unknown (a write
  * then reports a full filesystem). Host builds: with $TG_TEST_VENDOR_BYTES, that minus the
  * files below `mountpoint`. */

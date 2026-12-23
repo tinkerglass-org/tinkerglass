@@ -5,7 +5,7 @@ import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, closeSync, openSync, rmSync, symlinkSync, constants, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { device } from "../../../../host/core/src/contract.ts";
-import { BIN_DIR, REPO, TGD, makeRoot, withEnv, vendorEntries, published, leaseBase, leasePrerequisite, stage, tgd, read, installId, vendorRo, sleep, until, session, exited, finishUninstall, withHealthy, installArmed, CACHE, triggerFiles, triggerPresent, remounts, describe, test } from "./tgd.fixture.ts";
+import { currentOf, BIN_DIR, REPO, TGD, makeRoot, withEnv, vendorEntries, published, leaseBase, leasePrerequisite, stage, tgd, read, installId, vendorRo, sleep, until, session, exited, finishUninstall, withHealthy, installArmed, CACHE, triggerFiles, triggerPresent, remounts, describe, test } from "./tgd.fixture.ts";
 
 // ---- install transaction -------------------------------------------------------
 
@@ -775,6 +775,20 @@ describe("commit", () => {
     assert.equal(res.ok, false);
     assert.match(String(res.error), /kill switch/);
     assert.equal(tgd(r, "safe", "off").ok, true);
+  });
+
+  test("a RAM try left by 0.4.0 refuses commit, rollback and uninstall until a restart", () => {
+    const r = makeRoot(), a = tgd(r, "commit", stage(r)).dir;
+    tgd(r, "commit", stage(r, { version: "0.2.0" }));
+    const before = [vendorEntries(r), currentOf(r), read(r, "data/tinkerglass/state/install_id")];
+    const ram = withEnv(r, { TG_TEST_TMPFS: "1" });
+    for (const args of [["commit", stage(r, { version: "0.3.0" })], ["rollback"], ["uninstall"]]) {
+      const res = tgd(ram, ...args);
+      assert.equal(res.ok, false, args[0]);
+      assert.match(String(res.error), /restart the goggles, then try again/);
+    }
+    assert.deepEqual([vendorEntries(r), currentOf(r), read(r, "data/tinkerglass/state/install_id")], before);
+    assert.equal(tgd(r, "rollback").current, a, "after the restart it goes on");
   });
 
   test("uninstall removes /vendor files and state, keeps config and data", () => {

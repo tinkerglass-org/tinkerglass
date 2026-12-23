@@ -19,7 +19,9 @@
 #ifndef TG_HOST
 #include <linux/input.h>
 #include <sys/system_properties.h>
+#include <sys/vfs.h>
 #include <sys/xattr.h>
+#define TMPFS_MAGIC_ 0x01021994
 #endif
 
 int plat_service(const char *name, int start) {
@@ -88,6 +90,11 @@ int plat_get_label(const char *path, char *out, size_t n) {
     out[r] = 0;
     while (r > 0 && out[r - 1] == 0) r--;   /* the kernel includes the NUL */
     return (int)r;
+}
+
+int plat_is_tmpfs(const char *path) {
+    struct statfs st;
+    return statfs(path, &st) == 0 && (unsigned long)st.f_type == TMPFS_MAGIC_;
 }
 
 long long plat_free_bytes(const char *mountpoint) {
@@ -231,6 +238,11 @@ int plat_set_label(const char *path, const char *label) {
 int plat_get_label(const char *path, char *out, size_t n) {
     (void)path; (void)out; (void)n;
     return -1;
+}
+
+int plat_is_tmpfs(const char *path) {
+    (void)path;
+    return getenv("TG_TEST_TMPFS") != NULL;
 }
 
 static long long tree_bytes(const char *p) {
