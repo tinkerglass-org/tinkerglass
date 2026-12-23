@@ -15,7 +15,7 @@ version and talks to them itself, over WebUSB.
 - `window.tgDesktop` (`DesktopBridge` in `host/core/src/desktop.ts`) is all the page sees of the app: its settings, the `tg`
   command, updates, and what the menu asks for. `<html data-desktop>` hides the header and footer (`app.css`).
 - Closing the window disconnects the goggles and leaves the tray icon; its menu shows the goggles' state only while the
-  window is open. While an operation runs, closing asks first.
+  window is open. Closing asks first only while something is installed on the goggles or uninstalled.
 
 ## Windows: DJI Assistant's USB driver
 
@@ -27,8 +27,8 @@ too) and the page gets them as `tgDesktop.usb0`; `host/core/src/usb0.ts` makes a
 
 A mod may have a program for the PC, which its panel starts ([mods.md](mods.md#programs-for-the-pc)). The page only passes the
 panel's requests on (`tgDesktop.programs`); `src/programs.ts` asks the user the first time a repository's program is to run,
-gets it (`host/cli/src/mod-program.ts`, shared with `tg run`, checks its SHA-256) and ends it when the page goes. Closing the window
-while one runs asks first: minimize the window to keep it running. The settings list the allowed ones and forget them.
+gets it (`host/cli/src/mod-program.ts`, shared with `tg run`, checks its SHA-256) and ends it when the page goes:
+minimize the window to keep one running. The settings list the allowed ones and forget them.
 
 ## The `tg` command
 
@@ -39,7 +39,7 @@ PATH. An update of the app updates the command too. After moving the app (or the
 ## Updates and releases
 
 `release.yml` publishes a release with the installers in it, under names without a version, so that
-`releases/latest/download/<name>` always works. The app checks at start and every six hours, and installs only on a click.
+`releases/latest/download/<name>` always works. The app checks at start and every six hours, and installs only on a click. **Check for Updates…** in the menu always says what it found.
 macOS replaces only signed apps: there the button opens the download page. Development builds (`-dev-`, `-pr-`) have no
 updates; their installers are artifacts of the CI run.
 

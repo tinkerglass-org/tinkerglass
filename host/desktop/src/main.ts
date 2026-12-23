@@ -56,13 +56,12 @@ async function allowProgram(p: ModProgram): Promise<boolean> {
 }
 const programs = new Programs(allowProgram, join(ROOT, "dist/tg.js"));
 
-/** Closing the window drops the connection and ends the mods' programs: ask while an operation (an install, say) or one of them runs. */
+/** Closing the window drops the connection and ends the mods' programs: ask only while that would break off an install. */
 function mayClose(): boolean {
-  const running = status.busy ?? programs.names()[0];
-  if (!running || !win) return true;
+  if (!status.busy || !win) return true;
   return dialog.showMessageBoxSync(win, {
     type: "warning", buttons: ["Keep open", "Close anyway"], defaultId: 0, cancelId: 0,
-    message: `“${running}” is still running.`, detail: "Closing the window disconnects the goggles and ends it.",
+    message: `“${status.busy}” is still running.`, detail: "Closing the window disconnects the goggles and breaks it off.",
   }) === 1;
 }
 
