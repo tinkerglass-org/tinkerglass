@@ -3,7 +3,7 @@
   import { resolve } from "$app/paths";
   import { app } from "#web/app.svelte.ts";
   import { device, targetPlatform } from "#core/contract.ts";
-  import type { ModMaturity } from "#core/mod/manifest.ts";
+  import type { Manifest, ModMaturity } from "#core/mod/manifest.ts";
   import type { InstalledMod } from "#core/mod/installed.ts";
   import {
     listKnownMods,
@@ -25,6 +25,7 @@
     type LocalChange,
     needsReplacement,
     isUntrustedItem,
+    listedManifest,
     mergeRepositories,
     modSelectionKey,
     modVariantKey,
@@ -166,6 +167,41 @@
   // a local build counts as chosen when picked, or when it is installed and nothing else replaces it
   function localActive(id: string): boolean {
     return localChosen(id) || installedLocalKept(id);
+  }
+  type Shown = { build: "release" | "checkout" | "installed"; manifest?: Manifest };
+  /** The build a card shows: the one its version dropdown names. Its text and links, the search and the sorting
+   *  all describe this one. */
+  function shownBuild(item: ListedMod): Shown {
+    const id = item.mod.id;
+    if (item.kind === "installed") return { build: "installed", manifest: listedManifest(item) };
+    const checkout = item.kind === "local" ? item.mod : item.local;
+    if (!checkout || (item.kind === "remote" && !localActive(id)))
+      return { build: "release", manifest: item.mod.manifest };
+    const own = installedLocalOf(id);
+    return own?.local && !localChosen(id) && localChange(own, checkout)
+      ? { build: "installed", manifest: own.local.meta.manifest }
+      : { build: "checkout", manifest: checkout.manifest };
+  }
+  /** Where the details of the build a card shows are: in the dialog, and as a page of their own. */
+  function detailsOf(item: ListedMod, build: Shown["build"]): { target: ModDetailsTarget; href: string } {
+    const id = item.mod.id;
+    const directory = item.kind === "local" ? item.mod.directory : item.kind === "remote" ? item.local?.directory : undefined;
+    if (build === "checkout" && directory !== undefined)
+      return {
+        target: { kind: "local", directory },
+        href: resolve("/mod/local/[[dir]]", directory ? { dir: encodeURIComponent(directory) } : {}),
+      };
+    if (build === "release" && item.kind === "remote") {
+      const { source, tag, sha256 } = item.mod;
+      const page = resolve("/mod/[host]/[owner]/[repo]/[tag]", {
+        host: new URL(source.url).hostname, owner: source.owner, repo: source.repo, tag,
+      });
+      return {
+        target: { kind: "remote", source: source.url, tag, id, sha256 },
+        href: `${page}?mod=${encodeURIComponent(id)}&sha256=${sha256}`,
+      };
+    }
+    return { target: { kind: "installed", id }, href: resolve("/mod/installed/[id]", { id }) };
   }
   function toggleLocalItem(id: string) {
     if (!selectedLocal.includes(id) && localActive(id))
@@ -335,7 +371,7 @@
   const shownUntrusted = (item: ListedMod) =>
     isUntrustedItem(item) && !(item.kind === "remote" && item.local && localActive(item.mod.id));
   const visible = $derived(
-    filterMods(stateFiltered, query, "all", status, sort, "all", trust, shownUntrusted),
+    filterMods(stateFiltered, query, "all", status, sort, "all", trust, shownUntrusted, (item) => shownBuild(item).manifest),
   );
   const trustedVisible = $derived(visible.filter((item) => !shownUntrusted(item)));
   const untrustedVisible = $derived(visible.filter(shownUntrusted));
@@ -665,13 +701,15 @@
     {@const change = localChange(installedLocal, item.mod)}
     {@const chosen = localChosen(item.mod.id)}
     {@const isSelected = localActive(item.mod.id)}
+    {@const shown = shownBuild(item)}
+    {@const info = detailsOf(item, shown.build)}
     <AvailableMod
       id={item.mod.id}
-      manifest={(!chosen && change ? installedLocal?.local?.meta.manifest : undefined) ?? item.mod.manifest}
+      manifest={shown.manifest}
       local
       selected={isSelected}
       versions={versionOptions([], () => false, item.mod, installedLocal)}
-      versionValue={chosen || !change ? LOCAL_VERSION : INSTALLED_LOCAL_VERSION}
+      versionValue={shown.build === "installed" ? INSTALLED_LOCAL_VERSION : LOCAL_VERSION}
       onversion={(variant) => {
         if (variant === LOCAL_VERSION && !chosen) {
           if (isSameLocalBuild(installedLocal, item.mod)) onkeep?.(item.mod.id);
@@ -684,13 +722,8 @@
         ? { version: item.mod.manifest.version, chosen, local: change }
         : undefined}
       migration={migration(item, isSelected)}
-      detailHref={resolve(
-        "/mod/local/[[dir]]",
-        item.mod.directory
-          ? { dir: encodeURIComponent(item.mod.directory) }
-          : {},
-      )}
-      ondetails={() => { details = { kind: "local", directory: item.mod.directory }; }}
+      detailHref={info.href}
+      ondetails={() => { details = info.target; }}
       {disabled}
       onselect={onselectLocal
         ? () => toggleLocalItem(item.mod.id)
@@ -705,8 +738,7 @@
     <AvailableMod
       id={item.mod.id}
       version={item.mod.version}
-      manifest={item.mod.release?.manifest ??
-        item.mod.local?.meta.manifest}
+      manifest={shownBuild(item).manifest}
       local={!!item.mod.local}
       selected={isSelected}
       {disabled}
@@ -721,14 +753,15 @@
     {@const installedLocal = item.local ? installedLocalOf(item.mod.id) : undefined}
     {@const change = localChange(installedLocal, item.local)}
     {@const chosenLocal = !!item.local && localChosen(item.mod.id)}
-    {@const keptLocal = !!item.local && installedLocalKept(item.mod.id)}
-    {@const localSelected = chosenLocal || keptLocal}
+    {@const shown = shownBuild(item)}
+    {@const info = detailsOf(item, shown.build)}
+    {@const localSelected = shown.build !== "release"}
     {@const isSelected = itemSelected(item)}
     <AvailableMod
       id={item.mod.id}
-      manifest={(chosenLocal ? item.local?.manifest : keptLocal ? installedLocal?.local?.meta.manifest : undefined) ?? item.mod.manifest}
-      source={item.mod.source}
-      tag={item.mod.tag}
+      manifest={shown.manifest}
+      source={localSelected ? undefined : item.mod.source}
+      tag={localSelected ? undefined : item.mod.tag}
       stars={item.mod.stars}
       downloads={item.mod.downloads}
       attestations={localSelected ? null : item.mod.attestations}
@@ -745,10 +778,10 @@
         item.local,
         installedLocal,
       )}
-      versionValue={chosenLocal
+      versionValue={shown.build === "checkout"
         ? LOCAL_VERSION
-        : keptLocal
-          ? (change ? INSTALLED_LOCAL_VERSION : LOCAL_VERSION)
+        : shown.build === "installed"
+          ? INSTALLED_LOCAL_VERSION
           : modVariantKey(item.mod)}
       repositories={repositoryOptions(releases, item.mod.id)}
       repository={item.mod.source.url}
@@ -771,8 +804,8 @@
         );
         if (mod) chooseVersion(mod);
       }}
-      detailHref={`${resolve("/mod/[host]/[owner]/[repo]/[tag]", { host: new URL(item.mod.source.url).hostname, owner: item.mod.source.owner, repo: item.mod.source.repo, tag: item.mod.tag })}?mod=${encodeURIComponent(item.mod.id)}&sha256=${item.mod.sha256}`}
-      ondetails={() => { details = { kind: "remote", source: item.mod.source.url, tag: item.mod.tag, id: item.mod.id, sha256: item.mod.sha256 }; }}
+      detailHref={info.href}
+      ondetails={() => { details = info.target; }}
       yanked={item.mod.yanked}
       update={change && item.local?.manifest
         ? { version: item.local.manifest.version, chosen: chosenLocal, local: change }

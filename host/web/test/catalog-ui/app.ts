@@ -20,7 +20,7 @@ export const app = {
   previews: [] as { selections: string[]; remove: string[]; local: string[] }[],
   async installedSnapshot() { return this.snapshot; },
   async loadBundle() {},
-  async loadLiveBundle() {},
+  async loadLiveBundle() { return this.localBundle; },
   async releaseMarketplace() {},
   async previewMarketplace(selections: { source: { url: string }; tag: string }[], remove: string[], _files: File[],
     _expected: unknown, local: string[]): Promise<never> {

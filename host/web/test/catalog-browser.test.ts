@@ -155,7 +155,9 @@ const card = (page: Page) => page.eval<Card>(`(() => {
 const chooseRepository = async (page: Page, url: string) => {
   await page.eval(`(() => { const select = ${CARD}.querySelector('select[name="repository"]');
     select.value = ${JSON.stringify(url)}; select.dispatchEvent(new Event("change", { bubbles: true })); })()`);
-  await page.until(`${url} shown`, `${CARD}.querySelector('h3 a').getAttribute("href").startsWith("/mod/" + ${JSON.stringify(url.replace("https://", ""))})`);
+  // with a local build selected the title links to that build
+  await page.until(`${url} shown`, `["/mod/local/", "/mod/" + ${JSON.stringify(url.replace("https://", ""))}]
+    .some((path) => ${CARD}.querySelector('h3 a').getAttribute("href").startsWith(path))`);
 };
 const chooseVersion = async (page: Page, value: string) => {
   await page.eval(`(() => { const select = ${CARD}.querySelector('select[name="version"]');
@@ -226,7 +228,7 @@ test("choosing another repository while a local checkout is selected shows its r
 
     await chooseVersion(page, "local");
     shown = await card(page);
-    assert.deepEqual([shown.repository, shown.version, shown.checked, shown.selected], [A, "local", true, "1 mod selected"]);
+    assert.deepEqual([shown.selectValue, shown.version, shown.checked, shown.selected], [A, "local", true, "1 mod selected"]);
     assert.deepEqual(await preview(page), { selections: [], remove: [], local: ["alpha"] });
 
     await chooseRepository(page, B);
@@ -267,24 +269,37 @@ test("a mod's details open in a dialog over the installer, which keeps its choic
   });
 });
 
-test("a card describes the version its dropdown shows: the installed local build, the checkout or a release", { skip: !chrome && "needs Chrome or Chromium (CHROME)", timeout: 120000 }, async () => {
-  const summary = (selector: string) => `${selector}?.querySelector(".summary")?.textContent`;
+test("a card, its links and the search describe the version its dropdown shows", { skip: !chrome && "needs Chrome or Chromium (CHROME)", timeout: 120000 }, async () => {
+  const LOCAL = `document.querySelector('li[data-card="local%3Aalpha"]')`;
+  const shows = async (page: Page, selector: string, version: string, value: string, href: string, github: string | null) => {
+    await page.until(`${version} shown`, `${selector}?.querySelector(".summary")?.textContent === "Alpha as of ${version}"`);
+    const links = await page.eval<unknown[]>(`(() => { const li = ${selector}; return [li.querySelector('select[name="version"]').value,
+      li.querySelector("h3 a").getAttribute("href").split("?")[0], li.querySelector(".facts a")?.getAttribute("href") ?? null]; })()`);
+    assert.deepEqual(links, [value, href, github]);
+    await page.eval(`${selector}.querySelector("h3 a").click()`);
+    await page.until(`the details of ${version}`, `document.querySelector("dialog[open] .lead")?.textContent === "Alpha as of ${version}"`);
+    await page.eval(`document.querySelector("dialog[open] button[aria-label='Close']").click()`);
+    await page.until("the dialog closed", `!document.querySelector("dialog") && window.shallow.entries === 0`);
+  };
+  const search = (page: Page, text: string) => page.eval(`(() => { const input = document.querySelector('input[type="search"]');
+    input.value = ${JSON.stringify(text)}; input.dispatchEvent(new Event("input", { bubbles: true })); })()`);
   await withCatalog("local-update", async (page) => {
-    await page.until("the alpha card", `${CARD}?.querySelector('select[name="version"]')`);
-    assert.equal((await card(page)).version, "installed-local");
-    assert.equal(await page.eval(summary(CARD)), "Alpha as of 1.5.0");
+    await shows(page, CARD, "1.5.0", "installed-local", "/mod/installed/alpha", null);
+    await search(page, "as of 2.0.0");
+    await page.until("no card for the checkout that is not shown", `!${CARD}`);
+    await search(page, "as of 1.5.0");
+    await page.until("the card by the text it shows", `!!${CARD}`);
+    await search(page, "");
     await chooseVersion(page, "local");
-    assert.equal(await page.eval(summary(CARD)), "Alpha as of 2.0.0");
-    await chooseVersion(page, `v1.0.0:${"a".repeat(64)}`);
-    assert.equal(await page.eval(summary(CARD)), "Alpha as of 1.0.0");
+    await shows(page, CARD, "2.0.0", "local", "/mod/local/alpha", null);
+    const release = `v1.0.0:${"a".repeat(64)}`;
+    await chooseVersion(page, release);
+    await shows(page, CARD, "1.0.0", release, "/mod/github.com/owner-a/alpha-mod/v1.0.0", `${A}/releases/tag/v1.0.0`);
   });
   await withCatalog("local-only", async (page) => {
-    const LOCAL = `document.querySelector('li[data-card="local%3Aalpha"]')`;
-    await page.until("the alpha card", `${LOCAL}?.querySelector('select[name="version"]')`);
-    assert.equal(await page.eval(`${LOCAL}.querySelector('select[name="version"]').value`), "installed-local");
-    assert.equal(await page.eval(summary(LOCAL)), "Alpha as of 1.5.0");
+    await shows(page, LOCAL, "1.5.0", "installed-local", "/mod/installed/alpha", null);
     await page.eval(`(() => { const select = ${LOCAL}.querySelector('select[name="version"]');
       select.value = "local"; select.dispatchEvent(new Event("change", { bubbles: true })); })()`);
-    await page.until("the checkout's summary", `${summary(LOCAL)} === "Alpha as of 2.0.0"`);
+    await shows(page, LOCAL, "2.0.0", "local", "/mod/local/alpha", null);
   });
 });

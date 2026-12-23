@@ -270,13 +270,19 @@ export function replacedOwner(mod: Listed, installed: readonly InstalledMod[]): 
 const allowed = <T extends string>(value: OneOrMany<T>): readonly T[] | null =>
   typeof value === "string" ? value === "all" ? null : [value as T] : value.length ? value : null;
 
-/** A filter takes one value or several; a mod passes when it matches any of them. */
+/** The manifest of the listed entry itself, whatever version its card shows. */
+export const listedManifest = (item: ListedMod): Manifest | undefined =>
+  item.kind === "installed" ? item.mod.release?.manifest ?? item.mod.local?.meta.manifest : item.mod.manifest;
+
+/** A filter takes one value or several; a mod passes when it matches any of them. `manifestOf`: what a card shows,
+ *  so that the search finds what can be read on it. */
 export function filterMods(
   mods: ListedMod[], query: string, origin: OneOrMany<"local" | "remote">,
   status: OneOrMany<ModMaturity>, sort: "name" | "stars" | "downloads" | "attestations" | "author",
   attested: "all" | "yes" | "no" = "all",
   trust: OneOrMany<TrustRole> = "all",
   untrusted: (item: ListedMod) => boolean = isUntrustedItem,
+  manifestOf: (item: ListedMod) => Manifest | undefined = listedManifest,
 ): ListedMod[] {
   const origins = allowed(origin), statuses = allowed(status), trusts = allowed(trust);
   const terms = query.toLocaleLowerCase().trim().split(/\s+/).filter(Boolean);
@@ -286,7 +292,7 @@ export function filterMods(
     const itemOrigin = kind === "installed" ? (mod.release ? "remote" : "local") : kind;
     const hasLocal = kind === "remote" && !!local;
     if (origins && !origins.some((wanted) => wanted === itemOrigin || wanted === "local" && hasLocal)) return false;
-    const manifest = kind === "installed" ? mod.release?.manifest ?? mod.local?.meta.manifest : mod.manifest;
+    const manifest = manifestOf(item);
     if (statuses && (!manifest || !statuses.includes(modMaturity(manifest)))) return false;
     const count = kind === "remote" ? mod.attestations : 0;
     if (attested === "yes" && !count || attested === "no" && count) return false;
@@ -311,10 +317,8 @@ export function filterMods(
       const order = compareModCounts(a.kind === "remote" ? a.mod[sort] : null, b.kind === "remote" ? b.mod[sort] : null);
       if (order) return order;
     }
-    const manifestFor = (item: ListedMod) => item.kind === "installed"
-      ? item.mod.release?.manifest ?? item.mod.local?.meta.manifest : item.mod.manifest;
     if (sort === "author") {
-      const aManifest = manifestFor(a), bManifest = manifestFor(b);
+      const aManifest = manifestOf(a), bManifest = manifestOf(b);
       const aAuthor = aManifest && authorNames(aManifest)[0];
       const bAuthor = bManifest && authorNames(bManifest)[0];
       if (!aAuthor && bAuthor) return 1;
@@ -324,7 +328,7 @@ export function filterMods(
         if (order) return order;
       }
     }
-    return (manifestFor(a)?.name ?? a.mod.id).localeCompare(manifestFor(b)?.name ?? b.mod.id)
+    return (manifestOf(a)?.name ?? a.mod.id).localeCompare(manifestOf(b)?.name ?? b.mod.id)
       || a.mod.id.localeCompare(b.mod.id)
       || a.kind.localeCompare(b.kind)
       || (a.kind === "remote" && b.kind === "remote" ? a.mod.source.url.localeCompare(b.mod.source.url) : 0);
