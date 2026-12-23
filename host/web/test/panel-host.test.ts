@@ -38,7 +38,7 @@ test("panel document keeps the doctype and safely embeds host styles", () => {
 
 function fixture(openStream?: (pid: number) => Promise<PanelStream>, readFile?: (path: string) => Promise<Uint8Array>,
   getPreference?: (key: string) => Promise<string | null>, restartApproved = false, onclose?: () => void,
-  startCapture?: PanelOperations["startCapture"]) {
+  startCapture?: PanelOperations["startCapture"], launchHost?: PanelOperations["launchHost"]) {
   const manifest = validateManifest({
     schema: 3, id: "alpha", name: "Alpha", version: "1.0.0", summary: "test",
     platforms: { zv902: "1.0.1600" },
@@ -54,6 +54,7 @@ function fixture(openStream?: (pid: number) => Promise<PanelStream>, readFile?: 
   const calls: string[] = [];
   let releaseRead: ((bytes: Uint8Array) => void) | undefined;
   const ops: PanelOperations = {
+    ...(launchHost ? { launchHost } : {}),
     readAsset: async () => new Uint8Array([3]),
     getStatus: async () => ({ installed: true, version: "1.0.0", running: true }),
     getConfig: async () => ({ value: "saved" }),
@@ -434,6 +435,21 @@ test("a capture stop is not refused when the panel's requests are all pending", 
     assert.equal((await f.request("preference.get", { key: "k" })).ok, false);
     assert.equal((await f.request("capture.stop", { capture: 1 })).ok, true);
     assert.deepEqual(calls, ["capture-stop"]);
+  } finally { await f.host.close(); f.port.close(); }
+});
+
+test("a program's waiting requests leave the panel all of its own", async () => {
+  const never = new Promise<never>(() => {});
+  const f = fixture(undefined, undefined, async () => new Promise<string | null>(() => {}), false, undefined, undefined, async () =>
+    ({ read: () => never, write: async () => {}, exited: never, kill: async () => {} }));
+  try {
+    assert.equal((await f.request("host.launch", { args: [] })).ok, true);
+    for (const stream of ["stdout", "stderr"]) void f.request("host.read", { run: 1, stream }).catch(() => {});
+    void f.request("host.exited", { run: 1 }).catch(() => {});
+    let refused = 0;
+    for (let i = 0; i < 9; i++) void f.request("preference.get", { key: "k" }).then((r) => { if (!r.ok) refused++; }).catch(() => {});
+    await settle();
+    assert.equal(refused, 1);
   } finally { await f.host.close(); f.port.close(); }
 });
 

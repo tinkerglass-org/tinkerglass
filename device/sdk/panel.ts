@@ -175,7 +175,7 @@ export function connectPanel(): Promise<PanelClient> {
       window.removeEventListener("message", init);
       const port = event.ports[0], canLaunchHost = event.data.host === true;
       let next = 1, closed = false;
-      const pending = new Map<number, { resolve(value: unknown): void; reject(error: Error): void }>();
+      const pending = new Map<number, { counts: boolean; resolve(value: unknown): void; reject(error: Error): void }>();
       let capture: CaptureQueue | null = null;
       let captureIds = 0;
       const close = () => {
@@ -214,11 +214,12 @@ export function connectPanel(): Promise<PanelClient> {
       const request = (method: string, params: Record<string, unknown> = {}, transfer: Transferable[] = []): Promise<unknown> => {
         if (closed) return Promise.reject(new Error("panel connection closed"));
         // a stop only releases something: a full queue must not keep the screen shared
-        // and the reads of a program's output wait as long as it runs
-        if (pending.size >= 8 && method !== "capture.stop" && !method.startsWith("host.")) return Promise.reject(new Error("too many pending panel requests"));
+        // and the reads of a program's output wait as long as it runs, so they do not count
+        const counts = !method.startsWith("host.");
+        if (counts && method !== "capture.stop" && [...pending.values()].filter((r) => r.counts).length >= 8) return Promise.reject(new Error("too many pending panel requests"));
         const id = next++;
         return new Promise((ok, fail) => {
-          pending.set(id, { resolve: ok, reject: fail });
+          pending.set(id, { counts, resolve: ok, reject: fail });
           try { port.postMessage({ version: 1, id, method, params }, transfer); }
           catch (error) { pending.delete(id); fail(error); }
         });

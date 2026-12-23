@@ -394,6 +394,7 @@ export class PanelHost {
   private closed = false;
   private closing: Promise<void> | null = null;
   private pending = new Set<number>();
+  private counted = 0;
   private readonly session: PanelSession;
 
   constructor(
@@ -425,12 +426,14 @@ export class PanelHost {
       return;
     }
     if (this.pending.has(id)) return;
-    // a program's are bounded by the session: one of each kind
-    if (this.pending.size >= MAX_PENDING && message.method !== "capture.stop" && !message.method.startsWith("host.")) {
+    // a program's are bounded by the session, one of each kind, and some wait as long as it runs: they do not count
+    const counts = !message.method.startsWith("host.");
+    if (counts && this.counted >= MAX_PENDING && message.method !== "capture.stop") {
       this.port.postMessage({ version: 1, id, ok: false, error: "too many requests" });
       return;
     }
     this.pending.add(id);
+    if (counts) this.counted++;
     try {
       const result = await this.session.request(message.method, message.params);
       if (!this.closed) {
@@ -441,7 +444,10 @@ export class PanelHost {
       }
     } catch (error) {
       if (!this.closed) this.port.postMessage({ version: 1, id, ok: false, error: error instanceof Error ? error.message : String(error) });
-    } finally { this.pending.delete(id); }
+    } finally {
+      this.pending.delete(id);
+      if (counts) this.counted--;
+    }
   }
 
   close(): Promise<void> {
