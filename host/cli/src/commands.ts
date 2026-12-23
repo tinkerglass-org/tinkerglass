@@ -38,7 +38,7 @@ import { ciBundle } from "./ci.ts";
 import { treeServer } from "./treeserver.ts";
 import { installedNetwork, networkChanges, networkJson, networkOptions, networkText, type NetworkFlags } from "./network.ts";
 import { toConfig } from "../../../mods/network/web/settings.ts";
-import { DRIVER_HELP, explainUnopenable, windowsDrivers } from "./winusb.ts";
+import { DRIVER_HELP, explainUnopenable, isUsb0, windowsDrivers } from "./winusb.ts";
 import { ensureProgram, lastProgram, programCommand } from "./mod-program.ts";
 import { windowsUsb0 } from "./libusb0.ts";
 import { makeUsb0 } from "../../core/src/usb0.ts";
@@ -914,7 +914,7 @@ readingOptions(program.command("doctor").description("read-only check of this ma
     if (process.platform === "win32") {
       const iface = DUML_PORTS[0].iface;
       const duml = windowsDrivers(device.usb.vid, device.usb.pid).find((d) => d.iface === iface);
-      const winusb = !!duml && /^winusb$/i.test(duml.service), usb0 = !!duml && /^libusb0$/i.test(duml.service);
+      const winusb = !!duml && /^winusb$/i.test(duml.service), usb0 = !!duml && isUsb0(duml.service);
       if (duml) add("usb driver", winusb || usb0, `DUML interface ${iface}: ${winusb ? "WinUSB"
         : usb0 ? "libusb0 (DJI Assistant's): tg and the desktop app use it, a browser cannot"
         : `${duml.service || "none"}; ${DRIVER_HELP}`}`);
