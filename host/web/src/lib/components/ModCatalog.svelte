@@ -667,7 +667,7 @@
     {@const isSelected = localActive(item.mod.id)}
     <AvailableMod
       id={item.mod.id}
-      manifest={item.mod.manifest}
+      manifest={(!chosen && change ? installedLocal?.local?.meta.manifest : undefined) ?? item.mod.manifest}
       local
       selected={isSelected}
       versions={versionOptions([], () => false, item.mod, installedLocal)}
@@ -726,7 +726,7 @@
     {@const isSelected = itemSelected(item)}
     <AvailableMod
       id={item.mod.id}
-      manifest={item.mod.manifest}
+      manifest={(chosenLocal ? item.local?.manifest : keptLocal ? installedLocal?.local?.meta.manifest : undefined) ?? item.mod.manifest}
       source={item.mod.source}
       tag={item.mod.tag}
       stars={item.mod.stars}

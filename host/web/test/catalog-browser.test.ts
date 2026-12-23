@@ -266,3 +266,25 @@ test("a mod's details open in a dialog over the installer, which keeps its choic
     assert.deepEqual(await preview(page), { selections: [`${B}@v1.0.0`], remove: [], local: [] });
   });
 });
+
+test("a card describes the version its dropdown shows: the installed local build, the checkout or a release", { skip: !chrome && "needs Chrome or Chromium (CHROME)", timeout: 120000 }, async () => {
+  const summary = (selector: string) => `${selector}?.querySelector(".summary")?.textContent`;
+  await withCatalog("local-update", async (page) => {
+    await page.until("the alpha card", `${CARD}?.querySelector('select[name="version"]')`);
+    assert.equal((await card(page)).version, "installed-local");
+    assert.equal(await page.eval(summary(CARD)), "Alpha as of 1.5.0");
+    await chooseVersion(page, "local");
+    assert.equal(await page.eval(summary(CARD)), "Alpha as of 2.0.0");
+    await chooseVersion(page, `v1.0.0:${"a".repeat(64)}`);
+    assert.equal(await page.eval(summary(CARD)), "Alpha as of 1.0.0");
+  });
+  await withCatalog("local-only", async (page) => {
+    const LOCAL = `document.querySelector('li[data-card="local%3Aalpha"]')`;
+    await page.until("the alpha card", `${LOCAL}?.querySelector('select[name="version"]')`);
+    assert.equal(await page.eval(`${LOCAL}.querySelector('select[name="version"]').value`), "installed-local");
+    assert.equal(await page.eval(summary(LOCAL)), "Alpha as of 1.5.0");
+    await page.eval(`(() => { const select = ${LOCAL}.querySelector('select[name="version"]');
+      select.value = "local"; select.dispatchEvent(new Event("change", { bubbles: true })); })()`);
+    await page.until("the checkout's summary", `${summary(LOCAL)} === "Alpha as of 2.0.0"`);
+  });
+});
