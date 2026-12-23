@@ -26,6 +26,13 @@ const modDir = (id: string, dir: string) => {
   if (!/^[a-z][a-z0-9_]{1,31}$/.test(id)) throw new Error(`invalid mod ID: ${id}`);
   return join(dir, id);
 };
+/** A manifest's names were checked when it was read, but a program can also come from the app's page or from mod.json here:
+ *  none may lead out of the mod's folder. */
+function checkFile({ file, run, sha256 }: HostFile): void {
+  const name = (s: unknown) => typeof s === "string" && /^[A-Za-z0-9._-]+$/.test(s) && !/^\.{1,2}$/.test(s);
+  if (!name(file) || (run !== undefined && !String(run).split("/").every(name)) || (sha256 !== undefined && !/^[0-9a-f]{64}$/.test(sha256)))
+    throw new Error("invalid program file");
+}
 const pathIn = (dir: string, file: HostFile) => join(dir, file.run ?? file.file);
 
 /** What was run last for a mod, for `tg run` without the goggles. */
@@ -64,9 +71,13 @@ export async function ensureProgram(p: ModProgram, opts: { dir?: string; log?: (
   const platform = opts.platform ?? process.platform, arch = opts.arch ?? process.arch;
   const file = hostFile(p.host, platform, arch), dir = modDir(p.id, opts.dir ?? programDir());
   if (!file) throw new Error(`${p.name} has no program for ${platform}-${arch}, only for ${Object.keys(p.host).join(", ")}`);
+  checkFile(file);
+  const remember = () => writeFileSync(join(dir, "mod.json"), JSON.stringify(p, null, 2) + "\n");
   if (!file.sha256) {
+    if (p.release) throw new Error(`the release of ${p.name} ${p.version} has no SHA-256 for its program; it was not started`);
     const path = pathIn(join(dir, "local"), file);
     if (!existsSync(path)) throw new Error(`${p.name} is a local build without its program: run tg dev host --dir=<its checkout>`);
+    remember();
     return path;
   }
   const target = join(dir, file.sha256), path = pathIn(target, file);
@@ -84,7 +95,7 @@ export async function ensureProgram(p: ModProgram, opts: { dir?: string; log?: (
     for (const old of readdirSync(dir)) if (/^[0-9a-f]{64}$/.test(old) && old !== file.sha256)
       try { rmSync(join(dir, old), { recursive: true, force: true }); } catch { /* in use */ }
   }
-  writeFileSync(join(dir, "mod.json"), JSON.stringify(p, null, 2) + "\n");
+  remember();
   return path;
 }
 

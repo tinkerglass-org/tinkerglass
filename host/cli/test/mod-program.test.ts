@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { test, type TestContext } from "node:test";
 import { buildHost, pinHost } from "../src/host-build.ts";
-import { ensureProgram, lastProgram, programCommand } from "../src/mod-program.ts";
+import { ensureProgram, lastProgram, programCommand, storeLocalProgram } from "../src/mod-program.ts";
 import type { ModProgram } from "../../core/src/mod/installed.ts";
 import { hostFile, validateManifest, type Manifest } from "../../core/src/mod/manifest.ts";
 
@@ -60,6 +60,20 @@ test("a program is downloaded once from the mod's release, checked and kept; an 
   await assert.rejects(ensureProgram({ ...p, release: undefined }, on), /only with a release/);
   await assert.rejects(ensureProgram({ ...p, release: { source: "https://evil.example/o/r", tag: "v1" } }, on), /github\.com/);
   await assert.rejects(ensureProgram({ ...p, id: "../x" }, on), /invalid mod ID/);
+});
+
+test("a local build is remembered; no name leads out of the mod's folder, no release runs unchecked", async (t) => {
+  const dir = temp(t), on = { dir, platform: "linux", arch: "x64" }, { release: _, ...local } = program({ "linux-x64": { file: "demo" } });
+  await assert.rejects(ensureProgram(local, on), /tg dev host/);
+  assert.equal(lastProgram("demo", dir), undefined);
+  await storeLocalProgram("demo", { file: "demo" }, Buffer.from("x"), dir);
+  assert.equal(await ensureProgram(local, on), join(dir, "demo/local/demo"));
+  assert.deepEqual(lastProgram("demo", dir), local);
+
+  await assert.rejects(ensureProgram(program({ "linux-x64": { file: "demo" } }), on), /no SHA-256/);
+  writeFileSync(join(dir, "outside"), "x");
+  for (const file of [{ file: "../../outside" }, { file: "a.tar.gz", run: "../../outside" }, { file: "a.tar.gz", run: "/bin/sh" }, { file: "outside", sha256: "../.." }, { file: ".." }])
+    await assert.rejects(ensureProgram({ ...local, host: { "linux-x64": file } }, on), /invalid program file/, JSON.stringify(file));
 });
 
 test("a .tar.gz is unpacked, and must hold the program", async (t) => {
