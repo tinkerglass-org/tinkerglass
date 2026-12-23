@@ -449,4 +449,29 @@ test("the web app uses one transport at a time, and only the goggles it is conne
     assert.notEqual(app.fw?.platform, "zv300");
     await app.disconnect();
   });
+
+  await t.test("lost goggles are still waited for when others come up that need a click to connect", { timeout: 2000 }, async () => {
+    const adbGranted = fx.adbGranted;
+    const stock = { vendorId: 1, serialNumber: "c", configurations: [] };   // DJI's own USB mode, no ADB
+    try {
+      fx.adbGranted = () => undefined;
+      app.disconnected = false;
+      app.usb = b as unknown as USBDevice;
+      app.screen = "install";
+      app.lost = true;
+      grant(stock);
+      usbEvents.connect({ device: stock });
+      await new Promise((r) => setTimeout(r, 5));
+      await idle();
+      assert.deepEqual([app.lost, app.usb, app.screen, app.error], [true, b, "install", null]);
+      grant(stock, b);
+      usbEvents.connect({ device: b });
+      for (let i = 0; i < 100 && app.lost; i++) await new Promise((r) => setTimeout(r, 5));
+      assert.deepEqual([app.lost, app.g?.via, app.screen], [false, "usb", "install"]);
+    } finally {
+      fx.adbGranted = adbGranted;
+      await app.disconnect();
+      grant(b);
+    }
+  });
 });

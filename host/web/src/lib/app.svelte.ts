@@ -153,11 +153,17 @@ class App {
     // silently) would otherwise look connected until the next click
     if (typeof navigator === "undefined" || !navigator.usb) return;
     navigator.usb.addEventListener("disconnect", (e) => this.usbGone(e.device));
-    // other goggles than the lost ones: forget these and connect anew, as Reconnect does
-    navigator.usb.addEventListener("connect", (e) => {
-      if (!this.lost || this.busy) return;
-      void (this.usb && !sameUsbDevice(e.device, this.usb) ? this.reconnect() : this.restore());
-    });
+    navigator.usb.addEventListener("connect", (e) => void this.usbBack(e.device));
+  }
+
+  /** WebUSB's connect while the goggles are lost: the same ones are picked up again; other goggles
+   *  are a new Connect that forgets the lost ones, as Reconnect does. Others that offer neither the
+   *  link nor ADB need a click to connect: until then the page keeps waiting for the lost ones. */
+  private async usbBack(d: USBDevice) {
+    if (!this.lost || this.busy) return;
+    if (!this.usb || sameUsbDevice(d, this.usb)) { await this.restore(); return; }
+    if (!hasLink(d) && !(await grantedAdbDevice(d).catch(() => undefined))) return;
+    if (this.lost && !this.busy) await this.reconnect();
   }
 
   /** the page's own log, kept across a reload of the page (sessionStorage, bounded) */
