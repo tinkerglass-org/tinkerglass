@@ -623,7 +623,10 @@ class App {
 
   /** Connect: the control link when the goggles are in the tinkerglass mode and the mods run;
    *  else a granted ADB device, else enable ADB over DUML first. */
-  connect = () => this.guard("Connecting", async () => {
+  connect = () => this.connecting(true);
+
+  /** `ask`: the user clicked, so the risks may be asked for; the app that connects by itself leaves them to that click. */
+  private connecting = (ask: boolean) => this.guard("Connecting", async () => {
     this.linkBusy = null;
     this.ended = false;
     this.disconnected = false;
@@ -635,6 +638,7 @@ class App {
       if (await this.tryLink()) return;
       let dev: WebAdbDevice | null = null;
       if (await grantedAdbDevice()) dev = await this.connectAdb(null);
+      else if (!ask && !stored(RISKS_KEY, false)) { this.screen = "start"; return; }
       else {
         const usb = await dumlUsb();
         const r = await enableAdb(usb, {
@@ -684,7 +688,7 @@ class App {
   /** Connect without a click (the desktop app): when goggles are plugged in, nothing runs and the user did not disconnect. */
   async autoConnect(): Promise<void> {
     if (this.g || this.busy || this.disconnected || this.lost || this.screen !== "start") return;
-    if ((await navigator.usb.getDevices()).length && !this.busy) await this.connect();
+    if ((await navigator.usb.getDevices()).length && !this.busy) await this.connecting(false);
   }
 
   /** Second click after enabling (some systems need a fresh permission). */
