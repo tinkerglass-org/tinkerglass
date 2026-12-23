@@ -1,11 +1,19 @@
 // The programs mods run on this computer for their panels (launchHost): started after the user allowed the mod's repository
 // once, read as fast as the panel reads, and ended with the window.
-import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { execFile, spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { join } from "node:path";
 import type { DesktopPrograms } from "../../core/src/desktop.ts";
 import type { ModProgram } from "../../core/src/mod/installed.ts";
 import { ensureProgram, programCommand } from "../../cli/src/mod-program.ts";
 
 const KILL_MS = 3000;
+
+/** End a program. On Windows nothing asks it to end its own children: they are ended with it. */
+function end(child: ChildProcessWithoutNullStreams): void {
+  if (process.platform !== "win32") { child.kill(); return; }
+  execFile(join(process.env.SystemRoot ?? "C:\\Windows", "System32/taskkill.exe"), ["/pid", String(child.pid), "/t", "/f"], { windowsHide: true },
+    (e) => { if (e) child.kill(); });
+}
 
 interface Running {
   name: string;
@@ -78,7 +86,7 @@ export class Programs implements DesktopPrograms {
     if (!p) return;
     p.ending ??= (async () => {
       if (p.child.exitCode === null && p.child.signalCode === null) {
-        p.child.kill();
+        end(p.child);
         const timer = setTimeout(() => p.child.kill("SIGKILL"), KILL_MS);
         await p.exited;
         clearTimeout(timer);

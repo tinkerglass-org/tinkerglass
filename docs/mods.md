@@ -466,6 +466,9 @@ A mod can bring a program that runs on the PC: a native one for each system, or 
 - Packing (`tg dev pack --host=<dir>`, which `mod-release.yml` does) writes the SHA-256 of every file into the released
   `mod.json`. The archive is attested and the goggles keep that manifest, so exactly those files run and need no check of their
   own. They are downloaded on first use and kept until another version is used.
+- `tg run` takes the version installed on the goggles. Without goggles it takes the one that ran last, else, for the mods of
+  tinkerglass-org (`tinkerglass-mod-<id>`), the latest trusted release, so a program that works over the network needs no
+  USB. `tg run --serial=<serial>` reaches the program as `ANDROID_SERIAL`; `--adb` is only for reading the mod.
 
 The panel and its program decide themselves how they work together: over its stdin and stdout, a WebSocket on localhost, or
 the goggles. A program that listens on localhost must ask for a secret, for example a random token the panel passes to it:
@@ -478,7 +481,8 @@ if (client.launchHost) {                       // undefined in a browser: only t
 }
 ```
 
-One program runs at a time for a panel, and it ends with the panel. Before a mod's first start the app asks the user, once
+One program runs at a time for a panel, and it ends with the panel: by SIGTERM, on which it must end the processes it
+started, and after 3 s by SIGKILL; on Windows at once, together with those processes. Before a mod's first start the app asks the user, once
 per repository. Output waits in the program until the panel reads it: read what it writes, or it stops at a full pipe.
 
 To try it from a checkout, run `tg dev host --dir=<checkout>` (for native programs with `--from=<folder with the file>`): a local
