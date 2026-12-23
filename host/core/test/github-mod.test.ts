@@ -22,7 +22,7 @@ test("downloads and verifies the latest public GitHub release", async () => {
     }),
     files: [{ path, size: file.length, sha256: await sha256Hex(file), mode: "0644", label: "lib" }],
   };
-  const archive = writeModRelease(meta, new Map([[path, file]]));
+  let archive = writeModRelease(meta, new Map([[path, file]]));
   const release = {
     id: 21, url: "https://api.github.com/repos/owner/tinkerglass-mod-alpha/releases/21",
     tag_name: "v1.0.0", draft: false, prerelease: false,
@@ -81,6 +81,19 @@ test("downloads and verifies the latest public GitHub release", async () => {
   release.prerelease = false;
   release.tag_name = "v1.0.0-rc.1";
   await assert.rejects(fetchPublicMod(source, mock), /prerelease SemVer/);
+  release.prerelease = true;
+  await assert.rejects(fetchPublicMod(source, mock, release.tag_name), /stable release/);
+  const stable = archive;
+  archive = writeModRelease({ ...meta, manifest: { ...meta.manifest, version: "1.0.0-rc.1" } }, new Map([[path, file]]));
+  const sha256 = await sha256Hex(archive);
+  Object.assign(release.assets[0], { size: archive.length, digest: null });
+  assert.equal((await fetchPublicMod(source, mock, release.tag_name, { sha256 })).digest, sha256);
+  await assert.rejects(fetchPublicMod(source, mock, release.tag_name, { sha256: "0".repeat(64) }), /digest mismatch/);
+  release.draft = true;
+  await assert.rejects(fetchPublicMod(source, mock, release.tag_name, { sha256 }), /stable release/);
+  archive = stable;
+  Object.assign(release.assets[0], { size: archive.length, digest: `sha256:${await sha256Hex(archive)}` });
+  release.draft = release.prerelease = false;
   release.tag_name = "v1.0.0";
   release.url = "https://api.github.com/repos/other/tinkerglass-mod-alpha/releases/21";
   await assert.rejects(fetchPublicMod(source, mock), /confirm the new source/);

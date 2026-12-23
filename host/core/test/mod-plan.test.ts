@@ -8,7 +8,7 @@ import { releaseIdentity } from "../src/mod/identity.ts";
 import type { InstalledMods } from "../src/mod/installed.ts";
 import { localBuildRelease, localPlatformBundle, planLocalMods, planMarketplace, planMarketplaceUpdates } from "../src/mod/plan.ts";
 import { downloadProxiedMod } from "../src/mod/proxy.ts";
-import { readModRelease, writeModRelease, type ModReleaseMeta } from "../src/mod/release.ts";
+import { IncompatibleModError, readModRelease, writeModRelease, type ModReleaseMeta } from "../src/mod/release.ts";
 import { githubModSource, modSource } from "../src/mod/source.ts";
 import { fitsRamInstall } from "../src/plan.ts";
 
@@ -460,4 +460,22 @@ test("custom GitHub hosts retain their source across install and update previews
       return release;
     });
   assert.equal(updated.changes[0].action, "keep");
+});
+
+test("updates can retain an exact prerelease pin but cannot select a new prerelease", async () => {
+  const platform = await platformFixture();
+  const pin = await fixture("alpha", "owner", "2.0.0-rc.1");
+  const stable = await fixture("alpha");
+  const beta = await fixture("beta");
+  const newer = await fixture("beta", "owner", "1.1.0");
+  const fallback = await planMarketplaceUpdates(platform, snapshot([pin]), [], null,
+    async () => pin, async () => { throw new IncompatibleModError("no compatible update"); });
+  assert.equal(fallback.changes[0].action, "keep");
+  const plan = await planMarketplaceUpdates(platform, snapshot([pin, beta]), [], null,
+    async () => pin, async source => source.url === pin.source.url ? stable : newer);
+  assert.deepEqual(plan.changes.map(c => [c.action, c.to?.version]), [["keep", "2.0.0-rc.1"], ["update", "1.1.0"]]);
+  await assert.rejects(planMarketplaceUpdates(platform, snapshot([pin]), [], null,
+    async () => stable, async () => stable), /identity changed|digest mismatch/);
+  await assert.rejects(planMarketplaceUpdates(platform, snapshot([stable]), [], null,
+    async () => stable, async () => pin), /prerelease/);
 });

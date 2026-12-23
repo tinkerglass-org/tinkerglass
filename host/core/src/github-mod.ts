@@ -75,9 +75,10 @@ export async function fetchGitHubMod(source: ModSource, transport: GitHubModTran
   const response = await transport.release(source, tag);
   if (!response.ok) throw new Error(`GitHub release lookup failed: HTTP ${response.status}`);
   const release: unknown = JSON.parse(new TextDecoder().decode(await boundedBody(response, 2 * 1024 * 1024)));
+  const pinned = tag !== undefined && /^[0-9a-f]{64}$/.test(choice.sha256 ?? "") && !!prerelease(tag);
   if (!record(release) || typeof release.url !== "string" || typeof release.tag_name !== "string" ||
       typeof release.id !== "number" || !Number.isSafeInteger(release.id) || release.id <= 0 ||
-      release.draft !== false || release.prerelease !== false || !Array.isArray(release.assets))
+      release.draft !== false || (release.prerelease !== false && !(pinned && release.prerelease === true)) || !Array.isArray(release.assets))
     throw new Error("invalid GitHub stable release response");
   const apiUrl = new URL(release.url);
   const match = /^\/repos\/([^/]+)\/([^/]+)\/releases\/([0-9]+)$/.exec(apiUrl.pathname);
@@ -88,7 +89,7 @@ export async function fetchGitHubMod(source: ModSource, transport: GitHubModTran
     throw new Error(`repository moved to ${canonical.url}; confirm the new source explicitly`);
   const version = release.tag_name.startsWith("v") ? release.tag_name.slice(1) : release.tag_name;
   if (!/^\d/.test(version) || !valid(version)) throw new Error("release tag is not a SemVer version");
-  if (prerelease(version)) throw new Error("latest release has a prerelease SemVer tag");
+  if (!pinned && prerelease(version)) throw new Error("latest release has a prerelease SemVer tag");
   if (tag !== undefined && tag !== release.tag_name) throw new Error("GitHub release tag changed");
   const assets = release.assets.filter(record);
   const own = choice.platform === undefined ? MOD_RELEASE_ASSET : modReleaseAsset(choice.platform);
@@ -109,6 +110,7 @@ export async function fetchGitHubMod(source: ModSource, transport: GitHubModTran
   const archive = await boundedBody(download, device.limits.ram_bytes);
   if (archive.length !== asset.size) throw new Error("GitHub release asset size mismatch");
   const digest = await sha256Hex(archive);
+  if (pinned && digest !== choice.sha256) throw new Error("installed prerelease digest mismatch");
   if (asset.digest && asset.digest !== `sha256:${digest}`) throw new Error("GitHub release asset digest mismatch");
   const mod = await readModRelease(archive, release.tag_name);
   return { source: canonical, tag: release.tag_name, releaseId: release.id, assetId: asset.id, digest, archive, mod };
