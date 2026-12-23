@@ -693,7 +693,7 @@ export function checkManifest(manifest: Manifest, opts: CompatManifestOptions = 
 export function discoverModDirs(root: string): string[] {
   return [
     ...globSync("device/core/*/mod.json", { cwd: root }),
-    ...globSync("mods/*/mod.json", { cwd: root }),
+    ...globSync("mods-external/*/mod.json", { cwd: root }),
   ].sort().map((p) => join(root, p.replace(/\/mod\.json$/, "")));
 }
 

@@ -30,7 +30,7 @@ import { collectReport } from "../../core/src/report.ts";
 import { panelShot, screenshot, type Shot } from "../../core/src/screen.ts";
 import { sessionView } from "../../core/src/session.ts";
 import { adbAvailable, connectDevice, type AdbDevice } from "./adb.ts";
-import { build, buildVersion, discoverMods, findNdk, localBuildModDirs, ndkMissing, trackedBuildModDirs } from "./build.ts";
+import { build, buildVersion, discoverMods, findNdk, localBuildModDirs, ndkMissing } from "./build.ts";
 import { Argument, Command, Option } from "commander";
 import { act, bundleOptions, oneOf, type BundleOpts, csv, dev, deviceOptions, type DeviceOpts, ghRepo, INSTALLED, int, mod, type Out, program, ROOT, type Run, serialOption } from "./registry.ts";
 import { embeddedBundle } from "./packaged.ts";
@@ -496,7 +496,7 @@ interface InstallOpts extends DeviceOpts, BundleOpts, ModSourceOpts {
 async function installCmd(r: Run<InstallOpts>, target: "vendor" | "ram"): Promise<number> {
   const { opts, args, out } = r;
   const localMods = target === "ram" && !opts.bundle && !opts.pr
-    ? [...trackedBuildModDirs(ROOT), ...localBuildModDirs(ROOT)] : [];
+    ? localBuildModDirs(ROOT) : [];
   const hasLocalMods = localMods.length > 0;
   const sources = hasLocalMods ? args.filter((arg) => /^https?:\/\//i.test(arg)).map(modSource) : [];
   const localNames = hasLocalMods ? args.filter((arg) => !/^https?:\/\//i.test(arg)) : args;
@@ -513,7 +513,7 @@ async function installCmd(r: Run<InstallOpts>, target: "vendor" | "ram"): Promis
   if (target === "vendor" && installedSnapshot?.ram)
     throw new Error("end the temporary install before installing persistently; the underlying install must be previewed");
   if ((opts.preview || opts.confirm !== undefined) && !hasLocalMods)
-    throw new Error("--preview and --confirm require development mods in ./mods or ./mods-external and a temporary install");
+    throw new Error("--preview and --confirm require development mods in ./mods-external and a temporary install");
   if (hasLocalMods && (sources.length || installedSnapshot?.mods.length || opts.preview || opts.confirm !== undefined)) {
     if (opts.bootStart !== undefined)
       throw new Error("boot-start options cannot be combined with a local temporary install preview");

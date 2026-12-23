@@ -21,7 +21,7 @@ several of these.
 | Home | `home` | a row, card, pills, footer line and logs on the console's Home ([Home](#home)) |
 | User data | `data` | upload slots in the app; stored in `data/<id>/` |
 | Files | `assets` | installed next to the code |
-| Code for another processor | `build.images` | a raw image among the assets (the radio's Cortex-M7; see `mods/analog`) |
+| Code for another processor | `build.images` | a raw image among the assets (the radio's Cortex-M7; see [analog](https://github.com/tinkerglass-org/tinkerglass-mod-analog)) |
 | A web panel | `web.panel` | sandboxed browser iframe from its installed release or local checkout |
 
 A mod needs code inside the stock UI or a program (or both). Modules whose id starts with
@@ -250,10 +250,6 @@ component that takes a `client: PanelClient` prop (`import type { PanelClient } 
 calls `connectPanel()` from `#tg/panel` in the iframe, mounts the component with the client, and
 may import shared styles from `#tg/panel.css`.
 
-The in-tree Network and Screen Cast panels are legacy site-bundled panels, not standalone
-release panels. They use `web/LegacyPanel.svelte` and their manifests do not declare
-`web.panel`; an app without those bundled panels shows generic settings instead.
-
 Build and pack a standalone panel with:
 
 ```sh
@@ -368,7 +364,7 @@ Same-tag variants are identified by their archive digests. The selected tag and 
 when preparing the plan. A proxy caches releases when they are requested or explicitly announced, not by enumerating
 GitHub releases.
 Remote detail URLs identify the release as `/mod/<host>/<owner>/<repo>/<tag>?mod=<id>&sha256=<digest>`; local checkout URLs
-use `/mod/local/<directory>` (or `/mod/local` for a checkout at `mods/`). Installed
+use `/mod/local/<directory>` (or `/mod/local` for a checkout at `mods-external/`). Installed
 mod details require the goggles to remain connected in the app. The bundled proxy supports only github.com; the host-keyed
 proxy API can add other adapters later.
 On a local development server, checkout and remote mods share the catalogue. Enable untrusted
@@ -453,7 +449,7 @@ range covering the firmware, and its code must respect those constraints.
 
 | Command | Does |
 |---|---|
-| `tg dev check [mod ...]` | check optional mods in this tree (`mods/*`) against N3 |
+| `tg dev check [mod ...]` | check the mod checkouts in `mods-external/` against N3 |
 | `tg dev check --dir=<mod checkout>` | check a standalone checkout: `mod.json` and its C/C++ sources (test directories are skipped) |
 | `tg dev check --release=<tinkerglass-mod.zip>` | check a built release archive: manifest plus ELF architecture, dependencies, exports and embedded SDK |
 | `tg dev check --target=g3 ...` | use the G3 profile instead of N3 (`--firmware=<version>` overrides its firmware version) |
@@ -723,8 +719,8 @@ flash. core.settings and core.display only read it:
 
 The log files are plain lines (`<number> <text>` drops the number) or tinkerglass.log's format;
 lines with "error", "fail", "cannot" or "refus" count as errors, "warn", "weak", "stale" or "retry"
-as warnings. [mods/template](../mods/template) declares a row and writes its status from the stock
-UI; mods/pcdisplay writes one while its bridge serves a PC. The host tests in
+as warnings. [template](https://github.com/tinkerglass-org/tinkerglass-mod-template) declares a row and writes its status from the stock
+UI; [pcdisplay](https://github.com/tinkerglass-org/tinkerglass-mod-pcdisplay) writes one while its bridge serves a PC. The host tests in
 `device/core/settings/test` run the console with fake mods that are on Home only by declaring it.
 
 ## Code inside dji_glasses
