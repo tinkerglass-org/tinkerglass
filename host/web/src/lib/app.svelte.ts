@@ -79,7 +79,22 @@ function storedNumber(key: string): number | null {
 const HEALTH_MS = 5000;
 
 class App {
-  cleanupNotice = $state<string | null>(null);
+  // Keep the advice across USB re-enumeration without writing device identifiers to browser storage.
+  private pendingCleanup = $state.raw<{ usb: USBDevice; notice: string }[]>([]);
+
+  get cleanupNotice(): string | null {
+    const usb = this.usb;
+    return usb ? this.pendingCleanup.find(item => sameUsbDevice(item.usb, usb))?.notice ?? null : null;
+  }
+
+  private recordCleanup(usb: USBDevice | null, left: number | null) {
+    if (!usb || left === null) return;
+    const pending = this.pendingCleanup.filter(item => !sameUsbDevice(item.usb, usb));
+    const notice = uninstallNotice(left);
+    if (notice) pending.push({ usb, notice });
+    this.pendingCleanup = pending;
+  }
+
   screen = $state<Screen>("start");
   /** the user disconnected this page (the start screen says what that did and didn't do) */
   disconnected = $state(false);
@@ -616,7 +631,6 @@ class App {
     this.ended = false;
     this.disconnected = false;
     this.lost = false;
-    this.cleanupNotice = null;
     this.screen = "connecting";
     this.stage = "usb";
     this.needClick = false;
@@ -1074,7 +1088,6 @@ class App {
    *  stays armed; it is never switched on here (that is its own switch on the overview).
    *  `ram`: a try, gone after the goggles restart. */
   install = (mods: string[], opts: { ram: boolean; downgrade?: boolean; marketplace?: MarketplacePreview }) => {
-    this.cleanupNotice = null;
     const update = !!this.status?.installed && !opts.ram;
     // over the USB link when the running session switches to the new version in place (its
     // supervisor hands over to a new tgd itself); else ADB with the page's server
@@ -1122,6 +1135,7 @@ class App {
       let g = g0;
       try {
         this.log(`installing over ${g.via === "usb" ? "the USB link" : "ADB"}`);
+        const usb = this.usb;
         const res = await backendOf(fw).install(g, bundle, { mods, bootStart: (confirmed?.bootStart ?? !!this.status?.armed) && !opts.ram }, {
           ...s, firmware: fw, target: opts.ram ? "ram" : "vendor",
           reconnected: (n) => { g = n; },
@@ -1155,6 +1169,7 @@ class App {
           running: (st) => { this.status = this.bootOffRequested ? { ...st, armed: false } : st; this.outdated = null; this.finalCheck = true; this.screen = "overview"; },
         });
         this.status = res.status;
+        if (res.ok && !opts.ram) this.recordCleanup(usb, 0);
         const u = this.progress!.upload;
         if (u.firstAt !== null && u.done > u.firstDone) {
           const rate = (u.done - u.firstDone) / Math.max(0.001, (Date.now() - u.firstAt) / 1000);
@@ -1323,9 +1338,10 @@ class App {
   }));
 
   remove = (purge: boolean) => this.guard("Uninstalling", () => this.changing(true, async (g) => {
+    const usb = this.usb;
     const { left, status } = await this.backend.uninstall(g, purge, this.session());
     this.status = status;
-    this.cleanupNotice = uninstallNotice(left);
+    this.recordCleanup(usb, left);
     this.screen = "install";
   }));
 
@@ -1359,7 +1375,6 @@ class App {
    *  every setting stay as they are. Other programs (adb, tg, eyepiece-pc) can use the goggles
    *  afterwards. A PC Display stream from this page ends with the connection. */
   disconnect = async () => {
-    this.cleanupNotice = null;
     this.disconnected = true;
     this.deviceQuestion?.answer(false);   // as "Stop here": the connect waiting on it ends
     this.linkBusy = null;

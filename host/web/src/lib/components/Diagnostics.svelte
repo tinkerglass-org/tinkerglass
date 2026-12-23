@@ -216,6 +216,9 @@
         {#if app.busy}
           <p class="small" role="status"><strong>{app.busy}…</strong> Do not unplug the goggles or switch them off until this ends.</p>
         {:else if diagnostics.removed}
+          {#if app.cleanupNotice}
+            <p class="note warn" role="status">{app.cleanupNotice}</p>
+          {/if}
           <p class="small" role="status">The uninstall finished. The results on this page are from before it: run the scan again to see whether anything is left.</p>
         {:else}
           <p class="muted small">Uninstalls tinkerglass, also one that no longer starts. Only its own files go; other mods need their own uninstaller.
