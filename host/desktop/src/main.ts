@@ -55,6 +55,14 @@ async function allowProgram(p: ModProgram): Promise<boolean> {
   return true;
 }
 const programs = new Programs(allowProgram, join(ROOT, "dist/tg.js"));
+const usb0 = windowsUsb0();
+usb0.catch(() => {});   // told by the calls
+
+/** The window's page is gone: nothing it had open stays. */
+function pageGone(): void {
+  void programs.killAll();
+  void usb0.then((ops) => ops?.closeAll(), () => {});
+}
 
 /** Closing the window drops the connection and ends the mods' programs: ask only while that would break off an install. */
 function mayClose(): boolean {
@@ -87,10 +95,9 @@ function openWindow(page: Page = "app"): void {
     if (/^https?:/.test(e.url)) void shell.openExternal(e.url);
   });
   w.on("close", (e) => { if (!mayClose()) { e.preventDefault(); quitting = false; } });
-  // a new page (Reload) knows nothing of the last one's programs
-  w.webContents.on("did-navigate", () => void programs.killAll());
-  w.webContents.on("render-process-gone", () => void programs.killAll());
-  w.on("closed", () => { win = null; void programs.killAll(); setStatus({ lines: [], busy: null }); });
+  w.webContents.on("did-navigate", pageGone);   // a new page (Reload) knows nothing of the last one's
+  w.webContents.on("render-process-gone", pageGone);
+  w.on("closed", () => { win = null; pageGone(); setStatus({ lines: [], busy: null }); });
   void w.loadURL(ORIGIN + PATHS[page]);
 }
 
@@ -250,8 +257,6 @@ function answerPage(): void {
     if (!Object.hasOwn(answers, method)) throw new Error("unknown request");
     return (answers[method] as (...args: unknown[]) => unknown).apply(programs, args);
   });
-  const usb0 = windowsUsb0();
-  usb0.catch(() => {});   // told by the calls
   ipcMain.handle("usb0", async (_, method: keyof Usb0Ops, ...args: unknown[]) => {
     const ops = await usb0;
     if (!ops) throw new Error("no libusb0 on this system");
