@@ -23,6 +23,8 @@ Newest first.
 
 - `tg screencast` is now the Screen Cast mod's own program: `tg run screencast`, with the same options. It needs the mod's
   next version. The old copy of the mod in this repository is gone.
+- `tg run <mod>` works without the goggles for the mods of tinkerglass-org: it takes the version that ran last or the latest
+  release, so watching Screen Cast over the network needs no USB.
 - `tg dev check`: static N3 (and G3) compatibility checker for mods — manifest platform/SDK
   ranges, N3 source rules (hard-coded paths, SELinux/kernel-memory access, `/vendor` writes,
   data-tree exec, USB mode, G3 symbols) and built ELF artifacts (architecture, dependencies,

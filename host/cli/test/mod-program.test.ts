@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { test, type TestContext } from "node:test";
 import { buildHost, pinHost } from "../src/host-build.ts";
-import { ensureProgram, lastProgram, programCommand, storeLocalProgram } from "../src/mod-program.ts";
+import { ensureProgram, lastProgram, programCommand, releasedProgram, storeLocalProgram } from "../src/mod-program.ts";
 import type { ModProgram } from "../../core/src/mod/installed.ts";
 import { hostFile, validateManifest, type Manifest } from "../../core/src/mod/manifest.ts";
 
@@ -37,6 +37,21 @@ test("host in mod.json: one .mjs for all systems or a file each", () => {
     [{ "linux-x64": { file: "a", run: "b" } }, /run/], [{ "linux-x64": { file: "../a" } }, /pattern/], [{ "linux-x64": { file: "a.tar.gz", run: "../b" } }, /host/],
     [{ "linux-x64": { file: "tinkerglass-mod.zip" } }, /own archive/], [{ "beos-x64": { file: "a" } }, /host/], [{}, /host/],
   ] as const) assert.throws(() => validateManifest(manifest(host)), why, JSON.stringify(host));
+});
+
+test("without the goggles: the latest release of the project's repository named after the mod", async () => {
+  const meta = validateManifest({ ...manifest({ any: { file: "demo.mjs" } }), id: "my_demo" }), asked: string[] = [];
+  const read = (found: Manifest) => async (source: { owner: string; repo: string; url: string }) => {
+    asked.push(source.url);
+    return { source, tag: "v1.0.0", mod: { meta: { manifest: found } } } as unknown as Awaited<ReturnType<Parameters<typeof releasedProgram>[1]>>;
+  };
+  const p = await releasedProgram("my_demo", read(meta)), url = "https://github.com/tinkerglass-org/tinkerglass-mod-my-demo";
+  assert.deepEqual(asked, [url]);
+  assert.deepEqual(p, { id: "my_demo", name: "Demo", version: "1.0.0", host: meta.host, release: { source: url, tag: "v1.0.0" } });
+  await assert.rejects(releasedProgram("other", read(meta)), /no program for the PC/);
+  await assert.rejects(releasedProgram("my_demo", read({ ...meta, host: undefined })), /no program for the PC/);
+  await assert.rejects(releasedProgram("../x", read(meta)), /invalid mod ID/);
+  assert.equal(asked.length, 3);
 });
 
 test("a program is downloaded once from the mod's release, checked and kept; an update replaces it", async (t) => {

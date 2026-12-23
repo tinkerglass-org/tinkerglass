@@ -8,10 +8,10 @@ import { homedir } from "node:os";
 import { delimiter, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
-import { boundedBody } from "../../core/src/github-mod.ts";
+import { boundedBody, type GitHubRelease } from "../../core/src/github-mod.ts";
 import { hostFile, type HostFile } from "../../core/src/mod/manifest.ts";
 import type { ModProgram } from "../../core/src/mod/installed.ts";
-import { githubModSource } from "../../core/src/mod/source.ts";
+import { githubModSource, type ModSource } from "../../core/src/mod/source.ts";
 
 const MAX_BYTES = 256 * 1024 * 1024;
 
@@ -38,6 +38,16 @@ const pathIn = (dir: string, file: HostFile) => join(dir, file.run ?? file.file)
 /** What was run last for a mod, for `tg run` without the goggles. */
 export function lastProgram(id: string, dir = programDir()): ModProgram | undefined {
   try { return JSON.parse(readFileSync(join(modDir(id, dir), "mod.json"), "utf8")) as ModProgram; } catch { return undefined; }
+}
+
+/** The program in the latest release of one of the project's own mods, for `tg run` without the goggles: their repositories
+ *  are named after the mod's ID. `read` gets and checks the release (mod-reader.ts). */
+export async function releasedProgram(id: string, read: (source: ModSource) => Promise<Pick<GitHubRelease, "source" | "tag" | "mod">>): Promise<ModProgram> {
+  modDir(id, "");   // a valid ID
+  const { source, tag, mod } = await read(githubModSource(`https://github.com/tinkerglass-org/tinkerglass-mod-${id.replaceAll("_", "-")}`));
+  const { manifest } = mod.meta;
+  if (manifest.id !== id || !manifest.host) throw new Error(`${source.url} ${tag} has no program for the PC`);
+  return { id, name: manifest.name, version: manifest.version, host: manifest.host, release: { source: source.url, tag } };
 }
 
 /** Put a program's file where it runs from, unpacked: all of it or nothing. */

@@ -19,7 +19,7 @@ import { installsEnforcing } from "../../core/src/selinux.ts";
 import { BOOT_MODES, enterUsbMode, maybeEnterUsbMode, type BootMode, type Reconnect, type SessionOpts } from "../../core/src/install.ts";
 import { isKey, KEYS, pressKeys, type KeyName } from "../../core/src/input.ts";
 import type { ModReleaseIdentity } from "../../core/src/mod/identity.ts";
-import { installedProgram, readInstalledLocalMod, readInstalledMods } from "../../core/src/mod/installed.ts";
+import { installedProgram, readInstalledLocalMod, readInstalledMods, type ModProgram } from "../../core/src/mod/installed.ts";
 import { planLocalMods, planMarketplace, planMarketplaceUpdates } from "../../core/src/mod/plan.ts";
 import { readLocalModRelease } from "../../core/src/mod/compose.ts";
 import { modSource, type ModSource } from "../../core/src/mod/source.ts";
@@ -42,7 +42,7 @@ import { treeServer } from "./treeserver.ts";
 import { installedNetwork, networkChanges, networkJson, networkOptions, networkText, type NetworkFlags } from "./network.ts";
 import { toConfig } from "../../../mods/network/web/settings.ts";
 import { DRIVER_HELP, explainUnopenable, isUsb0, windowsDrivers } from "./winusb.ts";
-import { ensureProgram, lastProgram, programCommand } from "./mod-program.ts";
+import { ensureProgram, lastProgram, programCommand, releasedProgram } from "./mod-program.ts";
 import { windowsUsb0 } from "./libusb0.ts";
 import { makeUsb0 } from "../../core/src/usb0.ts";
 import { modReader, modSelection, modSourceOptions, modVariantOptions, type ModSourceOpts, type ModVariantOpts } from "./mod-reader.ts";
@@ -224,19 +224,30 @@ deviceOptions(mod.command("installed").description("show installed mod release i
     });
   }));
 
-deviceOptions(program.command("run").description("run the program an installed mod has for the PC, with the arguments after its ID; without the goggles, the one that ran last"))
+deviceOptions(program.command("run").description("run the program an installed mod has for the PC, with the arguments after its ID; without the goggles, the one that ran last or the latest release of a tinkerglass-org mod"))
   .argument("<mod>", "the mod's ID")
   .argument("[args...]", "the program's arguments")
   .passThroughOptions()
   .action(act<DeviceOpts>(async (r) => {
     const [id, ...args] = r.args;
     const installed = await withGoggles(r, async ({ g }) => (await readInstalledMods(g))?.mods.find((m) => m.id === id) ?? null).catch((e: Error) => e);
-    const p = installed instanceof Error ? lastProgram(id) : installed ? installedProgram(installed) : undefined;
-    if (!p) throw installed instanceof Error ? installed : new Error(installed ? `${id} ${installed.version} has no program for the PC; is there an update?` : `${id} is not installed on the goggles`);
-    // the program owns stdout
-    const path = await ensureProgram(p, { log: (s) => void process.stderr.write(`${s}\n`) });
+    const log = (s: string) => void process.stderr.write(`${s}\n`);   // the program owns stdout
+    let p: ModProgram | undefined;
+    if (installed instanceof Error) {
+      // goggles that were named are the ones that are meant
+      if (r.opts.adb || r.command.getOptionValueSource("serial") === "cli") throw installed;
+      const last = lastProgram(id);
+      p = last ?? await releasedProgram(id, modReader({})).catch((e: Error) => {
+        throw new Error(`${installed.message}\nWithout the goggles, ${id} was looked for in tinkerglass-org: ${e.message}`);
+      });
+      log(`the goggles' mods could not be read: ${installed.message}\nrunning ${p.name} ${p.version}, ${last ? "which ran last" : "the latest release"}`);
+    } else {
+      p = installed ? installedProgram(installed) : undefined;
+      if (!p) throw new Error(installed ? `${id} ${installed.version} has no program for the PC; is there an update?` : `${id} is not installed on the goggles`);
+    }
+    const path = await ensureProgram(p, { log });
     const c = programCommand(path, args, join(ROOT, INSTALLED ? "dist/tg.js" : "bin/tg.js"));
-    const child = spawn(c.command, c.args, { env: c.env, stdio: "inherit" });
+    const child = spawn(c.command, c.args, { env: { ...c.env, ...(r.opts.serial ? { ANDROID_SERIAL: r.opts.serial } : {}) }, stdio: "inherit" });
     // Ctrl-C reaches both: the program decides when it ends
     const wait = () => {};
     process.on("SIGINT", wait);
