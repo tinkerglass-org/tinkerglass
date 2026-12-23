@@ -6,6 +6,7 @@
   import UsbClaimNote from "#web/components/UsbClaimNote.svelte";
   import Connect from "#web/components/Connect.svelte";
   import DeviceDialog from "#web/components/DeviceDialog.svelte";
+  import HardwareDialog from "#web/components/HardwareDialog.svelte";
   import FirmwareDialog from "#web/components/FirmwareDialog.svelte";
   import RiskDialog from "#web/components/RiskDialog.svelte";
   import Icon from "#web/components/Icon.svelte";
@@ -119,6 +120,7 @@ tg install    # installs the published release with its default mods</pre>
 
 {#if app.riskQuestion}<RiskDialog />{/if}
 {#if app.deviceQuestion}<DeviceDialog />{/if}
+{#if app.hardwareQuestion}<HardwareDialog />{/if}
 {#if app.fwQuestion}<FirmwareDialog />{/if}
 
 <style>

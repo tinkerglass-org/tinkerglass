@@ -71,3 +71,15 @@ test("RAM tries skip the check and device replacement cancels a permanent instal
   await assert.rejects(run(false), /Goggles changed/);
   assert.equal(installs, 1);
 });
+
+test("a disconnect during confirmation takes precedence over either answer", async () => {
+  const dev = { sh: async () => ({ out: io(1) + "\n" + io(2), code: 0 }) };
+  for (const answer of [true, false]) {
+    let current = true;
+    await assert.rejects(withHardwareCheck(dev, false, () => current, () => {}, async () => {
+      await Promise.resolve();
+      current = false;
+      return answer;
+    }, async () => assert.fail("unexpected install")), /Reconnect/);
+  }
+});

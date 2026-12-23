@@ -140,6 +140,7 @@ class App {
   /** the /app page is open: the only page that shows the device question (Connect is only there) */
   appOpen = false;
   /** pending question about a device the handshake did not identify */
+  hardwareQuestion = $state<{ message: string; answer: (ok: boolean) => void } | null>(null);
   deviceQuestion = $state<{ id: UnknownDevice; device: USBDevice; answer: (ok: boolean) => void } | null>(null);
   /** the user said yes to this untested firmware (asked once per connection) */
   fwAccepted = $state(false);
@@ -864,6 +865,10 @@ class App {
     if (d === this.deviceQuestion?.device) this.deviceQuestion.answer(false);
     const same = !!this.usb && (d === this.usb || (d.vendorId === this.usb.vendorId && d.productId === this.usb.productId
       && (!d.serialNumber || !this.usb.serialNumber || d.serialNumber === this.usb.serialNumber)));
+    if (same && this.hardwareQuestion) {
+      this.lost = true;
+      this.hardwareQuestion.answer(false);
+    }
     if (this.busy || !same) return;
     this.lost = true;
     this.healthFails = 0;
@@ -1071,12 +1076,24 @@ class App {
   /** Install (or update) the mods and start them. Boot start stays as it is: an armed one
    *  stays armed; it is never switched on here (that is its own switch on the overview).
    *  `ram`: a try, gone after the goggles restart. */
+  private async askHardware(message: string): Promise<boolean> {
+    if (!this.appOpen || this.hardwareQuestion) return false;
+    return new Promise<boolean>((resolve) => {
+      const answer = (ok: boolean) => {
+        if (this.hardwareQuestion?.answer !== answer) return;
+        this.hardwareQuestion = null;
+        resolve(ok);
+      };
+      this.hardwareQuestion = { message, answer };
+    });
+  }
+
   private checkedInstall(overLink: boolean, ram: boolean, proceed: (g: LinkGoggles, fw: FirmwareInfo) => Promise<void>) {
     return this.changing(overLink, async (g) => {
       const fw = this.fw ?? firmwareInfo(null);
       if (fw.status !== "supported" && !this.fwAccepted && !(await this.askFirmware(fw, "install"))) return;
-      await withHardwareCheck(g.device(), ram, () => this.g === g && !g.link.lost, this.log,
-        message => window.confirm(message), () => proceed(g, fw));
+      await withHardwareCheck(g.device(), ram, () => this.g === g && !this.lost && !g.link.lost, this.log,
+        message => this.askHardware(message), () => proceed(g, fw));
     });
   }
 
@@ -1086,7 +1103,11 @@ class App {
     // supervisor hands over to a new tgd itself); else ADB with the page's server
     const overLink = canSwitch(this.status, opts.ram);
     return this.guard(opts.ram ? "Trying" : opts.downgrade ? "Downgrading" : update ? "Updating" : "Installing", () => this.checkedInstall(overLink, opts.ram, async (g0, fw) => {
-      let snapshot = await this.previewSnapshot(g0);
+      let snapshot = await this.previewSnapshot(g0).catch(error => {
+        if (this.g !== g0 || this.lost || g0.link.lost)
+          throw new Error("Goggles disconnected before installation. Reconnect and try again.", { cause: error });
+        throw error;
+      });
       const confirmed = opts.marketplace;
       // a persistent install made from a reviewed plan ends the temporary install as its first step
       const endsTry = !opts.ram && !!snapshot?.ram;
@@ -1362,6 +1383,7 @@ class App {
    *  afterwards. A PC Display stream from this page ends with the connection. */
   disconnect = async () => {
     this.disconnected = true;
+    this.hardwareQuestion?.answer(false);
     this.deviceQuestion?.answer(false);   // as "Stop here": the connect waiting on it ends
     this.linkBusy = null;
     clearInterval(this.healthTimer);

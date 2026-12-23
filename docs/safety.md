@@ -345,6 +345,6 @@ mods on a few more units with the same firmware; other N3 firmware is untested.
 ## Hardware warnings
 
 Host tests cover synthetic MMC and EDAC log entries, missing logs, declining
-a warning, and a connection change during the check. The web app checks
+a warning, and unplugging during the in-app prompt. The web app checks
 before taking the installed snapshot for permanent changes. A quiet sample
 cannot rule out a hardware fault. Physical fault detection is unverified.

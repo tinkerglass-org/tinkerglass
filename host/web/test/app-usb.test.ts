@@ -403,6 +403,24 @@ test("the web app uses one transport at a time, and only the goggles it is conne
     await app.disconnect();
   });
 
+  await t.test("unplug cancels the hardware dialog even during a busy install", async () => {
+    const page = app as unknown as { askHardware(message: string): Promise<boolean>; usbGone(d: unknown): void };
+    app.appOpen = true;
+    app.usb = a as unknown as USBDevice;
+    app.busy = "Installing";
+    app.lost = false;
+    const pending = page.askHardware("warning");
+    page.usbGone(b);
+    assert.ok(app.hardwareQuestion);
+    page.usbGone(a);
+    assert.equal(await pending, false);
+    assert.equal(app.hardwareQuestion, null);
+    assert.equal(app.lost, true);
+    app.busy = null;
+    app.appOpen = false;
+    await app.disconnect();
+  });
+
   await t.test("the unknown-device question ends when its device goes, also before it is asked", { timeout: 2000 }, async () => {
     const page = app as unknown as { askUnknownDevice(id: unknown, d: unknown): Promise<boolean>; usbGone(d: unknown): void };
     const id = { raw: "wm170", assumedPlatform: "zv902" }, gone = new Usb("gone");
