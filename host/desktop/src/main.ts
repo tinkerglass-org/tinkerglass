@@ -9,6 +9,7 @@ import { device } from "../../core/src/contract.ts";
 import type { DesktopBridge, DesktopPrograms, NavigateRequest, PageStatus, UpdatePhase } from "../../core/src/desktop.ts";
 import type { ModProgram } from "../../core/src/mod/installed.ts";
 import type { Usb0Ops } from "../../core/src/usb0.ts";
+import { stopAdb, usbHolders } from "./usb-holders.ts";
 import { windowsUsb0 } from "../../cli/src/libusb0.ts";
 import { DISCORD_URL, REPO_URL, SITE_URL } from "../../web/src/lib/links.ts";
 import { cliState, installCli, removeCli, type CliEnv } from "./cli-command.ts";
@@ -248,6 +249,8 @@ function answerPage(): void {
       status = { lines: [], busy: null };
       return quitting = true;
     }),
+    usbHolders: () => usbHolders(device.usb.vid),
+    stopAdb: () => stopAdb(),
   };
   for (const [name, answer] of Object.entries(answers)) ipcMain.handle(name, (_, arg) => (answer as (arg: unknown) => unknown)(arg));
   ipcMain.handle("program", (_, method: keyof DesktopPrograms, ...args: unknown[]) => {

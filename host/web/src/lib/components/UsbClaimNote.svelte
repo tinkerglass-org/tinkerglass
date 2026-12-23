@@ -2,6 +2,7 @@
   // Why the browser could not claim the goggles' USB interface, and what to do about it.
   import { app } from "#web/app.svelte.ts";
   import Icon from "./Icon.svelte";
+  import UsbHeld from "./UsbHeld.svelte";
   import WindowsDriver from "./WindowsDriver.svelte";
 
   const ua = typeof navigator !== "undefined" ? navigator.userAgent : "";
@@ -15,6 +16,7 @@
   <Icon name="alert" />
   <strong>Could not access the goggles over USB</strong>
   {#if app.claimError}<span class="small muted">{app.claimError}</span>{/if}
+  <UsbHeld />
   <ul class="claim-list small">
     {#if !mobile}
       <li><strong>Windows:</strong> <WindowsDriver />

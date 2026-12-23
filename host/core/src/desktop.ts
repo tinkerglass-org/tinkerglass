@@ -54,6 +54,14 @@ export interface PageStatus {
   busy: string | null;
 }
 
+/** Who has the goggles' USB when the page cannot get it. */
+export interface UsbHolders {
+  /** an adb server runs on this computer */
+  adb: boolean;
+  /** the programs that have the goggles open; only Linux tells, elsewhere empty */
+  programs: string[];
+}
+
 /** Mods' programs for the PC (panels' launchHost); a program is named by the number `launch` answers. */
 export interface DesktopPrograms {
   /** gets it from the mod's release when it is not there yet, and asks the user the first time a mod wants to run one */
@@ -73,6 +81,9 @@ export interface DesktopBridge {
   updateState(): Promise<UpdateState>;
   checkUpdate(): Promise<UpdateState>;
   installUpdate(): Promise<void>;
+  usbHolders(): Promise<UsbHolders>;
+  /** end the adb server, as `adb kill-server` does */
+  stopAdb(): Promise<void>;
   /** the USB driver of DJI Assistant, which the page's WebUSB cannot use; only on Windows */
   usb0?: Usb0Ops;
   programs: DesktopPrograms;

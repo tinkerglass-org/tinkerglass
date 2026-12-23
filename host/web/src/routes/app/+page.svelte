@@ -3,6 +3,7 @@
   import { afterNavigate } from "$app/navigation";
   import { app } from "#web/app.svelte.ts";
   import UsbClaimNote from "#web/components/UsbClaimNote.svelte";
+  import UsbHeld from "#web/components/UsbHeld.svelte";
   import Connect from "#web/components/Connect.svelte";
   import FirmwareDialog from "#web/components/FirmwareDialog.svelte";
   import RiskDialog from "#web/components/RiskDialog.svelte";
@@ -69,6 +70,7 @@
       <Icon name="alert" />
       <strong>Something went wrong</strong>
       <Message text={app.error} />
+      <UsbHeld />
       <div class="row"><button class="link" onclick={() => (app.error = null)}>Dismiss</button> <ReportButtons /></div>
     </div>
   {/if}
