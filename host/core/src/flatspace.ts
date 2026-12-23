@@ -1,11 +1,12 @@
 import type { Disk } from "./sysinfo.ts";
 
-interface Payload { dest: string; data: Uint8Array; sha256: string; mode: string; actualMode?: string }
+interface Payload { dest: string; data: Uint8Array }
 
 /** Peak extra file bytes during the flat install. Removed mods remain until the new UI starts. */
 export function checkFlatSpace(
   files: readonly (Payload & { kind: "vendor" | "data" })[], previous: readonly Payload[],
   disks: readonly Disk[], logBytes: number, log: (message: string) => void,
+  same: ReadonlySet<string>,
 ): void {
   const old = new Map(previous.map((f) => [f.dest, f]));
   let growth = 0, vendorPeak = 0, stage = 0, data = 0;
@@ -16,7 +17,7 @@ export function checkFlatSpace(
       data += extra;
       continue;
     }
-    if (prior?.sha256 === f.sha256 && (prior.actualMode ?? prior.mode) === f.mode) continue;
+    if (same.has(f.dest)) continue;
     // One staged copy in /data and a temporary vendor file coexist with the old file.
     stage = Math.max(stage, size);
     vendorPeak = Math.max(vendorPeak, growth + size);
