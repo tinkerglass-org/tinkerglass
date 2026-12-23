@@ -102,7 +102,7 @@ test) are grouped under `tg dev` (`tg dev build`, `tg dev push`, …).
 | `tg desktop [--bundle=zip[,zip]] [--no-site]` | build the [desktop app](desktop.md) from this checkout and start it |
 | `tg run <mod> [args…]` | run the program an installed mod has for the PC ([mods.md](mods.md#programs-for-the-pc)), e.g. `tg run screencast --out=lv.h264`; `--adb`/`--serial` go before the mod's ID |
 | `tg dev host --dir=<checkout> [--from=<dir>]` | build (an `.mjs`) or take a mod's program for the PC, for the mod's local builds |
-| `tg adb [--scan]` | enable ADB over USB (only the firmware's known command; `--scan` also tries unknown ones), then connects (permissive, as every connection) |
+| `tg adb [--scan] [--accept-unknown-device]` | enable ADB over USB (only the firmware's known command; `--scan` also tries unknown ones). It leaves SELinux as it is: on the Goggles 3 the next command that connects over ADB (`tg status`) makes it permissive until a restart, so run one before a plain `adb shell`; the Goggles N3 stay enforcing. A device whose handshake id is not a known platform is refused without `--accept-unknown-device` (`--yes` is only about the firmware) |
 | `tg status` / `tg doctor` | what is installed and running / read-only checks of this machine's tools and the goggles. `status`, `config`, `network`, `logs` (not `-f`) and `doctor`'s goggles part read through the control protocol over ADB: this tree's server, or `--bundle=<zip>` / `--pr=<n>`. With an NDK it is built and kept in `out/cache/server` with a hash of `device/`, `contract/`, the build version and the NDK, so an unchanged tree builds nothing; without one it is the CI bundle's of this commit |
 | `tg mod installed` | read installed mod release identities; identify legacy mods |
 | `tg mod list [--sort=downloads\|stars] [--mod-proxy=<url>] [--allow-untrusted] [--trust=provenance\|org\|maintainer]` | list trusted marketplace mods: built in `tinkerglass-org` or trusted by maintainers. `--allow-untrusted` lists all, `--trust` keeps those with that verified attestation |
@@ -122,6 +122,7 @@ test) are grouped under `tg dev` (`tg dev build`, `tg dev push`, …).
 | `tg dev usb [on\|off\|switch]` | the tinkerglass USB mode: `on`/`off` is the setting for boot start; `switch` enters the mode now without a boot start (until the goggles restart; ADB drops for a few seconds and comes back; a session started from the shell is started again). `tg install`, `tg start` and `tg boot on` do it too (`tg dev usb off` turns the mode off) |
 | `tg rollback` | swap back to the previous version and remove the version rolled back from; running mods are not stopped; `tg start` runs the restored version |
 | `tg logs [-f] [--mod=<id>] [--since=90s\|5m\|session\|<date>] [--grep=<regex>] [--all] [--bridge] [--report=file.json]` | the goggles' log; `--all`: one timeline in wall time with the PC Display bridge (`B`) and kernel (`K`, periodic chatter left out) logs; `--since=session`: from the running session's start; `--report`: every log, whole, as JSON (what the app's "Download report" saves) |
+| `tg diagnostics [--out=file.zip] [--full-blackbox]` | read-only scan over plain ADB, for goggles where the rest fails: other mods and leftover shims (what an install refuses), and a ZIP with system state, directory listings, tinkerglass' files, crash dumps and `/blackbox` logs (`--full-blackbox`: all of it, several GB; what does not fit into a 4 GB ZIP is listed as skipped). Unlike `tg logs --report` it has serial numbers and Wi-Fi passwords: share it privately. The app has the same at `/app/diagnostics`; browsers that can't save straight to a file (Brave, Android) are limited to 256 MiB |
 | `tg config <mod> [k=v...]` | show or change settings, checked against the installed version's schema |
 | `tg dev snap [file.png] [--scale=2] [--ui]` / `tg dev shell [cmd]` | screenshot of what the panel shows (FPV video, front cameras, UI), the display controller's planes (video, both UI layers) read from `/dev/mem` and blended on the PC from its register state (`/proc/display/regcfg`: addresses, strides, crop, alpha, colour matrix). The output names display effects the blend cannot draw (dimming, peaking, zebra, …); read-only, no session needed, at the panel's mode (1920x1080 or 1280x720); a moving video may tear. `--ui`: the UI canvas alone through core.display (needs a session; refused when the UI has drawn nothing since it started, never a stale picture) / root shell, stdout and stderr together, the exit code shown |
 | `tg dev key DOWN DOWN OK [--snap=ui.png] [--ui]` | press buttons (BACK, OK, UP, DOWN, LEFT, RIGHT), optionally screenshot afterwards (the panel; `--ui`: the UI canvas alone) |
@@ -133,7 +134,8 @@ test) are grouped under `tg dev` (`tg dev build`, `tg dev push`, …).
 Place a checkout with a schema 3 `mod.json` under `mods-external/`, either as the `mods-external/`
 directory itself or in an immediate child directory. A checkout's own `mod.json`
 takes precedence; nested directories are ignored. `tg dev build` and `tg dev push`
-include local mods automatically; `tg install` remains platform-only. Use
+include local mods automatically (`tg dev push <mod...>` builds only the mods it names and what
+they require); `tg install` remains platform-only. Use
 `--core-only` to build a platform-only bundle.
 CI, release and Nix bundles are platform-only so marketplace plans can compose
 them with selected mods.
@@ -209,8 +211,8 @@ platform requirements. PC Display's bridge and hub integration tests require Lin
 - Your own checkout: `tg web` (one command), then Connect and "Just try it" in the browser,
   or `tg dev push` from the CLI. Without goggles, `/app/?demo=<screen>` on the dev server shows
   each screen with made-up state (`install`, `upload`, `writing`, `settle`, `health`, `final`, `overview`,
-  `boot-on`, `boot-paused`, `crash`, `update`, `error`, `fwdialog`, `connecting`,
-  `needclick`, `disconnected`, `cast`, `network`, `network-join`). The last three show Screen Cast
+  `boot-on`, `boot-paused`, `crash`, `update`, `error`, `fwdialog`, `devicedialog`, `connecting`,
+  `needclick`, `nonechosen`, `disconnected`, `cast`, `network`, `network-join`). The last three show Screen Cast
   playing a recorded liveview and the Network panel (a default hotspot, or join for `network-join`).
   Run `tg web --experimental` and put a `tg run screencast --out` recording at
   `host/web/static/demo-liveview.h264`. Append `-untested` for the firmware warning, `#logs`/`#more`

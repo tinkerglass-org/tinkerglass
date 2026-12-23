@@ -19,6 +19,7 @@ import { BootMode as LinkBootMode, Code, LinkError, UsbAction, type OnProgress, 
 import { isHealthy, suspect, type TgdStatus } from "./tgd.ts";
 import { fitsRamInstall, makePlan, type Plan, type Selection } from "./plan.ts";
 import { UsbHeld } from "./usb.ts";
+import { assertNoOtherMods } from "./other-mods.ts";
 import { sessionView, waitHealthy, type SessionProgress } from "./session.ts";
 
 export type Step = "check" | "prepare" | "upload" | "commit" | "start" | "health" | "finish";
@@ -270,6 +271,7 @@ export async function install(g0: LinkGoggles, bundle: Bundle, sel: Selection, o
     throw new Error("install exceeds RAM size limit");
   for (const w of plan.warnings) log(`warning: ${w}`);
   await opts.preflight?.();
+  await assertNoOtherMods(c.g.device());
   const before = await c.status();
 
   opts.step?.("prepare");

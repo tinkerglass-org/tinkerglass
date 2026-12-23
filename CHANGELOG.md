@@ -14,6 +14,10 @@ Newest first.
 - Windows: `tg adb` and the desktop app work with the USB driver that DJI Assistant 2 installs, without replacing it.
 - When another program has the goggles' USB, the web app says so after a few seconds instead of retrying for a minute. The
   desktop app also names it (on Linux) and can stop an adb server.
+### Console
+
+- Home's cards and rows can be selected: OK flips the mod's first switch or, without one,
+  starts its first visible menu entry. Mods declare nothing new; one without an entry stays read-only.
 
 ### Tooling
 
@@ -24,6 +28,8 @@ Newest first.
   data-tree exec, USB mode, G3 symbols) and built ELF artifacts (architecture, dependencies,
   preload exports, embedded SDK), with `--json`, `--strict`, `--list-rules` and a reusable
   `COMPAT_RULES` API ([docs/mods.md](docs/mods.md)).
+- `tg dev push <mod...>` builds only the mods it names and what they require, so its size warning is
+  about what it installs.
 
 ### Goggles N3
 
@@ -71,6 +77,11 @@ Newest first.
 - `tg dev pack` and the mod release workflow build one archive for each goggles model a mod supports, and each
   archive names its model only, so a mod built for the Goggles 3 is never offered on the N3. `tg mod` and the app
   take the one for the connected goggles.
+- Connecting a DJI device that is not recognized as Goggles 3 or Goggles N3 no longer silently sends it the
+  Goggles 3 command for enabling ADB: the app asks first, and `tg adb` refuses without
+  `--accept-unknown-device`. Recognized goggles connect as before.
+- Closing the browser's device list without choosing shows a hint instead of an error, and a chosen device
+  that does not answer as goggles do is no longer assumed to be the goggles.
 - Per-platform firmware matrix and contract values; `tg dev build --platform=<id>` selects the target
   platform, and mod image units may set `cflags` and `ldflags`.
 
@@ -90,6 +101,8 @@ Newest first.
 
 ### Changed
 
+- The support report lists each log of the goggles as one string per line, and the app's own log has the
+  time of every line. The report format is now 2.
 - `tg config` checks each value against the installed version's settings schema and refuses the
   whole change for an unknown key or a value the schema does not allow; before, the goggles stored
   the default, or the nearest value in range, in its place (still so when the goggles' settings file
