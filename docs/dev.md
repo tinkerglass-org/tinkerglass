@@ -212,10 +212,8 @@ platform requirements. PC Display's bridge and hub integration tests require Lin
   or `tg dev push` from the CLI. Without goggles, `/app/?demo=<screen>` on the dev server shows
   each screen with made-up state (`install`, `upload`, `writing`, `settle`, `health`, `final`, `overview`,
   `boot-on`, `boot-paused`, `crash`, `update`, `error`, `fwdialog`, `devicedialog`, `connecting`,
-  `needclick`, `nonechosen`, `disconnected`, `cast`, `network`, `network-join`). The last three show Screen Cast
-  playing a recorded liveview and the Network panel (a default hotspot, or join for `network-join`).
-  Run `tg web --experimental` and put a `tg run screencast --out` recording at
-  `host/web/static/demo-liveview.h264`. Append `-untested` for the firmware warning, `#logs`/`#more`
+  `needclick`, `nonechosen`, `disconnected`, `network`, `network-join`). The last two show the Network panel (a default hotspot,
+  or join for `network-join`). Append `-untested` for the firmware warning, `#logs`/`#more`
   for a tab.
 - Someone's PR, no checkout: `tg web --pr=<n>` serves the site CI built for it (Connect, then
   "Try"), or `tg dev push --pr=<n>` installs its bundle from the CLI. Both install into RAM; restarting
