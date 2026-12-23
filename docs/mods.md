@@ -819,6 +819,6 @@ New providers (screen grant, buttons) come through this repository as part of
 ```sh
 pnpm tg dev build --only=my_mod      # compile, ELF dependency check, size budget
 pnpm tg dev check my_mod             # static N3 compatibility check (manifest, source, built ELF with --release)
-pnpm tg dev push my_mod              # install it on the goggles (ask before running on someone's goggles)
+pnpm tg dev push my_mod --no-boot-start   # install it; a restart brings back the stock goggles (ask before running on someone's goggles)
 tg logs -f --mod=my_mod
 ```

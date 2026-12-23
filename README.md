@@ -116,7 +116,7 @@ The code is hosted on [github.com/tinkerglass-org](https://github.com/tinkerglas
 pnpm install            # Requires Node.js >= 24
 pnpm tg doctor          # Check local tools (adb, Android NDK, gh)
 pnpm tg web             # Build platform and start the dev app at http://localhost:5173/app/
-pnpm tg dev push        # Install the working tree
+pnpm tg dev push --no-boot-start   # Install the working tree; a restart brings back the stock goggles
 pnpm tg logs -f         # Follow unified device, bridge, and kernel logs
 pnpm tg dev test        # Run host test suite (tgd safety, install flow, planner, DUML)
 ```
