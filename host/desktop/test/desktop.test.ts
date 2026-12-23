@@ -126,3 +126,29 @@ test("a mod's program runs with its streams once it is allowed, and ends with th
   await programs.killAll();
   await assert.rejects(starting, /window was closed/);
 });
+
+test("a program that is still downloading when the window closes never starts; one that will not end is waited for", posix, async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "tg-programs-")), file = join(dir, "p.mjs"), mark = join(dir, "started");
+  t.after(() => rm(dir, { recursive: true }));
+  await writeFile(file, `import { writeFileSync } from "node:fs"; writeFileSync(process.argv[2], ""); process.on("SIGTERM", () => {}); setInterval(() => {}, 1000); process.stdout.write("up");`);
+  const p = { id: "demo", name: "Demo", version: "1.0.0", host: { any: { file: "p.mjs" } } };
+  let downloaded = (_: string) => {};
+  const programs = new Programs(async () => true, join(import.meta.dirname, "../../../bin/tg.js"), () => new Promise((done) => { downloaded = done; }));
+  const early = programs.launch(p, [mark]);
+  await new Promise((r) => setImmediate(r));
+  await programs.killAll();
+  downloaded(file);
+  await assert.rejects(early, /window was closed/);
+  await assert.rejects(lstat(mark), { code: "ENOENT" });
+
+  const late = programs.launch(p, [mark]);
+  await new Promise((r) => setImmediate(r));
+  downloaded(file);
+  const id = await late, exited = programs.exited(id);
+  await programs.read(id, "stdout");
+  void programs.killAll();   // the window closes
+  assert.deepEqual(programs.names(), ["Demo"], "the app still sees it when it quits");
+  await programs.killAll();
+  assert.equal(await exited, null);
+  assert.deepEqual(programs.names(), []);
+});

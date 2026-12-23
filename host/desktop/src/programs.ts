@@ -12,6 +12,7 @@ interface Running {
   child: ChildProcessWithoutNullStreams;
   out: Record<"stdout" | "stderr", AsyncIterator<Buffer>>;
   exited: Promise<number | null>;
+  ending?: Promise<void>;
 }
 
 export class Programs implements DesktopPrograms {
@@ -33,7 +34,9 @@ export class Programs implements DesktopPrograms {
   async launch(p: ModProgram, args: string[]): Promise<number> {
     const { endings } = this;
     if (!await this.allow(p)) throw new Error(`${p.name} was not allowed to run its program`);
-    const c = programCommand(await this.ensure(p), args, this.tg);
+    const path = await this.ensure(p);
+    if (endings !== this.endings) throw new Error("the window was closed");
+    const c = programCommand(path, args, this.tg);
     const child = spawn(c.command, c.args, { env: c.env, stdio: "pipe", windowsHide: true });
     await new Promise<void>((ok, fail) => { child.once("spawn", ok); child.once("error", fail); });
     child.on("error", () => {});
@@ -69,16 +72,20 @@ export class Programs implements DesktopPrograms {
 
   exited(id: number): Promise<number | null> { return this.at(id).exited; }
 
-  /** End it, and forget it. */
+  /** End it, and forget it once it has ended: until then the app waits for it when it quits. */
   async kill(id: number): Promise<void> {
     const p = this.all.get(id);
     if (!p) return;
-    this.all.delete(id);
-    if (p.child.exitCode !== null || p.child.signalCode !== null) return;
-    p.child.kill();
-    const timer = setTimeout(() => p.child.kill("SIGKILL"), KILL_MS);
-    await p.exited;
-    clearTimeout(timer);
+    p.ending ??= (async () => {
+      if (p.child.exitCode === null && p.child.signalCode === null) {
+        p.child.kill();
+        const timer = setTimeout(() => p.child.kill("SIGKILL"), KILL_MS);
+        await p.exited;
+        clearTimeout(timer);
+      }
+      this.all.delete(id);
+    })();
+    await p.ending;
   }
 
   /** The window's page is gone: so are the ones that are only starting. */
