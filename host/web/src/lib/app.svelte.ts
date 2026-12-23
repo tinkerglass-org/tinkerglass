@@ -39,6 +39,7 @@ import { blackboxLinkOn, enableAdb, NoDeviceChosenError, UnknownDeviceError, Usb
 import { makeBlackboxServiceRunner } from "#core/blackbox.ts";
 import { connection } from "./connection.svelte.ts";
 import { keptLog, keepLog, LINES, maskDeviceLabel, stamped } from "./keptlog.ts";
+import { LiveBundleLoader, type LiveBundleState } from "./live-bundle.ts";
 import { linkCanTakeOver } from "./transport.ts";
 import { timeline, type Timeline } from "./progress.ts";
 import { BUNDLES, PREVIEW_PR, SOURCE } from "./site.ts";
@@ -98,6 +99,11 @@ class App {
   fw = $state<FirmwareInfo | null>(null);
   status = $state<TgdStatus | null>(null);
   bundle = $state<Bundle | null>(null);
+  /** The dev server's checkouts: kept apart from `bundle`, which is the build paired with this page. */
+  live = $state<LiveBundleState>({ bundle: null, revision: null, error: null });
+  private liveLoader = new LiveBundleLoader(this.live, (method) => this.liveBundle(method),
+    (zip) => readBundle(zip, SOURCE));
+  get localBundle(): Bundle | null { return this.live.bundle; }
   lines = $state<string[]>(keptLog());
   error = $state<string | null>(null);
   /** set when WebUSB cannot claim the DUML interface (Connect shows the combined driver/udev help box) */
@@ -158,7 +164,17 @@ class App {
     // silently) would otherwise look connected until the next click
     if (typeof navigator === "undefined" || !navigator.usb) return;
     navigator.usb.addEventListener("disconnect", (e) => this.usbGone(e.device));
-    navigator.usb.addEventListener("connect", () => { if (this.lost && !this.busy) void this.restore(); });
+    navigator.usb.addEventListener("connect", (e) => void this.usbBack(e.device));
+  }
+
+  /** WebUSB's connect while the goggles are lost: the same ones are picked up again; other goggles
+   *  are a new Connect that forgets the lost ones, as Reconnect does. Others that offer neither the
+   *  link nor ADB need a click to connect: until then the page keeps waiting for the lost ones. */
+  private async usbBack(d: USBDevice) {
+    if (!this.lost || this.busy) return;
+    if (!this.usb || sameUsbDevice(d, this.usb)) { await this.restore(); return; }
+    if (!hasLink(d) && !(await grantedAdbDevice(d).catch(() => undefined))) return;
+    if (this.lost && !this.busy) await this.reconnect();
   }
 
   /** the page's own log, kept across a reload of the page (sessionStorage, bounded) */
@@ -323,6 +339,12 @@ class App {
     return this.bundle = bundle;
   }
 
+  /** `ifChanged`: download only when the dev server has rebuilt since the last load. */
+  async loadLiveBundle(ifChanged = false): Promise<Bundle | null> {
+    if (!import.meta.env.DEV || !import.meta.env.VITE_TG_LIVE_BUNDLE) return null;
+    return (await this.liveLoader.load(ifChanged)).bundle;
+  }
+
   /** Run one operation: `busy` names it (an update waits for it, see UpdateNotice), errors
    *  end up in `error`. Nested calls keep the outer label. */
   private async guard(label: string, fn: () => Promise<void>) {
@@ -406,6 +428,12 @@ class App {
     } catch (e) {
       if (e instanceof OutdatedGoggles) this.outdated = { version: e.version, protocol: e.protocol };
       throw e;
+    }
+    // a disconnect while this waited wins: nothing is adopted after it
+    if (this.disconnected) {
+      await link.close().catch(() => {});
+      if (d.opened) await d.close().catch(() => {});
+      throw new Error("disconnected while the control link opened");
     }
     this.outdated = null;
     this.usb = d;
@@ -610,12 +638,14 @@ class App {
   /** Connect: the control link when the goggles are in the tinkerglass mode and the mods run;
    *  else a granted ADB device, else enable ADB over DUML first. */
   connect = () => this.guard("Connecting", async () => {
+    this.screen = "connecting";
+    this.stage = "usb";
+    // a restore that a disconnect overtook gives up only while `disconnected` is still set
+    while (this.restoring) await sleep(100);
     this.linkBusy = null;
     this.ended = false;
     this.disconnected = false;
     this.lost = false;
-    this.screen = "connecting";
-    this.stage = "usb";
     this.needClick = false;
     try {
       if (await this.tryLink()) return;
@@ -871,50 +901,61 @@ class App {
   }
 
   /** The goggles are on the bus again (or the user asked): the link first, else ADB, which can
-   *  read the status also when the mods are stopped. Never throws: a still failing attempt is
-   *  just logged and the next USB connect event or click tries again. */
-  private async restore(skipLink = false): Promise<void> {
-    if (this.disconnected || this.restoring) return;
+   *  read the status also when the mods are stopped. Only the same goggles: what this page knows
+   *  (model, firmware, a reviewed plan) is theirs; other goggles are a new Connect (`reconnect`).
+   *  Never throws: a still failing attempt is just logged and the next USB connect event or click
+   *  tries again. True when the goggles answer again. */
+  private async restore(skipLink = false): Promise<boolean> {
+    if (this.disconnected || this.restoring) return false;
     this.restoring = true;
+    const same = this.usb ?? undefined;
     try {
-      const d = skipLink ? undefined : await this.tinkerglassDevice();
+      const d = skipLink ? undefined : await this.tinkerglassDevice(same);
       if (d) {
         try {
           await this.openLink(d);
+          const status = await this.g!.status();
+          if (this.disconnected) return false;
           connection.connected = true;
-          this.status = await this.g!.status();
+          this.status = status;
           this.lost = false;
           this.healthFails = 0;
           this.log("the control link is back");
-          return;
+          return true;
         } catch (e) { /* the mods are not running: ADB reads the status */
           if (e instanceof InterfaceBusy) this.linkBusy = e.message;
           await this.closeLink();
         }
       }
-      if (!(await grantedAdbDevice().catch(() => undefined))) return;
+      if (!(await grantedAdbDevice(same).catch(() => undefined)) || this.disconnected) return false;
       await this.closeAdb();
-      this.adopt(await this.connectAdb(null));
+      const dev = await this.connectAdb(same ?? null);
+      if (this.disconnected) { await dev.close().catch(() => {}); return false; }
+      this.adopt(dev);
+      const status = await this.adbStatus(dev);
+      if (this.disconnected) return false;
       connection.connected = true;
-      this.status = await this.adbStatus(this.dev!);
+      this.status = status;
       this.lost = false;
       this.healthFails = 0;
       this.log("reconnected over ADB");
+      return true;
     } catch (e) {
       if (!(e instanceof StaysEnforcing)) this.log(`reconnect: ${e instanceof Error ? e.message : String(e)}`);
+      return false;
     } finally {
       this.restoring = false;
     }
   }
 
-  /** The Reconnect button after a lost connection (and after another program held the link). Goggles
-   *  that were switched off and on come back without ADB; only a click may switch it on again, so
-   *  then this is a new Connect. */
+  /** The Reconnect button after a lost connection (and after another program held the link), and
+   *  other goggles on the bus: the same goggles again, else a new Connect, which forgets what this
+   *  page knew. Goggles that were switched off and on come back without ADB; only a click may
+   *  switch it on again, so then this is a new Connect too. */
   reconnect = () => this.guard("Reconnecting", async () => {
     this.linkBusy = null;
     while (this.restoring) await sleep(100);
-    await this.restore();
-    if (!this.lost || this.disconnected) return;
+    if (await this.restore() || this.disconnected) return;
     await this.disconnect();
     await this.connect();
   });
@@ -940,7 +981,7 @@ class App {
     if (this.g || this.link || this.busy || !this.usb || this.disconnected || this.lost) return;
     if (this.dev) { await this.overAdb(this.dev); return; }
     const d = await this.connectAdb();
-    if (this.g || this.link || this.dev) { await d.close().catch(() => {}); return; }
+    if (this.g || this.link || this.dev || this.disconnected) { await d.close().catch(() => {}); return; }
     this.adopt(d);
     await this.overAdb(d);
     this.marketplaceAdb = true;
@@ -1004,10 +1045,7 @@ class App {
     let bundle: Bundle;
     let bundleRevision: string | undefined;
     if (localIds.length && import.meta.env.DEV && import.meta.env.VITE_TG_LIVE_BUNDLE) {
-      const response = await this.liveBundle();
-      bundleRevision = response.headers.get("x-tg-revision") ?? undefined;
-      if (!bundleRevision) throw new Error("local bundle has no revision");
-      bundle = await readBundle(new Uint8Array(await response.arrayBuffer()), SOURCE);
+      ({ bundle, revision: bundleRevision } = await this.liveLoader.load());
     } else {
       bundle = await this.loadBundle();
     }
@@ -1052,17 +1090,15 @@ class App {
       trustedIds: [...trustedIds], bundleRevision };
   }
 
-  private async liveBundle(): Promise<Response> {
-    const response = await fetch((asset as (p: string) => string)("__tg_live/bundle"), { cache: "no-store" });
-    if (!response.ok) throw new Error(await response.text());
+  private async liveBundle(method: "GET" | "HEAD" = "GET"): Promise<Response> {
+    const response = await fetch((asset as (p: string) => string)("__tg_live/bundle"), { cache: "no-store", method });
+    if (!response.ok) throw new Error((await response.text()) || `local bundle unavailable (HTTP ${response.status})`);
     return response;
   }
 
   private async checkLocalRevision(preview: MarketplacePreview): Promise<void> {
     if (!preview.bundleRevision) return;
-    const response = await this.liveBundle();
-    const revision = response.headers.get("x-tg-revision");
-    await response.body?.cancel();
+    const revision = (await this.liveBundle("HEAD")).headers.get("x-tg-revision");
     if (revision !== preview.bundleRevision)
       throw new Error("local mods changed; preview the plan again");
   }
@@ -1086,7 +1122,7 @@ class App {
         throw new Error("preview the plan first: installing persistently ends the temporary install");
       if (confirmed?.downgrade && (!this.devMode || !opts.downgrade))
         throw new Error("platform downgrades require Developer mode and an explicit downgrade confirmation");
-      if (confirmed?.localBuild && (!opts.ram || !localModIds.length)) throw new Error("local previews are only valid for temporary installs");
+      if (confirmed?.localBuild && !localModIds.length) throw new Error("local mods are only available from the local development server");
       if (confirmed?.localBuild) await this.checkLocalRevision(confirmed);
       if (confirmed) {
         if (JSON.stringify(snapshot) !== JSON.stringify(confirmed.snapshot))

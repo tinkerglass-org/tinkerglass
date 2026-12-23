@@ -22,7 +22,9 @@ export type ModDetails = {
 
 export async function loadModDetails(target: ModDetailsTarget, deps: {
   locals: { id: string; directory: string }[]; platform: string; firmware: string;
-  listKnownMods: () => Promise<(KnownMod & { trust?: ModTrust })[]>; loadBundle: () => Promise<Bundle>;
+  listKnownMods: () => Promise<(KnownMod & { trust?: ModTrust })[]>;
+  /** the dev server's live bundle, the one the catalogue shows local checkouts from */
+  loadLocalBundle: () => Promise<Bundle | null>;
   installedSnapshot: () => Promise<InstalledMods | null>; currentBundle: () => Bundle | null;
 }): Promise<ModDetails> {
   checkTarget(target);
@@ -47,8 +49,8 @@ export async function loadModDetails(target: ModDetailsTarget, deps: {
   if (target.kind === "local") {
     const local = deps.locals.find((item) => item.directory === target.directory);
     if (!local) throw new Error("This local checkout is not available on this server.");
-    const bundle = await deps.loadBundle();
-    const mod = bundle.meta.mods.find((item) => item.manifest.id === local.id);
+    const bundle = await deps.loadLocalBundle();
+    const mod = bundle?.meta.mods.find((item) => item.manifest.id === local.id);
     if (!mod) throw new Error("Local mod details are missing from the current bundle.");
     return { manifest: mod.manifest, origin: "Local checkout" };
   }
