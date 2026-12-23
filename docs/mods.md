@@ -462,7 +462,7 @@ A mod can bring a program that runs on the PC: a native one for each system, or 
   GitHub release: the program itself, or a `.tar.gz` in which `run` names it. No installer and no npm package is involved.
 - `"host": { "any": { "file": "my-mod.mjs" } }` is a Node program for every system. `tg dev host` bundles it from
   `host/index.ts`; it may import `#tg/core/…` (`host/core/src`) and `#tg/cli/…` (`host/cli/src`), which are not a stable API, and
-  the packages `usb` and `koffi`, which `tg` and the app provide. Arguments, stdin, stdout and the exit code are those of any program.
+  the packages `usb` and `koffi`, which `tg` and the app provide (the app has `koffi` only on Windows). Arguments, stdin, stdout and the exit code are those of any program.
 - Packing (`tg dev pack --host=<dir>`, which `mod-release.yml` does) writes the SHA-256 of every file into the released
   `mod.json`. The archive is attested and the goggles keep that manifest, so exactly those files run and need no check of their
   own. They are downloaded on first use and kept until another version is used.
