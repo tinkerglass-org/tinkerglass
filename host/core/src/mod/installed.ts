@@ -46,8 +46,8 @@ export interface InstalledMods {
 }
 
 /** Whether a release from `source` (and of mod `id`, when known) is installed. An installed mod
- *  stays, and updates from its own source, whatever its trust: the untrusted setting only gates
- *  what is not installed. */
+ *  stays, and updates from its own source, whatever its trust: the web app's untrusted setting
+ *  only gates what is not installed (its review names untrusted mods; `tg`: updateReader). */
 export function installedFrom(mods: readonly InstalledMod[] | undefined, source: string, id?: string): boolean {
   return !!mods?.some((mod) => mod.release?.identity.source === source && (id === undefined || mod.id === id));
 }

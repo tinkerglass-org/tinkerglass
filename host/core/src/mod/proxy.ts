@@ -350,7 +350,7 @@ export async function downloadProxiedMod(proxy: string, input: ModSource, tag?: 
   }
   if (usable) return usable;
   const reasons = `no usable variant for ${options.modId}: ${rejected.map(({ sha256, error }) => `${sha256}: ${error.message}`).join("; ")}`;
-  throw rejected.every(({ error }) => error instanceof IncompatibleModError) ? new IncompatibleModError(reasons) : new Error(reasons);
+  throw rejected.every(({ error }) => error instanceof IncompatibleModError) ? new IncompatibleModError(reasons) : new UntrustedModError(reasons);
 
   async function downloadCandidate(selected: (typeof candidates)[number]): Promise<GitHubRelease> {
     const response = await request(`${base}${path}/-/releases/${encodeURIComponent(selectedTag)}/mods/${encodeURIComponent(selected.id)}/variants/${selected.sha256}/archive`);
