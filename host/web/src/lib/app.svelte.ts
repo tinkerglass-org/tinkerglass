@@ -415,6 +415,12 @@ class App {
       if (e instanceof OutdatedGoggles) this.outdated = { version: e.version, protocol: e.protocol };
       throw e;
     }
+    // a disconnect while this waited wins: nothing is adopted after it
+    if (this.disconnected) {
+      await link.close().catch(() => {});
+      if (d.opened) await d.close().catch(() => {});
+      throw new Error("disconnected while the control link opened");
+    }
     this.outdated = null;
     this.usb = d;
     this.link = link;
@@ -618,12 +624,14 @@ class App {
   /** Connect: the control link when the goggles are in the tinkerglass mode and the mods run;
    *  else a granted ADB device, else enable ADB over DUML first. */
   connect = () => this.guard("Connecting", async () => {
+    this.screen = "connecting";
+    this.stage = "usb";
+    // a restore that a disconnect overtook gives up only while `disconnected` is still set
+    while (this.restoring) await sleep(100);
     this.linkBusy = null;
     this.ended = false;
     this.disconnected = false;
     this.lost = false;
-    this.screen = "connecting";
-    this.stage = "usb";
     this.needClick = false;
     try {
       if (await this.tryLink()) return;
@@ -858,8 +866,10 @@ class App {
       if (d) {
         try {
           await this.openLink(d);
+          const status = await this.g!.status();
+          if (this.disconnected) return false;
           connection.connected = true;
-          this.status = await this.g!.status();
+          this.status = status;
           this.lost = false;
           this.healthFails = 0;
           this.log("the control link is back");
@@ -869,11 +879,15 @@ class App {
           await this.closeLink();
         }
       }
-      if (!(await grantedAdbDevice(same).catch(() => undefined))) return false;
+      if (!(await grantedAdbDevice(same).catch(() => undefined)) || this.disconnected) return false;
       await this.closeAdb();
-      this.adopt(await this.connectAdb(same ?? null));
+      const dev = await this.connectAdb(same ?? null);
+      if (this.disconnected) { await dev.close().catch(() => {}); return false; }
+      this.adopt(dev);
+      const status = await this.adbStatus(dev);
+      if (this.disconnected) return false;
       connection.connected = true;
-      this.status = await this.adbStatus(this.dev!);
+      this.status = status;
       this.lost = false;
       this.healthFails = 0;
       this.log("reconnected over ADB");

@@ -474,4 +474,45 @@ test("the web app uses one transport at a time, and only the goggles it is conne
       grant(b);
     }
   });
+
+  await t.test("a Disconnect while lost goggles are picked up wins, and a Connect right after it works", { timeout: 5000 }, async () => {
+    const adbConnect = fx.adbConnect;
+    const restore = () => (app as unknown as { restore(skipLink?: boolean): Promise<boolean> }).restore;
+    const lose = (usb: Usb) => { app.disconnected = false; app.usb = usb as unknown as USBDevice; app.lost = true; };
+    const released = () => assert.deepEqual([app.link, app.dev, app.g, app.usb, app.status, app.screen, open], [null, null, null, null, null, "start", 0]);
+    class SlowUsb extends Usb {
+      entered = Promise.withResolvers<void>();
+      resume = Promise.withResolvers<void>();
+      async connect() { this.entered.resolve(); await this.resume.promise; return super.connect(); }
+    }
+    open = 0; most = 0;
+    try {
+      const slow = new SlowUsb("b");
+      grant(slow);
+      lose(slow);
+      const overLink = restore().call(app);
+      await slow.entered.promise;
+      await app.disconnect();
+      slow.resume.resolve();
+      assert.equal(await overLink, false);
+      released();
+
+      grant(b);
+      const entered = Promise.withResolvers<void>(), resume = Promise.withResolvers<void>();
+      fx.adbConnect = async (_exact, usb) => { entered.resolve(); await resume.promise; return new AdbFixture(usb as Usb); };
+      lose(b);
+      const overAdb = restore().call(app, true);
+      await entered.promise;
+      await app.disconnect();
+      const connecting = app.connect();
+      resume.resolve();
+      assert.equal(await overAdb, false);
+      await connecting;
+      assert.deepEqual([app.g?.via, app.dev, open, most], ["usb", null, 1, 1], "only the new Connect holds the goggles");
+    } finally {
+      fx.adbConnect = adbConnect;
+      await app.disconnect();
+      grant(b);
+    }
+  });
 });
