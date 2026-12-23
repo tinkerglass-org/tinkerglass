@@ -55,7 +55,7 @@ jobs:
       - name: Install the mod's packages
         if: hashFiles('mod/pnpm-lock.yaml') != ''
         working-directory: mod
-        run: pnpm install --frozen-lockfile --ignore-scripts
+        run: pnpm install --frozen-lockfile --ignore-scripts --ignore-pnpmfile
       - name: Build panel
         if: steps.mod.outputs.panel == 'true'
         working-directory: platform
