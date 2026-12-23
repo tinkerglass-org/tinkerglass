@@ -933,7 +933,7 @@ class App {
     if (this.g || this.link || this.busy || !this.usb || this.disconnected || this.lost) return;
     if (this.dev) { await this.overAdb(this.dev); return; }
     const d = await this.connectAdb();
-    if (this.g || this.link || this.dev) { await d.close().catch(() => {}); return; }
+    if (this.g || this.link || this.dev || this.disconnected) { await d.close().catch(() => {}); return; }
     this.adopt(d);
     await this.overAdb(d);
     this.marketplaceAdb = true;

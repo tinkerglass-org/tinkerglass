@@ -509,6 +509,19 @@ test("the web app uses one transport at a time, and only the goggles it is conne
       assert.equal(await overAdb, false);
       await connecting;
       assert.deepEqual([app.g?.via, app.dev, open, most], ["usb", null, 1, 1], "only the new Connect holds the goggles");
+      await app.disconnect();
+
+      // the marketplace page opens ADB by itself while there is no link
+      const asked = Promise.withResolvers<void>(), answer = Promise.withResolvers<void>();
+      fx.adbConnect = async (_exact, usb) => { asked.resolve(); await answer.promise; return new AdbFixture(usb as Usb); };
+      app.disconnected = false;
+      app.usb = b as unknown as USBDevice;
+      const forMarketplace = app.ensureGoggles();
+      await asked.promise;
+      await app.disconnect();
+      answer.resolve();
+      await forMarketplace;
+      released();
     } finally {
       fx.adbConnect = adbConnect;
       await app.disconnect();
