@@ -7,9 +7,9 @@ export function loadSettings(file: string): DesktopSettings {
   try {
     const stored = JSON.parse(readFileSync(file, "utf8")) as Partial<DesktopSettings>;
     const programs = Array.isArray(stored.programs) ? stored.programs.filter((x) => typeof x === "string") : [];
-    return { openOnStart: stored.openOnStart !== false, programs };
+    return { tray: stored.tray === true, openOnStart: stored.openOnStart !== false, programs };
   } catch {
-    return { openOnStart: true, programs: [] };
+    return { tray: false, openOnStart: true, programs: [] };
   }
 }
 
