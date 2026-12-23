@@ -204,6 +204,7 @@ export function validateManifest(m: unknown, where = "mod.json"): Manifest {
   for (const [key, { file, run }] of Object.entries(x.host ?? {})) {
     if (key === "any" && Object.keys(x.host!).length > 1) fail("host: `any` is for all systems, so it must be the only one");
     if ((key === "any") !== file.endsWith(".mjs")) fail(`host.${key}: an .mjs program is for \`any\`, every other one for a system`);
+    if (/^tinkerglass-mod(-.+)?\.zip$/.test(file)) fail(`host.${key}: ${file} is the name of the mod's own archive in the release`);
     if (file.endsWith(".tar.gz") !== !!run) fail(`host.${key}: \`run\` names the program in a .tar.gz, and only there`);
   }
   const bins = Object.keys(x.build?.bins ?? {});

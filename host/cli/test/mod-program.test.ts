@@ -35,7 +35,7 @@ test("host in mod.json: one .mjs for all systems or a file each", () => {
     [{ any: { file: "demo" } }, /\.mjs/], [{ "linux-x64": { file: "demo.mjs" } }, /\.mjs/],
     [{ any: { file: "a.mjs" }, "linux-x64": { file: "a" } }, /only one/], [{ "linux-x64": { file: "a.tar.gz" } }, /run/],
     [{ "linux-x64": { file: "a", run: "b" } }, /run/], [{ "linux-x64": { file: "../a" } }, /pattern/], [{ "linux-x64": { file: "a.tar.gz", run: "../b" } }, /host/],
-    [{ "beos-x64": { file: "a" } }, /host/], [{}, /host/],
+    [{ "linux-x64": { file: "tinkerglass-mod.zip" } }, /own archive/], [{ "beos-x64": { file: "a" } }, /host/], [{}, /host/],
   ] as const) assert.throws(() => validateManifest(manifest(host)), why, JSON.stringify(host));
 });
 
