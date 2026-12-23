@@ -842,6 +842,7 @@ Some hardware has room for one user at a time:
 | Resource | Why it can't be shared directly | Model in the hub |
 |---|---|---|
 | Head IMU attitude | one on/off switch on the MCU; the stream goes to one bus address (`test:3`); a second user's "stop" breaks the first, a forgotten stop floods the system log | shared stream: the first subscriber starts it, the last one (or its death, when its socket closes) stops it; 100 Hz fan-out (**implemented**) |
+| External USB-C host/OTG (`f9100000.usb`) | one dual-role controller shared with gadget mode (ADB, WebUSB, `pcdisplay`, `screencast`); a dropped switch or hung client would leave USB stuck out of peripheral/ADB; reading `debugfs` while clock-gated in `idle` panics the SoC | exclusive lease (`TG_HUB_TOPIC_USB_HOST`, **implemented**, `zv902` only): refuses second holder or active/connecting/unreadable PC gadget (`android0/state != DISCONNECTED`, rechecked before the host write); adopts hardware M7 DRP host or switches `0 → 2`, requires periodic `TG_HUB_KEEPALIVE`, restores `0 → 1` on release, crash, watchdog expiry, hub restart or session end (`run/hub/usb_host` + `--usb-restore`), and gates `tgd rollback` until recovery completes |
 | Screen (video plane + GUI hidden or shown over it) | one plane, one GUI lease | exclusive "foreground" grant; ends when the app exits or dies (not yet: `core.display`'s lease) |
 | Buttons | `EVIOCGRAB` is exclusive (and refused to `dji_services` under enforcing; sessions are permissive) | the foreground app reads them; core.display's key filter keeps them from the hidden UI; BACK ends the grant if the app doesn't (not yet) |
 
@@ -890,6 +891,32 @@ validated on hardware):
   `imu:2` (`mcu.h` has nothing else). `tinkerglass_hub -Z` by hand sends the stop unless a hub
   runs (that hub owns the stream; a stop from outside would break its clients); `-f` sends it
   anyway.
+- **USB-C host/OTG (`TG_HUB_TOPIC_USB_HOST`).** Exclusive provider (`device/core/hub/usb.c`,
+  `usb_sysfs.c`, `usb_fake.c`) for the external port `f9100000.usb` on Goggles 3 (`zv902`) only
+  (disabled with `ENODEV` under `TG_FLAT` / Goggles N3; never touches internal `f9000000.usb`, which
+  hosts the Sparrow2 O4 radio on buses 1–2). Before granting a lease (and again immediately before
+  writing the `host` action — both on the direct `idle → host` path and after the delayed `idle`
+  settle) it refuses a second holder, an incomplete restore retry, a concurrent `tgd`
+  install/rollback/uninstall/leave-ram (`LOCK_SH | LOCK_NB` on `tgd`'s vendor lock held around
+  creating `run/hub/usb_host`), or any active, connecting, or unreadable PC gadget state
+  (`android0/state != DISCONNECTED`, fail-closed) with `TG_HUB_E_BUSY`. When a compliant USB-C device
+  (5.1 kΩ `Rd`, e.g. a Betaflight FC) already triggered hardware DRP host mode via the M7 MCU
+  (`e3tm7`) and `dji_sys`, the hub adopts it without bouncing `otg_state`. Otherwise it persists
+  `run/hub/usb_host` first and transitions through `idle` (`0 → 2`), publishing `tg_hub_usb` samples
+  (role, VBUS, external bus-3/4 VID:PID and `/dev/ttyACM*`). The lease requires periodic
+  `TG_HUB_KEEPALIVE` (`limits.hub_usb_lease_ms`); client exit, client `SIGKILL`, watchdog expiry,
+  active forced-lease revocation (`hw.pc_configured`), hub exit/crash or `tgd` session end
+  (`cores_finish()` → bounded `cores_usb_restore()` running `tinkerglass_hub --usb-restore`) all
+  restore peripheral mode (`0 → 1`, or confirm `peripheral` + bound `g1/UDC` before clearing the
+  marker). After peripheral settles,
+  the hub waits a short grace period (`500 ms` on device) for `init`/`tgd usb`/`tg-usbd` to bind
+  `g1/UDC`, and only falls back to a direct `g1/UDC` bind (never `sys.usb.config=none`) when no
+  gadget mode switch is active (`init.svc.tinkerglass_usbswitch != running` and
+  `sys.usb.config` non-empty and not `"none"`). The marker stays held and restore retries with
+  backoff until both `peripheral` and a bound `g1/UDC` are confirmed; `tgd rollback`, `leave-ram`,
+  and `uninstall` share `usb_recovery_gate()` (`cores_usb_restore()` against the current hub) and
+  refuse to swap, unmount, or remove the runtime/marker while `run/hub/usb_host` remains. Never
+  reads `/sys/kernel/debug/f9100000.usb/` (see `docs/safety.md`, I13).
 
 ### Backgrounds
 

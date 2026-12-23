@@ -120,6 +120,22 @@ Newest first.
 - `tg_ui_open`, `tg_ui_open_popup` and `tg_ui_open_popup_at` load the shared palette when they open,
   so the OSD of the analog and Doom mods follows the theme, not only the console.
 
+### SDK 1.7.0
+
+- `TG_HUB_TOPIC_USB_HOST`, `TG_HUB_KEEPALIVE`, `TG_HUB_E_BUSY`, `tg_hub_usb` and client lease
+  helpers (`tg_hub_usb_acquire`, `tg_hub_usb_keepalive`, `tg_hub_usb_release`) in
+  [tg_hub.h](device/sdk/tg_hub.h) for coordinated, fail-safe external USB-C host/OTG access.
+
+### core.hub 1.1.0
+
+- Exclusive external USB-C host/OTG provider (`TG_HUB_TOPIC_USB_HOST`, Goggles 3 `zv902` only)
+  supporting both hardware M7 DRP host mode and software-forced `idle → host` switching, with
+  fail-closed conflict checks (second subscriber, `android0/state != DISCONNECTED` or unreadable,
+  rechecked immediately before the host write), keepalive watchdog, `run/hub/usb_host`
+  crash-recovery marker, gadget UDC bind grace period and mode-switch deferral, bounded
+  `--usb-restore [-f]` retry (also invoked by `tgd` at session end), and a rollback recovery gate
+  in `tgd` so rollback will not swap to an earlier runtime while `run/hub/usb_host` remains.
+
 ### SDK 1.6.0
 
 - `tg_sym` and `tg_sym_next` in [tg_sym.h](device/sdk/tg_sym.h): symbol lookup that also finds
