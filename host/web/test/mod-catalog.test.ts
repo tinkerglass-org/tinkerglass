@@ -5,7 +5,7 @@ import { modSource } from "../../core/src/mod/source.ts";
 import type { Bundle } from "../../core/src/bundle.ts";
 import type { InstalledMods } from "../../core/src/mod/installed.ts";
 import type { KnownMod } from "../../core/src/mod/proxy.ts";
-import { availableUpdates, catalogChoices, catalogReleases, compatibleManifest, compatibleReleases, filterMods, isInstalledRelease, isLegacyMod, isUntrustedItem, marketplaceSelection, needsReplacement, mergeRepositories, fitsPlatforms, onPlatforms, platformOptions, releaseForPlatform, modSelectionKey, modVariantKey, replacedOwner, repositoryOptions, sourceLabel, spdxLicenseUrl, versionOptions, type ListedMod } from "../src/lib/mod-catalog.ts";
+import { availableUpdates, catalogChoices, catalogReleases, compatibleManifest, compatibleReleases, filterMods, isInstalledRelease, isLegacyMod, isUntrustedItem, marketplaceSelection, needsReplacement, mergeRepositories, fitsPlatforms, onPlatforms, platformOptions, releaseForPlatform, modSelectionKey, modVariantKey, replacedOwner, repositoryOptions, sourceLabel, spdxLicenseUrl, versionOptions, variantsToVerify, type ListedMod } from "../src/lib/mod-catalog.ts";
 import { changeAction, platformAction, reviewWarnings } from "../src/lib/mod-review.ts";
 import { loadModDetails, type ModDetailsTarget } from "../src/lib/mod-details.ts";
 import { highlightJson } from "../src/lib/json-highlight.ts";
@@ -19,6 +19,22 @@ function manifest(id: string, version: string, extra: object = {}) {
   if (result.schema !== 3) throw new Error("expected schema 3");
   return result;
 }
+
+test("variantsToVerify asks for the newest release, older ones only past an untrusted one", () => {
+  const source = modSource("https://github.com/owner/example");
+  const release = (version: string, sha: string, state: { pending: boolean; trusted: boolean }) => {
+    const item = manifest("alpha", version);
+    return { source, tag: `v${version}`, sha256: sha.repeat(64), id: "alpha", name: "alpha", version,
+      summary: item.summary, manifest: item, stars: null, downloads: null, attestations: 0, ...state };
+  };
+  const unknown = { pending: true, trusted: false }, rejected = { pending: false, trusted: false };
+  const newest = release("3.0.0", "c", unknown), middle = release("2.0.0", "b", unknown), oldest = release("1.0.0", "a", unknown);
+  assert.deepEqual(variantsToVerify([newest, middle, oldest], false), [newest]);
+  assert.deepEqual(variantsToVerify([release("3.0.0", "c", rejected), middle, oldest], false), [middle]);
+  assert.deepEqual(variantsToVerify([release("3.0.0", "c", rejected), middle], true), []);
+  const chosen = new Set([`${modSelectionKey(oldest)}\0${modVariantKey(oldest)}`]);
+  assert.deepEqual(variantsToVerify([newest, middle, oldest], false, chosen), [newest, oldest]);
+});
 
 test("manifest highlighting preserves JSON and classifies escaped values", () => {
   const value = { 'key"': "<script>\"x\"</script>", nested: [true, false, null, -1.5e30, "true"] };

@@ -283,11 +283,16 @@ test("listKnownMods requests each variant's attestations once and preserves mod 
       throw new Error(`unexpected request: ${url}`);
     };
     // the others are delivered while one mod's attestations are still on their way
-    const result = await listKnownMods((partial) => {
-      if (partial.length === total - 1) release();
-    });
+    let reports = 0;
+    const result = await listKnownMods({ onPartial: () => {
+      if (++reports === total - 1) release();
+    } });
     assert.equal(attCalls, total);
     assert.deepEqual(result.map((mod) => mod.id), Array.from({ length: total }, (_, i) => `mod_${i}`));
+    attCalls = 0;
+    const some = await listKnownMods({ wanted: (mods) => mods.slice(1, 3) });
+    assert.equal(attCalls, 2);
+    assert.deepEqual(some.slice(0, 4).map((mod) => mod.pending), [true, false, false, true]);
   } finally {
     clearTrustCache();
     globalThis.fetch = originalFetch;

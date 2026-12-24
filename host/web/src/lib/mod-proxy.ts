@@ -8,7 +8,11 @@ import { compatibleManifest } from "#web/mod-catalog.ts";
 import { cachedFetch, hasCatalogueCache, recordingFetch } from "./catalogue-cache.ts";
 import { assessTrust, isTrusted, NO_TRUST, untrustedError, type ModTrust } from "#core/mod/trust.ts";
 
-export type CatalogMod = KnownMod & { trust: ModTrust; trusted: boolean };
+export type CatalogMod = KnownMod & {
+  trust: ModTrust; trusted: boolean;
+  /** listed, its attestations not fetched yet */
+  pending?: boolean;
+};
 
 const MAX_TRUST_CACHE = 500;
 const trustCache = new Map<string, Promise<ModTrust>>();
@@ -61,38 +65,51 @@ async function marketplaceRequest<T>(request: () => Promise<T>): Promise<T> {
   }
 }
 
-const loadCatalogue = async (fetcher: typeof fetch, onPartial?: (mods: CatalogMod[]) => void): Promise<CatalogMod[]> => {
-  const bundles = new Map<string, ProxiedBundles>();
-  const verified = new Map<string, Promise<CatalogMod>>();
-  const verify = (mod: KnownMod): Promise<CatalogMod> => {
-    const key = variantId(mod);
-    let result = verified.get(key);
-    // attestations that do not check out leave the mod untrusted
-    if (!result) verified.set(key, result = trustOf(mod.source, mod.tag, mod.id, mod.sha256, mod.attestations, bundles.get(key))
-      .catch(() => NO_TRUST).then((trust) => ({ ...mod, trust, trusted: isTrusted(trust) })));
-    return result;
-  };
-  const partial: CatalogMod[] = [];
-  const mods = await marketplaceRequest(() => listMods(proxyUrl(), true, {
-    fetch: fetcher,
-    onAttestations: (variant, list) => bundles.set(variant, list),
-    ...(onPartial ? { onPackage: (found: KnownMod[]) => void Promise.all(found.map(verify)).then((list) => {
-      partial.push(...list);
-      onPartial([...partial]);
-    }) } : {}),
-  }));
-  return Promise.all(mods.map(verify));
+/** Verifies one listed variant. Attestations that cannot be fetched or do not check out leave it untrusted. */
+export const checkTrust = async (mod: KnownMod, fetcher?: typeof fetch): Promise<CatalogMod> => {
+  let trust = NO_TRUST, attestations = 0;
+  try {
+    const bundles = await fetchProxiedAttestations(proxyUrl(), mod.source, mod.tag, mod.id, mod.sha256, fetcher);
+    attestations = bundles.length;
+    trust = await trustOf(mod.source, mod.tag, mod.id, mod.sha256, attestations, bundles);
+  } catch (error) {
+    console.warn(`attestations of ${mod.id} ${mod.tag}: ${error instanceof Error ? error.message : String(error)}`);
+  }
+  return { ...mod, attestations, trust, trusted: isTrusted(trust), pending: false };
 };
-export const listKnownMods = async (onPartial?: (mods: CatalogMod[]) => void): Promise<CatalogMod[]> => {
+
+export interface CatalogueOptions {
+  /** the variants of a listing to verify; asked again after each round, until it names no pending one. Without it,
+   *  all of them. */
+  wanted?: (mods: CatalogMod[]) => CatalogMod[];
+  /** the listing as far as it is verified, after each variant */
+  onPartial?: (mods: CatalogMod[]) => void;
+}
+
+const loadCatalogue = async (fetcher: typeof fetch, options: CatalogueOptions = {}): Promise<CatalogMod[]> => {
+  const { wanted = (mods: CatalogMod[]) => mods, onPartial } = options;
+  const listed = await marketplaceRequest(() => listMods(proxyUrl(), true, { fetch: fetcher, attestations: false }));
+  const mods = listed.map((mod): CatalogMod => ({ ...mod, trust: NO_TRUST, trusted: false, pending: true }));
+  const at = new Map(mods.map((mod, index) => [variantId(mod), index]));
+  for (;;) {
+    const next = [...new Set(wanted(mods).map((mod) => at.get(variantId(mod))!))].filter((index) => mods[index].pending);
+    if (!next.length) return mods;
+    await Promise.all(next.map(async (index) => {
+      mods[index] = await checkTrust(mods[index], fetcher);
+      onPartial?.([...mods]);
+    }));
+  }
+};
+export const listKnownMods = async (options?: CatalogueOptions): Promise<CatalogMod[]> => {
   const kept = recordingFetch();
-  const mods = await loadCatalogue(kept.fetch, onPartial);
+  const mods = await loadCatalogue(kept.fetch, options);
   void kept.prune().catch(() => {});
   return mods;
 };
 /** The catalogue as it was listed last, verified again; null without a complete copy. It may be out of date (a
  *  release yanked since), so nothing may be selected from it. */
-export const cachedKnownMods = async (): Promise<CatalogMod[] | null> =>
-  hasCatalogueCache() ? loadCatalogue(cachedFetch).catch(() => null) : null;
+export const cachedKnownMods = async (options?: CatalogueOptions): Promise<CatalogMod[] | null> =>
+  hasCatalogueCache() ? loadCatalogue(cachedFetch, options).catch(() => null) : null;
 export const proxiedArchiveUrl = (source: ModSource, tag: string, id: string, digest: string) =>
   modProxyArchiveUrl(proxyUrl(), source, tag, id, digest);
 export const proxiedImageUrls = (source: ModSource, tag: string, id: string, digest: string, images: string[] = [], width?: number) =>

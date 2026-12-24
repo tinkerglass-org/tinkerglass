@@ -24,6 +24,8 @@ export type ModDetails = {
 export async function loadModDetails(target: ModDetailsTarget, deps: {
   locals: { id: string; directory: string }[]; platform: string; firmware: string;
   listKnownMods: () => Promise<(KnownMod & { trust?: ModTrust })[]>; loadBundle: () => Promise<Bundle>;
+  /** fetches the attestations of the variant shown, where the listing left them out */
+  verify?: (mod: KnownMod) => Promise<KnownMod & { trust?: ModTrust }>;
   installedSnapshot: () => Promise<InstalledMods | null>; currentBundle: () => Bundle | null;
 }): Promise<ModDetails> {
   checkTarget(target);
@@ -39,9 +41,10 @@ export async function loadModDetails(target: ModDetailsTarget, deps: {
     const snapshot = await deps.installedSnapshot().catch(() => null);
     const installedVariants = (snapshot?.mods ?? []).flatMap((item) => item.id === mod.id && item.release?.identity.source === mod.source.url
       ? [modVariantKey(item.release.identity)] : []);
+    const shown = deps.verify ? await deps.verify(mod) : mod;
     return { manifest: mod.manifest, origin: "Remote", installedVariants, source: mod.source, tag: mod.tag, id: mod.id, digest: mod.sha256,
-      stars: mod.stars, downloads: mod.downloads, attestations: mod.attestations, yanked: mod.yanked,
-      ...(mod.trust ? { trust: mod.trust } : {}),
+      stars: mod.stars, downloads: mod.downloads, attestations: shown.attestations, yanked: mod.yanked,
+      ...(shown.trust ? { trust: shown.trust } : {}),
       versions: compatible.filter((item) => item.id === mod.id)
         .map(({ tag, version, sha256 }) => ({ tag, version, sha256 })) };
   }
