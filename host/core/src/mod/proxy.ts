@@ -196,7 +196,8 @@ export async function listKnownMods(proxy: string, allReleases = false, options:
     packages.set(`${mod.source.url}\0${mod.id}`, mod);
     variantKeys.set(`${mod.source.url}\0${mod.tag}\0${mod.id}\0${mod.sha256}`, mod);
   }
-  await Promise.all(repos.map(async ({ source }) => {
+  // independent of each other; what a vanished repository or package no longer has answers 404
+  const stars = repos.map(async ({ source }) => {
     try {
       const starsResponse = await request(`${base}${repoPath(source)}/-/stars`);
       const starsValue = await responseJson(starsResponse);
@@ -208,9 +209,8 @@ export async function listKnownMods(proxy: string, allReleases = false, options:
       missingRepos.add(source.url);
       console.warn(`mod proxy: ${source.url} disappeared during catalog loading`);
     }
-  }));
-  await Promise.all([...packages].map(async ([key, { source, id }]) => {
-    if (missingRepos.has(source.url)) return;
+  });
+  const counts = [...packages].map(async ([key, { source, id }]) => {
     try {
       const response = await request(`${base}${repoPath(source)}/-/mods/${encodeURIComponent(id)}/downloads`);
       const value = await responseJson(response);
@@ -221,9 +221,8 @@ export async function listKnownMods(proxy: string, allReleases = false, options:
       missingPackages.add(key);
       console.warn(`mod proxy: ${source.url} ${id} disappeared during catalog loading`);
     }
-  }));
-  await Promise.all([...variantKeys].map(async ([key, mod]) => {
-    if (missingRepos.has(mod.source.url) || missingPackages.has(`${mod.source.url}\0${mod.id}`)) return;
+  });
+  const attestations = [...variantKeys].map(async ([key, mod]) => {
     try {
       const bundles = await fetchProxiedAttestations(base, mod.source, mod.tag, mod.id, mod.sha256);
       attestationCounts.set(key, bundles.length);
@@ -233,7 +232,8 @@ export async function listKnownMods(proxy: string, allReleases = false, options:
       missingVariants.add(key);
       console.warn(`mod proxy: ${mod.source.url}@${mod.tag} ${mod.id} ${mod.sha256} disappeared during catalog loading`);
     }
-  }));
+  });
+  await Promise.all([...stars, ...counts, ...attestations]);
   return chosen.filter((mod) => !missingRepos.has(mod.source.url) &&
     !missingPackages.has(`${mod.source.url}\0${mod.id}`) &&
     !missingVariants.has(`${mod.source.url}\0${mod.tag}\0${mod.id}\0${mod.sha256}`)).map((mod) => ({
