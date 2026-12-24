@@ -187,6 +187,18 @@ Configure the CDN to cache GET/HEAD archive, image and metadata URLs and respect
 and `no-store`; do not override error TTLs or cache POSTs. Configure Cloudflare cache eligibility for these routes if
 needed: its default extension-based rules do not identify extensionless archive or JSON URLs as cacheable. Keep the
 full URL, including the query string, in the cache key. Verify actual cache hits and revalidation on the deployed CDN.
+Without such a rule Cloudflare does not cache these routes at all (`cf-cache-status: DYNAMIC`), whatever the origin's
+headers say. The rule for the public proxy (Caching → Cache Rules):
+
+- **When:** `http.host eq "api.tinkerglass.org" and starts_with(http.request.uri.path, "/repos/") or
+  http.host eq "api.tinkerglass.org" and http.request.uri.path eq "/repos"`
+- **Cache eligibility:** eligible for cache
+- **Edge TTL:** use the cache-control header if present, bypass the cache if not
+- **Browser TTL:** respect origin
+
+Then `curl -sI https://api.tinkerglass.org/repos` must show `cf-cache-status: HIT` on a second request. Errors and
+announcements stay uncached, as they are `no-store`.
+
 Browsers must revalidate metadata immediately; shared caches may reuse metadata as above. Archives may be reused
 for 300 seconds, then must revalidate.
 The same cache headers and ETag apply to 200, HEAD and 304 responses.
