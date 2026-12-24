@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-  countLogLevels, extractLogComponents, filterLogLines, isNearBottom, levelCode, parseLogLine, parseLogText,
+  countLogLevels, createLogLoader, extractLogComponents, filterLogLines, isNearBottom, levelCode, parseLogLine, parseLogText,
 } from "../src/lib/log-view.ts";
 
 test("parseLogLine parses tgc structured lines and classifies unstructured lines", () => {
@@ -92,4 +92,139 @@ test("isNearBottom detects when scrolled away from the bottom", () => {
   assert.equal(isNearBottom(580, 400, 1000), true);
   assert.equal(isNearBottom(576, 400, 1000), true);
   assert.equal(isNearBottom(575, 400, 1000), false);
+});
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+test("createLogLoader clears text on source switch and stays empty when the first read fails", async () => {
+  let text = "initial";
+  const loader = createLogLoader((next) => { text = next; });
+
+  const tgGen = loader.syncSource("tinkerglass");
+  assert.equal(text, "");
+  assert.equal(await loader.run(() => Promise.resolve("tinkerglass log"), tgGen), true);
+  assert.equal(text, "tinkerglass log");
+
+  const bridgeGen = loader.syncSource("bridge");
+  assert.equal(text, "");
+  await assert.rejects(
+    loader.run(() => Promise.reject(new Error("timeout")), bridgeGen),
+    /timeout/,
+  );
+  assert.equal(text, "");
+});
+
+test("createLogLoader preserves last good text when a same-source refresh fails", async () => {
+  let text = "";
+  const loader = createLogLoader((next) => { text = next; });
+
+  const gen1 = loader.syncSource("bridge");
+  assert.equal(await loader.run(() => Promise.resolve("bridge v1"), gen1), true);
+  assert.equal(text, "bridge v1");
+
+  await assert.rejects(
+    loader.run(() => Promise.reject(new Error("poll failed")), gen1),
+    /poll failed/,
+  );
+  assert.equal(text, "bridge v1");
+
+  // Re-syncing the same source (e.g. app.g reconnect/swap) keeps the last good text.
+  const gen2 = loader.syncSource("bridge");
+  assert.equal(text, "bridge v1");
+  await assert.rejects(
+    loader.run(() => Promise.reject(new Error("reconnect read failed")), gen2),
+    /reconnect read failed/,
+  );
+  assert.equal(text, "bridge v1");
+
+  assert.equal(await loader.run(() => Promise.resolve("bridge v2"), gen2), true);
+  assert.equal(text, "bridge v2");
+});
+
+test("createLogLoader discards stale responses from earlier source or connection generations", async () => {
+  let text = "";
+  const loader = createLogLoader((next) => { text = next; });
+
+  const oldGen = loader.syncSource("tinkerglass");
+  const slowTg = deferred<string>();
+  const oldRun = loader.run(() => slowTg.promise, oldGen);
+
+  const bridgeGen = loader.syncSource("bridge");
+  assert.equal(text, "");
+  slowTg.resolve("stale tinkerglass line");
+  assert.equal(await oldRun, false);
+  assert.equal(text, "");
+
+  assert.equal(await loader.run(() => Promise.resolve("bridge live"), bridgeGen), true);
+  assert.equal(text, "bridge live");
+
+  let readCalled = false;
+  assert.equal(
+    await loader.run(() => {
+      readCalled = true;
+      return "should not run";
+    }, oldGen),
+    false,
+  );
+  assert.equal(readCalled, false);
+  assert.equal(text, "bridge live");
+});
+
+test("createLogLoader applies overlapping same-source loads monotonically", async () => {
+  let text = "";
+  const loader = createLogLoader((next) => { text = next; });
+  const gen = loader.syncSource("tinkerglass");
+
+  const first = deferred<string>();
+  const second = deferred<string>();
+  const run1 = loader.run(() => first.promise, gen);
+  const run2 = loader.run(() => second.promise, gen);
+
+  second.resolve("newer");
+  assert.equal(await run2, true);
+  assert.equal(text, "newer");
+
+  first.resolve("older");
+  assert.equal(await run1, false);
+  assert.equal(text, "newer");
+
+  const third = deferred<string>();
+  const fourth = deferred<string>();
+  const run3 = loader.run(() => third.promise, gen);
+  const run4 = loader.run(() => fourth.promise, gen);
+
+  third.resolve("step 3");
+  assert.equal(await run3, true);
+  assert.equal(text, "step 3");
+
+  fourth.resolve("step 4");
+  assert.equal(await run4, true);
+  assert.equal(text, "step 4");
+});
+
+test("createLogLoader applies synchronous reads immediately and clears when leaving pc", async () => {
+  let text = "stale";
+  const loader = createLogLoader((next) => { text = next; });
+
+  const pcGen = loader.syncSource("pc");
+  assert.equal(text, "");
+  const pcPromise = loader.run(() => "host line", pcGen);
+  assert.equal(text, "host line");
+  assert.equal(await pcPromise, true);
+
+  const bridgeGen = loader.syncSource("bridge");
+  assert.equal(text, "");
+  await assert.rejects(
+    loader.run(() => Promise.reject(new Error("timeout")), bridgeGen),
+    /timeout/,
+  );
+  assert.equal(text, "");
 });
