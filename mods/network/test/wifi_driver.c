@@ -5,6 +5,13 @@
 
 #include "net_internal.h"
 
+/* dns then route, as the holder applies them: -1 when either command failed, `owned` after the DNS half */
+static int apply_pair(const char *ifname, const char *router, const char *dns, int *owned) {
+    int rc = join_internet_dns(dns, owned);
+    if (join_internet_route(ifname, router) < 0) rc = -1;
+    return rc;
+}
+
 static void up(const net_cfg_t *c) {
     char err[512];
     net_addr_t a;
@@ -66,6 +73,40 @@ int main(int argc, char **argv) {
         printf("down\n");
     } else if (!strcmp(cmd, "keep")) {
         printf("rc=%d\n", join_keep());
+    } else if (!strcmp(cmd, "lease-id")) {
+        printf("id=%lld\n", join_lease_id());
+    } else if (!strcmp(cmd, "readd") && argc == 3) {
+        /* readd <ifname>: the default route from the lease, as the holder's poll installs it */
+        printf("rc=%d\n", join_internet_readd(argv[2]));
+    } else if (!strcmp(cmd, "want") && argc == 3) {
+        /* want <ifname>: the router and DNS the lease names, as the holder records them */
+        char router[INET_ADDRSTRLEN], dns[96];
+        int ok = join_internet_want(argv[2], router, sizeof router, dns, sizeof dns);
+        printf("rc=%d router=%s dns=%s\n", ok, router, dns);
+    } else if (!strcmp(cmd, "apply") && argc == 5) {
+        /* apply <ifname> <router> <dns>: what the holder's poll does once the state is stored; "" for none */
+        int owned = 0;
+        int dns_rc = join_internet_dns(argv[4], &owned);
+        int route_rc = join_internet_route(argv[2], argv[3]);
+        printf("rc=%d owned=%d\n", dns_rc || route_rc ? -1 : 0, owned);
+    } else if (!strcmp(cmd, "applythen") && argc == 7) {
+        /* applythen <ifname> <router> <dns> <router2> <dns2>: two polls in one process, as the holder runs
+         * them: DNS ownership is the process's, so a withdrawal only follows a list this run set */
+        int owned = 0;
+        int first = apply_pair(argv[2], argv[3], argv[4], &owned);
+        printf("first=%d owned=%d\n", first, owned);
+        int rc = apply_pair(argv[2], argv[5], argv[6], &owned);
+        printf("rc=%d owned=%d\n", rc, owned);
+    } else if (!strcmp(cmd, "applyretry") && argc == 5) {
+        /* applyretry <ifname> <router> <dns>: set the list, withdraw it (failing the first time if the dry
+         * run says so), and retry the withdrawal, all in one process, as the holder's polls run them */
+        int owned = 0;
+        int first = apply_pair(argv[2], argv[3], argv[4], &owned);
+        printf("first=%d owned=%d\n", first, owned);
+        int rc = apply_pair(argv[2], "", "", &owned);
+        printf("withdraw=%d owned=%d\n", rc, owned);
+        rc = apply_pair(argv[2], "", "", &owned);
+        printf("retry=%d owned=%d\n", rc, owned);
     } else if (!strcmp(cmd, "now")) {
         printf("%lld\n", sys_ms());     /* the clock leases are recorded on */
     } else if (!strcmp(cmd, "assoc") && argc == 3) {

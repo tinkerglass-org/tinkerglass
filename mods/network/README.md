@@ -11,7 +11,16 @@ Two modes, `hotspot` and `join`, shown on the goggles and in the app as **Hotspo
   address `192.168.4.1/24`, DHCP 192.168.4.50 to .150 from
   dnsmasq. No gateway or DNS is handed out, so a PC keeps its own internet route.
 - **join**, Join: the goggles join the Wi-Fi network `ssid` (2.4 or 5 GHz, kept to `band`) with `psk`
-  (empty: open) and take an address by DHCP (busybox udhcpc, no default route is added).
+  (empty: open) and take an address by DHCP (busybox udhcpc). With **Internet over the join** on
+  (`internet`, off by default) the DHCP router becomes the default route (metric 600, so a route
+  on another interface with a lower metric still wins) and the lease's DNS servers are given to netd's resolver
+  (the first that fit in 95 bytes, whole servers: a longer list is cut, never the lease)
+  (`ndc resolver setnetdns`, removed on down: the goggles have no `resolv.conf`, and bionic asks
+  netd), so every program on the goggles reaches the internet; off, no default route is added,
+  netd's DNS is left alone: the goggles keep their own routes and resolver. What the default route
+  reaches runs both ways: a joined network whose router forwards between its subnets can reach the
+  goggles' own listening sockets (a Screen Cast stream bound to the joined address included) until
+  the route goes. The setting adds no listener and no forwarding rule of its own.
 - **DJI's Wi-Fi comes first**: `dji_network` owns the radio while the goggles' own Wi-Fi is on.
   While a hostapd or wpa_supplicant not ours runs, `up` refuses with its pid and touches nothing.
   It stops only the processes it started (pidfiles in its run directory) and leaves the driver
@@ -41,6 +50,7 @@ the default.
 | `channel` | `6` | 2.4 GHz hotspot channel, 1 to 13 |
 | `channel_5g` | `36` | 5 GHz hotspot channel: `36`, `40`, `44`, `48` |
 | `band` | `both` | join scanning and association only: `both`, `5low`, `5`, `24` (below) |
+| `internet` | off | join only: the joined network as the goggles' internet: its DHCP router as the default route (metric 600) and its DNS servers given to netd's resolver (and recorded in the state file). Off, no default route is added and netd's DNS is left alone (Screen Cast needs only the link). A default route on another interface stays preferred when its metric is lower than 600 (a USB host route's usually is) |
 | `country` | `US` | 5 GHz hotspot country; a saved ISO country code wins, empty uses the default |
 
 They apply at once: while a link is up, its holder sees a change of the mode or of the settings that
@@ -186,6 +196,9 @@ ssid=home
 since=1764937000         unix seconds
 band=5low                the band setting the link came up with
 country=                 hostapd country on a 5 GHz hotspot, empty otherwise
+router=192.168.68.1      only with internet on a joined link: the default route's gateway; absent without one
+dns=192.168.68.1 1.1.1.1 only with internet: the DHCP DNS servers, space-separated; absent without any
+dns_owned=1              only once those servers are in netd's resolver: teardown clears it only then
 starter_pid=1233         the process that reserved this attempt, retained when the holder takes over
 starter_start=8812300    its /proc start time, paired with starter_pid
 ```
@@ -194,7 +207,9 @@ A reader checks `state=up`, that `pid` is alive (not a zombie) with comm `networ
 `start`, and uses `address`. The holder republishes address changes; `network status` and an
 already-up `network up` read the interface's current address. A file whose process is gone or whose
 pid was reused is stale: the next `up` replaces it, and `down` resets the interface it names
-(unless DJI's Wi-Fi runs). `up` and `down` take an exclusive lock on `network.state.lock` while they decide what the
+(unless DJI's Wi-Fi runs). One stale file is kept: when a teardown cannot clear netd's resolver, the
+record with `dns_owned=1` stays, and the next `down` reads it without a live holder and finishes the
+clear before removing it. `up` and `down` take an exclusive lock on `network.state.lock` while they decide what the
 file means, the holder publishes itself and marks its teardown under it, and the file is published
 complete.
 

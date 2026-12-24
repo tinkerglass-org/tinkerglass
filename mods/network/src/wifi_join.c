@@ -170,14 +170,55 @@ typedef struct {
     char ifname[IFNAMSIZ], ip[INET_ADDRSTRLEN];
     long secs;
     long long got;
+    char router[INET_ADDRSTRLEN];   /* with internet: the DHCP router, "" without one */
+    char dns[96];                   /* with internet: the DHCP DNS servers, space-separated */
 } lease_t;
 
-/* the lease the script recorded; -1 when there is none or it is malformed */
+/* the lease the script recorded; -1 when there is none or it is malformed. Fields are keyed
+ * ("ifname=… router=… dns=…"): a router and a DNS list are both space-separated, so position alone
+ * could not tell them apart. The DNS list is written last and runs to the end of the line: it is
+ * itself space-separated, so a token loop would keep only its first server. */
 static int lease_read(lease_t *l) {
-    char p[NET_PATH_MAX], b[128];
+    char p[NET_PATH_MAX], b[384];
+    memset(l, 0, sizeof *l);
     sys_run_path(p, sizeof p, DHCP_LEASE_FILE);
-    if (sys_read(p, b, sizeof b) <= 0 || sscanf(b, "%15s %15s %ld %lld", l->ifname, l->ip, &l->secs, &l->got) != 4 || l->secs <= 0)
-        return -1;
+    if (sys_read(p, b, sizeof b) <= 0) return -1;
+    char *dns = strstr(b, " dns=");
+    if (dns) {
+        dns += 5;
+        size_t k = strcspn(dns, "\n");
+        if (k >= sizeof l->dns) k = sizeof l->dns - 1;
+        memcpy(l->dns, dns, k);
+        l->dns[k] = 0;
+        *dns = 0;           /* the token loop below must not see the list */
+    }
+    int got_if = 0, got_ip = 0, got_secs = 0, got_at = 0;
+    char *save = NULL;
+    for (char *t = strtok_r(b, " \n", &save); t; t = strtok_r(NULL, " \n", &save)) {
+        char *eq = strchr(t, '=');
+        if (!eq) continue;
+        *eq = 0;
+        const char *v = eq + 1;
+        if (!strcmp(t, "ifname")) { snprintf(l->ifname, sizeof l->ifname, "%s", v); got_if = 1; }
+        else if (!strcmp(t, "ip")) { snprintf(l->ip, sizeof l->ip, "%s", v); got_ip = 1; }
+        else if (!strcmp(t, "secs")) { l->secs = atol(v); got_secs = 1; }
+        else if (!strcmp(t, "got")) { l->got = atoll(v); got_at = 1; }
+        else if (!strcmp(t, "router")) {
+            if (strspn(v, "0123456789.") == strlen(v) && strchr(v, '.'))
+                snprintf(l->router, sizeof l->router, "%s", v);
+        }
+    }
+    return got_if && got_ip && got_secs && got_at && l->secs > 0 ? 0 : -1;
+}
+
+/* A record the host test injected in place of the script's: marked `fixture=1`, which the script never
+ * writes. The dry run keeps such a record and drops every other one as a real run does, so a stale record
+ * a dead holder left is still rejected in a dry run. */
+static int lease_is_fixture(const char *p) {
+    char b[384];
+    if (sys_read(p, b, sizeof b) <= 0) return 0;
+    for (const char *t = b; (t = strstr(t, "fixture=")) != NULL; t += 8)
+        if (t == b || t[-1] == ' ') return t[8] == '1';
     return 0;
 }
 
@@ -187,17 +228,20 @@ static int lease(const net_cfg_t *c, const char *ifname, char *ip, size_t ipn, c
     char self[NET_PATH_MAX], p[NET_PATH_MAX];
     if (self_path(self, sizeof self, err, n)) return -1;
     sys_run_path(p, sizeof p, DHCP_LEASE_FILE);
-    unlink(p);
+    if (!(wifi_dry_run() && lease_is_fixture(p))) unlink(p);
     const char *argv[] = { TG_WIFI_BUSYBOX, "udhcpc", "-n", "-q", "-t", "4", "-T", "3", "-i", ifname, "-s", self, NULL };
     char out[256], what[96];
+    /* the script is this program run again: tell it the mode this run is in, which `up join` may have
+     * chosen over the stored one (the script cannot see the holder's settings) */
+    setenv("TG_NETWORK_MODE", c->mode == NET_JOIN ? "join" : "hotspot", 1);
     int rc = sys_run_stoppable(argv, TG_WIFI_JOIN_DHCP_MS, out, sizeof out);
     lease_t l;
-    if (rc == 0 && wifi_dry_run()) {
-        snprintf(ip, ipn, "192.168.1.50");
-        return 0;
-    }
     if (rc == 0 && lease_read(&l) == 0 && !strcmp(l.ifname, ifname)) {
         snprintf(ip, ipn, "%s", l.ip);
+        return 0;
+    }
+    if (rc == 0 && wifi_dry_run()) {
+        snprintf(ip, ipn, "192.168.1.50");
         return 0;
     }
     snprintf(what, sizeof what, "getting a DHCP lease from \"%s\"", c->ssid);
@@ -262,5 +306,65 @@ int join_up(const net_cfg_t *c, net_addr_t *a, char *err, size_t n) {
                             c->ssid, band_name(c->band));
     }
     snprintf(a->ip, sizeof a->ip, "%s", ip);
+    if (c->internet) {
+        lease_t l;
+        if (lease_read(&l) == 0) {
+            snprintf(a->router, sizeof a->router, "%s", l.router);
+            snprintf(a->dns, sizeof a->dns, "%s", l.dns);
+        }
+        if (a->router[0] && iface_internet(ifname, a->router) < 0) a->router[0] = 0;
+        if (a->dns[0] && iface_dns(a->dns) < 0) a->dns[0] = 0;
+        a->dns_owned = iface_dns_owned();
+    }
     return 0;
+}
+
+/* What the lease now wants: its router and DNS, "" for none. 0 when there is no lease to go by. The holder
+ * writes this into the state before it applies it, so the record exists before netd or the route table is
+ * touched: a holder that dies in between leaves a record its teardown can undo. */
+int join_internet_want(const char *ifname, char *router, size_t rn, char *dns, size_t dn) {
+    (void)ifname;
+    lease_t l;
+    router[0] = dns[0] = 0;
+    if (lease_read(&l)) return 0;
+    snprintf(router, rn, "%s", l.router);
+    snprintf(dns, dn, "%s", l.dns);
+    return 1;
+}
+
+/* The DNS half of join_internet_apply, on its own so the holder can record the ownership the moment netd
+ * has the servers: between that command and the state write it can die, and then nothing would say the
+ * resolver is this link's. An empty list clears them only when this link set them (iface_dns_owned): a join
+ * whose lease had no DNS never touched netd's resolver, and clearing it would take another connection's
+ * servers. 0 when applied, -1 when the command failed (the caller retries). `owned` says whether netd's
+ * resolver now holds this link's servers: that is what teardown may clear, not the intent. */
+int join_internet_dns(const char *dns, int *owned) {
+    int rc = 0;
+    if (dns && *dns) {
+        if (iface_dns(dns) < 0) rc = -1;
+    } else if (iface_dns_owned() && iface_dns_off() < 0) rc = -1;
+    if (owned) *owned = iface_dns_owned();
+    return rc;
+}
+
+/* The route half: the router as the default route, an empty one dropped. 0 when applied, -1 to retry. */
+int join_internet_route(const char *ifname, const char *router) {
+    if (router && *router) return iface_internet(ifname, router) < 0 ? -1 : 0;
+    return iface_internet_off(ifname) < 0 ? -1 : 0;
+}
+
+/* A renewal that replaced the address drops the interface's routes with it (the kernel removes them when
+ * the last address goes), so the default route has to be put back even when the router did not change.
+ * 0 when there is nothing to reinstall. */
+int join_internet_readd(const char *ifname) {
+    lease_t l;
+    if (lease_read(&l) || !l.router[0]) return 0;
+    return iface_internet(ifname, l.router);
+}
+
+/* The record's id: it changes whenever the script records a lease (bound or renew), which is the only time
+ * the address may have been flushed, and with it the interface's routes. -1 without a record. */
+long long join_lease_id(void) {
+    lease_t l;
+    return lease_read(&l) ? -1 : l.got;
 }
