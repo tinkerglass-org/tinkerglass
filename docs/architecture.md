@@ -322,6 +322,8 @@ is not stale for it, and when it does not start (that stop, the kill switch, a f
 the stock UI. This is what lets an update over a session's connection (the USB link) change `tgd` without ADB:
 core.link restarts with the session, the USB functions stay (they belong to `tg-usbd`, not the
 session), and the client reconnects on the same interface, with no re-enumeration.
+A new version with another SDK is only refused when its `tgd` is the running one; otherwise its
+own `tgd` checks it. Older supervisors refuse it first: stop and start the session once.
 `run/session` names the supervisor's build (`version=`): a supervisor without it predates the
 switch request, so a host stops and starts it instead. A boot session
 that is not yet healthy counts as a good boot when it switches. Restarting a running

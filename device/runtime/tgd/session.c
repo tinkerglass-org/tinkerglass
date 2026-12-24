@@ -829,10 +829,20 @@ static int session(int boot, int detach, int handover) {
             int nexp = 0, npin;
             tgd_cores ncores;
             char *npre = NULL;
-            if (tgd_load_current(&nx, err, sizeof err) == 0) {
+            char ip[TGC_PATH_MAX];
+            PJ(ip, TG_PATH_CURRENT, TG_FILE_INDEX);
+            /* idx_read: a version with its own tgd may have another SDK; that tgd checks it */
+            if (idx_read(&nx, ip, err, sizeof err) == 0) {
                 char terr[300] = "";
                 if (tgd_tree_ensure(&nx, terr, sizeof terr) != 0) tgc_log('W', "tgd", "%s: %s", mode, terr);
                 npre = load_version(&nx, &nexp, &ncores, nreal, &npin);
+                if (!npre) snprintf(err, sizeof err, "cannot resolve %s", TG_PATH_CURRENT);
+                else if (strcmp(nx.sdk, TG_SDK_VERSION) && !tgd_changes(nreal)) {
+                    snprintf(err, sizeof err, "index SDK %s, runtime SDK %s", nx.sdk, TG_SDK_VERSION);
+                    free(npre);
+                    close(npin);
+                    npre = NULL;
+                }
                 idx_free(&nx);
             }
             close(selecting);
