@@ -306,7 +306,7 @@
         currentVersion={preview.snapshot?.version ?? null}
         downgrade={!!preview.downgrade}
       />
-      {#if !preview.localBuild}<InstallSpace plan={preview.prepared.plan} />{/if}
+      <InstallSpace plan={preview.prepared.plan} />
       <div class="row">
         <button
           class:primary={!preview.downgrade}

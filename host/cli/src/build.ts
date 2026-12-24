@@ -112,7 +112,7 @@ export function stageGeneratedAssets(modDir: string, from: string, to: string): 
     if (!entry.isFile()) throw new Error(`generated asset ${name} is not a plain file`);
     if (!/^[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}$/.test(name)) throw new Error(`bad generated asset name ${JSON.stringify(name)}`);
     if (existsSync(join(modDir, "assets", name))) throw new Error(`generated asset ${name} is already in the mod's assets/`);
-    if ((total += statSync(join(from, name)).size) > device.limits.ram_bytes) throw new Error("generated assets exceed release limits");
+    if ((total += statSync(join(from, name)).size) > device.limits.archive_bytes) throw new Error("generated assets exceed release limits");
     copyFileSync(join(from, name), join(to, "assets", name));
   }
   return entries.map(({ name }) => name);
