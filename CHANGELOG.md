@@ -14,6 +14,10 @@ Newest first.
   web app.
 - The logs tab keeps a fixed height, stays at its newest line and colours warnings and errors.
 - Status, notices and errors share one box; goggles errors offer the report and the diagnostics.
+- The mods page loads much faster: cards appear as mods are verified, and a repeat visit shows the
+  last catalogue at once.
+- The mod proxy revalidates metadata by ETag and serves card screenshots scaled down (kept on
+  disk, with the optional `sharp` package).
 
 ### Console
 

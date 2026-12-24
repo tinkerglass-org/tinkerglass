@@ -140,6 +140,26 @@ export function compatibleReleases<T extends KnownMod>(mods: T[], platform: stri
     .sort((a, b) => rcompare(a.version, b.version) || a.tag.localeCompare(b.tag));
 }
 
+/** The variants a catalogue has to verify to show its cards: per package and goggles model the newest release, and
+ *  the next older one while that turns out untrusted and hidden; and the `chosen` ones. `choices`: newest first. */
+export function variantsToVerify<T extends KnownMod & { pending?: boolean; trusted: boolean }>(
+  choices: readonly T[], allowUntrusted: boolean, chosen: ReadonlySet<string> = new Set(),
+): T[] {
+  const picked = new Set<T>(), settled = new Set<string>();
+  for (const mod of choices) {
+    if (mod.pending && chosen.has(`${modSelectionKey(mod)}\0${modVariantKey(mod)}`)) picked.add(mod);
+    if (mod.yanked !== undefined) continue;
+    const platforms = releasePlatforms(mod.manifest);
+    for (const platform of platforms.length ? platforms : [""]) {
+      const slot = `${modSelectionKey(mod)}\0${platform}`;
+      if (settled.has(slot)) continue;
+      if (mod.pending) picked.add(mod);
+      if (mod.pending || allowUntrusted || mod.trusted) settled.add(slot);
+    }
+  }
+  return [...picked];
+}
+
 export function catalogReleases(mods: KnownMod[], variants: Record<string, string>): KnownMod[] {
   const grouped = new Map<string, KnownMod[]>();
   for (const mod of mods) {

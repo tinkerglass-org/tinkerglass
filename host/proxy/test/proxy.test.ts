@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { generateKeyPairSync, sign } from "node:crypto";
+import { generateKeyPairSync, randomFillSync, sign } from "node:crypto";
 import fs from "node:fs";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { request as httpRequest } from "node:http";
@@ -30,7 +30,7 @@ import { serveProxy } from "../src/server.ts";
 import { Store } from "../src/store.ts";
 
 const BASE = "http://proxy.test";
-const METADATA_CACHE_CONTROL = "public, max-age=0, s-maxage=60, must-revalidate";
+const METADATA_CACHE_CONTROL = "public, max-age=0, s-maxage=60, stale-while-revalidate=60";
 const adminKeys = generateKeyPairSync("ed25519");
 const ADMIN_PUBLIC_KEY = adminKeys.publicKey.export({ type: "spki", format: "pem" }).toString();
 const ADMIN_PRIVATE_KEY = adminKeys.privateKey.export({ type: "pkcs8", format: "pem" }).toString();
@@ -506,6 +506,11 @@ test("cached release, mod and variant listings support GET and HEAD without cont
       assert.equal(head.body, null);
       assert.equal(head.headers.get("content-type"), get.headers.get("content-type"));
       assert.equal(head.headers.get("cache-control"), METADATA_CACHE_CONTROL);
+      const etag = get.headers.get("etag")!;
+      assert.match(etag, /^"sha256-[0-9a-f]{64}"$/);
+      const unchanged = await h.call(path, { headers: { "if-none-match": `W/${etag}` } });
+      assert.equal(unchanged.status, 304, path);
+      assert.equal(unchanged.body, null);
       assert.equal(head.headers.get("access-control-allow-origin"), "*");
       assert.equal((await h.call(path, { method: "POST" })).status, 405);
       assert.equal((await h.call(path, { method: "OPTIONS" })).status, 204);
@@ -649,6 +654,41 @@ test("release images are stored per variant and fetched by ordered index", async
     assert.equal((await h.call(imageRoute(secondDigest))).status, 404);
     assert.equal(existsSync(join(h.dir, "sha256", firstImageDigest)), false);
     assert.equal(existsSync(join(h.dir, "sha256", secondImageDigest)), false);
+  } finally { await h.done(); }
+});
+
+test("screenshots are scaled down on request, and served as they are when that cannot be done", async () => {
+  const { default: sharp } = await import("sharp");
+  const noise = randomFillSync(Buffer.alloc(1280 * 720 * 3));
+  const large = new Uint8Array(await sharp(noise, { raw: { width: 1280, height: 720, channels: 3 } }).png().toBuffer());
+  const broken = new TextEncoder().encode("not an image");
+  const zip = await archive("1.0.0", "alpha", { zv902: "1.0.1600" },
+    [{ path: "screenshots/large.png", bytes: large }, { path: "screenshots/broken.png", bytes: broken }]);
+  const h = await harness({ "owner/any-name": [{ tag: "v1.0.0", id: 1, assetId: 11, zip }] }, {
+    env: { TG_PROXY_ADMIN_PUBLIC_KEY: ADMIN_PUBLIC_KEY },
+  });
+  const route = `${REPO}/-/releases/v1.0.0/mods/alpha/variants/${await sha256Hex(zip)}/images`;
+  try {
+    assert.equal((await h.call(`${REPO}/-/releases/v1.0.0`, { method: "POST" })).status, 200);
+    const small = await h.call(`${route}/0?width=640`);
+    assert.equal(small.headers.get("content-type"), "image/webp");
+    const bytes = new Uint8Array(await small.arrayBuffer());
+    assert.equal((await sharp(bytes).metadata()).width, 640);
+    assert.equal(small.headers.get("content-length"), String(bytes.length));
+    assert.equal((await h.call(`${route}/0?width=640`, { headers: { "if-none-match": small.headers.get("etag")! } })).status, 304);
+    assert.deepEqual(new Uint8Array(await (await h.call(`${route}/0`)).arrayBuffer()), large);
+    assert.deepEqual(new Uint8Array(await (await h.call(`${route}/1?width=640`)).arrayBuffer()), broken);
+    // kept in the store under its own digest: served by the next process, and gone with its screenshot
+    const blob = join(h.dir, "sha256", await sha256Hex(bytes));
+    assert.equal(existsSync(blob), true);
+    const reopened = h.open();
+    const again = await reopened.handle(new Request(`${BASE}${route}/0?width=640`));
+    assert.deepEqual(new Uint8Array(await again.arrayBuffer()), bytes);
+    await reopened.close();
+    assert.equal((await h.call(`${REPO}/-/releases/v1.0.0`, {
+      method: "DELETE", headers: { authorization: `Bearer ${DELETE_TOKEN}` },
+    })).status, 204);
+    assert.equal(existsSync(blob), false);
   } finally { await h.done(); }
 });
 
@@ -2529,9 +2569,43 @@ test("attestation API pages large cached sets independently of catalog", async (
     const whole = await h.call(attestations(sha));
     assert.ok((await whole.text()).length > 2 * 1024 * 1024);
     assert.equal((await h.call(`${attestations(sha)}?after=bad`)).status, 400);
-    const first = await (await h.call(`${attestations(sha)}?after=`)).json() as { bundles: unknown[]; next: string };
-    assert.equal(first.bundles.length, 1);
-    assert.ok(first.next);
+    const first = await (await h.call(`${attestations(sha)}?after=`)).json() as { bundles: unknown[]; next: string | null };
+    assert.equal(first.bundles.length, 3);
+    assert.equal(first.next, null);
+    // small bundles up to the count limit, then the rest past the size limit of a page
+    for (let i = 3; i < 33; i++) {
+      const response = await h.call(attestations(sha), {
+        method: "POST", headers: { authorization: `Bearer ${ADMIN_TOKEN}` },
+        body: JSON.stringify(bundle(sha, String(i), "https://spdx.dev/Document")),
+      });
+      assert.equal(response.status, 200);
+    }
+    const paged = async () => {
+      const sizes: number[] = [];
+      let after: string | null = "";
+      while (after !== null) {
+        const page = await (await h.call(`${attestations(sha)}?after=${after}`)).json() as { bundles: unknown[]; next: string | null };
+        sizes.push(page.bundles.length);
+        after = page.next;
+      }
+      return sizes;
+    };
+    const sizes = await paged();
+    assert.equal(sizes.reduce((sum, size) => sum + size, 0), 33);
+    assert.ok(sizes.every((size) => size >= 1 && size <= 32) && sizes.length > 1);
+    for (let i = 33; i < 45; i++) {
+      const b = bundle(sha, String(i), "https://spdx.dev/Document");
+      await h.call(attestations(sha), {
+        method: "POST", headers: { authorization: `Bearer ${ADMIN_TOKEN}` },
+        body: JSON.stringify({ ...b, verificationMaterial: { certificate: { rawBytes: "x" }, padding: "x".repeat(750_000) } }),
+      });
+    }
+    for (let after: string | null = ""; after !== null;) {
+      const response = await h.call(`${attestations(sha)}?after=${after}`);
+      const text = await response.text();
+      assert.ok(text.length < 9 * 1024 * 1024);
+      after = (JSON.parse(text) as { next: string | null }).next;
+    }
     globalThis.fetch = async (input, init) => h.proxy.handle(new Request(input, init));
     const [mod] = await listKnownMods(BASE);
     assert.equal(mod.sha256, sha);

@@ -43,9 +43,9 @@ node host/proxy/src/main.ts [--port=8787] [--host=127.0.0.1] [--dir=<dir>] [--co
 Proxy responses have CORS headers (origin `*`; methods `GET, HEAD, POST, DELETE, OPTIONS`; allowed request headers `accept`,
 `content-type`, `authorization`, `if-none-match`; exposed `content-length, etag, x-mod-tag, x-mod-sha256,
 x-mod-release-id, x-mod-asset-id, retry-after`); `OPTIONS` answers 204. Successful metadata GET/HEAD responses use
-`cache-control: public, max-age=0, s-maxage=60, must-revalidate`: browsers revalidate; shared caches may reuse for 60
-seconds. Health, errors, announcements, uploads and preflight responses use `cache-control: no-store`; errors are
-`{ "error": msg }`.
+`cache-control: public, max-age=0, s-maxage=60, stale-while-revalidate=60` and an `etag` (`If-None-Match` gives 304):
+browsers revalidate; shared caches may reuse for 60 seconds, and for 60 more while they fetch anew. Health, errors,
+announcements, uploads and preflight responses use `cache-control: no-store`; errors are `{ "error": msg }`.
 
 `<forge>` is the host. `<path>` is owner plus repository. The literal segment `-` ends it, so any repository name is
 unambiguous. Routes remain host-keyed so other adapters can be added later; only `github.com` is supported now.
@@ -91,7 +91,9 @@ tag), `x-mod-sha256`, `x-mod-release-id`, `x-mod-asset-id`,
 Every origin GET 200 counts as a download. Counts exclude CDN cache hits, GitHub downloads and downloads through other
 proxies; they are not total client downloads. Screenshot image GET/HEAD requests are cache-only and use
 `.../releases/<tag>/mods/<mod-id>/variants/<sha256>/images/<index>`, where index is zero-based in that variant's
-`manifest.images`. Responses include
+`manifest.images`. With `?width=640` the image comes scaled down as WebP (made on first request, then kept on disk), or
+as it is
+where it cannot be scaled or the optional `sharp` package is not installed. Responses include
 the image content type, size, SHA-256 ETag and the same cache policy; matching `If-None-Match` returns 304.
 
 | Status | Cause |
@@ -159,7 +161,8 @@ the proxy does not select variants or verify that the requesting device is compa
 
 ## Storage and caching
 
-- `<dir>/db.sqlite` (WAL): metadata. `<dir>/sha256/<digest>`: archives and screenshot images. `<dir>/bundles/<id>`: bundles (id is the SHA-256 of
+- `<dir>/db.sqlite` (WAL): metadata. `<dir>/sha256/<digest>`: archives, screenshot images and their thumbnails (each
+  under its own digest, mapped from the screenshot's; removed with it). `<dir>/bundles/<id>`: bundles (id is the SHA-256 of
   the canonical JSON). Blobs are immutable, written as temp file plus rename.
 - Image metadata is keyed by repository, release tag, mod ID, variant digest and image index. Removing a variant removes
   its image references; content-addressed blobs remain while any cached archive or release image references them.
@@ -174,16 +177,29 @@ the proxy does not select variants or verify that the requesting device is compa
 
 ### CDN
 
-Successful metadata GET/HEAD responses are eligible for shared caching for 60 seconds. Repository, release, mod and
-variant listings can change when releases are added or yanks change through the admin API; stars, downloads and attestations
-also change. A CDN can therefore serve these values up to 60 seconds stale. Health, errors, announcements, uploads and
-preflights remain `no-store`. Metadata responses have no ETags; expiration triggers a full origin response.
+Successful metadata GET/HEAD responses are eligible for shared caching for 60 seconds, and for 60 more while the cache
+fetches anew (`stale-while-revalidate`). Repository, release, mod and variant listings can change when releases are added
+or yanks change through the admin API; stars, downloads and attestations also change. A CDN can therefore serve these
+values up to two minutes stale. Health, errors, announcements, uploads and preflights remain `no-store`. Metadata
+responses carry an ETag, so revalidation of unchanged metadata is a 304.
 
 Configure the CDN to cache GET/HEAD archive, image and metadata URLs and respect origin cache headers, including `s-maxage`
 and `no-store`; do not override error TTLs or cache POSTs. Configure Cloudflare cache eligibility for these routes if
 needed: its default extension-based rules do not identify extensionless archive or JSON URLs as cacheable. Keep the
 full URL, including the query string, in the cache key. Verify actual cache hits and revalidation on the deployed CDN.
-Browsers must revalidate metadata immediately; shared caches may reuse metadata for 60 seconds. Archives may be reused
+Without such a rule Cloudflare does not cache these routes at all (`cf-cache-status: DYNAMIC`), whatever the origin's
+headers say. The rule for the public proxy (Caching → Cache Rules):
+
+- **When:** `http.host eq "api.tinkerglass.org" and starts_with(http.request.uri.path, "/repos/") or
+  http.host eq "api.tinkerglass.org" and http.request.uri.path eq "/repos"`
+- **Cache eligibility:** eligible for cache
+- **Edge TTL:** use the cache-control header if present, bypass the cache if not
+- **Browser TTL:** respect origin
+
+Then `curl -sI https://api.tinkerglass.org/repos` must show `cf-cache-status: HIT` on a second request. Errors and
+announcements stay uncached, as they are `no-store`.
+
+Browsers must revalidate metadata immediately; shared caches may reuse metadata as above. Archives may be reused
 for 300 seconds, then must revalidate.
 The same cache headers and ETag apply to 200, HEAD and 304 responses.
 
@@ -347,8 +363,8 @@ it fetches for the topic check, so a new mod has stars right away. The proxy doe
   `DELETE` explicitly clears all bundles and lookup status for a digest.
 - The attestation route requires the exact cached repository, tag, mod ID and digest;
   reads and uploads do not contact the forge. Reads include yanked variants.
-- `GET .../attestations?after=` returns one bundle and a `next` cursor; repeat with that cursor until `next` is null.
-  Without `after`, the endpoint returns the whole set.
+- `GET .../attestations?after=` returns up to 32 bundles (fewer past 8 MiB) and a `next` cursor; repeat with that cursor
+  until `next` is null. Without `after`, the endpoint returns the whole set.
 - **GitHub fetch** runs on first cache of a digest and on announce. The first uncached archive request can trigger this
   lookup and waits for it; cache-hit archive requests and listings do not. It reads inline bundles and expiring
   `bundle_url`s (downloaded immediately, without a token), with at most 1 MiB of bundles per lookup.

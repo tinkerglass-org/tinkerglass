@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { FileHandle } from "node:fs/promises";
 import { Readable } from "node:stream";
 import { isStableTag, readModRelease } from "../../core/src/mod/release.ts";
@@ -8,12 +9,13 @@ import { verifyAttestation } from "../../core/src/sigstore.ts";
 import {
   assessBundle, githubMaintainers, isTrusted, NO_TRUST, TRUST_POLICY, trustSummary, type ModTrust, type TrustPolicy,
 } from "../../core/src/mod/trust.ts";
-import { bundleId, canonicalJson, logIndexes, MAX_BUNDLE_BYTES } from "./attest.ts";
+import { bundleId, canonicalJson, logIndexes, MAX_BUNDLE_BYTES, MAX_PAGE_BUNDLES, MAX_PAGE_BYTES } from "./attest.ts";
 import { defaultDir, parseConfig, readConfigFile, type ProxyConfig } from "./config.ts";
 import { attestationsOf, GITHUB_HOST, makeForge, type Forge, type ForgeAsset, type ForgeRelease } from "./forge.ts";
 import { ProxyError } from "./http.ts";
 import { discordNotifier, type AnnouncementKind } from "./notify.ts";
 import { RateLimitError, RateLimiter } from "./rate-limit.ts";
+import { THUMBNAIL_WIDTH, thumbnails } from "./thumbnail.ts";
 import {
   ATTESTATIONS_WRITE_SCOPE, CACHE_DELETE_SCOPE, YANKS_WRITE_SCOPE, readAdminPublicKey, verifyAdminToken,
   type AdminTokenScope,
@@ -73,11 +75,22 @@ function deletedResponse(): Response {
   return new Response(null, { status: 204, headers: { "cache-control": "no-store" } });
 }
 
-const METADATA_CACHE_CONTROL = "public, max-age=0, s-maxage=60, must-revalidate";
+// no must-revalidate: a shared cache may answer with what it has while it fetches anew, for one more minute
+const METADATA_CACHE_CONTROL = "public, max-age=0, s-maxage=60, stale-while-revalidate=60";
 
 function metadataResponse(body: unknown): Response {
-  return jsonResponse(200, body, { "cache-control": METADATA_CACHE_CONTROL });
+  const text = JSON.stringify(body);
+  return new Response(text, { status: 200, headers: {
+    "content-type": "application/json", "cache-control": METADATA_CACHE_CONTROL,
+    etag: `"sha256-${createHash("sha256").update(text).digest("hex")}"`,
+  } });
 }
+
+/** Whether an If-None-Match header names this ETag (weak comparison: a CDN may weaken it). */
+const etagMatches = (header: string | null, etag: string): boolean => !!header && header.split(",").some((t) => {
+  const value = t.trim().replace(/^W\//, "");
+  return value === "*" || value === etag;
+});
 
 async function readLimited(request: Request, max: number): Promise<Uint8Array> {
   const length = request.headers.get("content-length");
@@ -109,6 +122,7 @@ export function createProxy(options: ProxyOptions = {}): Proxy {
   if (prefix && !/^\/[^?#]*$/.test(prefix)) throw new Error("--prefix must be an absolute path");
   const dir = options.dir ?? defaultDir(env);
   const store = new Store(dir);
+  const thumbnail = thumbnails(store);
   const maintainers = options.maintainers ?? githubMaintainers(TRUST_POLICY);
   const verifyUpload = options.verifyUpload ?? verifyAttestation;
   const master = new AbortController();
@@ -448,17 +462,24 @@ export function createProxy(options: ProxyOptions = {}): Proxy {
   function attestationSet(digest: string, after?: string) {
     const check = store.check(digest);
     const ids = store.bundleIds(digest).filter((id) => after === undefined || id > after);
-    const selected = after === undefined ? ids : ids.slice(0, 1);
-    const entries = selected.flatMap((id) => {
+    const entries: { bundle: unknown; githubId: number | null }[] = [];
+    let used = 0, bytes = 0;
+    for (const id of ids) {
       const bundle = store.readBundle(id);
-      return bundle === undefined ? [] : [{ bundle, githubId: store.bundleGithubId(digest, id) }];
-    });
+      // a page is bounded by count and size, so that a client can read it; it always holds one bundle
+      if (after !== undefined) {
+        bytes += Buffer.byteLength(JSON.stringify(bundle));
+        if (used === MAX_PAGE_BUNDLES || used > 0 && bytes > MAX_PAGE_BYTES) break;
+      }
+      entries.push({ bundle, githubId: store.bundleGithubId(digest, id) });
+      used++;
+    }
     return {
       sha256: digest,
       bundles: entries.map(({ bundle }) => bundle),
       githubIds: entries.map(({ githubId }) => githubId),
       github: check ? { checkedAt: check.checked_at, ...(check.error ? { error: check.error } : {}) } : null,
-      ...(after !== undefined ? { next: ids.length > 1 ? selected[0] : null } : {}),
+      ...(after !== undefined ? { next: used < ids.length ? ids[used - 1] : null } : {}),
     };
   }
 
@@ -495,8 +516,7 @@ export function createProxy(options: ProxyOptions = {}): Proxy {
         "x-mod-release-id": String(row.release_id), "x-mod-asset-id": String(row.asset_id),
         "cache-control": "public, max-age=0, s-maxage=300, must-revalidate",
       };
-      const match = request.headers.get("if-none-match");
-      if (match && match.split(",").some((t) => { const v = t.trim().replace(/^W\//, ""); return v === "*" || v === etag; }))
+      if (etagMatches(request.headers.get("if-none-match"), etag))
         return new Response(null, { status: 304, headers });
       headers["content-length"] = String(row.size);
       if (request.method === "HEAD") return new Response(null, { status: 200, headers });
@@ -522,20 +542,18 @@ export function createProxy(options: ProxyOptions = {}): Proxy {
     if (!Number.isSafeInteger(index)) throw new ProxyError(400, "invalid mod id or image index");
     const row = store.releaseImage(ref.key, tag, modId, variantSha256, index);
     if (!row) throw new ProxyError(404, "mod image not found");
-    const file = await store.openBlob(row.sha256);
-    if (!file) throw new Error(`image blob ${row.sha256} missing or corrupt`);
+    const served = (new URL(request.url).searchParams.get("width") === String(THUMBNAIL_WIDTH)
+      ? await thumbnail(row) : undefined) ?? row;
+    const file = await store.openBlob(served.sha256);
+    if (!file) throw new Error(`image blob ${served.sha256} missing or corrupt`);
     let streaming = false;
     try {
-      const etag = `"sha256-${row.sha256}"`;
+      const etag = `"sha256-${served.sha256}"`;
       const headers = {
-        "content-type": row.media_type, "content-length": String(row.size), etag,
+        "content-type": served.media_type, "content-length": String(served.size), etag,
         "cache-control": "public, max-age=0, s-maxage=300, must-revalidate",
       };
-      const match = request.headers.get("if-none-match");
-      if (match && match.split(",").some((t) => {
-        const value = t.trim().replace(/^W\//, "");
-        return value === "*" || value === etag;
-      })) return new Response(null, { status: 304, headers });
+      if (etagMatches(request.headers.get("if-none-match"), etag)) return new Response(null, { status: 304, headers });
       if (request.method === "HEAD") return new Response(null, { status: 200, headers });
       const stream = file.createReadStream({ start: 0 });
       const body = Readable.toWeb(stream, {
@@ -853,6 +871,10 @@ export function createProxy(options: ProxyOptions = {}): Proxy {
         response = jsonResponse(500, { error: "internal error" });
       }
     }
+    const etag = response.headers.get("etag");
+    if (etag && response.headers.get("cache-control") === METADATA_CACHE_CONTROL &&
+        etagMatches(request.headers.get("if-none-match"), etag))
+      response = new Response(null, { status: 304, headers: response.headers });
     if (request.method === "HEAD" && response.body)
       response = new Response(null, { status: response.status, headers: response.headers });
     for (const [k, v] of Object.entries(CORS)) response.headers.set(k, v);

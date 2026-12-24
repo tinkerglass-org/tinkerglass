@@ -98,10 +98,12 @@ class ModProxyHttpError extends Error {
   }
 }
 
-async function request(url: string, method: "GET" | "POST" = "GET"): Promise<Response> {
+async function request(url: string, method: "GET" | "POST" = "GET", fetcher: typeof fetch = fetch): Promise<Response> {
+  // metadata is revalidated against its ETag; an archive is never cached (each download counts)
+  const cache = method === "GET" && !url.endsWith("/archive") ? "no-cache" : "no-store";
   let response: Response;
   try {
-    response = await fetch(url, { method, mode: "cors", credentials: "omit", cache: "no-store", redirect: "error" });
+    response = await fetcher(url, { method, mode: "cors", credentials: "omit", cache, redirect: "error" });
   } catch (error) {
     throw new Error(`cannot reach the mod proxy at ${url}: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
   }
@@ -118,9 +120,23 @@ async function request(url: string, method: "GET" | "POST" = "GET"): Promise<Res
   return response;
 }
 
-export async function listKnownMods(proxy: string, allReleases = false): Promise<KnownMod[]> {
+export const variantId = (mod: Pick<KnownMod, "source" | "tag" | "id" | "sha256">) =>
+  `${mod.source.url}\0${mod.tag}\0${mod.id}\0${mod.sha256}`;
+
+export type ProxiedBundles = Awaited<ReturnType<typeof fetchProxiedAttestations>>;
+
+export interface ListOptions {
+  /** false: list without fetching any attestations (their counts are then 0); the caller fetches those it needs */
+  attestations?: false;
+  /** the bundles fetched to count a variant's attestations, so that trust needs no second request */
+  onAttestations?: (variant: string, bundles: ProxiedBundles) => void;
+  /** answers the listing's requests instead of the network: to keep them, or to replay kept ones */
+  fetch?: typeof fetch;
+}
+
+export async function listKnownMods(proxy: string, allReleases = false, options: ListOptions = {}): Promise<KnownMod[]> {
   const base = modProxyUrl(proxy);
-  const response = await request(`${base}/repos`);
+  const response = await request(`${base}/repos`, "GET", options.fetch);
   const value: unknown = JSON.parse(new TextDecoder().decode(await boundedBody(response, 16 * 1024 * 1024)));
   if (!record(value) || !Array.isArray(value.repos))
     throw new Error("invalid mod proxy listing");
@@ -186,9 +202,10 @@ export async function listKnownMods(proxy: string, allReleases = false): Promise
     packages.set(`${mod.source.url}\0${mod.id}`, mod);
     variantKeys.set(`${mod.source.url}\0${mod.tag}\0${mod.id}\0${mod.sha256}`, mod);
   }
-  await Promise.all(repos.map(async ({ source }) => {
+  // independent of each other; what a vanished repository or package no longer has answers 404
+  const stars = repos.map(async ({ source }) => {
     try {
-      const starsResponse = await request(`${base}${repoPath(source)}/-/stars`);
+      const starsResponse = await request(`${base}${repoPath(source)}/-/stars`, "GET", options.fetch);
       const starsValue = await responseJson(starsResponse);
       if (!record(starsValue) || !(starsValue.stars === null || validCount(starsValue.stars)))
         throw new Error("invalid mod proxy stars response");
@@ -198,11 +215,10 @@ export async function listKnownMods(proxy: string, allReleases = false): Promise
       missingRepos.add(source.url);
       console.warn(`mod proxy: ${source.url} disappeared during catalog loading`);
     }
-  }));
-  await Promise.all([...packages].map(async ([key, { source, id }]) => {
-    if (missingRepos.has(source.url)) return;
+  });
+  const counts = [...packages].map(async ([key, { source, id }]) => {
     try {
-      const response = await request(`${base}${repoPath(source)}/-/mods/${encodeURIComponent(id)}/downloads`);
+      const response = await request(`${base}${repoPath(source)}/-/mods/${encodeURIComponent(id)}/downloads`, "GET", options.fetch);
       const value = await responseJson(response);
       if (!record(value) || !validCount(value.downloads)) throw new Error("invalid mod proxy downloads response");
       downloads.set(key, value.downloads);
@@ -211,24 +227,24 @@ export async function listKnownMods(proxy: string, allReleases = false): Promise
       missingPackages.add(key);
       console.warn(`mod proxy: ${source.url} ${id} disappeared during catalog loading`);
     }
-  }));
-  await Promise.all([...variantKeys].map(async ([key, mod]) => {
-    if (missingRepos.has(mod.source.url) || missingPackages.has(`${mod.source.url}\0${mod.id}`)) return;
+  });
+  const attestations = options.attestations === false ? [] : [...variantKeys].map(async ([key, mod]) => {
     try {
-      const bundles = await fetchProxiedAttestations(base, mod.source, mod.tag, mod.id, mod.sha256);
+      const bundles = await fetchProxiedAttestations(base, mod.source, mod.tag, mod.id, mod.sha256, options.fetch);
       attestationCounts.set(key, bundles.length);
+      options.onAttestations?.(key, bundles);
     } catch (error) {
       if (!(error instanceof ModProxyHttpError) || error.status !== 404) throw error;
       missingVariants.add(key);
       console.warn(`mod proxy: ${mod.source.url}@${mod.tag} ${mod.id} ${mod.sha256} disappeared during catalog loading`);
     }
-  }));
+  });
+  await Promise.all([...stars, ...counts, ...attestations]);
   return chosen.filter((mod) => !missingRepos.has(mod.source.url) &&
-    !missingPackages.has(`${mod.source.url}\0${mod.id}`) &&
-    !missingVariants.has(`${mod.source.url}\0${mod.tag}\0${mod.id}\0${mod.sha256}`)).map((mod) => ({
+    !missingPackages.has(`${mod.source.url}\0${mod.id}`) && !missingVariants.has(variantId(mod))).map((mod) => ({
     ...mod, downloads: downloads.get(`${mod.source.url}\0${mod.id}`) ?? 0,
     stars: starsByRepo.get(mod.source.url) ?? null,
-    attestations: attestationCounts.get(`${mod.source.url}\0${mod.tag}\0${mod.id}\0${mod.sha256}`) ?? 0,
+    attestations: attestationCounts.get(variantId(mod)) ?? 0,
   }));
 }
 
@@ -394,22 +410,24 @@ export async function downloadProxiedMod(proxy: string, input: ModSource, tag?: 
 }
 
 /** What the proxy's stored attestations of a listed archive prove; an archive with none is not trusted. */
-export async function proxiedTrust(proxy: string, mod: Pick<KnownMod, "source" | "tag" | "id" | "sha256" | "attestations">): Promise<ModTrust> {
+export async function proxiedTrust(
+  proxy: string, mod: Pick<KnownMod, "source" | "tag" | "id" | "sha256" | "attestations">, fetched?: ProxiedBundles,
+): Promise<ModTrust> {
   if (!mod.attestations) return NO_TRUST;
-  const bundles = await fetchProxiedAttestations(proxy, mod.source, mod.tag, mod.id, mod.sha256);
+  const bundles = fetched ?? await fetchProxiedAttestations(proxy, mod.source, mod.tag, mod.id, mod.sha256);
   return (await assessTrust(bundles, mod.source, mod.tag, mod.sha256)).trust;
 }
 
 /** The proxy's stored bundles for an archive digest; each one is checked to attest that digest. */
 export async function fetchProxiedAttestations(
-  proxy: string, source: ModSource, tag: string, modId: string, digest: string,
+  proxy: string, source: ModSource, tag: string, modId: string, digest: string, fetcher?: typeof fetch,
 ): Promise<{ bundle: SigstoreBundle; githubId?: number }[]> {
   if (!/^[0-9a-f]{64}$/.test(digest)) throw new Error("invalid archive digest");
   const path = `${modProxyUrl(proxy)}${repoPath(source)}/-/releases/${encodeURIComponent(tag)}/mods/${encodeURIComponent(modId)}/variants/${digest}/attestations`;
   const result: { bundle: SigstoreBundle; githubId?: number }[] = [];
   let after: string | undefined;
   do {
-    const response = await request(`${path}?after=${encodeURIComponent(after ?? "")}`);
+    const response = await request(`${path}?after=${encodeURIComponent(after ?? "")}`, "GET", fetcher);
     const value: unknown = JSON.parse(new TextDecoder().decode(await boundedBody(response, 16 * 1024 * 1024)));
     if (!record(value) || !Array.isArray(value.bundles) || !Array.isArray(value.githubIds) ||
         value.githubIds.length !== value.bundles.length ||

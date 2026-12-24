@@ -3,7 +3,9 @@
   "jsonSchemaDialect": "https://json-schema.org/draft/2020-12/schema",
   "x-tinkerglass-limits": {
     "release_archives": 32,
-    "attestation_bundle_bytes": 1048576
+    "attestation_bundle_bytes": 1048576,
+    "attestation_page_bundles": 32,
+    "attestation_page_bytes": 8388608
   },
   "info": {
     "title": "tinkerglass mod proxy",
@@ -459,6 +461,7 @@
         { "$ref": "#/components/parameters/ModId" },
         { "name": "sha256", "in": "path", "required": true, "schema": { "$ref": "#/components/schemas/Digest" } },
         { "name": "index", "in": "path", "required": true, "description": "Zero-based image order from manifest.images.", "schema": { "type": "integer", "minimum": 0 } },
+        { "name": "width", "in": "query", "description": "640 asks for a WebP scaled down to that width; the original is served when it cannot be scaled (or the proxy lacks the image library). Other values are ignored.", "schema": { "type": "integer" } },
         { "name": "If-None-Match", "in": "header", "description": "Matching image ETags return 304.", "schema": { "type": "string" } }
       ],
       "get": {
@@ -594,7 +597,7 @@
       "get": {
         "operationId": "getAttestations",
         "summary": "Read cached attestations for a known archive",
-        "description": "The specified variant must be cached; no upstream fetch occurs. Reads remain available for yanked variants. Bundles are shared across variants with the same digest. Without after, returns all bundles and omits next. With after (including an empty value), returns at most one bundle ordered by canonical bundle digest; next is a cursor only if more bundles remain, otherwise null.",
+        "description": "The specified variant must be cached; no upstream fetch occurs. Reads remain available for yanked variants. Bundles are shared across variants with the same digest. Without after, returns all bundles and omits next. With after (including an empty value), returns a page ordered by canonical bundle digest, of at most 32 bundles and 8 MiB of them (but at least one); next is a cursor only if more bundles remain, otherwise null.",
         "parameters": [
           {
             "name": "after",
@@ -679,7 +682,7 @@
       "ModId": { "name": "modId", "in": "path", "required": true, "schema": { "type": "string", "pattern": "^[a-z][a-z0-9_]{1,31}$" } }
     },
     "headers": {
-      "MetadataCacheControl": { "schema": { "const": "public, max-age=0, s-maxage=60, must-revalidate" } },
+      "MetadataCacheControl": { "schema": { "const": "public, max-age=0, s-maxage=60, stale-while-revalidate=60" } },
       "ArchiveCacheControl": { "schema": { "const": "public, max-age=0, s-maxage=300, must-revalidate" } },
       "ArchiveETag": { "schema": { "type": "string", "pattern": "^\"sha256-[0-9a-f]{64}\"$" } },
       "ResolvedTag": { "schema": { "type": "string" }, "description": "Stable release tag." },

@@ -8,11 +8,14 @@
   import type { InstalledMod } from "#core/mod/installed.ts";
   import {
     listKnownMods,
+    cachedKnownMods,
+    checkTrust,
     proxiedImageUrls,
     type CatalogMod,
     type KnownMod,
   } from "#web/mod-proxy.ts";
   import { modSource } from "#core/mod/source.ts";
+  import { variantId } from "#core/mod/proxy.ts";
   import {
     availableUpdates,
     catalogChoices,
@@ -23,6 +26,7 @@
     onPlatforms,
     isInstalledRelease,
     platformOptions,
+    variantsToVerify,
     releaseForPlatform,
     releasePlatforms,
     needsReplacement,
@@ -104,9 +108,10 @@
   const permitted = $derived(
     mods.filter((mod) => app.allowUntrusted || mod.trusted),
   );
-  const choices = $derived(
-    catalogChoices(
-      mods,
+  // listed variants are verified only as the cards need them; a dropdown also offers those not verified yet
+  function offeredOf(list: CatalogMod[]): CatalogMod[] {
+    return catalogChoices(
+      list.map((mod) => (mod.pending ? { ...mod, trusted: true } : mod)),
       installed,
       app.allowUntrusted,
       platform,
@@ -114,14 +119,40 @@
       browseAllWhenDisconnected,
       sdk,
       app.devMode || PREVIEW_PR !== undefined,
-    ),
-  );
+    );
+  }
+  function wanted(list: CatalogMod[]): CatalogMod[] {
+    const chosen = Object.entries({ ...variants, ...selectedVariants }).map(([key, variant]) => `${key}\0${variant}`);
+    return variantsToVerify(offeredOf(list), app.allowUntrusted, new Set([...installedReleaseKeys, ...chosen]));
+  }
+  const checking = new Map<string, Promise<CatalogMod>>();
+  function check(mod: CatalogMod): Promise<CatalogMod> {
+    const id = variantId(mod);
+    const listedMod = mods.find((item) => variantId(item) === id) ?? mod;
+    if (!listedMod.pending) return Promise.resolve(listedMod);
+    let result = checking.get(id);
+    if (!result) {
+      result = checkTrust(listedMod).then((verified) => {
+        mods = mods.map((item) => (variantId(item) === id ? verified : item));
+        return verified;
+      }).finally(() => checking.delete(id));
+      checking.set(id, result);
+    }
+    return result;
+  }
+  // filters, goggles or settings changed after the load: verify what the cards now show
+  $effect(() => {
+    if (loading) return;
+    for (const mod of wanted(mods)) void check(mod);
+  });
+  const offered = $derived(offeredOf(mods));
+  const choices = $derived(offered.filter((mod) => !mod.pending));
   // the platform filter narrows each card's releases, not just the cards
   const wantedPlatforms = $derived(offline ? platformFilter : []);
   const listed = $derived(onPlatforms(choices, wantedPlatforms));
   const choicesByMod = $derived.by(() => {
     const map = new Map<string, CatalogMod[]>();
-    for (const choice of listed) {
+    for (const choice of onPlatforms(offered, wantedPlatforms)) {
       const key = modSelectionKey(choice);
       const list = map.get(key);
       if (list) list.push(choice);
@@ -158,7 +189,7 @@
   function installedImages({ id, release }: InstalledMod): string[] {
     if (!release) return [];
     const { source, tag, sha256 } = release.identity;
-    return proxiedImageUrls(modSource(source), tag, id, sha256, release.manifest.images);
+    return proxiedImageUrls(modSource(source), tag, id, sha256, release.manifest.images, 640);
   }
   // a local build counts as chosen when picked, or when it is installed and nothing else replaces it
   function localActive(id: string): boolean {
@@ -174,10 +205,13 @@
       onselectInstalled?.(id, true);
     else onselectLocal?.(id);
   }
-  function chooseVersion(mod: KnownMod) {
-    variants = { ...variants, [modSelectionKey(mod)]: modVariantKey(mod) };
-    if (localActive(mod.id)) onselect?.(mod, false);
-    else onversion?.(mod);
+  async function chooseVersion(mod: KnownMod) {
+    const picked = "pending" in mod && mod.pending ? await check(mod as CatalogMod) : (mod as CatalogMod);
+    // it turned out untrusted: it leaves the dropdown, and the card stays as it is
+    if (!app.allowUntrusted && !picked.trusted && !installedReleaseKeys.has(`${modSelectionKey(picked)}\0${modVariantKey(picked)}`)) return;
+    variants = { ...variants, [modSelectionKey(picked)]: modVariantKey(picked) };
+    if (localActive(picked.id)) onselect?.(picked, false);
+    else onversion?.(picked);
   }
   // installed before the marketplace or built for another tinkerglass version (both without a release), or installed
   // locally without Developer mode: replaced by a marketplace release, or removed
@@ -469,8 +503,26 @@
     const current = ++loadRevision;
     loading = true;
     error = "";
+    // cards appear as their mods are verified, but not where they can be selected: that waits for the whole list
+    const progressive = !onselect && !onselectInstalled && !mods.length;
+    let done = false, kept = false;
+    // the last listing shows at once; it gives way to the fresh one
+    if (progressive) void cachedKnownMods({ wanted }).then((cached) => {
+      if (current !== loadRevision || done || !cached?.length) return;
+      kept = true;
+      mods = cached;
+      loaded = true;
+    });
     try {
-      const result = await listKnownMods();
+      const result = await listKnownMods({
+        wanted,
+        onPartial: progressive ? (partial) => {
+          if (current !== loadRevision || done || kept) return;
+          mods = partial;
+          loaded = true;
+        } : undefined,
+      });
+      done = true;
       if (current === loadRevision) mods = result;
     } catch (e) {
       if (current === loadRevision)
@@ -565,6 +617,9 @@
     text={error}
     onretry={load}
   />
+{:else if loading && !available.length}<p class="empty small muted" role="status">
+    Loading mods…
+  </p>
 {:else if loaded && !available.length}<p class="empty small muted" role="status">
     No mods available.
   </p>
@@ -574,7 +629,7 @@
     <div class="chips">
       <span class="chip" aria-live="polite">
         <Icon name="filter" size={16} /> Showing {visible.length} of {available.length}
-        mods
+        mods{loading ? ", loading more…" : ""}
       </span>
       {#if selectedCount}<span class="chip accent">
           <Icon name="check" size={16} />
@@ -681,7 +736,7 @@
     <AvailableMod
       id={item.mod.id}
       manifest={item.mod.manifest}
-      images={proxiedImageUrls(item.mod.source, item.mod.tag, item.mod.id, item.mod.sha256, item.mod.manifest.images)}
+      images={proxiedImageUrls(item.mod.source, item.mod.tag, item.mod.id, item.mod.sha256, item.mod.manifest.images, 640)}
       platformBadges={offline}
       platforms={offered.length > 1 ? offered : []}
       platform={chosenPlatform}

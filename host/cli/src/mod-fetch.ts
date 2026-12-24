@@ -1,7 +1,7 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
 import { modSource } from "../../core/src/mod/source.ts";
-import { compareModCounts, listKnownMods, proxiedTrust } from "../../core/src/mod/proxy.ts";
+import { compareModCounts, listKnownMods, proxiedTrust, variantId, type ProxiedBundles } from "../../core/src/mod/proxy.ts";
 import { isTrusted, matchesTrust, type TrustFilter } from "../../core/src/mod/trust.ts";
 import { serveProxy } from "../../proxy/src/server.ts";
 import { Option } from "commander";
@@ -23,8 +23,10 @@ list.action(act<ModSourceOpts & ProxyOpts & { all?: boolean; sort?: "downloads" 
   try {
     if (proxy) await proxy.proxy.refresh();
     const proxyUrl = proxy ? proxy.url : String(url);
-    const verified = await Promise.all((await listKnownMods(proxyUrl, !!opts.all)).map(async (mod) =>
-      ({ mod, trust: await proxiedTrust(proxyUrl, mod) })));
+    const bundles = new Map<string, ProxiedBundles>();
+    const listed = await listKnownMods(proxyUrl, !!opts.all, { onAttestations: (variant, list) => bundles.set(variant, list) });
+    const verified = await Promise.all(listed.map(async (mod) =>
+      ({ mod, trust: await proxiedTrust(proxyUrl, mod, bundles.get(variantId(mod))) })));
     const mods = verified.filter(({ trust }) => (opts.allowUntrusted || isTrusted(trust)) && matchesTrust(trust, trustFilter))
       .map(({ mod, trust }) => ({ ...mod, trust }));
     if (sort) mods.sort((a, b) => compareModCounts(a[sort], b[sort]) ||

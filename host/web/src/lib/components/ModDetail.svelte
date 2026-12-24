@@ -7,7 +7,7 @@
   import { app, localMods } from "#web/app.svelte.ts";
   import { modVariantKey, safeModLink, spdxLicenseUrl, versionOptions } from "#web/mod-catalog.ts";
   import { loadModDetails, type ModDetails, type ModDetailsTarget } from "#web/mod-details.ts";
-  import { listKnownMods, proxiedArchiveUrl, proxiedImageUrls } from "#web/mod-proxy.ts";
+  import { checkTrust, listKnownMods, proxiedArchiveUrl, proxiedImageUrls } from "#web/mod-proxy.ts";
   import ImageCarousel from "#web/components/ImageCarousel.svelte";
   import ErrorNote from "#web/components/ErrorNote.svelte";
   import ModFacts from "#web/components/ModFacts.svelte";
@@ -47,7 +47,8 @@
       locals: localMods,
       platform: app.fw?.platform ?? targetPlatform(),
       firmware: app.fw?.version ?? "",
-      listKnownMods,
+      listKnownMods: () => listKnownMods({ wanted: () => [] }),
+      verify: (mod) => checkTrust(mod),
       loadBundle: () => app.loadBundle(),
       installedSnapshot: () => app.installedSnapshot(),
       currentBundle: () => app.bundle,
