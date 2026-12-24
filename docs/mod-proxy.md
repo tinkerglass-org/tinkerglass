@@ -363,8 +363,8 @@ it fetches for the topic check, so a new mod has stars right away. The proxy doe
   `DELETE` explicitly clears all bundles and lookup status for a digest.
 - The attestation route requires the exact cached repository, tag, mod ID and digest;
   reads and uploads do not contact the forge. Reads include yanked variants.
-- `GET .../attestations?after=` returns one bundle and a `next` cursor; repeat with that cursor until `next` is null.
-  Without `after`, the endpoint returns the whole set.
+- `GET .../attestations?after=` returns up to 32 bundles (fewer past 8 MiB) and a `next` cursor; repeat with that cursor
+  until `next` is null. Without `after`, the endpoint returns the whole set.
 - **GitHub fetch** runs on first cache of a digest and on announce. The first uncached archive request can trigger this
   lookup and waits for it; cache-hit archive requests and listings do not. It reads inline bundles and expiring
   `bundle_url`s (downloaded immediately, without a token), with at most 1 MiB of bundles per lookup.

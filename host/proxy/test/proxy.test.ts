@@ -2569,9 +2569,43 @@ test("attestation API pages large cached sets independently of catalog", async (
     const whole = await h.call(attestations(sha));
     assert.ok((await whole.text()).length > 2 * 1024 * 1024);
     assert.equal((await h.call(`${attestations(sha)}?after=bad`)).status, 400);
-    const first = await (await h.call(`${attestations(sha)}?after=`)).json() as { bundles: unknown[]; next: string };
-    assert.equal(first.bundles.length, 1);
-    assert.ok(first.next);
+    const first = await (await h.call(`${attestations(sha)}?after=`)).json() as { bundles: unknown[]; next: string | null };
+    assert.equal(first.bundles.length, 3);
+    assert.equal(first.next, null);
+    // small bundles up to the count limit, then the rest past the size limit of a page
+    for (let i = 3; i < 33; i++) {
+      const response = await h.call(attestations(sha), {
+        method: "POST", headers: { authorization: `Bearer ${ADMIN_TOKEN}` },
+        body: JSON.stringify(bundle(sha, String(i), "https://spdx.dev/Document")),
+      });
+      assert.equal(response.status, 200);
+    }
+    const paged = async () => {
+      const sizes: number[] = [];
+      let after: string | null = "";
+      while (after !== null) {
+        const page = await (await h.call(`${attestations(sha)}?after=${after}`)).json() as { bundles: unknown[]; next: string | null };
+        sizes.push(page.bundles.length);
+        after = page.next;
+      }
+      return sizes;
+    };
+    const sizes = await paged();
+    assert.equal(sizes.reduce((sum, size) => sum + size, 0), 33);
+    assert.ok(sizes.every((size) => size >= 1 && size <= 32) && sizes.length > 1);
+    for (let i = 33; i < 45; i++) {
+      const b = bundle(sha, String(i), "https://spdx.dev/Document");
+      await h.call(attestations(sha), {
+        method: "POST", headers: { authorization: `Bearer ${ADMIN_TOKEN}` },
+        body: JSON.stringify({ ...b, verificationMaterial: { certificate: { rawBytes: "x" }, padding: "x".repeat(750_000) } }),
+      });
+    }
+    for (let after: string | null = ""; after !== null;) {
+      const response = await h.call(`${attestations(sha)}?after=${after}`);
+      const text = await response.text();
+      assert.ok(text.length < 9 * 1024 * 1024);
+      after = (JSON.parse(text) as { next: string | null }).next;
+    }
     globalThis.fetch = async (input, init) => h.proxy.handle(new Request(input, init));
     const [mod] = await listKnownMods(BASE);
     assert.equal(mod.sha256, sha);

@@ -9,7 +9,7 @@ import { verifyAttestation } from "../../core/src/sigstore.ts";
 import {
   assessBundle, githubMaintainers, isTrusted, NO_TRUST, TRUST_POLICY, trustSummary, type ModTrust, type TrustPolicy,
 } from "../../core/src/mod/trust.ts";
-import { bundleId, canonicalJson, logIndexes, MAX_BUNDLE_BYTES } from "./attest.ts";
+import { bundleId, canonicalJson, logIndexes, MAX_BUNDLE_BYTES, MAX_PAGE_BUNDLES, MAX_PAGE_BYTES } from "./attest.ts";
 import { defaultDir, parseConfig, readConfigFile, type ProxyConfig } from "./config.ts";
 import { attestationsOf, GITHUB_HOST, makeForge, type Forge, type ForgeAsset, type ForgeRelease } from "./forge.ts";
 import { ProxyError } from "./http.ts";
@@ -462,17 +462,24 @@ export function createProxy(options: ProxyOptions = {}): Proxy {
   function attestationSet(digest: string, after?: string) {
     const check = store.check(digest);
     const ids = store.bundleIds(digest).filter((id) => after === undefined || id > after);
-    const selected = after === undefined ? ids : ids.slice(0, 1);
-    const entries = selected.flatMap((id) => {
+    const entries: { bundle: unknown; githubId: number | null }[] = [];
+    let used = 0, bytes = 0;
+    for (const id of ids) {
       const bundle = store.readBundle(id);
-      return bundle === undefined ? [] : [{ bundle, githubId: store.bundleGithubId(digest, id) }];
-    });
+      // a page is bounded by count and size, so that a client can read it; it always holds one bundle
+      if (after !== undefined) {
+        bytes += Buffer.byteLength(JSON.stringify(bundle));
+        if (used === MAX_PAGE_BUNDLES || used > 0 && bytes > MAX_PAGE_BYTES) break;
+      }
+      entries.push({ bundle, githubId: store.bundleGithubId(digest, id) });
+      used++;
+    }
     return {
       sha256: digest,
       bundles: entries.map(({ bundle }) => bundle),
       githubIds: entries.map(({ githubId }) => githubId),
       github: check ? { checkedAt: check.checked_at, ...(check.error ? { error: check.error } : {}) } : null,
-      ...(after !== undefined ? { next: ids.length > 1 ? selected[0] : null } : {}),
+      ...(after !== undefined ? { next: used < ids.length ? ids[used - 1] : null } : {}),
     };
   }
 

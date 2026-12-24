@@ -11,6 +11,8 @@
   ],
   "limits": {
     "release_archives": 32,
-    "attestation_bundle_bytes": 1048576
+    "attestation_bundle_bytes": 1048576,
+    "attestation_page_bundles": 32,
+    "attestation_page_bytes": 8388608
   }
 }

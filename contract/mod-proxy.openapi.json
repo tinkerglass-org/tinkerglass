@@ -3,7 +3,9 @@
   "jsonSchemaDialect": "https://json-schema.org/draft/2020-12/schema",
   "x-tinkerglass-limits": {
     "release_archives": 32,
-    "attestation_bundle_bytes": 1048576
+    "attestation_bundle_bytes": 1048576,
+    "attestation_page_bundles": 32,
+    "attestation_page_bytes": 8388608
   },
   "info": {
     "title": "tinkerglass mod proxy",
@@ -595,7 +597,7 @@
       "get": {
         "operationId": "getAttestations",
         "summary": "Read cached attestations for a known archive",
-        "description": "The specified variant must be cached; no upstream fetch occurs. Reads remain available for yanked variants. Bundles are shared across variants with the same digest. Without after, returns all bundles and omits next. With after (including an empty value), returns at most one bundle ordered by canonical bundle digest; next is a cursor only if more bundles remain, otherwise null.",
+        "description": "The specified variant must be cached; no upstream fetch occurs. Reads remain available for yanked variants. Bundles are shared across variants with the same digest. Without after, returns all bundles and omits next. With after (including an empty value), returns a page ordered by canonical bundle digest, of at most 32 bundles and 8 MiB of them (but at least one); next is a cursor only if more bundles remain, otherwise null.",
         "parameters": [
           {
             "name": "after",
