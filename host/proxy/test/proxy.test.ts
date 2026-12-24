@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { generateKeyPairSync, sign } from "node:crypto";
+import { generateKeyPairSync, randomFillSync, sign } from "node:crypto";
 import fs from "node:fs";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { request as httpRequest } from "node:http";
@@ -654,6 +654,41 @@ test("release images are stored per variant and fetched by ordered index", async
     assert.equal((await h.call(imageRoute(secondDigest))).status, 404);
     assert.equal(existsSync(join(h.dir, "sha256", firstImageDigest)), false);
     assert.equal(existsSync(join(h.dir, "sha256", secondImageDigest)), false);
+  } finally { await h.done(); }
+});
+
+test("screenshots are scaled down on request, and served as they are when that cannot be done", async () => {
+  const { default: sharp } = await import("sharp");
+  const noise = randomFillSync(Buffer.alloc(1280 * 720 * 3));
+  const large = new Uint8Array(await sharp(noise, { raw: { width: 1280, height: 720, channels: 3 } }).png().toBuffer());
+  const broken = new TextEncoder().encode("not an image");
+  const zip = await archive("1.0.0", "alpha", { zv902: "1.0.1600" },
+    [{ path: "screenshots/large.png", bytes: large }, { path: "screenshots/broken.png", bytes: broken }]);
+  const h = await harness({ "owner/any-name": [{ tag: "v1.0.0", id: 1, assetId: 11, zip }] }, {
+    env: { TG_PROXY_ADMIN_PUBLIC_KEY: ADMIN_PUBLIC_KEY },
+  });
+  const route = `${REPO}/-/releases/v1.0.0/mods/alpha/variants/${await sha256Hex(zip)}/images`;
+  try {
+    assert.equal((await h.call(`${REPO}/-/releases/v1.0.0`, { method: "POST" })).status, 200);
+    const small = await h.call(`${route}/0?width=640`);
+    assert.equal(small.headers.get("content-type"), "image/webp");
+    const bytes = new Uint8Array(await small.arrayBuffer());
+    assert.equal((await sharp(bytes).metadata()).width, 640);
+    assert.equal(small.headers.get("content-length"), String(bytes.length));
+    assert.equal((await h.call(`${route}/0?width=640`, { headers: { "if-none-match": small.headers.get("etag")! } })).status, 304);
+    assert.deepEqual(new Uint8Array(await (await h.call(`${route}/0`)).arrayBuffer()), large);
+    assert.deepEqual(new Uint8Array(await (await h.call(`${route}/1?width=640`)).arrayBuffer()), broken);
+    // kept in the store under its own digest: served by the next process, and gone with its screenshot
+    const blob = join(h.dir, "sha256", await sha256Hex(bytes));
+    assert.equal(existsSync(blob), true);
+    const reopened = h.open();
+    const again = await reopened.handle(new Request(`${BASE}${route}/0?width=640`));
+    assert.deepEqual(new Uint8Array(await again.arrayBuffer()), bytes);
+    await reopened.close();
+    assert.equal((await h.call(`${REPO}/-/releases/v1.0.0`, {
+      method: "DELETE", headers: { authorization: `Bearer ${DELETE_TOKEN}` },
+    })).status, 204);
+    assert.equal(existsSync(blob), false);
   } finally { await h.done(); }
 });
 
