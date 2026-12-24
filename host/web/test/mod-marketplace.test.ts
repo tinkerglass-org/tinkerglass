@@ -243,15 +243,13 @@ test("trustOf caches verified results, deduplicates concurrent calls, and skips 
   }
 });
 
-test("listKnownMods bounds concurrent attestation lookups and preserves mod order", async () => {
+test("listKnownMods requests each variant's attestations once and preserves mod order", async () => {
   const fixture = JSON.parse(readFileSync(new URL("../../core/test/fixtures/attestation-set.json", import.meta.url), "utf8"));
   const originalFetch = globalThis.fetch;
   const location = Object.getOwnPropertyDescriptor(globalThis, "location");
   Object.defineProperty(globalThis, "location", { configurable: true, value: new URL("https://tinkerglass.example") });
   const total = 15;
   let attCalls = 0;
-  let inFlight = 0;
-  let peak = 0;
   const manifest = {
     schema: 3, id: "alpha", name: "Alpha", summary: "Example", version: "1.0.0",
     platforms: { zv902: "1.0.1600" }, sdk: "^1.0.0", build: { preload: { src: ["main.c"] } },
@@ -276,20 +274,13 @@ test("listKnownMods bounds concurrent attestation lookups and preserves mod orde
       if (url.endsWith("/-/stars")) return Response.json({ stars: 4 });
       if (url.endsWith("/downloads")) return Response.json({ downloads: 0 });
       if (new URL(url).pathname.endsWith("/attestations")) {
-        const idx = ++attCalls;
-        if (idx > total) {
-          inFlight++;
-          if (inFlight > peak) peak = inFlight;
-          await new Promise((resolve) => setTimeout(resolve, 10));
-          inFlight--;
-        }
+        attCalls++;
         return Response.json({ bundles: fixture.bundles, githubIds: [null] });
       }
       throw new Error(`unexpected request: ${url}`);
     };
     const result = await listKnownMods();
-    assert.equal(attCalls, total * 2);
-    assert.ok(peak > 1 && peak <= 6, `expected bounded concurrency <= 6, got ${peak}`);
+    assert.equal(attCalls, total);
     assert.deepEqual(result.map((mod) => mod.id), Array.from({ length: total }, (_, i) => `mod_${i}`));
   } finally {
     clearTrustCache();

@@ -118,7 +118,17 @@ async function request(url: string, method: "GET" | "POST" = "GET"): Promise<Res
   return response;
 }
 
-export async function listKnownMods(proxy: string, allReleases = false): Promise<KnownMod[]> {
+export const variantId = (mod: Pick<KnownMod, "source" | "tag" | "id" | "sha256">) =>
+  `${mod.source.url}\0${mod.tag}\0${mod.id}\0${mod.sha256}`;
+
+export type ProxiedBundles = Awaited<ReturnType<typeof fetchProxiedAttestations>>;
+
+export interface ListOptions {
+  /** the bundles fetched to count a variant's attestations, so that trust needs no second request */
+  onAttestations?: (variant: string, bundles: ProxiedBundles) => void;
+}
+
+export async function listKnownMods(proxy: string, allReleases = false, options: ListOptions = {}): Promise<KnownMod[]> {
   const base = modProxyUrl(proxy);
   const response = await request(`${base}/repos`);
   const value: unknown = JSON.parse(new TextDecoder().decode(await boundedBody(response, 16 * 1024 * 1024)));
@@ -217,6 +227,7 @@ export async function listKnownMods(proxy: string, allReleases = false): Promise
     try {
       const bundles = await fetchProxiedAttestations(base, mod.source, mod.tag, mod.id, mod.sha256);
       attestationCounts.set(key, bundles.length);
+      options.onAttestations?.(key, bundles);
     } catch (error) {
       if (!(error instanceof ModProxyHttpError) || error.status !== 404) throw error;
       missingVariants.add(key);
@@ -394,9 +405,11 @@ export async function downloadProxiedMod(proxy: string, input: ModSource, tag?: 
 }
 
 /** What the proxy's stored attestations of a listed archive prove; an archive with none is not trusted. */
-export async function proxiedTrust(proxy: string, mod: Pick<KnownMod, "source" | "tag" | "id" | "sha256" | "attestations">): Promise<ModTrust> {
+export async function proxiedTrust(
+  proxy: string, mod: Pick<KnownMod, "source" | "tag" | "id" | "sha256" | "attestations">, fetched?: ProxiedBundles,
+): Promise<ModTrust> {
   if (!mod.attestations) return NO_TRUST;
-  const bundles = await fetchProxiedAttestations(proxy, mod.source, mod.tag, mod.id, mod.sha256);
+  const bundles = fetched ?? await fetchProxiedAttestations(proxy, mod.source, mod.tag, mod.id, mod.sha256);
   return (await assessTrust(bundles, mod.source, mod.tag, mod.sha256)).trust;
 }
 

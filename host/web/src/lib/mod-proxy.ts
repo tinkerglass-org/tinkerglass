@@ -1,6 +1,6 @@
 import {
   announceProxiedMod, downloadProxiedMod, fetchProxiedAttestations, listKnownMods as listMods,
-  modProxyArchiveUrl, modProxyImageUrl, type KnownMod, type ModVariantSelection, type ProxiedDownloadOptions,
+  modProxyArchiveUrl, modProxyImageUrl, variantId, type KnownMod, type ModVariantSelection, type ProxiedBundles, type ProxiedDownloadOptions,
 } from "#core/mod/proxy.ts";
 import { modSource, type ModSource } from "#core/mod/source.ts";
 import { device, targetPlatform } from "#core/contract.ts";
@@ -10,7 +10,6 @@ import { assessTrust, isTrusted, NO_TRUST, untrustedError, type ModTrust } from 
 export type CatalogMod = KnownMod & { trust: ModTrust; trusted: boolean };
 
 const MAX_TRUST_CACHE = 500;
-const TRUST_CONCURRENCY = 6;
 const trustCache = new Map<string, Promise<ModTrust>>();
 
 /** Clear cached attestation verification results (intended for tests). */
@@ -18,13 +17,17 @@ export function clearTrustCache(): void {
   trustCache.clear();
 }
 
-/** What the marketplace's attestations of an archive prove, verified here and not taken from the marketplace. */
-export async function trustOf(source: ModSource, tag: string, id: string, digest: string, attestations?: number): Promise<ModTrust> {
+/** What the marketplace's attestations of an archive prove, verified here and not taken from the marketplace.
+ *  `bundles`: already fetched; they are verified without a request or the cache. */
+export async function trustOf(
+  source: ModSource, tag: string, id: string, digest: string, attestations?: number, bundles?: ProxiedBundles,
+): Promise<ModTrust> {
   const verify = async () =>
-    (await assessTrust(await loadAttestations(source, tag, id, digest), source, tag, digest)).trust;
+    (await assessTrust(bundles ?? await loadAttestations(source, tag, id, digest), source, tag, digest)).trust;
   if (attestations === undefined) return verify();
   if (!attestations) return NO_TRUST;
-  const key = `${proxyUrl()}\0${source.url}\0${tag}\0${id}\0${digest}\0${attestations}`;
+  // the bundles themselves are part of the key: a changed set can have the same count
+  const key = `${proxyUrl()}\0${source.url}\0${tag}\0${id}\0${digest}\0${attestations}\0${bundles ? JSON.stringify(bundles) : ""}`;
   const cached = trustCache.get(key);
   if (cached) return cached;
   if (trustCache.size >= MAX_TRUST_CACHE) {
@@ -58,20 +61,14 @@ async function marketplaceRequest<T>(request: () => Promise<T>): Promise<T> {
 }
 
 export const listKnownMods = async (): Promise<CatalogMod[]> => {
-  const mods = await marketplaceRequest(() => listMods(proxyUrl(), true));
-  const out = new Array<CatalogMod>(mods.length);
-  let next = 0;
-  const workers = Array.from({ length: Math.min(TRUST_CONCURRENCY, mods.length) }, async () => {
-    while (next < mods.length) {
-      const index = next++;
-      const mod = mods[index];
-      // attestations the marketplace cannot serve or that do not check out leave the mod untrusted
-      const trust = await trustOf(mod.source, mod.tag, mod.id, mod.sha256, mod.attestations).catch(() => NO_TRUST);
-      out[index] = { ...mod, trust, trusted: isTrusted(trust) };
-    }
-  });
-  await Promise.all(workers);
-  return out;
+  const bundles = new Map<string, ProxiedBundles>();
+  const mods = await marketplaceRequest(() => listMods(proxyUrl(), true, { onAttestations: (variant, list) => bundles.set(variant, list) }));
+  return Promise.all(mods.map(async (mod) => {
+    // attestations that do not check out leave the mod untrusted
+    const trust = await trustOf(mod.source, mod.tag, mod.id, mod.sha256, mod.attestations, bundles.get(variantId(mod)))
+      .catch(() => NO_TRUST);
+    return { ...mod, trust, trusted: isTrusted(trust) };
+  }));
 };
 export const proxiedArchiveUrl = (source: ModSource, tag: string, id: string, digest: string) =>
   modProxyArchiveUrl(proxyUrl(), source, tag, id, digest);
