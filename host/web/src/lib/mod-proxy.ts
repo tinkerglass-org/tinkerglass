@@ -5,6 +5,7 @@ import {
 import { modSource, type ModSource } from "#core/mod/source.ts";
 import { device, targetPlatform } from "#core/contract.ts";
 import { compatibleManifest } from "#web/mod-catalog.ts";
+import { cachedFetch, hasCatalogueCache, recordingFetch } from "./catalogue-cache.ts";
 import { assessTrust, isTrusted, NO_TRUST, untrustedError, type ModTrust } from "#core/mod/trust.ts";
 
 export type CatalogMod = KnownMod & { trust: ModTrust; trusted: boolean };
@@ -60,7 +61,7 @@ async function marketplaceRequest<T>(request: () => Promise<T>): Promise<T> {
   }
 }
 
-export const listKnownMods = async (onPartial?: (mods: CatalogMod[]) => void): Promise<CatalogMod[]> => {
+const loadCatalogue = async (fetcher: typeof fetch, onPartial?: (mods: CatalogMod[]) => void): Promise<CatalogMod[]> => {
   const bundles = new Map<string, ProxiedBundles>();
   const verified = new Map<string, Promise<CatalogMod>>();
   const verify = (mod: KnownMod): Promise<CatalogMod> => {
@@ -73,6 +74,7 @@ export const listKnownMods = async (onPartial?: (mods: CatalogMod[]) => void): P
   };
   const partial: CatalogMod[] = [];
   const mods = await marketplaceRequest(() => listMods(proxyUrl(), true, {
+    fetch: fetcher,
     onAttestations: (variant, list) => bundles.set(variant, list),
     ...(onPartial ? { onPackage: (found: KnownMod[]) => void Promise.all(found.map(verify)).then((list) => {
       partial.push(...list);
@@ -81,6 +83,16 @@ export const listKnownMods = async (onPartial?: (mods: CatalogMod[]) => void): P
   }));
   return Promise.all(mods.map(verify));
 };
+export const listKnownMods = async (onPartial?: (mods: CatalogMod[]) => void): Promise<CatalogMod[]> => {
+  const kept = recordingFetch();
+  const mods = await loadCatalogue(kept.fetch, onPartial);
+  void kept.prune().catch(() => {});
+  return mods;
+};
+/** The catalogue as it was listed last, verified again; null without a complete copy. It may be out of date (a
+ *  release yanked since), so nothing may be selected from it. */
+export const cachedKnownMods = async (): Promise<CatalogMod[] | null> =>
+  hasCatalogueCache() ? loadCatalogue(cachedFetch).catch(() => null) : null;
 export const proxiedArchiveUrl = (source: ModSource, tag: string, id: string, digest: string) =>
   modProxyArchiveUrl(proxyUrl(), source, tag, id, digest);
 export const proxiedImageUrls = (source: ModSource, tag: string, id: string, digest: string, images: string[] = []) =>

@@ -8,6 +8,7 @@
   import type { InstalledMod } from "#core/mod/installed.ts";
   import {
     listKnownMods,
+    cachedKnownMods,
     proxiedImageUrls,
     type CatalogMod,
     type KnownMod,
@@ -471,10 +472,17 @@
     error = "";
     // cards appear as their mods are verified, but not where they can be selected: that waits for the whole list
     const progressive = !onselect && !onselectInstalled && !mods.length;
-    let done = false;
+    let done = false, kept = false;
+    // the last listing shows at once; it gives way to the fresh one
+    if (progressive) void cachedKnownMods().then((cached) => {
+      if (current !== loadRevision || done || !cached?.length) return;
+      kept = true;
+      mods = cached;
+      loaded = true;
+    });
     try {
       const result = await listKnownMods(progressive ? (partial) => {
-        if (current !== loadRevision || done) return;
+        if (current !== loadRevision || done || kept) return;
         mods = partial;
         loaded = true;
       } : undefined);

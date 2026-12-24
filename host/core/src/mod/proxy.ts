@@ -98,12 +98,12 @@ class ModProxyHttpError extends Error {
   }
 }
 
-async function request(url: string, method: "GET" | "POST" = "GET"): Promise<Response> {
+async function request(url: string, method: "GET" | "POST" = "GET", fetcher: typeof fetch = fetch): Promise<Response> {
   // metadata is revalidated against its ETag; an archive is never cached (each download counts)
   const cache = method === "GET" && !url.endsWith("/archive") ? "no-cache" : "no-store";
   let response: Response;
   try {
-    response = await fetch(url, { method, mode: "cors", credentials: "omit", cache, redirect: "error" });
+    response = await fetcher(url, { method, mode: "cors", credentials: "omit", cache, redirect: "error" });
   } catch (error) {
     throw new Error(`cannot reach the mod proxy at ${url}: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
   }
@@ -130,11 +130,13 @@ export interface ListOptions {
   /** told the bundles and the mods of each package as soon as all its requests are done */
   onAttestations?: (variant: string, bundles: ProxiedBundles) => void;
   onPackage?: (mods: KnownMod[]) => void;
+  /** answers the listing's requests instead of the network: to keep them, or to replay kept ones */
+  fetch?: typeof fetch;
 }
 
 export async function listKnownMods(proxy: string, allReleases = false, options: ListOptions = {}): Promise<KnownMod[]> {
   const base = modProxyUrl(proxy);
-  const response = await request(`${base}/repos`);
+  const response = await request(`${base}/repos`, "GET", options.fetch);
   const value: unknown = JSON.parse(new TextDecoder().decode(await boundedBody(response, 16 * 1024 * 1024)));
   if (!record(value) || !Array.isArray(value.repos))
     throw new Error("invalid mod proxy listing");
@@ -203,7 +205,7 @@ export async function listKnownMods(proxy: string, allReleases = false, options:
   // independent of each other; what a vanished repository or package no longer has answers 404
   const stars = new Map(repos.map(({ source }) => [source.url, (async () => {
     try {
-      const starsResponse = await request(`${base}${repoPath(source)}/-/stars`);
+      const starsResponse = await request(`${base}${repoPath(source)}/-/stars`, "GET", options.fetch);
       const starsValue = await responseJson(starsResponse);
       if (!record(starsValue) || !(starsValue.stars === null || validCount(starsValue.stars)))
         throw new Error("invalid mod proxy stars response");
@@ -216,7 +218,7 @@ export async function listKnownMods(proxy: string, allReleases = false, options:
   })()] as const));
   const counts = new Map([...packages].map(([key, { source, id }]) => [key, (async () => {
     try {
-      const response = await request(`${base}${repoPath(source)}/-/mods/${encodeURIComponent(id)}/downloads`);
+      const response = await request(`${base}${repoPath(source)}/-/mods/${encodeURIComponent(id)}/downloads`, "GET", options.fetch);
       const value = await responseJson(response);
       if (!record(value) || !validCount(value.downloads)) throw new Error("invalid mod proxy downloads response");
       downloads.set(key, value.downloads);
@@ -228,7 +230,7 @@ export async function listKnownMods(proxy: string, allReleases = false, options:
   })()] as const));
   const attestations = new Map([...variantKeys].map(([key, mod]) => [key, (async () => {
     try {
-      const bundles = await fetchProxiedAttestations(base, mod.source, mod.tag, mod.id, mod.sha256);
+      const bundles = await fetchProxiedAttestations(base, mod.source, mod.tag, mod.id, mod.sha256, options.fetch);
       attestationCounts.set(key, bundles.length);
       options.onAttestations?.(key, bundles);
     } catch (error) {
@@ -425,14 +427,14 @@ export async function proxiedTrust(
 
 /** The proxy's stored bundles for an archive digest; each one is checked to attest that digest. */
 export async function fetchProxiedAttestations(
-  proxy: string, source: ModSource, tag: string, modId: string, digest: string,
+  proxy: string, source: ModSource, tag: string, modId: string, digest: string, fetcher?: typeof fetch,
 ): Promise<{ bundle: SigstoreBundle; githubId?: number }[]> {
   if (!/^[0-9a-f]{64}$/.test(digest)) throw new Error("invalid archive digest");
   const path = `${modProxyUrl(proxy)}${repoPath(source)}/-/releases/${encodeURIComponent(tag)}/mods/${encodeURIComponent(modId)}/variants/${digest}/attestations`;
   const result: { bundle: SigstoreBundle; githubId?: number }[] = [];
   let after: string | undefined;
   do {
-    const response = await request(`${path}?after=${encodeURIComponent(after ?? "")}`);
+    const response = await request(`${path}?after=${encodeURIComponent(after ?? "")}`, "GET", fetcher);
     const value: unknown = JSON.parse(new TextDecoder().decode(await boundedBody(response, 16 * 1024 * 1024)));
     if (!record(value) || !Array.isArray(value.bundles) || !Array.isArray(value.githubIds) ||
         value.githubIds.length !== value.bundles.length ||
