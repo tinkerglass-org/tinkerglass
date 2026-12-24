@@ -27,9 +27,9 @@ import { InvalidArgumentError, Option } from "commander";
 
 const WEB = join(ROOT, "host/web");
 
-export function selectedLocalMods(root: string) {
+export function selectedLocalMods(root: string, platform?: string) {
   const localDirs = new Set(localBuildModDirs(root));
-  return selectBuildMods(root, {}).filter(({ dir }) => localDirs.has(dir))
+  return selectBuildMods(root, { platform }).filter(({ dir }) => localDirs.has(dir))
     .map((mod) => ({ ...mod, directory: relative(join(root, "mods-external"), mod.dir) }));
 }
 
@@ -44,7 +44,7 @@ export function launchVite(env: NodeJS.ProcessEnv): ChildProcess {
 
 async function serveLocalMods(dirs: string[], env: NodeJS.ProcessEnv, out: (s: string) => void, experimental: boolean, platform: string): Promise<number> {
   const updateLocalIds = () => {
-    const mods = selectedLocalMods(ROOT);
+    const mods = selectedLocalMods(ROOT, platform);
     env.VITE_TG_LOCAL_MODS = JSON.stringify(mods.map(({ manifest, directory }) => ({ id: manifest.id, directory })));
     env.TG_LIVE_PANEL_MODS = JSON.stringify(mods.map(({ manifest, dir }) => ({ id: manifest.id, dir, panel: manifest.web?.panel })));
   };

@@ -12,6 +12,7 @@
 #include <sys/mount.h>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 #include "tgc.h"
@@ -53,9 +54,41 @@ int plat_prop_set(const char *name, const char *value) {
     return __system_property_set(name, value) == 0 ? 0 : -1;
 }
 
+#ifdef TG_REMOUNT_COMMAND
+/* The stock mount program's exit status for a remount, -1 when it could not run. Run without a
+ * shell. */
+static int run_mount(const char *mountpoint, int rw) {
+    pid_t pid = fork();
+    if (pid < 0) return -1;
+    if (pid == 0) {
+        char *argv[] = { (char *)TG_REMOUNT_COMMAND, (char *)"-o", (char *)(rw ? "remount,rw" : "remount,ro"), (char *)mountpoint, NULL };
+        execv(argv[0], argv);
+        _exit(127);
+    }
+    int st;
+    while (waitpid(pid, &st, 0) < 0) if (errno != EINTR) return -1;
+    return WIFEXITED(st) ? WEXITSTATUS(st) : -1;
+}
+#endif
+
 int plat_remount(const char *mountpoint, int rw) {
     unsigned long flags = MS_REMOUNT | (rw ? 0 : MS_RDONLY);
-    if (mount(NULL, mountpoint, NULL, flags, NULL) == 0) return 0;
+    if (mount(NULL, mountpoint, NULL, flags, NULL) == 0) {
+        tgc_log('I', "tgd", "remounted %s %s by the syscall", mountpoint, rw ? "rw" : "ro");
+        return 0;
+    }
+#ifdef TG_REMOUNT_COMMAND
+    /* The bare syscall passes no options, and a seclabel mount under a strict policy refuses that
+     * (the O4's /vendor: EACCES, also to a domain allowed to remount); the stock program reapplies
+     * the mount's options. Its exit status alone is not trusted: the flag must have changed. */
+    int se = errno;
+    if (run_mount(mountpoint, rw) == 0 && plat_is_ro(mountpoint) == (rw ? 0 : 1)) {
+        tgc_log('I', "tgd", "remounted %s %s by %s (the syscall: %s)", mountpoint, rw ? "rw" : "ro",
+                TG_REMOUNT_COMMAND, strerror(se));
+        return 0;
+    }
+    errno = se;
+#endif
     tgc_log('E', "tgd", "remount %s %s failed: %s", mountpoint, rw ? "rw" : "ro", strerror(errno));
     return -1;
 }
@@ -129,9 +162,11 @@ static int test_bit(int bit, const unsigned long *a) {
 /* The bypass key during a window. EVIOCGKEY reads the held state, but under
  * enforcing dji_services may only use EVIOCGVERSION/EVIOCGNAME on these nodes
  * (labeled `device`, an ioctl allowlist), and they have no autorepeat (EV=3).
- * So any event of the key during the window counts too: a tap, or the release
- * of a key that was held since power-on. EVIOCGKEY is tried once per device,
- * so a denial is logged once, not on every poll. */
+ * The O4 refuses the state ioctls on its BIND node the same way (01.00.0400),
+ * so there the window's events are what counts. Any event of the key during
+ * the window counts: a tap, or the release of a key held since power-on.
+ * EVIOCGKEY is tried once per device, so a denial is logged once, not on
+ * every poll. */
 int plat_key_bypass(int code, long window_ms) {
     enum { MAXDEV = 16 };
     int fds[MAXDEV], state_ok[MAXDEV], n = 0, hit = 0;

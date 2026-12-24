@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -305,14 +305,14 @@ function fakeLinkAdb(
   dir: string,
   root: string,
   sha256: string,
-  opts: { statusFile?: string; files?: Record<string, string> } = {},
+  opts: { statusFile?: string; files?: Record<string, string>; product?: string; build?: string } = {},
 ): string {
   const linkScript = join(dir, "fake-link.ts");
   const portFile = join(dir, "port");
   const stateFile = join(dir, "link-state.json");
   writeFileSync(stateFile, JSON.stringify({ statusFile: opts.statusFile ?? null, files: opts.files ?? {} }));
   writeFileSync(linkScript, `import { createServer } from "node:net";
-import { readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
 import { frame, FrameReader, PROTOCOL } from ${JSON.stringify(join(root, "host/core/src/link.ts"))};
 import { ClientMessage, Code, ServerMessage, Status, TgdStatus } from ${JSON.stringify(join(root, "host/core/src/gen/tinkerglass-control.ts"))};
 
@@ -334,6 +334,7 @@ const server = createServer((conn) => {
         send({ body: { $case: "welcome", value: { protocol: PROTOCOL, version: "0.5.0" } } });
       } else if (m.body?.$case === "request") {
         const req = m.body.value;
+        appendFileSync(${JSON.stringify(join(dir, "requests"))}, (req.body?.$case ?? "") + "\\n");
         if (req.body?.$case === "status") {
           const tgdStatus = { ...TgdStatus.decode(new Uint8Array()), ...readStatus() };
           send({ body: { $case: "response", value: { id: req.id, code: Code.OK, message: "", body: { $case: "status", value: { ...Status.decode(new Uint8Array()), version: "0.5.0", apps: [], tgdStatus, nowMs: Date.now() } } } } });
@@ -383,8 +384,8 @@ if [ "$1" = shell ]; then
     exec ${JSON.stringify(process.execPath)} ${JSON.stringify(linkScript)} "$sock"
   fi
   case "$2" in
-    "getprop ro.dji.build.version"*) printf '10.00.67.17\\n__tg_rc=0\\n'; exit 0 ;;
-    "getprop ro.product."*) printf '\\n__tg_rc=0\\n'; exit 0 ;;
+    "getprop ro.dji.build.version"*) printf '${opts.build ?? "10.00.67.17"}\\n__tg_rc=0\\n'; exit 0 ;;
+    "getprop ro.product."*) printf '${opts.product ?? ""}\\n__tg_rc=0\\n'; exit 0 ;;
     *"sha256sum"*) printf '${sha256}  /bin\\n__tg_rc=0\\n'; exit 0 ;;
   esac
 fi
@@ -538,6 +539,54 @@ test("mod plan previews a downloaded release against a read-only fake device", {
       `--confirm=${"0".repeat(64)}`, "--yes", "--json",
     ], { cwd: root, env: { ...env, ADB: adb, ANDROID_SERIAL: "fake" }, encoding: "utf8" });
     assert.match(JSON.parse(both.stdout).error, /cannot be used with option/);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("tg on the O4: a persistent install is an opt-in that never arms boot start; RAM and persistent installs go on", { skip: process.platform === "win32" }, async () => {
+  const dir = mkdtempSync(join(tmpdir(), "tg-o4-opt-in-"));
+  try {
+    const data = new TextEncoder().encode("runtime");
+    const sha256 = await sha256Hex(data);
+    const entries = [
+      { path: device.files.tgd, mode: "0755" as const, label: "exec" as const },
+      { path: device.files.loader, mode: "0644" as const, label: "lib" as const },
+      { path: device.files.link, mode: "0755" as const, label: "exec" as const },
+    ].map((entry) => ({ ...entry, size: data.length, sha256 }));
+    const bundle = join(dir, "platform.zip");
+    writeFileSync(bundle, writeBundle({
+      schema: BUNDLE_SCHEMA, name: "tinkerglass", version: "0.1.1", sdk: device.sdk,
+      runtime: { files: entries }, mods: [],
+    }, new Map(entries.map((entry) => [entry.path, data]))));
+    const root = fileURLToPath(new URL("../../..", import.meta.url));
+    // the O4 Air Unit's product and its 01.00.0400 build, as contract/firmware.json has them
+    const adb = fakeLinkAdb(dir, root, sha256, { product: "za530", build: "10.00.17.07" });
+    const run = (...args: string[]) => spawnSync(process.execPath, [join(root, "host/cli/src/main.ts"), ...args, "--json"],
+      { cwd: root, env: { ...process.env, ADB: adb, ANDROID_SERIAL: "fake" }, encoding: "utf8" });
+    const requests = () => readFileSync(join(dir, "requests"), "utf8").trim().split("\n").filter((req) => req !== "status" && req !== "readFile");
+    // start at power-on is never part of an install there (firmware boot_start false): refused before any change
+    const armed = run("install", `--bundle=${bundle}`, "--boot-start");
+    assert.equal(armed.status, 1, armed.stderr);
+    assert.match(JSON.parse(armed.stdout).error, /^boot start is not possible on firmware 01\.00\.0400: opt-in only/);
+    assert.deepEqual(requests(), [], "only reads reached the unit");
+    // a persistent install and a RAM session go on to their first change (which this fake does not answer)
+    for (const args of [["install", `--bundle=${bundle}`], ["dev", "push", `--bundle=${bundle}`]]) {
+      const r = run(...args);
+      assert.equal(JSON.parse(r.stdout).error, "unexpected request", args.join(" "));
+    }
+    assert.notDeepEqual(requests(), [], "the installs went past the reads");
+    // an armed unit: the install says boot start ends (its tgd commit disarms there) and asks for no arm
+    const armedDir = join(dir, "armed");
+    mkdirSync(armedDir);
+    // an installed index without files: its id is the first 8 hex digits of sha256("")
+    writeFileSync(join(armedDir, "index"), `tinkerglass-index ${device.index_format}\nversion 0.1.0\nid e3b0c442\n`);
+    writeFileSync(join(armedDir, "status.json"), JSON.stringify({ ok: true, installed: true, dir: "v0.1.0-e3b0c442", version: "0.1.0", armed: true, mods: [] }));
+    const armedAdb = fakeLinkAdb(armedDir, root, sha256, { product: "za530", build: "10.00.17.07", statusFile: join(armedDir, "status.json"),
+      files: { "/index": join(armedDir, "index") } });
+    const kept = spawnSync(process.execPath, [join(root, "host/cli/src/main.ts"), "install", `--bundle=${bundle}`, "--json"],
+      { cwd: root, env: { ...process.env, ADB: armedAdb, ANDROID_SERIAL: "fake" }, encoding: "utf8" });
+    const lines = kept.stdout.trim().split("\n").map((l) => JSON.parse(l) as { message?: string; error?: string });
+    assert.ok(lines.some((l) => /^boot start will be off after this install: an install here never keeps it/.test(l.message ?? "")), kept.stdout);
+    assert.equal(lines.at(-1)?.error, "unexpected request");
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 

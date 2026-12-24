@@ -48,6 +48,8 @@ int tgc_write_atomic(const char *path, const void *data, size_t len, mode_t mode
 int tgc_write_str(const char *path, const char *s);     /* atomic, 0644 */
 long tgc_read_long(const char *path, long dflt);
 int tgc_write_long(const char *path, long v);
+/* tgc_write_long as a fixed-size record, updated in place (pwrite + fsync) once it exists */
+int tgc_write_long_fixed(const char *path, long v);
 int tgc_mkdirs(const char *path, mode_t mode);
 int tgc_rm_rf(const char *path);
 int tgc_fsync_dir(const char *dir);

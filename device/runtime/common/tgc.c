@@ -164,6 +164,29 @@ int tgc_write_long(const char *path, long v) {
     return tgc_write_str(path, buf);
 }
 
+/* One filesystem block holds the record, so an in-place pwrite over it needs no new allocation and
+ * the count still advances on a full /data. A file of another size (the first write, an older
+ * tgd's) is rewritten atomically at the fixed size; a torn value reads as the caller's default. */
+#define TGC_FIXED_LONG 32
+
+int tgc_write_long_fixed(const char *path, long v) {
+    char buf[TGC_FIXED_LONG];
+    int len = snprintf(buf, sizeof buf, "%ld\n", v);
+    if (len < 0 || (size_t)len >= sizeof buf) return -1;
+    memset(buf + len, ' ', sizeof buf - (size_t)len);
+    int fd = open(path, O_WRONLY | O_CLOEXEC);
+    if (fd >= 0) {
+        struct stat st;
+        if (fstat(fd, &st) == 0 && st.st_size == (off_t)sizeof buf) {
+            int rc = (pwrite(fd, buf, sizeof buf, 0) == (ssize_t)sizeof buf && fsync(fd) == 0) ? 0 : -1;
+            close(fd);
+            return rc;
+        }
+        close(fd);
+    }
+    return tgc_write_atomic(path, buf, sizeof buf, 0644);
+}
+
 int tgc_mkdirs(const char *path, mode_t mode) {
     char tmp[TGC_PATH_MAX];
     snprintf(tmp, sizeof tmp, "%s", path);

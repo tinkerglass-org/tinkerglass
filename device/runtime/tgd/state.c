@@ -164,7 +164,7 @@ void tgd_status_fill(tgd_status *st) {
     char err[200];
     /* any version's index: the host's server reads older installs too (an SDK check is the start's) */
     PJ(p, TG_PATH_CURRENT, TG_FILE_INDEX);
-    st->installed = idx_read(&x, p, err, sizeof err) == 0;
+    st->installed = idx_peek(&x, p, err, sizeof err) == 0;
     tgd_current_dir(cur, sizeof cur);
     if (st->installed) {
         if (tgd_tree_check(&x, st->tree, sizeof st->tree) == 0) st->tree[0] = 0;

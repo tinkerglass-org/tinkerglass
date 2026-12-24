@@ -550,10 +550,11 @@ describe("core.link", { timeout: 60_000 }, () => {
     symlinkSync("v1-test", current);
     const broken = fromLink((await l.status()).tgdStatus!);
     assert.ok(broken.index_error && text().index_error === broken.index_error, "an index that does not load");
-    // installed, a previous version, a crash, a battery below 0 °C (a negative int32)
+    // installed (by a later version: a record this one does not know), a previous version, a crash,
+    // a battery below 0 °C (a negative int32)
     writeFileSync(join(r.version, "index"), ["tinkerglass-index 1", "version 1.0", "id 0badc0de", `sdk ${device.sdk}`,
       ...["bin/tgd 0755 exec", "lib/loader.so 0644 lib"].map((f) => `file ${f} ${EMPTY_SHA} 0`), "preload lib/loader.so",
-      "mod core.link 1.1.0 core", "mod demo 2.0.0 mod", "dir demo", ""].join("\n"));
+      "mod core.link 1.1.0 core", "mod demo 2.0.0 mod", "dir demo", "later_record x", ""].join("\n"));
     mkdirSync(join(r.dir, "vendor/tinkerglass/v0-old"));
     writeFileSync(join(r.dir, "data/tinkerglass/state/last_crash"), "then; suspect=demo\n");
     mkdirSync(join(r.dir, "blackbox/system"), { recursive: true });

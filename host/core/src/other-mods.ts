@@ -1,7 +1,7 @@
 // Read-only detection of other modding frameworks and leftover shims on the goggles.
 // Shared by install refusal (versioned and flat backends), `tg doctor`, and diagnostics.
 // Works over any Device (plain ADB or LinkDevice) under enforcing or permissive SELinux.
-import { device } from "./contract.ts";
+import { device, stockVendorInit } from "./contract.ts";
 import type { Device } from "./device.ts";
 
 export type ModFindingSeverity = "blocking" | "warning";
@@ -23,6 +23,8 @@ export interface OtherModsReport {
 }
 
 export interface OtherModsProbeInput {
+  /** the connected unit's platform: its stock /vendor/etc/init files are not findings; null knows none */
+  platform: string | null;
   vendorRoot: string[];
   vendorLib64: string[];
   vendorLib: string[];
@@ -227,10 +229,14 @@ export function analyzeOtherModsProbe(input: OtherModsProbeInput): OtherModsRepo
     }
   }
 
-  // 3. /vendor/etc/init entries (stock has no /vendor/etc/init; tinkerglass never writes there).
+  // 3. /vendor/etc/init entries: tinkerglass never writes there, and the Goggles have none in stock;
+  // a platform that ships some names them in its contract (stock_vendor_init). natartos' file is
+  // checked first, so no contract entry can let it through.
+  const stockInit = new Set(stockVendorInit(input.platform));
   for (const name of input.vendorEtcInit) {
     if (name === "." || name === "..") continue;
     const isNatartos = name === "persist_adb.rc";
+    if (!isNatartos && stockInit.has(name)) continue;
     add({
       mod: isNatartos ? "natartos" : "other mod",
       severity: "blocking",
@@ -357,7 +363,8 @@ async function readGpsPrefix(dev: Device): Promise<{ bytes: Uint8Array | null; u
   }
 }
 
-export async function detectOtherMods(dev: Device): Promise<OtherModsReport> {
+/** `platform`: the connected unit's (detected, never the build's target), or null when unknown. */
+export async function detectOtherMods(dev: Device, platform: string | null): Promise<OtherModsReport> {
   const res = await dev.sh(OTHER_MODS_PROBE_SH);
   const s = splitSections(res.out);
   if (res.code !== 0 || REQUIRED_SECTIONS.some((k) => !(k in s))) {
@@ -374,6 +381,7 @@ export async function detectOtherMods(dev: Device): Promise<OtherModsReport> {
   const cacheRaw = s.CACHE_CMD ?? "";
   const cacheCmdUnreadable = cacheRaw.trim() === "__UNREADABLE__";
   return analyzeOtherModsProbe({
+    platform,
     vendorRoot: cleanLines(s.VENDOR_ROOT ?? ""),
     vendorLib64: cleanLines(s.VENDOR_LIB64 ?? ""),
     vendorLib: cleanLines(s.VENDOR_LIB ?? ""),
@@ -391,7 +399,7 @@ export async function detectOtherMods(dev: Device): Promise<OtherModsReport> {
   });
 }
 
-export async function assertNoOtherMods(dev: Device): Promise<void> {
-  const report = await detectOtherMods(dev);
+export async function assertNoOtherMods(dev: Device, platform: string | null): Promise<void> {
+  const report = await detectOtherMods(dev, platform);
   if (report.blocking.length > 0) throw new OtherModInstalledError(report.blocking);
 }

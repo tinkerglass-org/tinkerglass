@@ -5,16 +5,19 @@
   import { goto } from "$app/navigation";
   import { resolve } from "$app/paths";
   import { app } from "#web/app.svelte.ts";
-  import { bootStartNote, bootStartPause, failedStarts, lastBoot } from "#core/bootstart.ts";
+  import { bootStanzaProblem, bootStartNote, bootStartPause, bootStartSafe, failedStarts, lastBoot } from "#core/bootstart.ts";
   import Icon from "./Icon.svelte";
 
-  const note = $derived(bootStartNote());
+  const note = $derived(bootStartNote("here", app.fw ?? undefined));
   const s = $derived(app.status);
   const bs = $derived(app.bootState);
-  const pause = $derived(bootStartPause(s));
+  const pause = $derived(bootStartPause(s, app.fw?.bootStanza, app.fw?.headless));
+  const stanza = $derived(bootStanzaProblem(s, app.fw?.bootStanza));
+  const safe = $derived(bootStartSafe(s, app.fw?.bootAttemptsSafe));
   const failed = $derived(failedStarts(s));
   const lb = $derived(lastBoot(s));
   const ram = $derived(!!s?.ram);
+  const unit = $derived(app.fw?.headless ? "the unit" : "the goggles");
   const fmt = (d: Date) => d.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
   let more = $state(false);
   // a try can't start at power-on (a restart ends it): offer what makes it possible instead
@@ -28,14 +31,14 @@
       <span class="ico"><Icon name="power" size={22} /></span>
       <div class="stack tight">
         <h3>Temporary install</h3>
-        <span class="small muted">It runs until the goggles restart. Install it to keep it; then it can also start at power-on.</span>
+        <span class="small muted">It runs until {unit} restart{app.fw?.headless ? "s" : ""}. Install it to keep it; then it can also start at power-on.</span>
       </div>
     </div>
     <button class="primary" onclick={keep} disabled={!!app.busy}><Icon name="download" size={18} /> Install to keep it</button>
   </div>
 </div>
 {:else}
-<div class="boot" class:on={bs === "on"}>
+<div class="boot" class:on={bs === "on" || bs === "safe"}>
   <div class="row between top">
     <div class="title">
       <span class="ico"><Icon name="power" size={22} /></span>
@@ -44,15 +47,16 @@
         <span class="small muted">
           {#if bs === "unavailable"}Not possible on firmware {app.fw?.version ?? "unknown"}: start the mods from this app after each power-on.
           {:else if bs === "on"}On: {note.what.replace(/^The mods/, "the mods")}
+          {:else if bs === "safe"}On, in safe mode: it starts at power-on without the mods' own programs, so you can connect and fix them.
           {:else if bs === "paused"}Turned itself off. It stays off until you turn it on again.
-          {:else}Off: after a power-off the goggles start as usual, without mods, until you start them here.{/if}
+          {:else}Off: after a power-off {unit} start{app.fw?.headless ? "s" : ""} as usual, without mods, until you start them here.{/if}
         </span>
       </div>
     </div>
     {#if bs !== "unavailable"}
       <label class="switch">
         <span class="sr">Start automatically at power-on</span>
-        <input type="checkbox" role="switch" id="boot-start" checked={bs === "on"} disabled={!!app.busy && !(app.finalCheck && bs === "on")}
+        <input type="checkbox" role="switch" id="boot-start" checked={bs === "on" || bs === "safe"} disabled={!!app.busy && !(app.finalCheck && bs === "on")}
           onchange={(e) => app.bootStart(e.currentTarget.checked)} />
       </label>
     {/if}
@@ -64,6 +68,18 @@
       <strong>It turned itself off: {pause}.</strong>
       <span>Turn it on again when you have checked that the mods run fine.</span>
       <div><button class="primary" onclick={() => app.bootStart(true)} disabled={!!app.busy}>Turn on again</button></div>
+    </div>
+  {:else if bs === "safe"}
+    <div class="note warn">
+      <Icon name="alert" />
+      <strong>Safe mode: {safe}.</strong>
+      <span>The next power-on starts the core processes only. A start that runs cleanly ends safe mode by itself.</span>
+    </div>
+  {:else if stanza && bs !== "unavailable"}
+    <div class="note warn">
+      <Icon name="alert" />
+      <strong>{stanza}.</strong>
+      <span>Start at power-on needs the init stanza that runs tgd boot; tinkerglass does not plant it.</span>
     </div>
   {/if}
 
@@ -88,6 +104,12 @@
           <h4>{note.oneBoot.title}</h4>
           <ul>{#each note.oneBoot.items as it (it)}<li>{it}</li>{/each}</ul>
         </div>
+        {#if note.safe}
+          <div>
+            <h4>Safe mode</h4>
+            <ul><li>{note.safe}</li></ul>
+          </div>
+        {/if}
         <div>
           <h4>{note.untilOn.title}</h4>
           <ul>{#each note.untilOn.items as it (it)}<li>{it}</li>{/each}</ul>

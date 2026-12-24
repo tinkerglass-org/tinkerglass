@@ -1,6 +1,7 @@
 {
   "schema": 2,
   "id": "core.link",
+  "platforms": ["zv902", "zv300", "za530"],
   "name": "Link",
   "version": "1.2.0",
   "summary": "Serves the control interfaces of the tinkerglass USB mode: status, settings, files and app starts for the web app and PC apps, without ADB.",

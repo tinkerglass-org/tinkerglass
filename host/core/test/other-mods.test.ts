@@ -14,6 +14,7 @@ import { FakeGoggles } from "./fake.ts";
 
 function cleanProbe(overrides: Partial<OtherModsProbeInput> = {}): OtherModsProbeInput {
   return {
+    platform: "zv902",
     vendorRoot: ["build.prop", "connectivity", "cpld.bit", "default.prop", "etc", "firmware", "last_frame", "lib", "lib64", "lost+found", "model", "modem_firmware", "public_key", "ta", "top.bin", "wl_strm"],
     vendorLib64: ["gps.default.so", "libgnssmgt.so", "liblcsagent.so", "liblcscp.so", "liblcsmgt.so", "liblcswbxml2.so", "libnavcore.so", "libsupl.so"],
     vendorLib: ["npidevice"],
@@ -170,6 +171,29 @@ test("unreadable /cache trigger is reported as unreadable without false positive
   assert.deepEqual(r.unreadable, ["/cache/upgrade_test/UP_INFO_BLK_UP_TEST_SAVED_CMD"]);
 });
 
+// read on an O4 Air Unit (01.00.0400) with the factory vendor image restored
+const O4_STOCK_INIT = ["android.hardware.configstore@1.1-service.rc", "init.e3t.rc", "init.e3t.usb.rc"];
+
+test("the O4's stock /vendor/etc/init files are no finding there", () => {
+  const r = analyzeOtherModsProbe(cleanProbe({ platform: "za530", vendorEtcInit: O4_STOCK_INIT }));
+  assert.deepEqual(r.findings, []);
+});
+
+test("on the O4 any other /vendor/etc/init file still blocks, natartos' included", () => {
+  const r = analyzeOtherModsProbe(cleanProbe({ platform: "za530", vendorEtcInit: [...O4_STOCK_INIT, "foreign.rc", "persist_adb.rc"] }));
+  assert.deepEqual(r.blocking.map((f) => [f.mod, f.path]), [
+    ["other mod", "/vendor/etc/init/foreign.rc"],
+    ["natartos", "/vendor/etc/init/persist_adb.rc"],
+  ]);
+});
+
+test("the Goggles 3, the N3 and an unknown platform keep every /vendor/etc/init file blocking", () => {
+  for (const platform of ["zv902", "zv300", null]) {
+    const r = analyzeOtherModsProbe(cleanProbe({ platform, vendorEtcInit: O4_STOCK_INIT }));
+    assert.equal(r.blocking.length, O4_STOCK_INIT.length, String(platform));
+  }
+});
+
 test("detectOtherMods and assertNoOtherMods work against a real filesystem root", async () => {
   const base = tmpDir("other-mods-");
   try {
@@ -179,23 +203,23 @@ test("detectOtherMods and assertNoOtherMods work against a real filesystem root"
     writeFileSync(join(root, "vendor/lib64/gps.default.so"), "stock binary");
     const fake = new FakeGoggles(root);
 
-    await assertNoOtherMods(fake);
+    await assertNoOtherMods(fake, "zv902");
 
     fake.procs = ["root 400 1 pluginloaderd"];
-    const conflict = await detectOtherMods(fake);
+    const conflict = await detectOtherMods(fake, "zv902");
     assert.deepEqual(conflict.blocking.map((f) => f.path), ["proc:pluginloaderd"]);
     fake.procs = [];
 
     mkdirSync(join(root, "data/helmi/releases"), { recursive: true });
     await assert.rejects(
-      () => assertNoOtherMods(fake),
+      () => assertNoOtherMods(fake, "zv902"),
       (e: unknown) => e instanceof OtherModInstalledError && /helmi-mod/.test(e.message) && /\/data\/helmi/.test(e.message),
     );
 
     rmSync(join(root, "data/helmi"), { recursive: true });
     rmSync(join(root, "vendor/lib64/gps.default.so"));
     symlinkSync("/data/evil.so", join(root, "vendor/lib64/gps.default.so"));
-    const rep = await detectOtherMods(fake);
+    const rep = await detectOtherMods(fake, "zv902");
     assert.ok(rep.blocking.some((f) => f.path === "/vendor/lib64/gps.default.so" && f.kind === "shim"));
   } finally {
     rmSync(base, { recursive: true, force: true });
@@ -209,11 +233,11 @@ test("detectOtherMods rejects failed or incomplete probes", async () => {
     pull: async () => new Uint8Array(),
   };
   await assert.rejects(
-    () => detectOtherMods({ ...base, sh: async () => ({ out: "@@VENDOR_ROOT\n", code: 1 }) }),
+    () => detectOtherMods({ ...base, sh: async () => ({ out: "@@VENDOR_ROOT\n", code: 1 }) }, "zv902"),
     /could not inspect goggles/,
   );
   await assert.rejects(
-    () => detectOtherMods({ ...base, sh: async () => ({ out: "@@VENDOR_ROOT\nbuild.prop\n", code: 0 }) }),
+    () => detectOtherMods({ ...base, sh: async () => ({ out: "@@VENDOR_ROOT\nbuild.prop\n", code: 0 }) }, "zv902"),
     /could not inspect goggles/,
   );
 });
@@ -249,7 +273,7 @@ test("detectOtherMods inspects oversized gps.default.so prefix via pullStream an
       await onChunk(big.subarray(0, 128 * 1024));
       await onChunk(big.subarray(128 * 1024));
     },
-  });
+  }, "zv902");
   assert.ok(streamed.blocking.some((f) => f.path === "/vendor/lib64/gps.default.so" && f.detail.includes("LD_PRELOAD")));
 
   const unreadable = await detectOtherMods({
@@ -257,7 +281,7 @@ test("detectOtherMods inspects oversized gps.default.so prefix via pullStream an
     sh: async () => okProbe,
     push: async () => {},
     pull: async () => { throw new Error("file exceeds size limit"); },
-  });
+  }, "zv902");
   assert.deepEqual(unreadable.blocking, []);
   assert.deepEqual(unreadable.unreadable, ["/vendor/lib64/gps.default.so"]);
 });

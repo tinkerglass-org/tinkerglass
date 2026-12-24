@@ -311,3 +311,91 @@ test("enableAdb on the N3: a late switch counts, also when only the new device i
   assert.equal(r.cmdId, firmware.platforms.zv300.blackbox.cmd_id);
   assert.equal(n3Commands(sent).filter((c) => c === ADB_COMMAND).length, 1, "never resent");
 });
+
+// ---- the O4 Air Unit (za530): identified by its USB product name, unlocked over dji_blackbox ----
+
+const AIR = firmware.platforms.za530;
+/** A fake O4 that emits its ZA530 beacon and answers blackbox 19/31 with the rc in the LAST payload
+ *  byte; the run step (sh <script>) drops USB, as the real gadget re-composition does. */
+function fakeAirSession(productName = "O4 Air Unit", rcFor: (cmd: string) => number = () => 0x00, beaconMs = 0) {
+  const bb = AIR.blackbox;
+  const beacon = () => frame([AIR.adb_unlock.beacon.sender, bb.sender, 0, 0, 0x40,
+    AIR.adb_unlock.beacon.cmd_set, AIR.adb_unlock.beacon.cmd_id, ...new TextEncoder().encode("ZA530-7777"), 0]);
+  const inbox: Uint8Array[] = [beacon()];
+  const sent: Uint8Array[] = [];
+  let gone = false;
+  let lastBeacon = Date.now();
+  const state = { closed: 0 };
+  const cmdOf = (pkt: Uint8Array) => new TextDecoder().decode(pkt.subarray(15, pkt.length - 3)).replace(/^foo;/, "");
+  const dev = {
+    productName,
+    configuration: fakeDevice([bulkIf(4, 4, 5)]).configuration,
+    async open() {}, async close() { state.closed++; }, async selectConfiguration() {},
+    async claimInterface() {}, async releaseInterface() {},
+    // poll-based, like airadb.test.ts: a null-data read yields the loop, so a stopped reader exits
+    async transferIn() {
+      if (gone) throw new Error("device gone");
+      // beaconMs: the beacon repeats (the real unit's is 1 Hz), for a host that reads it more than once
+      if (beaconMs && !inbox.length && Date.now() - lastBeacon >= beaconMs) { lastBeacon = Date.now(); inbox.push(beacon()); }
+      const r = inbox.shift();
+      if (!r) { await new Promise((ok) => setTimeout(ok, 5)); return { status: "ok", data: null }; }
+      return { status: "ok", data: new DataView(r.buffer, r.byteOffset, r.byteLength) };
+    },
+    async transferOut(_ep: number, data: BufferSource) {
+      if (gone) throw new Error("device gone");
+      const copy = new Uint8Array(ArrayBuffer.isView(data) ? new Uint8Array(data.buffer, data.byteOffset, data.byteLength) : new Uint8Array(data));
+      sent.push(copy);
+      if (copy[9] === bb.cmd_set && copy[10] === bb.cmd_id) {
+        const cmd = cmdOf(copy);
+        if (cmd.startsWith("sh ")) { gone = true; return { status: "ok", bytesWritten: copy.length }; }   // the run step re-composes USB: no reply
+        inbox.push(frame([bb.target, bb.sender, copy[6], copy[7], 0xc0, bb.cmd_set, bb.cmd_id, 0x02, rcFor(cmd)]));
+      }
+      return { status: "ok", bytesWritten: copy.length };
+    },
+  } as unknown as USBDevice;
+  const usb = { async getDevices() { return gone ? [] : [dev]; }, addEventListener() {}, removeEventListener() {} } as unknown as USB;
+  return { usb, dev, sent, state, cmdOf };
+}
+const airCommands = (sent: Uint8Array[], cmdOf: (p: Uint8Array) => string) =>
+  sent.filter((p) => p[9] === AIR.blackbox.cmd_set).map(cmdOf);
+
+test("enableAdb routes an O4 air unit to the dji_blackbox unlock by its USB product name", async () => {
+  const s = fakeAirSession();
+  const r = await enableAdb(s.usb, { log: () => {}, pick: async () => s.dev, confirmFirmware: async () => true });
+  assert.equal(r.alreadyEnabled, false);
+  assert.equal(r.firmware.platform, "za530");
+  assert.equal(r.deviceName, "ZA530-7777", "the beacon's device id");
+  const cmds = airCommands(s.sent, s.cmdOf);
+  assert.ok(cmds.includes("test -x /system/bin/adbd"), "the recon probes ran");
+  assert.ok(cmds.some((c) => c.startsWith("mkdir -p") && c.includes(AIR.adb_unlock.script)), "the script was staged");
+  assert.ok(cmds.includes(`test -f ${AIR.adb_unlock.script_path}`), "and verified");
+  assert.ok(cmds.at(-1)!.startsWith(`sh ${AIR.adb_unlock.script_path}`), "and run last");
+  assert.equal(s.state.closed, 1, "the device was closed");
+});
+
+// what the CLI's callback does without --yes: only a supported firmware goes on
+const cliConfirm = async (fw: { status: string }) => fw.status === "supported";
+
+test("an O4 unlock asks no firmware question: the beacon has no version, the probes are the gate", async () => {
+  const s = fakeAirSession();
+  let asked = 0;
+  const r = await enableAdb(s.usb, { log: () => {}, pick: async () => s.dev, confirmFirmware: async (fw) => { asked++; return cliConfirm(fw); } });
+  assert.equal(asked, 0);
+  assert.equal(r.firmware.platform, "za530");
+  assert.ok(airCommands(s.sent, s.cmdOf).at(-1)!.startsWith(`sh ${AIR.adb_unlock.script_path}`), "the unlock ran");
+});
+
+test("an O4 whose USB product name gives no hint is recognised by its beacon in the handshake", async () => {
+  const s = fakeAirSession("", () => 0x00, 200);
+  const r = await enableAdb(s.usb, { log: () => {}, pick: async () => s.dev, confirmFirmware: cliConfirm });
+  assert.equal(r.firmware.platform, "za530");
+  assert.equal(r.deviceName, "ZA530-7777");
+  assert.ok(airCommands(s.sent, s.cmdOf).at(-1)!.startsWith(`sh ${AIR.adb_unlock.script_path}`), "the unlock ran");
+  assert.equal(s.state.closed, 1, "the device was closed");
+});
+
+test("enableAdb aborts an O4 unlock, writing nothing, when a required probe fails", async () => {
+  const s = fakeAirSession("O4-AirUnit", (cmd) => cmd === "test -x /system/bin/adbd" ? 0xe0 : 0x00);
+  await assert.rejects(enableAdb(s.usb, { log: () => {}, pick: async () => s.dev, confirmFirmware: async () => true }), /adbd present/);
+  assert.ok(!airCommands(s.sent, s.cmdOf).some((c) => c.startsWith("mkdir -p")), "no write was attempted");
+});

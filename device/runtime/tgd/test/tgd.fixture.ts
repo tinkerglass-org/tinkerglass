@@ -9,6 +9,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { linuxC } from "../../../../host/testing.ts";
 import { device } from "../../../../host/core/src/contract.ts";
+import firmware from "../../../../contract/firmware.json" with { type: "json" };
 import { fileURLToPath } from "node:url";
 import { buildHostTgd, fakeEnv, makeFakeRoot } from "./hostbuild.ts";
 import { describeLeftovers, killAll, leftovers, reap, tmpDir } from "../../../../host/leftovers.ts";
@@ -19,8 +20,11 @@ const { after, afterEach, before } = linuxC;
 export const REPO = resolve(dirname(fileURLToPath(import.meta.url)), "../../../..");
 export const BIN_DIR = tmpDir("tgd-bin-");
 export const TGD = join(BIN_DIR, "tgd");
+/** The goggles tgd is built for in this test file (TG_TEST_TGD_PLATFORM, set before this module
+ *  loads: tgd-headless.test.ts); the Goggles 3 when unset. */
+export const PLATFORM = process.env.TG_TEST_TGD_PLATFORM || undefined;
 
-before(() => buildHostTgd(REPO, TGD));
+before(() => buildHostTgd(REPO, TGD, PLATFORM));
 after(() => rmSync(BIN_DIR, { recursive: true, force: true }));
 
 // ---- fixtures ----------------------------------------------------------------
@@ -53,6 +57,15 @@ export function makeRoot(base = tmpdir()): Root {
   roots.push(dir);
   makeFakeRoot(dir);
   return { dir, env: fakeEnv(dir) };
+}
+
+/** The init file a stanza platform's boot start needs (contract boot_stanza): a stock file with
+ *  the stanza openO4 appends (its exec line holds the contract's boot_stanza_marker), or with
+ *  `body` alone in its place. */
+export function plantStanza(r: Root, path: string, body?: string): void {
+  mkdirSync(join(r.dir, dirname(path)), { recursive: true });
+  const stanza = `service tinkerglass_boot ${firmware.platforms.za530.boot_stanza_marker}\n    disabled\n    oneshot\n    seclabel u:r:dji_services:s0\n`;
+  writeFileSync(join(r.dir, path), `on boot\n    start adbd\n\n${body ?? stanza}`);
 }
 
 export const withEnv = (r: Root, env: NodeJS.ProcessEnv): Root => ({ ...r, env: { ...r.env, ...env } });
@@ -88,7 +101,7 @@ export const sha = (b: Buffer | string) => createHash("sha256").update(b).digest
 export interface StageFile { path: string; data: string | Buffer; mode?: string; label?: string }
 
 /** Write a stage dir and return its device path. */
-export function stage(r: Root, opts: { version?: string; sdk?: string; rc?: boolean; rcData?: string; extra?: string[]; files?: StageFile[]; binaries?: Record<string, Buffer>; corrupt?: string; hub?: string; link?: string } = {}) {
+export function stage(r: Root, opts: { version?: string; sdk?: string; rc?: boolean; rcData?: string; extra?: string[]; files?: StageFile[]; binaries?: Record<string, Buffer>; corrupt?: string; hub?: string; link?: string; rescue?: string; services?: Record<string, string> } = {}) {
   const st = join(r.dir, "data/tinkerglass/stage");
   rmSync(st, { recursive: true, force: true });
   const files: StageFile[] = opts.files ?? [
@@ -101,6 +114,9 @@ export function stage(r: Root, opts: { version?: string; sdk?: string; rc?: bool
   ];
   if (opts.hub !== undefined) files.push({ path: "core/bin/tinkerglass_hub", data: opts.hub, mode: "0755", label: "exec" });
   if (opts.link !== undefined) files.push({ path: "core/bin/tinkerglass_link", data: opts.link, mode: "0755", label: "exec" });
+  if (opts.rescue !== undefined) files.push({ path: "core/bin/tinkerglass_rescue", data: opts.rescue, mode: "0755", label: "exec" });
+  for (const [id, script] of Object.entries(opts.services ?? {}))
+    files.push({ path: `mods/${id}/bin/${id}`, data: script, mode: "0755", label: "exec" });
   for (const f of files) f.data = opts.binaries?.[f.path] ?? f.data;
   const lines = ["tinkerglass-index 1", `version ${opts.version ?? "0.1.0"}`];
   lines.push(`id ${sha(files.map((f) => f.path + sha(f.data)).join()).slice(0, 8)}`, `sdk ${opts.sdk ?? device.sdk}`);
@@ -114,6 +130,9 @@ export function stage(r: Root, opts: { version?: string; sdk?: string; rc?: bool
   lines.push("mod core.display 0.1.0 core", "mod demo 1.0.0 hook", "dir display", "dir demo");
   if (opts.hub !== undefined) lines.push("mod core.hub 1.0.0 core", "dir hub");
   if (opts.link !== undefined) lines.push("mod core.link 1.0.0 core", "dir link");
+  if (opts.rescue !== undefined) lines.push("mod core.rescue 1.0.0 core", "dir rescue");
+  for (const id of Object.keys(opts.services ?? {}))
+    lines.push(`mod ${id} 0.1.0 hook`, `dir ${id}`, `service ${id} mods/${id}/bin/${id}`);
   if (opts.rc !== false) lines.push("boot_rc boot.rc");
   lines.push(...(opts.extra ?? []));
   writeFileSync(join(st, "index"), lines.join("\n") + "\n");

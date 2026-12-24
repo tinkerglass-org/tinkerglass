@@ -136,7 +136,7 @@ test("a mod for two goggles models gets two archives, and each names its own mod
     [["tinkerglass-mod.zip", { zv902: "1.0.1600" }], ["tinkerglass-mod-zv300.zip", { zv300: "1.0.900" }]]);
   assert.deepEqual(platformManifests(manifest, "zv300").map(({ platform }) => platform), ["zv300"]);
   assert.throws(() => platformManifests(manifest, "za530"), /does not list platform za530/);
-  assert.throws(() => platformManifests({ ...manifest, platforms: { za530: "1.0.0" } } as never), /cannot build for/);
+  assert.throws(() => platformManifests({ ...manifest, platforms: { zz999: "1.0.0" } } as never), /cannot build for/);
 });
 
 test("a direct download takes the archive for the goggles, or the one with the digest asked for", async () => {

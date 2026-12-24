@@ -1,8 +1,8 @@
 // Session progress and boot start, as the CLI and the web app show them (pure parts).
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { bootStartNote, bootStartPause, bootStartState, bootStartText, failedStarts, lastBoot } from "../src/bootstart.ts";
-import { device } from "../src/contract.ts";
+import { bootOffText, bootStanzaProblem, bootStartNote, bootStartPause, bootStartSafe, bootStartState, bootStartText, failedStarts, lastBoot } from "../src/bootstart.ts";
+import { device, firmwareInfo } from "../src/contract.ts";
 import { SessionMode } from "../src/gen/tinkerglass-control.ts";
 import { bootUnconfirmed, enterUsbMode, uninstall, usbSwitchWanted } from "../src/install.ts";
 import type { LinkGoggles } from "../src/goggles.ts";
@@ -80,12 +80,78 @@ test("boot start note: one text for tg and the app, numbers from the contract", 
 test("boot start state: off, on, paused (ladder, firmware update, wiped hook), unavailable", () => {
   assert.equal(bootStartState(st({}), true), "off");
   assert.equal(bootStartState(st({ armed: true }), true), "on");
-  assert.equal(bootStartState(st({ armed: true }), false), "unavailable");
+  assert.equal(bootStartState(st({}), false), "unavailable");
+  // armed by hand where the firmware entry offers none (the O4's opt-in): its state, so it can go off
+  assert.equal(bootStartState(st({ armed: true }), false), "on");
   assert.equal(bootStartState(st({ armed: true, attempts: 2 }), true), "paused");
   assert.match(bootStartPause(st({ armed: true, attempts: 2 }))!, /two starts/);
   assert.equal(bootStartState(st({ armed: true, build: { current: "b2", installed: "b1" } }), true), "paused");
   assert.equal(bootStartState(st({ armed: true, boot_trigger: false }), true), "paused");
+  assert.match(String(bootStartPause(st({ armed: true, boot_trigger: false }), "/vendor/etc/init/init.e3t.usb.rc")), /init\.e3t\.usb\.rc is missing or has no stanza that runs tgd boot .*openO4/);
+  // an unreadable stanza file (boot_trigger absent) does not stop init from running it: no pause
+  assert.equal(bootStartState(st({ armed: true, boot_trigger: null }), true), "on");
   assert.equal(bootStartState(st({ armed: true, tree: "/data/tinkerglass/run has mode 755, not 775" }), true), "on");
+});
+
+test("the O4's boot stanza problem: missing or without the stanza, unreadable, or none", () => {
+  const path = "/vendor/etc/init/init.e3t.usb.rc";
+  assert.match(String(bootStanzaProblem(st({ boot_trigger: false }), path)), /is missing or has no stanza that runs tgd boot/);
+  assert.match(String(bootStanzaProblem(st({ boot_trigger: null }), path)), /cannot be read in the session domain/);
+  assert.equal(bootStanzaProblem(st({ boot_trigger: true }), path), null);
+  assert.equal(bootStanzaProblem(st({ boot_trigger: false }), null), null, "the Goggles 3 have no stanza");
+  assert.equal(bootStanzaProblem(null, path), null);
+});
+
+test("boot start state: the safe band between on and paused (the O4: safe at 3, pause at 5)", () => {
+  const o4 = firmwareInfo("01.00.0400", "za530");
+  const at = (attempts: number, info: string | null = null) => st({ armed: true, attempts, attempts_max: o4.bootAttemptsMax, info });
+  assert.deepEqual([0, 2, 3, 4, 5].map((n) => bootStartState(at(n), o4.bootStart, o4.bootAttemptsSafe)), ["on", "on", "safe", "safe", "paused"]);
+  assert.match(bootStartSafe(at(3), o4.bootAttemptsSafe)!, /three starts .* held back/);
+  assert.equal(bootStartSafe(at(5), o4.bootAttemptsSafe), null, "at the max it pauses instead");
+  // the boot in flight is not one of them (tgd gives the attempt back when it is healthy)
+  assert.equal(bootStartState(at(3, "mode=boot tgd=1 ui=0 started=1000 healthy=0"), o4.bootStart, o4.bootAttemptsSafe), "on");
+  // no safe band (safe equals max): never safe mode
+  const g3 = firmwareInfo("01.00.1600", "zv902");
+  assert.equal(bootStartSafe(st({ armed: true, attempts: 1 }), g3.bootAttemptsSafe), null);
+  assert.equal(bootStartNote("here", g3).safe, null);
+  assert.match(bootStartNote("here", o4).safe!, /three starts/);
+  assert.match(bootStartText("with tg boot on", o4), /five starts in a row failed/);
+  assert.equal(lastBoot(st({ last_boot: "2026-12-21T08:00:00.000Z safe mode: mod services off after repeated unhealthy starts" }))!.tone, "warn");
+});
+
+test("boot start note: the Goggles' wording stays, the O4's names BIND and no stock menu, BACK or /cache", () => {
+  const goggles = {
+    what: "The mods start by themselves at every normal power-on, about 20 s in, after the stock menu.",
+    oneBoot: ["you tap BACK repeatedly in the first ~25 s after power-on", "the goggles start in charging mode (switched off on USB)", "DJI is about to test a firmware update"],
+    untilOn: ["DJI updated the goggles' firmware", "DJI cleared the goggles' cache"],
+  };
+  for (const fw of [undefined, firmwareInfo("01.00.1600", "zv902"), firmwareInfo("01.00.0900", "zv300")]) {
+    const n = bootStartNote("here", fw);
+    assert.equal(n.what, goggles.what);
+    assert.deepEqual(n.oneBoot.items, goggles.oneBoot);
+    assert.deepEqual(n.untilOn.items.slice(1), goggles.untilOn);
+  }
+  const o4 = firmwareInfo("01.00.0400", "za530");
+  assert.equal(o4.bypassKey, true, "BIND is read by its events during the bypass window (contract bypass_key_read)");
+  assert.deepEqual(o4.bypassKeyTap, { label: "BIND", fromS: 10, toS: 20 });
+  const n = bootStartNote("here", o4), text = bootStartText("with tg boot on", o4);
+  assert.equal(n.what, "The mods start by themselves at every normal power-on.");
+  assert.deepEqual(n.oneBoot.items, ["you tap BIND repeatedly from about 10 to 20 s after power-on", "the unit boots from USB power only (charger mode)"]);
+  // the label and the times are the contract's
+  const other = bootStartNote("here", { ...o4, bypassKeyTap: { label: "PAIR", fromS: 5, toS: 9 } });
+  assert.equal(other.oneBoot.items[0], "you tap PAIR repeatedly from about 5 to 9 s after power-on");
+  // a platform whose key read is not seen working is not told to use it
+  assert.deepEqual(bootStartNote("here", { ...o4, bypassKey: false }).oneBoot.items, ["the unit boots from USB power only (charger mode)"]);
+  assert.deepEqual(n.untilOn.items.slice(1), ["DJI updated the unit's firmware", `the init stanza that runs tgd boot (${o4.bootStanza}) is gone`]);
+  assert.doesNotMatch(text, /BACK|goggles|stock menu|cache|firmware update/);
+  // the pause and the last boot say the same
+  const moved = st({ armed: true, build: { current: "b2", installed: "b1" } });
+  assert.equal(bootStartPause(moved), "the goggles' firmware changed since the install");
+  assert.equal(bootStartPause(moved, o4.bootStanza, o4.headless), "the unit's firmware changed since the install");
+  assert.equal(lastBoot(st({ last_boot: "bypassed: BACK at power-on" }))!.text, "Skipped: BACK at power-on");
+  assert.equal(lastBoot(st({ last_boot: "bypassed: button at power-on" }))!.text, "Skipped: a button pressed during boot");
+  assert.equal(bootOffText(firmwareInfo("01.00.1600", "zv902").bootStanza), "boot start off (the trigger is removed)");
+  assert.equal(bootOffText(o4.bootStanza), `boot start off (disarmed; the stanza in ${o4.bootStanza} stays and starts nothing)`);
 });
 
 test("the boot start in flight has not failed yet", () => {

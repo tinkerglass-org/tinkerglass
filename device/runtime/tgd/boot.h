@@ -17,8 +17,12 @@ int boot_mode_skip(char *why, size_t n);
 /* 1 when both trigger files are present, intact and carry our command. */
 int boot_trigger_present(void);
 /* 0 when this domain may not read the trigger files (the ADB shell where SELinux stays enforcing:
- * /cache is cache_file); boot_trigger_present() then says nothing. */
+ * /cache is cache_file; on a stanza platform the stanza's file); boot_trigger_present() then says
+ * nothing. */
 int boot_trigger_readable(void);
+/* On a stanza platform, -1 with why in err (logged) when its file is missing, has no stanza that
+ * runs our tgd, or cannot be read here: arming needs the stanza. 0 otherwise and elsewhere. */
+int boot_stanza_problem(char *err, size_t n);
 /* Plant (merge) both files for the next boot and verify them by reading back.
  * 0 ok, -1 with a reason in the log, BOOT_TRIGGER_FOREIGN when a saved command
  * that is not ours is pending (it is never overwritten). */

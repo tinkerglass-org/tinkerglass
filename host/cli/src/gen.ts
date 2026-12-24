@@ -18,6 +18,17 @@ const str = (s: string | number) => JSON.stringify(s);
 
 interface PlatformContract {
   selinux_state?: string[];
+  headless?: boolean;
+  bypass_key_code?: number;
+  session_access?: string;
+  install_domain?: string;
+  remount_command?: string;
+  persistent_install?: boolean;
+  usb_mode?: boolean;
+  boot_trigger?: string;
+  boot_stanza?: string;
+  boot_stanza_marker?: string;
+  rescue?: Record<string, string | number>;
   limits?: Record<string, number>;
   install_flat?: { vendor_prefix: string; loader: string; boot_rc: string; data_current: string };
 }
@@ -85,7 +96,7 @@ export function genHeader(platform: string = targetPlatform()): string {
     L.push(`#define TG_KEY_${up(k)}_CODE ${v.code}`);
   }
   const bypass = (device.keys as Record<string, { code: number }>)[device.bypass_key];
-  L.push(`#define TG_BYPASS_KEY_CODE ${bypass.code}`);
+  L.push(`#define TG_BYPASS_KEY_CODE ${own?.bypass_key_code ?? bypass.code}`);
   for (const [k, v] of Object.entries(device.motion)) L.push(`#define TG_MOTION_${up(k)} ${typeof v === "number" ? v : str(v)}`);
   L.push("");
   L.push("", "/* usb: DJI's ids and modes, and the tinkerglass USB mode */");
@@ -102,6 +113,48 @@ export function genHeader(platform: string = targetPlatform()): string {
     L.push("/* the flat layout (contract/firmware.json install_flat): programs and libraries are TG_FLAT_PREFIX<name> */", "#define TG_FLAT 1",
       `#define TG_FLAT_PREFIX ${str(flat.vendor_prefix)}`, `#define TG_FLAT_LOADER ${str(flat.loader)}`, `#define TG_FLAT_TGD ${str(tgd)}`, "");
   }
+  if (own?.headless)
+    L.push("/* no screen and no stock UI (contract/firmware.json headless): the session runs core processes and services only */",
+      "#define TG_HEADLESS 1", "");
+  if (own?.session_access === "domain")
+    L.push("/* SELinux stays enforcing (session_access domain): the host's server runs every tgd command in TG_INIT_SESSION_DOMAIN */",
+      "#define TG_SESSION_DOMAIN_ACCESS 1", "");
+  else if (own?.session_access !== undefined && own.session_access !== "permissive")
+    throw new Error(`contract firmware ${platform}: unknown session_access ${own.session_access}`);
+  if (own?.install_domain === "server")
+    L.push("/* the session domain may not remount /vendor (install_domain server): core.link runs tgd's /vendor writers in its own domain, over ADB only */",
+      "#define TG_INSTALL_DOMAIN_SERVER 1", "");
+  else if (own?.install_domain !== undefined && own.install_domain !== "session")
+    throw new Error(`contract firmware ${platform}: unknown install_domain ${own.install_domain}`);
+  if (own?.remount_command)
+    L.push("/* the bare remount syscall is refused here (remount_command): tgd falls back to the stock program */",
+      `#define TG_REMOUNT_COMMAND ${str(own.remount_command)}`, "");
+  if (own?.persistent_install === false)
+    L.push("/* no persistent install and so no boot start (persistent_install false): tgd runs from RAM only and",
+      " * must never plant or keep a /cache boot trigger, whatever a leftover armed flag says (boot.c); tgd arm",
+      " * refuses and tgd boot starts no session (tgd.c, session.c) */",
+      "#define TG_NO_PERSISTENT_INSTALL 1", "");
+  if (own?.rescue) {
+    L.push("/* core.rescue's procedure (rescue): this platform runs it in every session band */");
+    for (const [k, v] of Object.entries(own.rescue)) if (!k.startsWith("$")) L.push(`#define TG_RESCUE_${up(k)} ${typeof v === "number" ? v : str(v)}`);
+    L.push("");
+  }
+  if (own?.usb_mode === false)
+    L.push("/* no tinkerglass USB mode here (usb_mode false): tgd leaves it off at boot unless `tgd usb on` set it */",
+      "#define TG_USB_MODE_DEFAULT_OFF 1", "");
+  if (own?.boot_trigger === "vendor_init_stanza") {
+    if (!own.boot_stanza || !own.boot_stanza_marker || !own.limits?.boot_stanza_bytes)
+      throw new Error(`contract firmware ${platform}: boot_trigger vendor_init_stanza needs boot_stanza, boot_stanza_marker and limits.boot_stanza_bytes`);
+    // the stanza must exec the tgd this platform installs, or the marker check proves nothing
+    if (!own.boot_stanza_marker.includes(`${devicePaths.current}/${files.tgd} boot`))
+      throw new Error(`contract firmware ${platform}: boot_stanza_marker must run ${devicePaths.current}/${files.tgd} boot`);
+    L.push("/* boot start is a permanent /vendor init stanza (boot_trigger): the armed flag alone gates it, no /cache trigger;",
+      " * arming needs the stanza in its file (boot_stanza, a line with boot_stanza_marker), which tinkerglass does not plant */",
+      "#define TG_BOOT_TRIGGER_STANZA 1", `#define TG_BOOT_STANZA ${str(own.boot_stanza)}`,
+      `#define TG_BOOT_STANZA_MARKER ${str(own.boot_stanza_marker)}`, "");
+  }
+  else if (own?.boot_trigger !== undefined)
+    throw new Error(`contract firmware ${platform}: unknown boot_trigger ${own.boot_trigger}`);
   L.push(`#define TG_SCREEN_W ${device.screen.w}`);
   L.push(`#define TG_SCREEN_H ${device.screen.h}`);
   L.push("");

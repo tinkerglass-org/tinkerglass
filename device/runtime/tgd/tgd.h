@@ -13,6 +13,14 @@
 #define TG_BUILD_VERSION "dev"
 #endif
 
+/* The device as tgd's and core.link's lines name it: an air unit (TG_HEADLESS) is not goggles. A
+ * line whose verb agrees with it has both forms under TG_HEADLESS instead. */
+#ifdef TG_HEADLESS
+#define TGD_UNIT "the unit"
+#else
+#define TGD_UNIT "the goggles"
+#endif
+
 /* Real path of a contract path, or of a file in a contract dir. */
 #define P(buf, abs) tgc_path((buf), sizeof(buf), (abs))
 #define PJ(buf, dir, name) tgc_join((buf), sizeof(buf), (dir), (name))
@@ -60,11 +68,13 @@ int tgd_tree_ensure(const idx_t *x, char *err, int n);
 /* Same, read-only. */
 int tgd_tree_check(const idx_t *x, char *err, int n);
 
-/* The core processes (cores.c): core.hub's and core.link's, started and supervised by the
+/* The core processes and supervised mod services (cores.c), started and supervised by the
  * session. */
 typedef struct tgd_core {
-    const char *name;          /* for the log: "hub", "link" */
-    char path[TGC_PATH_MAX];   /* <resolved version dir>/TG_FILE_HUB or TG_FILE_LINK */
+    char name[IDX_TOKEN];      /* for the log: "hub", "link", or mod id */
+    char mod_id[IDX_TOKEN];    /* non-empty for a mod service (sets TG_MOD_ID / TG_*_DIR) */
+    char version_dir[TGC_PATH_MAX];
+    char path[TGC_PATH_MAX];   /* <resolved version dir>/<relpath> */
     char argv0[64];
     char arg[TGC_PATH_MAX];    /* its one argument, "" for none (the link: the version dir) */
     int enabled;               /* the index lists it, and the session isn't ending */
@@ -73,14 +83,16 @@ typedef struct tgd_core {
     int64_t started, next, term_at;
     long backoff_ms;
 } tgd_core;
-#define TGD_CORES 2
-typedef struct tgd_cores { tgd_core c[TGD_CORES]; } tgd_cores;
+#define TGD_CORES (3 + IDX_MAX_SERVICES)   /* hub, link, rescue, the services */
+typedef struct tgd_cores { tgd_core c[TGD_CORES]; int n; } tgd_cores;
 void cores_setup(tgd_cores *s, const char *version_dir, const idx_t *x);
+void cores_safe_mode(int on);   /* hold the mod services back in every later cores_setup */
 void cores_poll(tgd_cores *s);    /* start when due, notice a death (never blocks) */
 void cores_term(tgd_cores *s);    /* SIGTERM, no more restarts (never blocks) */
 void cores_term_link(tgd_cores *s);  /* the link only: before the menu's apps are stopped */
 void cores_finish(tgd_cores *s);  /* wait, kill what is left, run the IMU stopper if needed (bounded) */
-int cores_is_core(const char *base);  /* a core process' binary name (not an app of the menu) */
+int cores_healthy(const tgd_cores *s, char *report, size_t n);  /* 1 when every enabled one runs (headless health) */
+int cores_is_core(const tgd_cores *s, const char *exe, const char *base);  /* a supervised process (exe: its path, base: its name) */
 
 int cmd_session(int boot, int detach, int handover);
 /* selinux.c: clear the kernel's enforce flag (`tgd boot`, the host's server over ADB); `who` names
@@ -91,6 +103,9 @@ int selinux_enforcing(void);
 int cmd_commit(const char *stage, int ram, const char *id);
 int cmd_finalize(const char *expect, const char *id, int arm);
 /* arm/disarm boot start; -1 with err */
+/* -1 with why in err where the platform has no boot start at all (TG_NO_PERSISTENT_INSTALL), else 0:
+ * checked before anything that arms changes state */
+int tgd_no_boot_start(char *err, size_t n);
 int tgd_arm(int on, char *err, size_t n);
 int cmd_rollback(const char *from, const char *id, const char *to);
 int cmd_uninstall(int purge);

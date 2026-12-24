@@ -2,7 +2,7 @@
 // Run: pnpm test (or tsx --test device/runtime/tgd/test/tgd-boot.test.ts)
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fakeMem, MEM_A, MEM_B } from "./hostbuild.ts";
 import { leftovers } from "../../../../host/leftovers.ts";
@@ -231,6 +231,21 @@ describe("boot", () => {
     assert.equal(read(r, "data/tinkerglass/state/attempts").trim(), "0");
   });
 
+  test("the attempts counter is a fixed-size record, advanced in place", async () => {
+    const r = makeRoot();
+    installArmed(r);
+    const attempts = join(r.dir, "data/tinkerglass/state/attempts");
+    assert.equal(statSync(attempts).size, 32, "arm writes the fixed record");
+    const inode = statSync(attempts).ino;
+    r.env.TG_TEST_HEALTH_MS = "60000";
+    const c = session(r, "boot");
+    await until(() => read(r, "data/tinkerglass/state/attempts").trim() === "1");
+    assert.equal(statSync(attempts).size, 32);
+    assert.equal(statSync(attempts).ino, inode, "the count advanced in place, not by a new file");
+    tgd(r, "stop");
+    await exited(c);
+  });
+
   test("the USB switch runs detached and holds no session lock", async () => {
     const r = makeRoot();
     installArmed(r);
@@ -345,6 +360,8 @@ describe("boot", () => {
     assert.equal(read(r, "data/tinkerglass/state/attempts").trim(), "2");
     assert.match(read(r, "data/tinkerglass/state/last_boot"), /paused until/);
     assert.equal(triggerPresent(r), false, "the ladder removes the trigger");
+    await exited(session(r, "boot"));
+    assert.match(read(r, "data/tinkerglass/log/tinkerglass.log"), /boot: 2 starts without a healthy UI, boot start paused/);
     const uiStarts = read(r, "ui.log").split("\n").filter((l) => l.startsWith("start")).length;
     await exited(session(r, "boot"));
     assert.match(read(r, "data/tinkerglass/state/last_boot"), /paused/);

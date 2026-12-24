@@ -215,7 +215,11 @@ int cmd_leave_ram(void) {
         tgd_fail("RAM try ended, but the stock UI does not run (init did not start it)");
         return 3;
     }
+#ifdef TG_HEADLESS
+    puts(was ? "RAM try ended: the version on /vendor (if any) is current again" : "no RAM try was running");
+#else
     puts(was ? "RAM try ended: the stock UI is back; the version on /vendor (if any) is current again" : "no RAM try was running");
+#endif
     return 0;
 }
 
@@ -452,7 +456,7 @@ int cmd_commit(const char *stage_arg, int ram, const char *forced_id) {
         if (vendor_free() < need && plat_is_tmpfs(root)) {
             idx_free(&x);
             return tgd_fail("not enough space on /vendor (%lld KB needed): end the RAM try first "
-                            "(restart the goggles or tg dev push --undo), then retry", total / 1024);
+                            "(restart " TGD_UNIT " or tg dev push --undo), then retry", total / 1024);
         }
         if (vendor_free() < need && check_root() == 0) {
             char cur[96], rollback[96] = "";
@@ -473,6 +477,19 @@ int cmd_commit(const char *stage_arg, int ram, const char *forced_id) {
     /* switch between RAM and /vendor only after the stage is known good */
     if ((ram ? enter_ram(err, sizeof err) : leave_ram(err, sizeof err)) < 0) { idx_free(&x); return tgd_fail("%s", err); }
     g_ram = ram;
+#ifdef TG_BOOT_TRIGGER_STANZA
+    /* The stanza runs tgd boot at every boot and the armed flag alone decides, so a flag from
+     * before this install would start it unasked: a persistent commit disarms before it writes,
+     * and only the install's own settle (or tg boot on) arms again. */
+    if (!ram) {
+        char a[TGC_PATH_MAX];
+        PJ(a, TG_PATH_STATE, TG_FILE_ARMED);
+        if (tgc_exists(a)) {
+            if (tgd_arm(0, err, sizeof err) < 0) { idx_free(&x); return tgd_fail("%s", err); }
+            tgc_log('I', "tgd", "commit: boot start off until this install's settle or tg boot on arms it");
+        }
+    }
+#endif
     if (tgd_current_dir(old, sizeof old) < 0) {
         idx_free(&x);
         return tgd_fail("cannot read %s: %s", TG_PATH_CURRENT, strerror(errno));
@@ -557,6 +574,8 @@ int cmd_finalize(const char *expect, const char *id, int arm) {
     if (tgd_current_dir(cur, sizeof cur) < 0) return tgd_fail("cannot read %s: %s", TG_PATH_CURRENT, strerror(errno));
     if (!cur[0]) return tgd_fail("nothing installed");
     if (expect && strcmp(cur, expect)) return tgd_fail("current is %s, not %s: a later install replaced it", cur, expect);
+    char nerr[200];
+    if (expect && arm == 1 && tgd_no_boot_start(nerr, sizeof nerr) < 0) return tgd_fail("%s", nerr);   /* before the receipt changes */
     if (id && !read_receipt(cur, id, NULL)) return tgd_fail("a later install replaced it, or the install ID is missing");
     if (expect && !tgd_session_healthy(cur)) return tgd_fail("no healthy session running %s", cur);
     if (id && save_receipt(id, cur, "") != 0) return tgd_fail("cannot mark the version healthy");
@@ -610,8 +629,16 @@ int cmd_rollback(const char *from, const char *id, const char *to) {
     snprintf(path, sizeof path, "%s/%s/%s", root, other, TG_FILE_INDEX);
     idx_t x;
     /* idx_read: the target runs its own runtime, whose SDK may differ from this one's */
-    if (lstat(path, &st) < 0 || !S_ISREG(st.st_mode) || idx_read(&x, path, why, sizeof why) < 0)
+    if (lstat(path, &st) < 0 || !S_ISREG(st.st_mode)) return tgd_fail("invalid index for rollback target %s: %s", other, why);
+    if (idx_read(&x, path, why, sizeof why) < 0) {
+        /* a record only a later version knows: that version may need it at switch time */
+        if (idx_peek(&x, path, indexed, sizeof indexed) == 0) {
+            idx_free(&x);
+            return tgd_fail("rollback target %s has an index record this version does not know (%s): "
+                            "reinstall that version with tg install", other, why);
+        }
         return tgd_fail("invalid index for rollback target %s: %s", other, why);
+    }
     idx_dirname(&x, indexed, sizeof indexed);
     if (x.rc[0]) snprintf(rcsrc, sizeof rcsrc, "%s/%s/%s", root, other, x.rc);
     idx_free(&x);

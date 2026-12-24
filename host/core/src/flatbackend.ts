@@ -5,10 +5,10 @@
 import type { Backend, HostOpts } from "./backend.ts";
 import { device, type FirmwareInfo } from "./contract.ts";
 import { shq, shOk } from "./device.ts";
+import { makeFlatPlan } from "./flat.ts";
 import { installFlat, readFlatSnapshot, rollbackFlat, sweepFlat, uninstallFlat } from "./flatinstall.ts";
 import { domainTgd, endOldLauncher } from "./flatsession.ts";
 import { bootUnconfirmed, Conn, reloadSession, setBootMode, type BootMode, type SessionOpts, type SessionResult } from "./install.ts";
-import { makeFlatPlan } from "./flat.ts";
 import { makePlan } from "./plan.ts";
 import { assertNoOtherMods } from "./other-mods.ts";
 import { waitHealthy } from "./session.ts";
@@ -55,7 +55,7 @@ async function launch(c: Conn, fw: FirmwareInfo, run: ServiceRunner, o: SessionO
   return { ok: isHealthy(s), status: s };
 }
 
-const PARTS = { ram: false, usbMode: false, rollback: false } as const;
+const PARTS = { ram: false, usbMode: false, rollback: false, persistent: true } as const;
 
 /** Turns start at power-on on or off; no step in between opens anything (install.ts, setBootMode). */
 async function arm(c: Conn, fw: FirmwareInfo, run: ServiceRunner, on: boolean): Promise<string> {
@@ -108,8 +108,9 @@ export const flatBackend = (fw: FirmwareInfo): Backend => {
       opts.step?.("check");
       const plan = await makePlan(bundle, selection, fw.version, fw.platform);
       if (opts.target === "ram") throw new Error("a RAM install is not supported on this firmware: it installs flat into /vendor");
+      await makeFlatPlan(plan, fw);   // what it refuses, it refuses before the running session stops
       await opts.preflight?.();
-      await assertNoOtherMods(dev(c));
+      await assertNoOtherMods(dev(c), fw.platform);
       refuseKilled(await c.status());   // the start after the install would be refused
       return withService(opts, "installing", async (run) => {
         opts.step?.("prepare");
