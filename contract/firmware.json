@@ -45,6 +45,8 @@
       },
       "$comment_limits": "Limits that differ from device.json here. stock_ui_wait_s: the boot trigger can run before init has started the stock UI (measured on 01.00.0900).",
       "limits": { "ui_settle_s": 3, "stock_ui_wait_s": 60 },
+      "$comment_liveview": "A platform's liveview and liveview_clean blocks replace single values of device.json's (the media data channels Screen Cast reads). buffer_size: the media server of an N3 on 01.00.0900 logs 456 when it registers this channel, the other fields as on the Goggles 3. No receiver has been tried on an N3 yet.",
+      "liveview": { "buffer_size": 456 },
       "$comment_selinux": "No physical selinux_state address is known for zv300 yet, so SELinux stays enforcing and requirePermissive refuses installs and starts.",
       "selinux_state": [],
       "$comment_adb": "DUML 0x07/0x64 does not enable ADB on zv300; null refuses rather than sending Goggles 3 commands. ADB is enabled through the dji_blackbox command below instead.",
