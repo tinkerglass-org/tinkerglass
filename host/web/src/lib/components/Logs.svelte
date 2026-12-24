@@ -4,7 +4,7 @@
   import { devPath } from "#core/contract.ts";
   import { collectReport } from "#core/report.ts";
   import {
-    countLogLevels, extractLogComponents, filterLogLines, isNearBottom, levelCode, parseLogText,
+    countLogLevels, createLogLoader, extractLogComponents, filterLogLines, isNearBottom, levelCode, parseLogText,
     type LogLevelFilter, type LogSource,
   } from "#web/log-view.ts";
 
@@ -17,42 +17,27 @@
   let copied = $state(false);
   let pinned = $state(true);
   let viewport = $state<HTMLDivElement | null>(null);
-  let loadSeq = 0;
-  let lastAppliedSeq = 0;
-  let sourceGen = 0;
   let copiedTimer: ReturnType<typeof setTimeout> | undefined;
+  const loader = createLogLoader((next) => { text = next; });
 
-  async function load(gen = sourceGen) {
-    const seq = ++loadSeq;
+  function load(gen = loader.gen) {
     const src = source;
-    if (src === "pc") {
-      if (gen !== sourceGen || seq < lastAppliedSeq) return;
-      lastAppliedSeq = seq;
-      text = untrack(() => app.lines).join("\n");
-      return;
-    }
-    const g = app.g;
-    if (!g) {
-      if (gen !== sourceGen || seq < lastAppliedSeq) return;
-      lastAppliedSeq = seq;
-      text = "";
-      return;
-    }
-    const next = src === "bridge"
-      ? await g.tail(devPath("run", "pcdisplay/bridge.log"), 400)
-      : await app.deviceLog(600);
-    if (gen !== sourceGen || seq < lastAppliedSeq) return;
-    lastAppliedSeq = seq;
-    text = next;
+    return loader.run(() => {
+      if (src === "pc") return untrack(() => app.lines).join("\n");
+      const g = app.g;
+      if (!g) return "";
+      return src === "bridge"
+        ? g.tail(devPath("run", "pcdisplay/bridge.log"), 400)
+        : app.deviceLog(600);
+    }, gen);
   }
 
   // the browser's own log needs no connection: it is what shows why there is none
   // a lost connection makes these fail: the overview says why, the log just stays as it is
   $effect(() => {
-    void source;
+    const src = source;
     void app.g;
-    const gen = ++sourceGen;
-    lastAppliedSeq = 0;
+    const gen = loader.syncSource(src);
     void load(gen).catch(() => {});
   });
   $effect(() => {
@@ -61,7 +46,7 @@
   $effect(() => {
     if (!follow || source === "pc") return;
     void app.g;
-    const gen = sourceGen;
+    const gen = loader.gen;
     let cancelled = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const schedule = () => {

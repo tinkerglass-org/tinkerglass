@@ -90,3 +90,44 @@ export function isNearBottom(scrollTop: number, clientHeight: number, scrollHeig
 export function levelCode(level: LogLevel): "D" | "I" | "W" | "E" {
   return CODE_MAP[level];
 }
+
+export interface LogLoader {
+  readonly gen: number;
+  /** Advance generation for a source or connection change; clears text only when source changes. */
+  syncSource(source: LogSource): number;
+  /** Run one load (sync or async) and apply its result unless superseded or failed. */
+  run(read: () => string | Promise<string>, gen?: number): Promise<boolean>;
+}
+
+export function createLogLoader(setText: (text: string) => void): LogLoader {
+  let sourceGen = 0;
+  let loadSeq = 0;
+  let lastAppliedSeq = 0;
+  let lastSource: LogSource | null = null;
+
+  function apply(gen: number, seq: number, next: string): boolean {
+    if (gen !== sourceGen || seq < lastAppliedSeq) return false;
+    lastAppliedSeq = seq;
+    setText(next);
+    return true;
+  }
+
+  return {
+    get gen() { return sourceGen; },
+    syncSource(source: LogSource): number {
+      if (lastSource !== source) {
+        lastSource = source;
+        setText("");
+      }
+      lastAppliedSeq = 0;
+      return ++sourceGen;
+    },
+    async run(read: () => string | Promise<string>, gen = sourceGen): Promise<boolean> {
+      if (gen !== sourceGen) return false;
+      const seq = ++loadSeq;
+      const result = read();
+      if (typeof result === "string") return apply(gen, seq, result);
+      return apply(gen, seq, await result);
+    },
+  };
+}
