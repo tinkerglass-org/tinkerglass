@@ -17,6 +17,7 @@ export interface KnownMod {
   name: string;
   summary: string;
   version: string;
+  prerelease?: boolean;
   manifest: Extract<Manifest, { schema: 3 }>;
   downloads: number;
   stars: number | null;
@@ -125,6 +126,7 @@ export async function listKnownMods(proxy: string, allReleases = false): Promise
     const tags = new Set<string>();
     const releases = item.releases.map((release: unknown) => {
       if (!record(release) || !validTag(release.tag) || !validCount(release.releaseId) || release.releaseId === 0 ||
+          (release.prerelease !== undefined && typeof release.prerelease !== "boolean") ||
           !record(release.mods)) throw new Error("invalid mod proxy release listing");
       const tag = release.tag;
       if (tags.has(tag)) throw new Error("duplicate mod proxy release tag");
@@ -147,6 +149,7 @@ export async function listKnownMods(proxy: string, allReleases = false): Promise
             throw new Error("invalid mod proxy release listing");
           return [{
             id, source, tag, sha256: variant.sha256, manifest, version: manifest.version,
+            ...(release.prerelease ? { prerelease: true } : {}),
             name: manifest.name, summary: manifest.summary,
             ...(variant.yanked !== undefined ? { yanked: variant.yanked } : {}),
           }];

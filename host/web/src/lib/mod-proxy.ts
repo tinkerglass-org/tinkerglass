@@ -4,7 +4,7 @@ import {
 } from "#core/mod/proxy.ts";
 import { modSource, type ModSource } from "#core/mod/source.ts";
 import { device, targetPlatform } from "#core/contract.ts";
-import { compatibleManifest } from "#web/mod-catalog.ts";
+import { compatibleManifest, isPreview } from "#web/mod-catalog.ts";
 import { assessTrust, isTrusted, NO_TRUST, untrustedError, type ModTrust } from "#core/mod/trust.ts";
 
 export type CatalogMod = KnownMod & { trust: ModTrust; trusted: boolean };
@@ -57,8 +57,9 @@ async function marketplaceRequest<T>(request: () => Promise<T>): Promise<T> {
   }
 }
 
-export const listKnownMods = async (): Promise<CatalogMod[]> => {
-  const mods = await marketplaceRequest(() => listMods(proxyUrl(), true));
+export const listKnownMods = async ({ showPrereleases = false } = {}): Promise<CatalogMod[]> => {
+  const listed = await marketplaceRequest(() => listMods(proxyUrl(), true));
+  const mods = showPrereleases ? listed : listed.filter((mod) => !isPreview(mod));
   const out = new Array<CatalogMod>(mods.length);
   let next = 0;
   const workers = Array.from({ length: Math.min(TRUST_CONCURRENCY, mods.length) }, async () => {
@@ -111,7 +112,7 @@ export async function addBrowserRepository(
   const proxy = proxyUrl();
   const tag = await marketplaceRequest(() => announceProxiedMod(proxy, source));
   const mods = await marketplaceRequest(() => listMods(proxy, true));
-  const releaseMods = mods.filter((item) => item.source.url === source.url && item.tag === tag);
+  const releaseMods = mods.filter((item) => item.source.url === source.url && item.tag === tag && !isPreview(item));
   const compatible = releaseMods.filter((mod) => mod.yanked === undefined &&
     compatibleManifest(mod.manifest, platform, firmware, false, sdk));
   if (!compatible.length) {

@@ -15,18 +15,25 @@ export const LOCAL_VERSION = "local";
 
 export interface VersionOption { value: string; label: string; disabled?: boolean }
 
+export const isPreview = (mod: Pick<KnownMod, "version" | "prerelease">) =>
+  mod.prerelease === true || !!prerelease(mod.version);
+
+// The first compatible release is also the default for recommendations and unpinned links.
+const releaseOrder = (a: KnownMod, b: KnownMod) =>
+  Number(isPreview(a)) - Number(isPreview(b)) || rcompare(a.version, b.version) || a.tag.localeCompare(b.tag);
+
 /** The goggles models a release's archive is for. */
 const goggles = ({ manifest }: { manifest?: Manifest }): string =>
   manifest?.schema === 3 ? Object.keys(manifest.platforms).map(platformName).join(", ") : "";
 
-/** Dropdown entries: the releases of one mod (newest first), then its local checkout. */
+/** Dropdown entries: stable releases, then previews, newest first in each group, then the local checkout. */
 export function versionOptions(
-  releases: (Pick<KnownMod, "tag" | "version" | "sha256"> & { yanked?: string; manifest?: Manifest })[],
+  releases: (Pick<KnownMod, "tag" | "version" | "sha256" | "prerelease"> & { yanked?: string; manifest?: Manifest })[],
   isInstalled: (release: Pick<KnownMod, "tag" | "sha256">) => boolean, local?: { manifest?: Manifest },
 ): VersionOption[] {
-  const latest = releases.find((mod) => mod.yanked === undefined && !prerelease(mod.version));
+  const latest = releases.find((mod) => mod.yanked === undefined && !isPreview(mod));
   const options = releases.map((mod): VersionOption => {
-    const notes = [mod === latest ? "latest" : "", isInstalled(mod) ? "installed" : ""].filter(Boolean);
+    const notes = [mod === latest ? "latest" : "", isPreview(mod) ? "preview" : "", isInstalled(mod) ? "installed" : ""].filter(Boolean);
     const variants = releases.filter((other) => other.tag === mod.tag).map(goggles);
     const variant = variants.length < 2 ? "" : ` · ${goggles(mod) && new Set(variants).size === variants.length ? goggles(mod) : mod.sha256}`;
     return { value: modVariantKey(mod), label: `v${mod.version}${notes.length ? ` (${notes.join(", ")})` : ""}${variant}` };
@@ -47,7 +54,7 @@ export function availableUpdates(mod: InstalledMod, choices: KnownMod[]): KnownM
   if (!mod.release || !valid(mod.version)) return [];
   const updates = choices.filter((choice) => choice.id === mod.id &&
     choice.source.url === mod.release!.identity.source && choice.yanked === undefined &&
-    !prerelease(choice.version) && gt(choice.version, mod.version));
+    !isPreview(choice) && gt(choice.version, mod.version));
   if (!updates.length) return [];
   updates.sort((a, b) => rcompare(a.version, b.version) || a.tag.localeCompare(b.tag) || a.sha256.localeCompare(b.sha256));
   return updates.filter((choice) => choice.version === updates[0].version);
@@ -88,7 +95,7 @@ export function catalogChoices<T extends KnownMod & { trusted: boolean }>(
   const compatible = compatibleReleases(listed, platform, firmware, allowUnknown, sdk);
   const selected = new Set(compatible);
   return mods.filter((mod) => selected.has(mod) || permitted.includes(mod) && isInstalledRelease(mod, installed))
-    .sort((a, b) => rcompare(a.version, b.version) || a.tag.localeCompare(b.tag));
+    .sort(releaseOrder);
 }
 
 export function compatibleManifest(manifest: Manifest, platform: string, firmware: string, allowUnknown = false, sdk = device.sdk): boolean {
@@ -103,7 +110,7 @@ export function compatibleManifest(manifest: Manifest, platform: string, firmwar
 export function compatibleReleases<T extends KnownMod>(mods: T[], platform: string, firmware: string, allowUnknown = false, sdk = device.sdk): T[] {
   return mods.filter((mod) => mod.yanked === undefined &&
     compatibleManifest(mod.manifest, platform, firmware, allowUnknown, sdk))
-    .sort((a, b) => rcompare(a.version, b.version) || a.tag.localeCompare(b.tag));
+    .sort(releaseOrder);
 }
 
 export function catalogReleases(mods: KnownMod[], variants: Record<string, string>): KnownMod[] {

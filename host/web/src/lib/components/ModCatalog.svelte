@@ -2,7 +2,7 @@
   import { onMount, tick, untrack } from "svelte";
   import { resolve } from "$app/paths";
   import { app } from "#web/app.svelte.ts";
-  import { PREVIEW_PR } from "#web/site.ts";
+  import { IS_DEV, PREVIEW_PR } from "#web/site.ts";
   import { device, targetPlatform } from "#core/contract.ts";
   import type { Manifest, ModMaturity } from "#core/mod/manifest.ts";
   import type { InstalledMod } from "#core/mod/installed.ts";
@@ -18,6 +18,7 @@
     compatibleManifest,
     filterMods,
     isInstalledRelease,
+    isPreview,
     needsReplacement,
     isUntrustedItem,
     mergeRepositories,
@@ -215,9 +216,17 @@
     if (source && !removed.includes(id) && !localActive(id) && `${source}\0${id}` in installedVariants) return source;
     return repositories[id] || source;
   }
+  // Only a deliberate choice on the card can add a preview, even when there's no stable release.
+  const canAutoSelect = (mod: KnownMod) => mod.yanked === undefined && !isPreview(mod);
   const available = $derived.by<ListedMod[]>(() => {
     if (!loaded) return [];
     const remote = mergeRepositories(releases, shownRepository);
+    // An unchecked preview cannot stand in for the installed mod's removal checkbox.
+    function hasReplacement(id: string) {
+      const release = remote.find((item) => item.id === id);
+      if (!release) return localMods.some((item) => item.id === id);
+      return canAutoSelect(release) || selected.includes(modSelectionKey(release)) || selectedLocal.includes(id);
+    }
     return [
       // a local checkout of a listed mod is one more version in that mod's dropdown
       ...localMods
@@ -227,8 +236,7 @@
         ? installed
             .filter((mod) =>
               needsReplacement(mod) || localUntrustedIds.has(mod.id)
-                ? !remote.some((item) => item.id === mod.id) &&
-                  !localMods.some((item) => item.id === mod.id)
+                ? !hasReplacement(mod.id)
                 : !(mod.local && localMods.some((item) => item.id === mod.id)) &&
                   !permitted.some(
                     (item) =>
@@ -342,7 +350,7 @@
     for (const item of available) {
       if (
         item.kind !== "remote" ||
-        item.mod.yanked !== undefined ||
+        !canAutoSelect(item.mod) ||
         (!legacyIds.has(item.mod.id) && !localUntrustedIds.has(item.mod.id)) ||
         preselected.has(item.mod.id)
       )
@@ -363,7 +371,7 @@
       )
         continue;
       recommendedDone.add(modSelectionKey(item.mod));
-      if (item.mod.yanked === undefined && !untrack(() => itemSelected(item)))
+      if (canAutoSelect(item.mod) && !untrack(() => itemSelected(item)))
         untrack(() => onselect(item.mod, false));
     }
   });
@@ -372,12 +380,14 @@
     isSelected: boolean,
   ): "migrate" | "remove" | "unlisted" | "local-untrusted" | "incompatible" | undefined {
     const id = item.mod.id;
-    if (removed.includes(id)) return "remove";
+    if (removed.includes(id)) {
+      if (item.kind === "remote" && available.some((other) => other.kind === "installed" && other.mod.id === id)) return;
+      return "remove";
+    }
     if (item.kind === "installed" && item.mod.incompatible) return "incompatible";
-    if (legacyIds.has(id))
-      return !isSelected ? "remove" : item.kind === "installed" ? "unlisted" : "migrate";
-    if (localUntrustedIds.has(id))
-      return !isSelected ? "remove" : item.kind === "installed" ? "local-untrusted" : "migrate";
+    if (!isSelected) return;
+    if (legacyIds.has(id)) return item.kind === "installed" ? "unlisted" : "migrate";
+    if (localUntrustedIds.has(id)) return item.kind === "installed" ? "local-untrusted" : "migrate";
     return undefined;
   }
   function itemSelected(item: ListedMod): boolean {
@@ -412,9 +422,7 @@
       if (
         !handler ||
         ids.has(item.mod.id) ||
-        (item.kind === "remote" &&
-          item.mod.yanked !== undefined &&
-          !itemSelected(item))
+        (item.kind === "remote" && !canAutoSelect(item.mod) && !itemSelected(item))
       )
         return false;
       ids.add(item.mod.id);
@@ -448,7 +456,7 @@
     loading = true;
     error = "";
     try {
-      const result = await listKnownMods();
+      const result = await listKnownMods({ showPrereleases: IS_DEV });
       if (current === loadRevision) mods = result;
     } catch (e) {
       if (current === loadRevision)

@@ -52,6 +52,20 @@ test("version options mark the latest and installed releases and append the loca
   assert.equal(filterMods([origin], "", "remote", "all", "name").length, 1);
 });
 
+test("stable releases come first, but an explicit preview pin wins", () => {
+  const source = modSource("https://github.com/owner/example");
+  const release = (version: string, sha: string) => ({
+    source, tag: `v${version}`, sha256: sha.repeat(64), version, id: "alpha", name: "Alpha", summary: "Test",
+    manifest: manifest("alpha", version), trusted: true, attestations: 1, downloads: 0, stars: 0,
+  });
+  const stable = release("1.0.0", "a"), preview = release("2.0.0-pr.42", "b");
+  const choices = catalogChoices([preview, stable], [], false, "zv902", "1.0.1600");
+  assert.deepEqual(choices.map((mod) => mod.tag), ["v1.0.0", "v2.0.0-pr.42"]);
+  assert.equal(compatibleReleases([preview, stable], "zv902", "1.0.1600")[0].tag, "v1.0.0");
+  assert.deepEqual(versionOptions(choices, () => false).map((item) => item.label), ["v1.0.0 (latest)", "v2.0.0-pr.42 (preview)"]);
+  assert.equal(catalogReleases(choices, { [modSelectionKey(preview)]: modVariantKey(preview) })[0].tag, "v2.0.0-pr.42");
+});
+
 test("catalog filters and sorts metadata without treating missing stars as zero", () => {
   const alpha = manifest("alpha", "1.10.0", { authors: [{ name: "Ada" }], description: "Track the horizon", maturity: "alpha" });
   const beta = manifest("beta", "1.2.0", { authors: [{ name: "Zoe" }], license: "MIT", maturity: "eol" });
@@ -338,6 +352,11 @@ test("review warns for unverified releases and local archives, not verified rele
   const result = reviewWarnings(prepared, ["beta", "gamma"]);
   assert.deepEqual(result.untrusted, ["gamma"]);
   assert.deepEqual(result.experimental, ["alpha", "gamma"]);
+  assert.deepEqual(result.previews, []);
+  const version = "2.0.0-pr.42";
+  const to = { version, identity: { ...identity, tag: `v${version}` }, capabilities: [], panel: false };
+  const changes = [{ id: "beta", action: "update" as const, from: null, to }];
+  assert.deepEqual(reviewWarnings({ ...prepared, changes }, ["beta"]).previews, ["beta"]);
 });
 
 test("the plan says what happens to tinkerglass itself", () => {

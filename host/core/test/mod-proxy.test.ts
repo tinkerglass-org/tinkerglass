@@ -92,6 +92,11 @@ test("proxy catalog flattens repository releases and variants, with cache-only s
     assert.deepEqual(versions.filter(({ id }) => id === "alpha").map(({ tag, version }) => [tag, version]),
       [["v1.2.0", "1.2.0"], ["v1.0.0", "1.0.0"]]);
     const item = listing().repos[0];
+    const preview = { ...item.releases[1], prerelease: true, tag: "v2.0.0-pr.42",
+      mods: { alpha: [{ ...item.releases[1].mods.alpha[0], manifest: { ...manifest, version: "2.0.0-pr.42" } }] } };
+    mockListing({ repos: [{ ...item, releases: [item.releases[0], preview] }] });
+    assert.deepEqual((await listKnownMods("https://proxy.example", true)).filter((mod) => mod.prerelease).map((mod) => mod.tag),
+      ["v2.0.0-pr.42"]);
     mockListing({ repos: [{ ...item, releases: [item.releases[0], item.releases[0]] }] });
     await assert.rejects(listKnownMods("https://proxy.example", true), /duplicate mod proxy release tag/);
     mockListing(listing(), true);

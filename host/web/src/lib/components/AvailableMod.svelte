@@ -61,7 +61,7 @@
     {#if onselect}
       <label class="select">
         <input type="checkbox" checked={selected} onchange={(event) => { const box = event.currentTarget; onselect(); void tick().then(() => { box.checked = selected; }); }} disabled={disabled || (yanked !== undefined && !selected)}
-          aria-label={`Select ${local ? "local" : "remote"} ${name}${manifest ? "" : ` (${id})`}`} />
+          aria-label={version ? `Select installed ${name} v${version}` : `Select ${local ? "local" : "remote"} ${name}`} />
       </label>
     {/if}
   </div>
@@ -86,8 +86,8 @@
       {migration === "migrate" ? "Will be migrated to this marketplace release"
         : migration === "remove" ? "Will be removed"
         : migration === "local-untrusted" ? "Installed locally — select a marketplace release to replace it, or uncheck to remove it"
-        : migration === "incompatible" ? "Built for another tinkerglass version and not in the marketplace: it will be removed"
-        : "Not in the marketplace: unselect it to remove it"}
+        : migration === "incompatible" ? "Built for another tinkerglass version. It will be removed unless you select a replacement."
+        : "Installed before the marketplace. Choose a replacement or uncheck this mod to remove it."}
     </p>
   {/if}
 

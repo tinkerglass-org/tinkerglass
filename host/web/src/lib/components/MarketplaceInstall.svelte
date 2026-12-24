@@ -194,15 +194,13 @@
       <p class="note warn">
         {installed.filter((mod) => mod.incompatible).map((mod) => `${mod.id} ${mod.version}`).join(", ")}
         {installed.filter((mod) => mod.incompatible).length === 1 ? "was" : "were"} built for another tinkerglass version
-        and cannot stay installed. Each one is selected with its current marketplace release; one without a release is
-        removed.
+        and cannot stay installed. Mods without a selected replacement will be removed.
       </p>
     {/if}
     {#if installed.some(isLegacyMod)}
       <p class="note info">
-        Some installed mods predate the marketplace. Each one is selected with
-        the release of the same mod and will be migrated to it; unselect a mod
-        to remove it instead.
+        Some installed mods predate the marketplace. For each one, select a
+        replacement or uncheck the installed mod to remove it. Previews are never selected automatically.
       </p>
     {/if}
     {#if snapshotLoading}<p class="small muted" role="status">

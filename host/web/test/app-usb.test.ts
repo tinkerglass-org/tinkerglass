@@ -25,7 +25,7 @@ test("the web app uses one transport at a time, and only the goggles it is conne
     resolve(specifier, context, next) {
       if (context.parentURL === appUrl.href) {
         if (specifier === "$app/paths") return moduleUrl("export const asset = (p) => p;");
-        if (specifier === "./site.ts") return moduleUrl('export const SOURCE = "official", BUNDLES = {}, PREVIEW_PR = undefined;');
+        if (specifier === "./site.ts") return moduleUrl('export const SOURCE = "official", IS_DEV = false, BUNDLES = {}, PREVIEW_PR = undefined;');
         if (specifier === "./update.svelte.ts") return moduleUrl('export const BUSY_LOCK = "test";');
         if (specifier === "./connection.svelte.ts") return moduleUrl("export const connection = {};");
         if (specifier === "./webadb.ts") return moduleUrl(`export const WebAdbDevice = { connect: (...a) => globalThis.adbConnect(...a) };
