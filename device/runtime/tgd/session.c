@@ -825,22 +825,33 @@ static int session(int boot, int detach, int handover) {
         if (selecting >= 0) {
             unlink(p);
             idx_t nx;
-            char nreal[PATH_MAX];
-            int nexp = 0, npin;
+            char nreal[PATH_MAX], cur[TGC_PATH_MAX];
+            int nexp = 0, npin = -1;
             tgd_cores ncores;
             char *npre = NULL;
-            if (tgd_load_current(&nx, err, sizeof err) == 0) {
+            /* A version with its own tgd is that tgd's to load: its SDK or index may be ones
+             * this one refuses. Decided once, so a later read error cannot change it. */
+            tgc_path(cur, sizeof cur, TG_PATH_CURRENT);
+            int hand = realpath(cur, nreal) && tgd_changes(nreal);
+            if (hand) {
+                /* keeps a later commit from pruning the version before the exec */
+                char ip[TGC_PATH_MAX];
+                tgc_join(ip, sizeof ip, nreal, TG_FILE_INDEX);
+                npin = open(ip, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+                if (npin < 0) snprintf(err, sizeof err, "cannot open index");
+            } else if (tgd_load_current(&nx, err, sizeof err) == 0) {
                 char terr[300] = "";
                 if (tgd_tree_ensure(&nx, terr, sizeof terr) != 0) tgc_log('W', "tgd", "%s: %s", mode, terr);
                 npre = load_version(&nx, &nexp, &ncores, nreal, &npin);
+                if (!npre) snprintf(err, sizeof err, "cannot resolve %s", TG_PATH_CURRENT);
                 idx_free(&nx);
             }
             close(selecting);
-            if (!npre) {
+            if (hand ? npin < 0 : !npre) {
                 tgc_log('E', "tgd", "%s: switch: cannot load the installed version (%s); this one keeps running", mode, err);
                 continue;
             }
-            tgc_log('I', "tgd", "%s: switching to %s (%d module(s))", mode, strrchr(nreal, '/') + 1, nexp);
+            tgc_log('I', "tgd", "%s: switching to %s", mode, strrchr(nreal, '/') + 1);
             let_ui_settle(proc_age_ms(child), "the modded UI");
             cores_term_link(&cores);
             stop_apps();
@@ -858,14 +869,13 @@ static int session(int boot, int detach, int handover) {
             /* the boot itself went fine; what follows is a host's update */
             if (attempt) boot_ok("ok (updated from a host)");
             attempt = 0;
-            if (tgd_changes(nreal)) {
+            if (hand) {
                 char next[PATH_MAX];
                 snprintf(next, sizeof next, "%s/%s", nreal, TG_FILE_TGD);
                 tgc_log('I', "tgd", "%s: tgd changed: handing the session over to %s's", mode, strrchr(nreal, '/') + 1);
                 /* the session lock and the version pins are close-on-exec: the new tgd takes them anew */
                 execl(next, "tgd", "start", "--handover", (char *)NULL);
                 tgc_log('E', "tgd", "%s: cannot run the new tgd (%s); leaving this session stopped", mode, strerror(errno));
-                free(npre);
                 close(npin);
                 restore_stock("cannot run the new tgd");
                 rc = 1;

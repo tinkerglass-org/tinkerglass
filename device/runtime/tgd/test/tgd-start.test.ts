@@ -255,6 +255,34 @@ describe("start", () => {
     } finally { tgd(r, "stop"); await exited(worker); }
   });
 
+  test("a switch to another SDK hands over to that version's tgd; with the same tgd it is refused", async () => {
+    for (const newTgd of [true, false]) {
+      const r = makeRoot();
+      const own = readFileSync(TGD);
+      tgd(r, "commit", stage(r, { binaries: { "bin/tgd": own } }));
+      const vendor = join(r.dir, "vendor/tinkerglass");
+      const v1 = String(tgd(r, "status").dir);
+      const worker = spawn(join(vendor, v1, "bin/tgd"), ["start"], { env: r.env, stdio: "ignore" });
+      const log = () => read(r, "data/tinkerglass/log/tinkerglass.log");
+      try {
+        await until(() => healthyNow(r));
+        // stands in for a tgd built for the newer SDK
+        const next = newTgd ? Buffer.from(`#!/bin/sh\necho "$$ $*" > "${join(r.dir, "handover")}"\n`) : own;
+        const v2 = String(tgd(r, "commit", stage(r, { version: "0.2.0", binaries: { "bin/tgd": next } })).dir);
+        const index = join(vendor, v2, "index");
+        writeFileSync(index, readFileSync(index, "utf8").replace(/^sdk .*$/m, "sdk 99.0.0"));
+        writeFileSync(join(r.dir, "data/tinkerglass/run/switch.req"), "");
+        if (newTgd) {
+          await until(() => read(r, "handover").includes("\n"));
+          assert.equal(read(r, "handover"), `${worker.pid} start --handover\n`);
+        } else {
+          await until(() => /cannot load the installed version \(index SDK 99\.0\.0/.test(log()));
+          assert.equal(worker.exitCode, null, "the old session keeps running");
+        }
+      } finally { if (worker.exitCode === null) { tgd(r, "stop"); await exited(worker); } }
+    }
+  });
+
   test("a stop or the kill switch during a handover brings the stock UI back, no new UI", async () => {
     for (const killSwitch of [false, true]) {
       const r = makeRoot();
