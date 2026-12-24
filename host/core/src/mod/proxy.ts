@@ -125,7 +125,9 @@ export type ProxiedBundles = Awaited<ReturnType<typeof fetchProxiedAttestations>
 
 export interface ListOptions {
   /** the bundles fetched to count a variant's attestations, so that trust needs no second request */
+  /** told the bundles and the mods of each package as soon as all its requests are done */
   onAttestations?: (variant: string, bundles: ProxiedBundles) => void;
+  onPackage?: (mods: KnownMod[]) => void;
 }
 
 export async function listKnownMods(proxy: string, allReleases = false, options: ListOptions = {}): Promise<KnownMod[]> {
@@ -197,7 +199,7 @@ export async function listKnownMods(proxy: string, allReleases = false, options:
     variantKeys.set(`${mod.source.url}\0${mod.tag}\0${mod.id}\0${mod.sha256}`, mod);
   }
   // independent of each other; what a vanished repository or package no longer has answers 404
-  const stars = repos.map(async ({ source }) => {
+  const stars = new Map(repos.map(({ source }) => [source.url, (async () => {
     try {
       const starsResponse = await request(`${base}${repoPath(source)}/-/stars`);
       const starsValue = await responseJson(starsResponse);
@@ -209,8 +211,8 @@ export async function listKnownMods(proxy: string, allReleases = false, options:
       missingRepos.add(source.url);
       console.warn(`mod proxy: ${source.url} disappeared during catalog loading`);
     }
-  });
-  const counts = [...packages].map(async ([key, { source, id }]) => {
+  })()] as const));
+  const counts = new Map([...packages].map(([key, { source, id }]) => [key, (async () => {
     try {
       const response = await request(`${base}${repoPath(source)}/-/mods/${encodeURIComponent(id)}/downloads`);
       const value = await responseJson(response);
@@ -221,8 +223,8 @@ export async function listKnownMods(proxy: string, allReleases = false, options:
       missingPackages.add(key);
       console.warn(`mod proxy: ${source.url} ${id} disappeared during catalog loading`);
     }
-  });
-  const attestations = [...variantKeys].map(async ([key, mod]) => {
+  })()] as const));
+  const attestations = new Map([...variantKeys].map(([key, mod]) => [key, (async () => {
     try {
       const bundles = await fetchProxiedAttestations(base, mod.source, mod.tag, mod.id, mod.sha256);
       attestationCounts.set(key, bundles.length);
@@ -232,15 +234,21 @@ export async function listKnownMods(proxy: string, allReleases = false, options:
       missingVariants.add(key);
       console.warn(`mod proxy: ${mod.source.url}@${mod.tag} ${mod.id} ${mod.sha256} disappeared during catalog loading`);
     }
-  });
-  await Promise.all([...stars, ...counts, ...attestations]);
-  return chosen.filter((mod) => !missingRepos.has(mod.source.url) &&
-    !missingPackages.has(`${mod.source.url}\0${mod.id}`) &&
-    !missingVariants.has(`${mod.source.url}\0${mod.tag}\0${mod.id}\0${mod.sha256}`)).map((mod) => ({
+  })()] as const));
+  const complete = (mods: typeof chosen): KnownMod[] => mods.filter((mod) => !missingRepos.has(mod.source.url) &&
+    !missingPackages.has(`${mod.source.url}\0${mod.id}`) && !missingVariants.has(variantId(mod))).map((mod) => ({
     ...mod, downloads: downloads.get(`${mod.source.url}\0${mod.id}`) ?? 0,
     stars: starsByRepo.get(mod.source.url) ?? null,
-    attestations: attestationCounts.get(`${mod.source.url}\0${mod.tag}\0${mod.id}\0${mod.sha256}`) ?? 0,
+    attestations: attestationCounts.get(variantId(mod)) ?? 0,
   }));
+  const all = Promise.all([...stars.values(), ...counts.values(), ...attestations.values()]);
+  const told = !options.onPackage ? [] : [...packages].map(async ([key, { source }]) => {
+    const variants = chosen.filter((mod) => `${mod.source.url}\0${mod.id}` === key);
+    await Promise.all([stars.get(source.url), counts.get(key), ...variants.map((mod) => attestations.get(variantId(mod)))]);
+    options.onPackage!(complete(variants));
+  });
+  await Promise.all([all, ...told]);
+  return complete(chosen);
 }
 
 /** Resolve a repository without counting an archive download. */

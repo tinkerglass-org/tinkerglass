@@ -60,15 +60,26 @@ async function marketplaceRequest<T>(request: () => Promise<T>): Promise<T> {
   }
 }
 
-export const listKnownMods = async (): Promise<CatalogMod[]> => {
+export const listKnownMods = async (onPartial?: (mods: CatalogMod[]) => void): Promise<CatalogMod[]> => {
   const bundles = new Map<string, ProxiedBundles>();
-  const mods = await marketplaceRequest(() => listMods(proxyUrl(), true, { onAttestations: (variant, list) => bundles.set(variant, list) }));
-  return Promise.all(mods.map(async (mod) => {
+  const verified = new Map<string, Promise<CatalogMod>>();
+  const verify = (mod: KnownMod): Promise<CatalogMod> => {
+    const key = variantId(mod);
+    let result = verified.get(key);
     // attestations that do not check out leave the mod untrusted
-    const trust = await trustOf(mod.source, mod.tag, mod.id, mod.sha256, mod.attestations, bundles.get(variantId(mod)))
-      .catch(() => NO_TRUST);
-    return { ...mod, trust, trusted: isTrusted(trust) };
+    if (!result) verified.set(key, result = trustOf(mod.source, mod.tag, mod.id, mod.sha256, mod.attestations, bundles.get(key))
+      .catch(() => NO_TRUST).then((trust) => ({ ...mod, trust, trusted: isTrusted(trust) })));
+    return result;
+  };
+  const partial: CatalogMod[] = [];
+  const mods = await marketplaceRequest(() => listMods(proxyUrl(), true, {
+    onAttestations: (variant, list) => bundles.set(variant, list),
+    ...(onPartial ? { onPackage: (found: KnownMod[]) => void Promise.all(found.map(verify)).then((list) => {
+      partial.push(...list);
+      onPartial([...partial]);
+    }) } : {}),
   }));
+  return Promise.all(mods.map(verify));
 };
 export const proxiedArchiveUrl = (source: ModSource, tag: string, id: string, digest: string) =>
   modProxyArchiveUrl(proxyUrl(), source, tag, id, digest);

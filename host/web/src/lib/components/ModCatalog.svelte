@@ -469,8 +469,16 @@
     const current = ++loadRevision;
     loading = true;
     error = "";
+    // cards appear as their mods are verified, but not where they can be selected: that waits for the whole list
+    const progressive = !onselect && !onselectInstalled && !mods.length;
+    let done = false;
     try {
-      const result = await listKnownMods();
+      const result = await listKnownMods(progressive ? (partial) => {
+        if (current !== loadRevision || done) return;
+        mods = partial;
+        loaded = true;
+      } : undefined);
+      done = true;
       if (current === loadRevision) mods = result;
     } catch (e) {
       if (current === loadRevision)
@@ -565,6 +573,9 @@
     text={error}
     onretry={load}
   />
+{:else if loading && !available.length}<p class="empty small muted" role="status">
+    Loading mods…
+  </p>
 {:else if loaded && !available.length}<p class="empty small muted" role="status">
     No mods available.
   </p>
@@ -574,7 +585,7 @@
     <div class="chips">
       <span class="chip" aria-live="polite">
         <Icon name="filter" size={16} /> Showing {visible.length} of {available.length}
-        mods
+        mods{loading ? ", loading more…" : ""}
       </span>
       {#if selectedCount}<span class="chip accent">
           <Icon name="check" size={16} />

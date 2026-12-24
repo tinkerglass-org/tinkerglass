@@ -250,6 +250,8 @@ test("listKnownMods requests each variant's attestations once and preserves mod 
   Object.defineProperty(globalThis, "location", { configurable: true, value: new URL("https://tinkerglass.example") });
   const total = 15;
   let attCalls = 0;
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => { release = resolve; });
   const manifest = {
     schema: 3, id: "alpha", name: "Alpha", summary: "Example", version: "1.0.0",
     platforms: { zv902: "1.0.1600" }, sdk: "^1.0.0", build: { preload: { src: ["main.c"] } },
@@ -275,11 +277,15 @@ test("listKnownMods requests each variant's attestations once and preserves mod 
       if (url.endsWith("/downloads")) return Response.json({ downloads: 0 });
       if (new URL(url).pathname.endsWith("/attestations")) {
         attCalls++;
+        if (url.includes("/mod_0/")) await held;
         return Response.json({ bundles: fixture.bundles, githubIds: [null] });
       }
       throw new Error(`unexpected request: ${url}`);
     };
-    const result = await listKnownMods();
+    // the others are delivered while one mod's attestations are still on their way
+    const result = await listKnownMods((partial) => {
+      if (partial.length === total - 1) release();
+    });
     assert.equal(attCalls, total);
     assert.deepEqual(result.map((mod) => mod.id), Array.from({ length: total }, (_, i) => `mod_${i}`));
   } finally {
