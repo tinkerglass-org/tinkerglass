@@ -329,11 +329,28 @@ export async function install(g0: LinkGoggles, bundle: Bundle, sel: Selection, o
 
   opts.step?.("health");
   log(`waiting for the health check (${device.limits.health_check_s} s after the UI started)…`);
-  const after = await waitHealthy(c.g, {
+  const health = (notUi?: typeof oldUi) => waitHealthy(c.g, {
     log, timeoutMs: opts.healthTimeoutMs, progress: opts.session, running: opts.running,
-    notUi: switched ? oldUi : undefined, dir: plan.dir,
+    notUi, dir: plan.dir,
     reconnect: opts.reconnect && (() => c.relink("health check")),
   });
+  let after = await health(switched ? oldUi : undefined);
+  // A running tgd may take the switch request and refuse the version (another SDK, before it
+  // handed those over): its old session keeps running. A start runs the installed version's tgd.
+  if (switched && !isHealthy(after)) {
+    try {
+      const s = await c.status();
+      if (s?.session.running && s.session.info?.dir !== plan.dir) {
+        log("the running session did not switch to the new version; restarting it");
+        await c.stop(log);
+        opts.stopped?.();
+        log(await (await c.live()).link.start(opts.detail));
+        after = await health();
+      }
+    } catch (e) {
+      log(`restart: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  }
 
   opts.step?.("finish");
   if (isHealthy(after)) {

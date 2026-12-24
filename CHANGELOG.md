@@ -6,11 +6,6 @@ Newest first.
 
 ## Unreleased
 
-### Updates
-
-- An update to a newer SDK switches the running session instead of being refused and rolled back.
-  A session whose running `tgd` predates this needs one stop and start first.
-
 ### Console
 
 - Home's cards and rows can be selected: OK flips the mod's first switch or, without one,

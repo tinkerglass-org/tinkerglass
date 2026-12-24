@@ -429,6 +429,20 @@ test("an update whose tgd changed: the supervisor hands over to the new tgd, sam
   assert.equal(stockStarts(), n, "the stock UI did not come back");
 });
 
+test("a switch the running tgd takes but refuses: the session restarts into the new version", async () => {
+  const f = await goggles();
+  const first = await install(f.g, await bundle("0.1.0"), { mods: [], bootStart: false }, f.opts());
+  f.g.link.switchVersion = async () => {};   // the request is answered, the old session stays
+  const lines: string[] = [];
+  const res = await install(f.g, await bundle("0.2.0"), { mods: [], bootStart: false }, f.opts({ healthTimeoutMs: 8000, log: (s) => lines.push(s) }));
+  assert.equal(res.ok, true, res.error);
+  assert.ok(lines.some((l) => /did not switch to the new version; restarting it/.test(l)), lines.join("\n"));
+  const s = await status(f);
+  assert.equal(s?.version, "0.2.0");
+  assert.equal(s?.session.info?.dir, res.plan.dir);
+  assert.notEqual(s?.session.info?.tgdPid, first.status?.session.info?.tgdPid, "a new supervisor");
+});
+
 test("an update that never gets healthy is rolled back", async () => {
   const f = await goggles();
   const first = await install(f.g, await bundle("0.1.0"), { mods: [], bootStart: false }, f.opts());
