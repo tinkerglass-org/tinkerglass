@@ -679,7 +679,7 @@
       "ModId": { "name": "modId", "in": "path", "required": true, "schema": { "type": "string", "pattern": "^[a-z][a-z0-9_]{1,31}$" } }
     },
     "headers": {
-      "MetadataCacheControl": { "schema": { "const": "public, max-age=0, s-maxage=60, must-revalidate" } },
+      "MetadataCacheControl": { "schema": { "const": "public, max-age=0, s-maxage=60, stale-while-revalidate=60" } },
       "ArchiveCacheControl": { "schema": { "const": "public, max-age=0, s-maxage=300, must-revalidate" } },
       "ArchiveETag": { "schema": { "type": "string", "pattern": "^\"sha256-[0-9a-f]{64}\"$" } },
       "ResolvedTag": { "schema": { "type": "string" }, "description": "Stable release tag." },

@@ -30,7 +30,7 @@ import { serveProxy } from "../src/server.ts";
 import { Store } from "../src/store.ts";
 
 const BASE = "http://proxy.test";
-const METADATA_CACHE_CONTROL = "public, max-age=0, s-maxage=60, must-revalidate";
+const METADATA_CACHE_CONTROL = "public, max-age=0, s-maxage=60, stale-while-revalidate=60";
 const adminKeys = generateKeyPairSync("ed25519");
 const ADMIN_PUBLIC_KEY = adminKeys.publicKey.export({ type: "spki", format: "pem" }).toString();
 const ADMIN_PRIVATE_KEY = adminKeys.privateKey.export({ type: "pkcs8", format: "pem" }).toString();
@@ -506,6 +506,11 @@ test("cached release, mod and variant listings support GET and HEAD without cont
       assert.equal(head.body, null);
       assert.equal(head.headers.get("content-type"), get.headers.get("content-type"));
       assert.equal(head.headers.get("cache-control"), METADATA_CACHE_CONTROL);
+      const etag = get.headers.get("etag")!;
+      assert.match(etag, /^"sha256-[0-9a-f]{64}"$/);
+      const unchanged = await h.call(path, { headers: { "if-none-match": `W/${etag}` } });
+      assert.equal(unchanged.status, 304, path);
+      assert.equal(unchanged.body, null);
       assert.equal(head.headers.get("access-control-allow-origin"), "*");
       assert.equal((await h.call(path, { method: "POST" })).status, 405);
       assert.equal((await h.call(path, { method: "OPTIONS" })).status, 204);
