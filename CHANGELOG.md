@@ -20,7 +20,7 @@ Newest first.
 - `tg dev push --no-boot-start` turns start at power-on off before the install, so that a restart
   brings back the stock goggles whatever the build does. Without it, the review says when a
   development build will start at power-on.
-- The web app no longer lists or installs local mod checkouts: `tg dev push` installs them.
+- Installing a local mod checkout from the dev web app turns start at power-on off first.
 - An installed mod is always kept, shown and updatable from its own source, whatever its origin
   (an untrusted release, a local checkout, a ZIP): the web app's untrusted setting and `tg install
   --allow-untrusted` gate mods that are not installed yet. `tg` also needs the flag to replace a
