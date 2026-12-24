@@ -23,9 +23,8 @@ the PC has it on, and Back ends a bridge started from the menu. While the UI is
 shown, it gets every button except those two, and those too while its menu, a
 panel or a dialog is open.
 
-PC side: the mod's panel in the [tinkerglass desktop app](https://tinkerglass.org/#desktop), which starts the mod's own
-program (`eyepiece-pc`: desktop capture, encoding, opentrack output), or in the web app. This copy is older than
-[the mod's own repository](https://github.com/tinkerglass-org/tinkerglass-mod-pcdisplay), whose releases have that program.
+PC side: [eyepiece-pc](https://github.com/tinkerglass-org/eyepiece-pc) (desktop capture,
+encoding, opentrack output) or the PC Display panel of the tinkerglass web app.
 
 Status: tested on firmware 01.00.1600 (menu launch, Back exit, hardware decode,
 head tracking).
@@ -77,8 +76,8 @@ browser sends a captured frame only when the screen changed, at most at its refr
 
 eyepiece-pc's: protobuf `Envelope` messages behind a 4-byte big-endian length (version 4).
 The schema [eyepiece-rpc.proto](eyepiece-rpc.proto) is a copy of eyepiece-pc's
-`host/contract/eyepiece-rpc.proto` in the mod's own repository, which defines it (documentation there:
-`host/docs/protocol/bridge.md`); `tg dev proto-mod --dir=mods/pcdisplay` regenerates the nanopb code
+`contract/eyepiece-rpc.proto`, which defines it (documentation there: `docs/protocol/bridge.md`);
+`tg dev proto --from=<eyepiece-pc checkout>` takes a new version and regenerates the nanopb code
 in [bridge/gen](bridge/gen), which is committed (`tg dev build` only needs the NDK; it refuses a
 stale copy). The panel's [web/wire.ts](web/wire.ts) codes the few messages it uses by hand.
 

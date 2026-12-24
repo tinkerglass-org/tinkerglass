@@ -6,10 +6,9 @@ import type { DesktopSettings } from "../../core/src/desktop.ts";
 export function loadSettings(file: string): DesktopSettings {
   try {
     const stored = JSON.parse(readFileSync(file, "utf8")) as Partial<DesktopSettings>;
-    const programs = Array.isArray(stored.programs) ? stored.programs.filter((x) => typeof x === "string") : [];
-    return { tray: stored.tray === true, openOnStart: stored.openOnStart !== false, programs };
+    return { tray: stored.tray === true, openOnStart: stored.openOnStart !== false };
   } catch {
-    return { tray: false, openOnStart: true, programs: [] };
+    return { tray: false, openOnStart: true };
   }
 }
 

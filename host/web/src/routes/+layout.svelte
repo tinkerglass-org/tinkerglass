@@ -167,7 +167,7 @@
         <h3>tinkerglass</h3>
         <ul>
           <li><a href={resolve("/app")}>App</a></li>
-          <li><a href="{resolve("/")}#desktop">Desktop app <span class="muted">· Also for PC Display</span></a></li>
+          <li><a href="{resolve("/")}#desktop">Desktop app</a></li>
           <li><a href={resolve("/mods")}>Mods</a></li>
           <li><a href={resolve("/about")}>About, credits and licenses</a></li>
         </ul>
@@ -176,6 +176,7 @@
         <h3>Source</h3>
         <ul>
           <li><a href={REPO_URL}>tinkerglass <span class="muted">· Mods, App, CLI</span></a></li>
+          <li><a href="https://github.com/tinkerglass-org/eyepiece-pc">eyepiece-pc <span class="muted">· The PC side of PC Display</span></a></li>
           <li><a href="https://codeberg.org/tinkerglass">Codeberg <span class="muted">· Mirror</span></a></li>
         </ul>
       </div>
