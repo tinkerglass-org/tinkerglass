@@ -38,6 +38,8 @@ Newest first.
   data-tree exec, USB mode, G3 symbols) and built ELF artifacts (architecture, dependencies,
   preload exports, embedded SDK), with `--json`, `--strict`, `--list-rules` and a reusable
   `COMPAT_RULES` API ([docs/mods.md](docs/mods.md)).
+- `requires` in a mod's source may name platforms (`"network": { "zv902": "^0.3.0" }`): the others do not
+  need that mod. The build resolves it; bundles and archives keep plain ranges ([docs/mods.md](docs/mods.md)).
 - `tg dev push <mod...>` builds only the mods it names and what they require, so its size warning is
   about what it installs.
 - `tg dev snap` saves the display's own output in the 1080p mode, so it shows exactly what the panel

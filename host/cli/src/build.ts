@@ -142,7 +142,7 @@ export function discoverMods(root: string): { dir: string; manifest: Manifest }[
   const dirs = globSync("device/core/*/mod.json", { cwd: root }).sort();
   return dirs.map((p) => {
     const file = join(root, p);
-    const manifest = validateManifest(JSON.parse(readFileSync(file, "utf8")), p);
+    const manifest = validateManifest(JSON.parse(readFileSync(file, "utf8")), p, targetPlatform());
     if (!isCore(manifest.id)) throw new Error(`${p}: device/core only permits core modules`);
     return { dir: dirname(file), manifest };
   });
@@ -203,7 +203,7 @@ export function selectBuildMods(
   const readMods = (dirs: string[], kind: string) => {
     const ids = new Set<string>();
     return dirs.map((dir) => {
-      const manifest = validateManifest(JSON.parse(readFileSync(join(dir, "mod.json"), "utf8")), dir);
+      const manifest = validateManifest(JSON.parse(readFileSync(join(dir, "mod.json"), "utf8")), dir, targetPlatform());
       if (manifest.schema !== 3) throw new Error(`${dir}: ${kind} mods require manifest schema 3`);
       if (ids.has(manifest.id)) throw new Error(`duplicate ${kind} mod id ${manifest.id}`);
       ids.add(manifest.id);
@@ -579,11 +579,13 @@ async function buildIn(root: string, out: string, work: string, opts: BuildOpts)
  *  with its optional prebuilt panel and the files made for its assets/ outside the checkout. */
 export async function packMod(root: string, dir: string, panelDir?: string, log?: (s: string) => void, only?: string, generatedAssets?: string): Promise<{ zips: string[]; warnings: string[] }> {
   const modDir = resolve(dir);
-  const manifest = validateManifest(JSON.parse(readFileSync(join(modDir, "mod.json"), "utf8")), modDir);
+  const source = readFileSync(join(modDir, "mod.json"), "utf8");
+  const manifest = validateManifest(JSON.parse(source), modDir, only ?? targetPlatform());
   if (manifest.schema !== 3) throw new Error("standalone mods require manifest schema 3");
   if (!!manifest.web?.panel !== !!panelDir) throw new Error("provide --panel=<built panel directory> exactly when the manifest declares a panel");
 
-  const targets = platformManifests(manifest, only);
+  const targets = platformManifests(manifest, only).flatMap(({ platform }) =>
+    platformManifests(validateManifest(JSON.parse(source), modDir, platform), platform));   // `requires` differs by platform
   const panel = new Map<string, Uint8Array>();
   const panelFiles: PanelFile[] = [];
   if (panelDir) {
