@@ -129,7 +129,8 @@ What builds from source (`tg dev build|pack|panel|proto|schema|test`, `tg web --
 Documentation: [Development & releases](docs/dev.md) · [Writing a mod](docs/mods.md) · [Architecture](docs/architecture.md) · [Safety & hardware status](docs/safety.md) · [Agent instructions](AGENTS.md)
 
 Pull requests are welcome. Every PR is built by CI, and `tg dev push --pr=<n>` installs its
-bundle on your goggles until they restart.
+bundle on your goggles permanently. Add `--no-boot-start` to turn start at power-on off first, so
+that a restart brings back the stock goggles.
 
 <details>
 <summary><b>Repository layout</b></summary>
