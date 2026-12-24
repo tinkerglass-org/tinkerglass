@@ -1,7 +1,7 @@
 // Session progress and boot start, as the CLI and the web app show them (pure parts).
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { bootStartNote, bootStartPause, bootStartState, bootStartText, failedStarts, lastBoot } from "../src/bootstart.ts";
+import { bootStartNote, bootStartPause, bootStartState, bootStartText, failedStarts, installBootStart, lastBoot } from "../src/bootstart.ts";
 import { device } from "../src/contract.ts";
 import { SessionMode } from "../src/gen/tinkerglass-control.ts";
 import { bootUnconfirmed, enterUsbMode, uninstall, usbSwitchWanted } from "../src/install.ts";
@@ -75,6 +75,13 @@ test("boot start note: one text for tg and the app, numbers from the contract", 
   const text = bootStartText("with tg boot on");
   for (const s of [...n.oneBoot.items, n.untilOn.items[1], n.untilOn.items[2]]) assert.ok(text.includes(s), s);
   assert.match(text, /with tg boot on/);
+});
+
+test("boot start at an install: kept, but turned off for an untried build unless that lifts never", () => {
+  assert.deepEqual(installBootStart(st({ armed: true }), false), { bootStart: true, turnOff: false });
+  assert.deepEqual(installBootStart(st({ armed: true }), true), { bootStart: false, turnOff: true });
+  assert.deepEqual(installBootStart(st({ disabled: true }), true), { bootStart: false, turnOff: false });
+  assert.throws(() => installBootStart(st({ armed: true, disabled: true }), true), /tg boot never/);
 });
 
 test("boot start state: off, on, paused (ladder, firmware update, wiped hook), unavailable", () => {

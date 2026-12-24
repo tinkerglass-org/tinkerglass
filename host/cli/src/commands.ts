@@ -12,7 +12,7 @@ import { connectAdb, serverOf, type Server } from "../../core/src/adblink.ts";
 import { TimelineWindow, type TimelineRow } from "./timeline.ts";
 import { LinkGoggles, LogJoin } from "../../core/src/goggles.ts";
 import { Code, Role, Topic, UsbAction } from "../../core/src/link.ts";
-import { bootStartText } from "../../core/src/bootstart.ts";
+import { bootStartText, installBootStart } from "../../core/src/bootstart.ts";
 import { launchApp } from "../../core/src/apps.ts";
 import { backendOf, requirePart, type ServiceChannel } from "../../core/src/backend.ts";
 import { installsEnforcing } from "../../core/src/selinux.ts";
@@ -401,9 +401,7 @@ async function reviewAndInstall(r: Run<ReviewOpts>, i: {
   }
   // an install keeps a boot start that is on, unless --no-boot-start
   const status = await g.status(), armed = !!status?.armed;
-  const turnOff = armed && opts.bootStart === false, bootStart = armed && !turnOff;
-  // turning it off would also lift the kill switch
-  if (turnOff && status?.disabled) throw new Error("start at power-on is set to never (tg boot never): run tg boot off first");
+  const { bootStart, turnOff } = installBootStart(status, opts.bootStart === false);
   const lines = reviewLines(prepared, i.version, turnOff ? "on, turned off before the install (tg boot on)"
     : !armed ? "off (tg boot on)" : i.dev ? "STAYS ON: this development build starts at power-on (--no-boot-start turns it off first)" : "stays on", dryRun);
   if (dryRun) {
