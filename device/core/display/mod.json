@@ -2,13 +2,15 @@
   "schema": 2,
   "id": "core.display",
   "name": "Display",
-  "version": "1.2.0",
-  "summary": "Counts the UI's frames for the health check, lets apps hide the UI plane and keep the buttons while they show their own picture, takes screenshots, opens the console when the joystick is pushed left on the home screen, can turn off the double tap that opens Real View.",
+  "version": "1.3.0",
+  "summary": "Counts the UI's frames for the health check, lets apps hide the UI plane and keep the buttons while they show their own picture, takes screenshots, opens the console when the joystick is pushed left on the home screen, can turn off the double tap that opens Real View, and can optionally remove the oldest DJI recording when the SD card runs low on space.",
   "license": "AGPL-3.0-or-later",
   "build": { "preload": { "src": ["display.c", "../../runtime/common/tgc.c"], "cflags": ["-U_FORTIFY_SOURCE"] } },
   "config": {
     "status_icons": { "type": "enum", "label": "Status icons", "default": "all", "options": ["all", "active", "off"], "live": true, "help": "The status pills mods declare, on the goggles' screen next to DJI's own readouts. all: every pill, coloured when on and muted grey when off. active: only those that are on. off: none." },
     "double_tap": { "type": "bool", "label": "Double tap opens Real View", "default": true, "live": true, "help": "DJI's double tap on the goggles opens the front cameras' Real View. Off: a double tap no longer opens it; one while Real View is open still closes it." },
-    "console_key": { "type": "bool", "label": "Joystick left opens tinkerglass", "default": true, "live": true, "help": "On the home screen, push the joystick left to open this console. Left in DJI's menus, panels and dialogs stays DJI's." }
+    "console_key": { "type": "bool", "label": "Joystick left opens tinkerglass", "default": true, "live": true, "help": "On the home screen, push the joystick left to open this console. Left in DJI's menus, panels and dialogs stays DJI's." },
+    "dvr_loop": { "type": "bool", "label": "Loop DVR recording", "default": false, "live": true, "help": "When free space on the SD card drops below the reserve while recording, remove the oldest DJI recording in DCIM so recording can continue. Deletes only completed DJI_*.MOV/.MP4 files (and matching sidecars) and never removes the newest recording." },
+    "dvr_loop_gb": { "type": "int", "label": "DVR free space reserve", "default": 1, "min": 1, "max": 16, "step": 1, "unit": "GB", "live": true, "when": { "dvr_loop": true }, "help": "Minimum free space kept on the SD card while loop DVR is on. When free space drops below this value, only the oldest completed video is removed until free space is back above the reserve." }
   }
 }

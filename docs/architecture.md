@@ -266,6 +266,15 @@ Result:
   closed; a tap that would close it passes. The same message from a `test:7` client
   (`dji_mb_ctrl -S test -R diag -g 28 -t 0 -s 0x53 -c 2 -a 40 000000000000000000000000000300010a0000`)
   is a tap for tests. DJI opens Real View only while the proximity sensor sees a head.
+  Its `dvr_loop` and `dvr_loop_gb` settings (`dvrloop.h`, off by default) keep a free-space reserve
+  on the SD card (`paths.sdcard_root`) from a separate worker thread that never touches the card
+  while off or idle. While recording (watched in RAM via `RecordManager::getRecState`, or a
+  fallback `statvfs` poll when those symbols are missing), it checks free space every
+  `limits.dvr_loop_poll_s` seconds and only scans `paths.sdcard_dcim` when below the reserve. Each
+  pass removes at most `limits.dvr_loop_max_delete` completed `DJI_*.MOV`/`.MP4` recordings (plus
+  matching `.SRT`/`.LRF`/`.THM` sidecars), oldest first by natural name order so a jumped RTC
+  cannot pick a newer clip, re-checks free space after every file, and never removes symlinks,
+  non-DJI files, recent clips (`limits.dvr_loop_min_age_s`) or the newest recording.
 
 ### Failure handling: fall back to stock, name the suspect
 
