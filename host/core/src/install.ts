@@ -335,6 +335,7 @@ export async function install(g0: LinkGoggles, bundle: Bundle, sel: Selection, o
     reconnect: opts.reconnect && (() => c.relink("health check")),
   });
   let after = await health(switched ? oldUi : undefined);
+  let restartError: string | undefined;
   // A running tgd may take the switch request and refuse the version (another SDK, before it
   // handed those over): its old session keeps running. A start runs the installed version's tgd.
   if (switched && !isHealthy(after)) {
@@ -348,7 +349,8 @@ export async function install(g0: LinkGoggles, bundle: Bundle, sel: Selection, o
         after = await health();
       }
     } catch (e) {
-      log(`restart: ${e instanceof Error ? e.message : String(e)}`);
+      restartError = `restart: ${e instanceof Error ? e.message : String(e)}`;
+      log(restartError);
     }
   }
 
@@ -409,7 +411,7 @@ export async function install(g0: LinkGoggles, bundle: Bundle, sel: Selection, o
   }
   return {
     ok: false, plan, status: await c.status().catch(() => null), rolledBack,
-    error: rollbackError ? `${error}; ${rollbackError}` : error, rollbackError, suspect: who,
+    error: [error, restartError, rollbackError].filter(Boolean).join("; "), rollbackError, suspect: who,
   };
 }
 

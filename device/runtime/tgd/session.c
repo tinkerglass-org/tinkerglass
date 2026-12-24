@@ -843,6 +843,7 @@ static int session(int boot, int detach, int handover) {
                 char terr[300] = "";
                 if (tgd_tree_ensure(&nx, terr, sizeof terr) != 0) tgc_log('W', "tgd", "%s: %s", mode, terr);
                 npre = load_version(&nx, &nexp, &ncores, nreal, &npin);
+                if (!npre) snprintf(err, sizeof err, "cannot resolve %s", TG_PATH_CURRENT);
                 idx_free(&nx);
             }
             close(selecting);
