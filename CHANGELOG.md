@@ -26,6 +26,14 @@ Newest first.
 - Point at a category or row with the RC Motion 3 and click it with the trigger. A click on a
   slider's bar sets that value; a click beside the console closes it.
 
+### core.display 1.3.0
+
+- Optional loop DVR recording (`dvr_loop`, off by default) with a configurable free-space reserve
+  (`dvr_loop_gb`, 1–16 GB). A dedicated background thread stays idle with zero SD card I/O while off
+  or not recording; while recording it checks free space every 10 s and lazily removes only the
+  oldest completed `DJI_*.MOV`/`.MP4` (plus matching `.SRT`/`.LRF`/`.THM` sidecars) by natural name
+  order when below the reserve, never touching symlinks, non-DJI files or the newest recording.
+
 ### core.display 1.2.0
 
 - The RC Motion 3's joystick pushed left on the home screen opens the console, like the goggles'.

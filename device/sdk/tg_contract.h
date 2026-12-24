@@ -46,6 +46,8 @@
 #define TG_PATH_RADIO_CALIBRATION "/cali/sdr/nvram"
 #define TG_PATH_USB_SYSFS "/sys/bus/usb/devices"
 #define TG_PATH_USB_NODES "/dev/bus/usb"
+#define TG_PATH_SDCARD_ROOT "/mnt/media_rw/sdcard0"
+#define TG_PATH_SDCARD_DCIM "/mnt/media_rw/sdcard0/DCIM"
 
 #define TG_FILE_INDEX "index"
 #define TG_FILE_MENU "menu"
@@ -190,6 +192,11 @@
 #define TG_LIMIT_SETTINGS_STRINGS 6
 #define TG_LIMIT_POPUP_SLIDE_MS 160
 #define TG_LIMIT_ANALOG_SEARCH_FRESH_MIN 10
+#define TG_LIMIT_DVR_LOOP_STATE_MS 2000
+#define TG_LIMIT_DVR_LOOP_POLL_S 10
+#define TG_LIMIT_DVR_LOOP_FALLBACK_S 30
+#define TG_LIMIT_DVR_LOOP_MIN_AGE_S 30
+#define TG_LIMIT_DVR_LOOP_MAX_DELETE 4
 
 #define TG_KEY_BACK_DEV "event0"
 #define TG_KEY_BACK_CODE 158
