@@ -111,6 +111,7 @@ the image content type, size, SHA-256 ETag and the same cache policy; matching `
 - **Repo:** repository `url`, `releases[]` (newest first).
 - **Release:** `tag`, `releaseId`, `mods` (an object mapping manifest mod IDs to arrays of variants).
 - **Variant:** `assetId`, `sha256`, `size`, `manifest` (the archive's `mod.json`), `yanked?`.
+  When available, `buildSdk` gives the exact SDK version recorded in `release.json`.
   Variants are sorted by digest. Downloads and attestations are available from their separate routes.
 - **Images:** stored per variant and release, addressed by that variant's zero-based `manifest.images` index.
 - **Attestation set:** `{ sha256, bundles: [...], githubIds: [...], github: { checkedAt, error? } | null }`; `github` is null until a GitHub
@@ -129,22 +130,33 @@ For example, one entry in `releases` can contain:
         "assetId": 456,
         "sha256": "<64 lowercase hex characters>",
         "size": 1024,
-        "manifest": { "id": "background", "version": "1.0.0", "platforms": { "zv902": "1.0.1600" } }
+        "buildSdk": "1.9.0",
+        "manifest": { "id": "background", "version": "1.0.0", "sdk": "^1.0.0", "platforms": { "zv902": "1.0.1600" } }
       }
     ]
   }
 }
 ```
 
-The actual manifest is complete. A client chooses a compatible entry and requests its exact mod ID and digest;
-the proxy does not select variants or verify that the requesting device is compatible.
+The actual manifest is complete. A client checks both the declared `manifest.sdk` range and the
+[build SDK](mods.md#version-compatibility) before choosing a variant by mod ID and digest. The
+downloaded archive is always checked again. Older proxies may omit `buildSdk`.
+
+On startup the proxy recovers missing build SDKs from verified local archives, once per digest.
+Listings and release announcements wait for recovery so they can include `buildSdk`.
+Cached downloads, images, counts, attestations and yanks remain available during recovery.
+If an archive is missing or unreadable, its listing still works without `buildSdk`.
+When a download repairs a missing or corrupt archive, the proxy recovers the SDK from
+the verified bytes. If the SDK is unreadable, the download still succeeds.
 
 ## Releases
 
 - A release has 1–32 matching assets: `tinkerglass-mod.zip` or `tinkerglass-mod-*.zip`. Other assets are ignored.
   Filenames identify candidates only; the manifest supplies the mod ID, and the archive SHA-256 distinguishes variants.
   Duplicate mod ID and digest pairs are rejected. Mod versions must all match the tag, optionally without `v`.
-- All matching archives are validated like an install before the release appears in the catalog.
+- The proxy validates every matching archive before listing the release. It checks the build SDK
+  version and the manifest's SDK range for valid syntax. Each client checks compatibility with
+  its own SDK when it reads the archive.
   One invalid archive rejects the whole release. Processing is sequential; an interrupted or failed admission can leave
   unreferenced content-addressed blobs, which are not catalog entries.
 - Size: rejected if the GitHub-reported size exceeds `maxArchiveBytes`, enforced while streaming, and checked against the

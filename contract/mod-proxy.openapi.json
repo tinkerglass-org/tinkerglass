@@ -812,6 +812,7 @@
           "assetId": { "type": "integer", "minimum": 1 },
           "sha256": { "$ref": "#/components/schemas/Digest" },
           "size": { "type": "integer", "minimum": 0 },
+          "buildSdk": { "type": "string", "description": "Exact SDK version from release.json. May be absent for older cached archives." },
           "manifest": { "$ref": "#/components/schemas/Manifest" },
           "yanked": { "type": "string", "description": "Persistent per-variant yank reason; archive fetches return 410." }
         }

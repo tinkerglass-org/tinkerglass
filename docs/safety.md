@@ -209,6 +209,7 @@ mods on a few more units with the same firmware; other N3 firmware is untested.
 | Marketplace installed-release metadata | **validated on hardware** with locally built fixture releases and synthetic GitHub metadata; the on-demand download path is **not yet validated** on hardware |
 | Marketplace installation and migration | host transaction tests and **validated on hardware** with locally built fixture archives and synthetic GitHub metadata; not tested against a real GitHub release |
 | Marketplace selection and update preview | host-tested; review warnings and controls browser-tested with mocked plans; read-only on goggles and **not yet validated** on hardware; preview does not authorize or perform an install |
+| Marketplace build SDK filtering | Read the model and firmware of DJI Goggles 3 (`zv902`, `01.00.1600`) over USB and the installed SDK (`1.1.0`) over ADB. In host tests with fixture releases declaring `^1.0.0`, the catalog excluded a `1.2.0` build for that SDK. With an SDK `1.9.0` bundle, the catalog and plan excluded a `1.10.0` build. No fixture was installed or run on the goggles. |
 | CLI temporary marketplace plans and installs | preview and target-bound confirmation host-tested; **not yet validated** on hardware |
 | Marketplace plans from a local development bundle | platform extraction and selection host-tested; **not yet validated** on hardware |
 | Unified catalogue plans combining local checkouts, removals and remote releases | host-tested; temporary installs only when a checkout is selected; **not yet validated** on hardware |

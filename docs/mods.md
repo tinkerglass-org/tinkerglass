@@ -68,9 +68,11 @@ the loader's. For example, a loader built with SDK `1.2.3` accepts `1.1.9` and `
 `1.2.4` and `2.0.0`. This is independent of the manifest range and the planner checks.
 
 The build currently validates the `sdk` range's syntax but does not check the build SDK against it.
-A standalone release archive records the SDK it was built with; the reader accepts it under the
-loader's rule: the same major as the app's SDK and no newer. A release built with SDK `1.0.0` installs
-from an app with SDK `1.1.0`; one built with `1.2.0` or `2.0.0` does not.
+A standalone release archive records the SDK it was built with. The [mod proxy](mod-proxy.md#releases)
+can cache releases built with any SDK version. The marketplace uses each variant's `buildSdk`
+when choosing a default release or suggesting an update for connected goggles. The app and CLI
+also apply the loader's rule when reading the archive. For example, SDK `1.1.0` accepts a build
+from `1.0.0` and rejects one from `1.2.0` even if both manifests declare `^1.0.0`.
 
 What each SDK and core module version adds, so a mod can require it in `sdk` and `requires`, is in
 [CHANGELOG.md](../CHANGELOG.md).

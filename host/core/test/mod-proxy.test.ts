@@ -16,12 +16,12 @@ test("proxy catalog flattens repository releases and variants, with cache-only s
     platforms: { zv902: "1.0.1600" },
     capabilities: ["Controls a setting"], requires: { beta: ">=1.0.0" },
   };
-  const listing = (latestManifest: object = manifest) => ({
+  const listing = (latestManifest: object = manifest, buildSdk?: string) => ({
     repos: [{
       url: "https://github.com/owner/example",
       releases: [
         { tag: "v1.2.0", releaseId: 2, mods: {
-          alpha: [{ assetId: 12, sha256: "b".repeat(64), size: 12, manifest: latestManifest }],
+          alpha: [{ assetId: 12, sha256: "b".repeat(64), size: 12, manifest: latestManifest, buildSdk }],
           beta: [{ assetId: 13, sha256: "c".repeat(64), size: 13,
             manifest: { ...manifest, id: "beta", name: "Beta", version: "1.0.0", requires: {} } }],
         } },
@@ -110,6 +110,13 @@ test("proxy catalog flattens repository releases and variants, with cache-only s
         assert.deepEqual((await listKnownMods("https://proxy.example", all)).map(({ id, tag }) => [id, tag]),
           [["beta", "v1.2.0"], ["alpha", "v1.0.0"]]);
     }
+    mockListing(listing(manifest, "999.0.0"));
+    const latest = await listKnownMods("https://proxy.example");
+    assert.deepEqual(latest.map(({ id, tag }) => [id, tag]), [["beta", "v1.2.0"], ["alpha", "v1.0.0"]]);
+    const all = await listKnownMods("https://proxy.example", true);
+    assert.deepEqual(all.filter((m) => m.id === "alpha").map((m) => m.buildSdk), ["999.0.0", undefined]);
+    mockListing(listing(manifest, "^1.0.0"));
+    await assert.rejects(listKnownMods("https://proxy.example"), /invalid mod proxy variant listing/);
     mockListing(listing({ ...manifest, authors: [{ name: "Ada", github: "https://github.com/ada" }], maturity: "beta" }));
     assert.deepEqual((await listKnownMods("https://proxy.example"))[0].manifest.authors, [{ name: "Ada", github: "https://github.com/ada" }]);
   } finally { globalThis.fetch = original; }
@@ -202,7 +209,7 @@ test("automatic updates select compatible non-yanked variants", async () => {
   const newerDigest = await sha256Hex(newerArchive);
   const archives = new Map([[digest, archive], [secondDigest, secondArchive], [newerDigest, newerArchive]]);
   const compatible = { sha256: digest, manifest: meta.manifest };
-  let variants = [
+  let variants: { sha256: string; manifest: unknown; buildSdk?: string; yanked?: string }[] = [
     { ...compatible, sha256: "0".repeat(64), yanked: "unsafe" },
     { ...compatible, sha256: "1".repeat(64), manifest: { ...meta.manifest, platforms: { zv902: "2.0.0" } } },
     { ...compatible, sha256: "2".repeat(64),
@@ -251,6 +258,26 @@ test("automatic updates select compatible non-yanked variants", async () => {
         assert.equal((await downloadProxiedMod("https://proxy.example", source, "v1.0.0",
           { ...options, modId, compatibility: { ...options.compatibility, firmware } })).digest, digest);
     await assert.rejects(downloadProxiedMod("https://proxy.example", source, "v1.0.0", { allowUntrusted: true }), /multiple mod variants/);
+    variants = [{ ...compatible, sha256: newerDigest, buildSdk: "2.0.0" }, compatible];
+    requests.length = 0;
+    for (const modId of ["alpha", undefined])
+      assert.equal((await downloadProxiedMod("https://proxy.example", source, "v1.0.0",
+        { ...options, modId, compatibility: { ...options.compatibility, firmware: null } })).digest, digest);
+    assert.ok(!requests.some((url) => url.includes(newerDigest)));
+    // A compatible build for the other goggles must not become the sole candidate for this platform.
+    variants = [{ ...compatible, sha256: newerDigest, buildSdk: "2.0.0" },
+      { ...compatible, manifest: { ...meta.manifest, platforms: { zv300: "1.0.900" } } }];
+    requests.length = 0;
+    for (const modId of ["alpha", undefined])
+      await assert.rejects(downloadProxiedMod("https://proxy.example", source, "v1.0.0",
+        { ...options, modId, compatibility: { ...options.compatibility, firmware: null } }), IncompatibleModError);
+    assert.ok(!requests.some((url) => url.endsWith("/archive")));
+    // A proxy's SDK claim cannot make the host accept an incompatible archive.
+    variants = [{ ...compatible, sha256: newerDigest, buildSdk: device.sdk }];
+    await assert.rejects(downloadProxiedMod("https://proxy.example", source, "v1.0.0", options), IncompatibleModError);
+    variants = [{ ...compatible, buildSdk: "1.0.0" }];
+    await assert.rejects(downloadProxiedMod("https://proxy.example", source, "v1.0.0",
+      { ...options, compatibility: { ...options.compatibility, sdk: "1.0.0" } }), IncompatibleModError);
     variants = [{ ...compatible, sha256: newerDigest }, compatible];
     assert.equal((await downloadProxiedMod("https://proxy.example", source, "v1.0.0", options)).digest, digest);
     await assert.rejects(downloadProxiedMod("https://proxy.example", source, "v1.0.0",

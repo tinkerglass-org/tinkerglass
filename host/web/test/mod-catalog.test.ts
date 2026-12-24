@@ -212,6 +212,15 @@ test("available updates use the newest compatible non-yanked release from the in
   assert.deepEqual(availableUpdates(installed, choices).map(({ sha256 }) => sha256), [newer.sha256, variant.sha256]);
   assert.deepEqual(availableUpdates({ ...installed, release: null }, choices), []);
   assert.deepEqual(availableUpdates(installed, [mod("2.0.0-rc.1")]), []);
+  const releases = [
+    { ...mod("1.0.0", { buildSdk: "1.0.0" }), trusted: true },
+    { ...mod("1.1.0", { buildSdk: "1.1.0" }), trusted: true },
+    { ...mod("1.2.0", { buildSdk: "2.0.0", manifest: manifest("alpha", "1.2.0", { sdk: "*" }) }), trusted: true },
+  ];
+  const forSdk = (sdk: string) => catalogChoices(releases, [], false, "zv902", "1.0.1600", false, sdk);
+  assert.deepEqual(catalogReleases(forSdk("1.0.0"), {}), [releases[0]]);
+  assert.deepEqual(availableUpdates(installed, forSdk("1.0.0")), []);
+  assert.deepEqual(availableUpdates(installed, forSdk("1.1.0")), [releases[1]]);
 });
 
 test("license links use SPDX license pages only for single identifiers", () => {

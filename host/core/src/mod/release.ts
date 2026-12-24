@@ -243,6 +243,11 @@ export function sdkCompatible(release: string, app: string = device.sdk): boolea
   return valid(release) === release && valid(app) === app && major(release) === major(app) && lte(release, app);
 }
 
+/** The host reads the archive and the selected bundle loads it. With older proxies only the archive has the SDK. */
+export function canLoadBuild(buildSdk: string | undefined, sdk = device.sdk): boolean {
+  return buildSdk === undefined || sdkCompatible(buildSdk) && (sdk === device.sdk || sdkCompatible(buildSdk, sdk));
+}
+
 /** A release this host cannot load: built with an incompatible SDK, or a release.json or manifest that this host's
  *  schemas reject (an older or newer format). */
 export class IncompatibleModError extends Error {}
@@ -251,7 +256,9 @@ const incompatible = (error: unknown) =>
   new IncompatibleModError(error instanceof Error ? error.message : String(error), { cause: error });
 
 /** Unpack untrusted release data with bounded sizes before validating every listed file. */
-export async function readModRelease(zip: Uint8Array, tag?: string): Promise<ModRelease> {
+export async function readModRelease(
+  zip: Uint8Array, tag?: string, target: "host" | "proxy" = "host",
+): Promise<ModRelease> {
   const maxBytes = device.limits.ram_bytes;
   if (zip.length > maxBytes) throw new Error("mod archive exceeds size limit");
   const { raw, names } = unzipBounded(zip, maxBytes);
@@ -259,8 +266,12 @@ export async function readModRelease(zip: Uint8Array, tag?: string): Promise<Mod
   const value: unknown = JSON.parse(strFromU8(raw["release.json"]));
   try { validateReleaseSchema(value); }
   catch (error) { throw incompatible(error); }
-  if (!sdkCompatible(value.sdk))
+  if (target === "proxy") {
+    // The proxy serves hosts on different SDKs. The schema alone allows numbers too large for semver.
+    if (!valid(value.sdk)) throw new IncompatibleModError("release.json: invalid SDK version");
+  } else if (!sdkCompatible(value.sdk)) {
     throw new IncompatibleModError(`release.json: SDK ${value.sdk} is not compatible with ${device.sdk} (same major, not newer)`);
+  }
   let manifest: Manifest;
   try { manifest = validateManifest(value.manifest, "release manifest"); }
   catch (error) { throw incompatible(error); }

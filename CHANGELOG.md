@@ -137,6 +137,9 @@ Newest first.
 
 ### Fixed
 
+- The mod proxy now caches releases built with a newer SDK or a different SDK major version.
+  The marketplace checks each variant's build SDK before recommending releases and updates.
+  The app and CLI still check the downloaded archive before installation.
 - Web app: PC Display's "Stream to the goggles" failed in Chrome with `Invalid security origin`,
   since a sandboxed panel may not ask for screen capture. The app now captures and hands the
   panel the frames (`capture.start()` in the panel client); panels stay in the opaque-origin sandbox.

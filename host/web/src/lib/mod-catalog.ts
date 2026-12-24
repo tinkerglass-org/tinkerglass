@@ -2,6 +2,7 @@ import { authorNames, modMaturity, supportsFirmware, type Manifest, type ModMatu
 import { device, platformName } from "#core/contract.ts";
 import { compareModCounts, type KnownMod } from "#core/mod/proxy.ts";
 import { modSource, type ModSource } from "#core/mod/source.ts";
+import { canLoadBuild } from "#core/mod/release.ts";
 import type { InstalledMod } from "#core/mod/installed.ts";
 import { isTrusted, matchesTrust, TRUST_POLICY, type ModTrust, type TrustRole } from "#core/mod/trust.ts";
 import { gt, prerelease, rcompare, satisfies, valid } from "semver";
@@ -102,6 +103,7 @@ export function compatibleManifest(manifest: Manifest, platform: string, firmwar
 
 export function compatibleReleases<T extends KnownMod>(mods: T[], platform: string, firmware: string, allowUnknown = false, sdk = device.sdk): T[] {
   return mods.filter((mod) => mod.yanked === undefined &&
+    (!firmware || canLoadBuild(mod.buildSdk, sdk)) &&
     compatibleManifest(mod.manifest, platform, firmware, allowUnknown, sdk))
     .sort((a, b) => rcompare(a.version, b.version) || a.tag.localeCompare(b.tag));
 }

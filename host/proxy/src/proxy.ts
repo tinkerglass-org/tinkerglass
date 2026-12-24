@@ -342,7 +342,7 @@ export function createProxy(options: ProxyOptions = {}): Proxy {
             const digest = sha256(bytes);
             if (asset.sha256 !== undefined && digest !== asset.sha256) throw new ProxyError(502, "archive digest differs from the forge's");
             let release;
-            try { release = await readModRelease(bytes, fr.tag); }
+            try { release = await readModRelease(bytes, fr.tag, "proxy"); }
             catch (error) { throw new ProxyError(422, `not a valid mod release: ${error instanceof Error ? error.message : error}`); }
             const manifest = release.meta.manifest;
             if (rows.some((row) => row.mod_id === manifest.id && row.sha256 === digest))
@@ -372,6 +372,7 @@ export function createProxy(options: ProxyOptions = {}): Proxy {
               });
             }
             rows.push({
+              build_sdk: release.meta.sdk,
               mod: ref.key, tag: fr.tag, mod_id: manifest.id, release_id: fr.releaseId, asset_id: asset.assetId,
               sha256: digest, size: bytes.length, manifest: JSON.stringify(manifest), downloads: 0, yanked: null,
             });
@@ -418,6 +419,7 @@ export function createProxy(options: ProxyOptions = {}): Proxy {
       if (sha256(fresh) !== row.sha256 || fresh.length !== row.size) throw new ProxyError(502, "release changed upstream");
       if (!store.repairBlob(row.sha256, fresh)) throw new ProxyError(404, "mod variant not found");
       repin(ref, fr, pairs);
+      if (!store.hasBuildSdk(row.sha256)) await recoverBuildSdk(row, fresh);
     });
     const repaired = await store.openBlob(row.sha256);
     if (!repaired) throw new Error(`blob ${row.sha256} missing or corrupt after repair`);
@@ -439,6 +441,7 @@ export function createProxy(options: ProxyOptions = {}): Proxy {
       }
       (release.mods[r.mod_id] ??= []).push({
         assetId: r.asset_id, sha256: r.sha256, size: r.size, manifest: JSON.parse(r.manifest) as unknown,
+        ...(r.build_sdk != null ? { buildSdk: r.build_sdk } : {}),
         ...(r.yanked !== null ? { yanked: r.yanked } : {}),
       });
     }
@@ -555,6 +558,7 @@ export function createProxy(options: ProxyOptions = {}): Proxy {
       if (tail.length === 1 && tail[0] === "latest") {
         allow(request, ["POST"]);
         const ref = makeRef(host, rest.slice(0, dash));
+        await buildSdksReady;
         beforeUpstream();
         const upstream = await ref.forge.release(ref.path);
         try { checkTag(upstream.tag); } catch { throw new ProxyError(422, "release tag is not a stable SemVer version"); }
@@ -573,6 +577,7 @@ export function createProxy(options: ProxyOptions = {}): Proxy {
         allow(request, ["POST"]);
         const tag = checkTag(tail[1]);
         const ref = makeRef(host, rest.slice(0, dash));
+        await buildSdksReady;
         beforeUpstream();
         await resolve(ref, tag, true, beforeUpstream);
         return jsonResponse(200, view(ref.key));
@@ -637,6 +642,7 @@ export function createProxy(options: ProxyOptions = {}): Proxy {
       if (tail.length > 1) checkTag(tail[1]);
       if (tail.length === 5 && !MOD_ID.test(tail[3])) throw new ProxyError(400, "invalid mod id");
       const ref = makeRef(host, rest.slice(0, dash));
+      if (tail[4] !== "downloads") await buildSdksReady;
       const mod = view(ref.key);
       if (!mod) throw new ProxyError(404, "mod not found");
       if (tail.length === 1) return metadataResponse({ releases: mod.releases });
@@ -658,6 +664,7 @@ export function createProxy(options: ProxyOptions = {}): Proxy {
       return deletedResponse();
     }
     allow(request, ["GET"]);
+    await buildSdksReady;
     const v = view(ref.key);
     if (!v) throw new ProxyError(404, "mod not found");
     return metadataResponse(v);
@@ -809,6 +816,7 @@ export function createProxy(options: ProxyOptions = {}): Proxy {
       case "repos":
         if (segments.length === 1) {
           allow(request, ["GET"]);
+          await buildSdksReady;
           const repos = store.mods().filter((m) => m.host === GITHUB_HOST);
           repos.sort((a, b) => a.url < b.url ? -1 : a.url > b.url ? 1 : 0);
           return metadataResponse({ repos: repos.map((repo) => view(repo.key)!) });
@@ -867,6 +875,26 @@ export function createProxy(options: ProxyOptions = {}): Proxy {
     }));
   }
 
+  // Older caches only kept the manifest's SDK range. A repair already has the verified bytes.
+  async function recoverBuildSdk({ sha256: digest, size }: Pick<ReleaseRow, "sha256" | "size">, bytes?: Uint8Array) {
+    if (!Number.isSafeInteger(size) || size <= 0 || size > config.maxArchiveBytes) return;
+    try {
+      if (!bytes) {
+        const file = await store.openBlob(digest);
+        if (!file) return;
+        try {
+          bytes = new Uint8Array(size);
+          if ((await file.read(bytes, 0, size, 0)).bytesRead !== size) return;
+        } finally { await file.close(); }
+      }
+      const release = await readModRelease(bytes, undefined, "proxy");
+      store.recordBuildSdk(digest, release.meta.sdk);
+    } catch (error) { log(`cannot read build SDK for ${digest}: ${error instanceof Error ? error.message : error}`); }
+  }
+
+  // Read one archive at a time, outside the database migration's write lock.
+  const buildSdksReady = pool(store.missingBuildSdks(), recoverBuildSdk, 1);
+
   async function refreshOnce(): Promise<void> {
     await pool(store.mods().filter((m) => m.host === GITHUB_HOST), async (m) => {
       try {
@@ -899,6 +927,7 @@ export function createProxy(options: ProxyOptions = {}): Proxy {
       clearTimeout(timer);
       master.abort();
       closing = (async () => {
+        await buildSdksReady;
         await refreshing;
         // handlers still use the store after their upstream work was cancelled
         await Promise.allSettled([...active, ...flights.values()]);

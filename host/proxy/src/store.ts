@@ -10,6 +10,7 @@ export interface ModRow {
   downloads: number; stars: number | null;
 }
 export interface ReleaseRow {
+  build_sdk?: string | null;
   mod: string; tag: string; mod_id: string; release_id: number; asset_id: number; sha256: string; size: number;
   manifest: string; downloads: number; yanked: string | null;
 }
@@ -47,6 +48,7 @@ export class Store {
           sha256 TEXT NOT NULL, size INTEGER NOT NULL, manifest TEXT NOT NULL, downloads INTEGER NOT NULL DEFAULT 0,
           PRIMARY KEY (mod, tag, mod_id, sha256),
           UNIQUE (mod, tag, asset_id));
+        CREATE TABLE IF NOT EXISTS release_sdks (sha256 TEXT PRIMARY KEY, sdk TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS release_pins (
           mod TEXT NOT NULL, tag TEXT NOT NULL, release_id INTEGER NOT NULL, asset_id INTEGER NOT NULL,
           sha256 TEXT NOT NULL, size INTEGER NOT NULL, PRIMARY KEY (mod, tag, asset_id));
@@ -164,7 +166,8 @@ export class Store {
     return this.db.prepare("SELECT * FROM mods WHERE key = ?").get(key) as unknown as ModRow | undefined;
   }
   releases(key: string): ReleaseRow[] {
-    const rows = this.db.prepare("SELECT * FROM releases WHERE mod = ?").all(key) as unknown as ReleaseRow[];
+    const rows = this.db.prepare(`SELECT r.*, s.sdk AS build_sdk FROM releases r
+      LEFT JOIN release_sdks s USING (sha256) WHERE r.mod = ?`).all(key) as unknown as ReleaseRow[];
     const v = (tag: string) => valid(tag.replace(/^v/, "")) ?? "0.0.0";
     return rows.sort((a, b) => rcompare(v(a.tag), v(b.tag)) || a.tag.localeCompare(b.tag) ||
       a.mod_id.localeCompare(b.mod_id) || a.sha256.localeCompare(b.sha256));
@@ -176,6 +179,18 @@ export class Store {
   releasePins(key: string, tag: string): ReleasePinRow[] {
     return this.db.prepare("SELECT * FROM release_pins WHERE mod = ? AND tag = ? ORDER BY asset_id")
       .all(key, tag) as unknown as ReleasePinRow[];
+  }
+  missingBuildSdks(): { sha256: string; size: number }[] {
+    return this.db.prepare(`SELECT DISTINCT r.sha256, r.size FROM releases r
+      LEFT JOIN release_sdks s USING (sha256) WHERE s.sdk IS NULL`).all() as { sha256: string; size: number }[];
+  }
+  hasBuildSdk(digest: string): boolean {
+    return !!this.db.prepare("SELECT 1 FROM release_sdks WHERE sha256 = ?").get(digest);
+  }
+  recordBuildSdk(digest: string, sdk: string) {
+    // Another proxy process can drop the last copy while we read an old archive.
+    this.db.prepare(`INSERT OR IGNORE INTO release_sdks (sha256, sdk)
+      SELECT ?, ? WHERE EXISTS (SELECT 1 FROM releases WHERE sha256 = ?)`).run(digest, sdk, digest);
   }
   /** Move a release to new upstream ids; contents are unchanged. */
   repin(key: string, tag: string, releaseId: number, assets: [from: number, to: number][]) {
@@ -246,6 +261,7 @@ export class Store {
       for (const r of rows) {
         insert.run(r.mod, r.tag, r.mod_id, r.release_id, r.asset_id, r.sha256, r.size, r.manifest);
         pin.run(r.mod, r.tag, r.release_id, r.asset_id, r.sha256, r.size);
+        if (r.build_sdk != null) this.recordBuildSdk(r.sha256, r.build_sdk);
       }
       for (const item of images)
         image.run(m.key, rows[0].tag, item.mod_id, item.variant_sha256, item.image_index,
@@ -410,6 +426,7 @@ export class Store {
         const ids = this.bundleIds(item.sha256);
         this.db.prepare("DELETE FROM bundles WHERE digest = ?").run(item.sha256);
         this.db.prepare("DELETE FROM checks WHERE digest = ?").run(item.sha256);
+        this.db.prepare("DELETE FROM release_sdks WHERE sha256 = ?").run(item.sha256);
         for (const id of ids) {
           if (!this.db.prepare("SELECT 1 FROM bundles WHERE id = ? LIMIT 1").get(id))
             rmSync(join(this.dir, "bundles", id), { force: true });
