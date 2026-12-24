@@ -49,13 +49,14 @@ test("PR static server serves mod routes from the shell without rewriting other 
     const base = `http://127.0.0.1:${address.port}`;
     for (const path of ["/mod/github.com/example/horizon_guide", "/mod/github.com/example/horizon_guide/?x=1",
       "/mod/github.com/example/horizon_guide/v1.0.0", "/mod/github.com/example/horizon_guide/v1.0.0/?x=1",
+      "/mod/local", "/mod/local/my%20mod", "/mod/local/my%20mod/?x=1",
       "/mod/installed/alpha", "/mod/installed/alpha/?x=1"]) {
       const response = await fetch(base + path);
       assert.equal(response.status, 200);
       assert.equal(await response.text(), "mod shell");
     }
     assert.equal((await fetch(base + "/mod/github.com/example/horizon_guide/extra/path")).status, 404);
-    assert.equal((await fetch(base + "/mod/local/my-mod")).status, 404);
+    assert.equal((await fetch(base + "/mod/local/my-mod/extra")).status, 404);
     assert.equal((await fetch(base + "/mod/installed/alpha/extra")).status, 404);
     assert.equal((await fetch(base + "/unknown")).status, 404);
     assert.equal(await (await fetch(base + "/")).text(), "home");

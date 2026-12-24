@@ -3,8 +3,8 @@
   import { changeAction, platformAction, reviewWarnings } from "#web/mod-review.ts";
   import Icon from "./Icon.svelte";
 
-  let { prepared, trustedIds = [], currentVersion = null, downgrade = false }: {
-    prepared: LocalPlan | MarketplacePlan; trustedIds?: string[];
+  let { prepared, localIds = [], trustedIds = [], currentVersion = null, downgrade = false }: {
+    prepared: LocalPlan | MarketplacePlan; localIds?: string[]; trustedIds?: string[];
     /** tinkerglass' version on the goggles, null when it is not installed */
     currentVersion?: string | null;
     downgrade?: boolean;
@@ -67,7 +67,7 @@
               <span>{item.value.identity.source} · {item.value.identity.tag}</span>
               <code>sha256:{item.value.identity.sha256}</code>
             {:else if item.value.localSha256}
-              <span>Local archive</span><code>sha256:{item.value.localSha256}</code>
+              <span>{item.label === "New" && localIds.includes(change.id) ? "Local directory" : "Local archive"}</span><code>sha256:{item.value.localSha256}</code>
             {:else}
               <span>{item.label === "Current" ? "Legacy or local source unknown" : "Local directory"}</span>
             {/if}

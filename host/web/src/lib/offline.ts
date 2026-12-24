@@ -105,7 +105,7 @@ export function serviceWorker(scope: WorkerScope, build: Build) {
     if (precached.has(url.href)) e.respondWith(answer(url.href, req));
     else if (req.mode === "navigate" && url.origin === base.origin &&
       url.pathname.startsWith(`${base.pathname}mod/`) &&
-      /^mod\/[^/]*\.[^/]+\/[^/]+\/[^/]+(?:\/[^/]+)?\/?$/.test(url.pathname.slice(base.pathname.length)))
+      /^mod\/(?:local(?:\/[^/]+)?|[^/]*\.[^/]+\/[^/]+\/[^/]+(?:\/[^/]+)?)\/?$/.test(url.pathname.slice(base.pathname.length)))
       e.respondWith(answer(new URL("fallback.html", base).href, req));
     // /app → /app/, as the static host would redirect (pages are folders: trailingSlash "always")
     else if (req.mode === "navigate" && precached.has(`${url.href}/`)) e.respondWith(Response.redirect(`${url.href}/${search}`, 301));

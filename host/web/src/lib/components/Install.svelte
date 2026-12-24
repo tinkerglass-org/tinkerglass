@@ -50,7 +50,7 @@
   const go = () => app.install(selection);
 </script>
 
-<!-- a dev server's bundle carries the local checkouts: they go to the goggles with `tg dev push`, not from here -->
+<!-- a dev server's local checkouts are chosen in the catalogue -->
 {#if import.meta.env.DEV || app.status?.mods?.some((mod) => mod.kind !== "core") ||
     (app.bundle && !app.bundle.meta.mods.some((mod) => !isCore(mod.manifest.id)))}
   <MarketplaceInstall />

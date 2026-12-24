@@ -2,7 +2,7 @@
   import { onDestroy, onMount } from "svelte";
   import { goto } from "$app/navigation";
   import { resolve } from "$app/paths";
-  import { app, type MarketplacePreview } from "#web/app.svelte.ts";
+  import { app, localMods, type MarketplacePreview } from "#web/app.svelte.ts";
   import type { KnownMod } from "#core/mod/proxy.ts";
   import type { InstalledMods } from "#core/mod/installed.ts";
   import {
@@ -21,6 +21,7 @@
   import UsbClaimNote from "./UsbClaimNote.svelte";
 
   let selectedMods = $state<KnownMod[]>([]);
+  let selectedLocal = $state<string[]>([]);
   let files = $state<File[]>([]);
   let remove = $state<string[]>([]);
   let busy = $state(false);
@@ -32,6 +33,14 @@
   let snapshotLoading = $state(true);
   let snapshotError = $state("");
   const installed = $derived(snapshot?.mods ?? []);
+  const locals = $derived(
+    localMods.map(({ id, directory }) => ({
+      id,
+      directory,
+      manifest: app.bundle?.meta.mods.find((mod) => mod.manifest.id === id)
+        ?.manifest,
+    })),
+  );
   const selected = $derived(selectedMods.map(modSelectionKey));
   const selectedVariants = $derived(
     Object.fromEntries(
@@ -55,6 +64,7 @@
   }
   onMount(() => {
     void loadInstalled();
+    if (localMods.length) void app.loadBundle().catch(() => {});
   });
   onDestroy(() => {
     void app.releaseMarketplace();
@@ -70,6 +80,19 @@
     );
     selectedMods = next.requests;
     remove = next.removed;
+    selectedLocal = selectedLocal.filter((id) => id !== mod.id);
+    preview = null;
+  }
+  function toggleLocal(id: string) {
+    const wasSelected = selectedLocal.includes(id);
+    selectedLocal = wasSelected
+      ? selectedLocal.filter((item) => item !== id)
+      : [...selectedLocal, id];
+    selectedMods = selectedMods.filter((item) => item.id !== id);
+    remove =
+      wasSelected && installed.some((item) => item.id === id)
+        ? [...new Set([...remove, id])]
+        : remove.filter((item) => item !== id);
     preview = null;
   }
   function selectVersion(mod: KnownMod) {
@@ -80,7 +103,7 @@
     );
     if (
       selected.includes(key) ||
-      (previous && !remove.includes(mod.id))
+      (previous && !remove.includes(mod.id) && !selectedLocal.includes(mod.id))
     ) {
       selectedMods = selectedMods.filter((item) => item.id !== mod.id);
       if (
@@ -98,7 +121,9 @@
         ...selectedMods.filter((item) => item.id !== mod.id),
         mod,
       ];
+      selectedLocal = selectedLocal.filter((id) => id !== mod.id);
       remove = remove.filter((id) => id !== mod.id);
+      selectedLocal = selectedLocal.filter((id) => id !== mod.id);
     }
     preview = null;
     catalogRevision++;
@@ -110,17 +135,18 @@
   function keepVersion(id: string) {
     selectedMods = selectedMods.filter((mod) => mod.id !== id);
     remove = remove.filter((item) => item !== id);
+    selectedLocal = selectedLocal.filter((item) => item !== id);
     preview = null;
   }
   async function prepare() {
     busy = true;
     error = "";
     preview = null;
-    const requested = selectedMods, removals = remove, chosenFiles = files, installed = snapshot;
+    const requested = selectedMods, removals = remove, chosenFiles = files, installed = snapshot, local = selectedLocal;
     try {
-      const ready = await app.previewMarketplace(requested, removals, chosenFiles, installed);
+      const ready = await app.previewMarketplace(requested, removals, chosenFiles, installed, local);
       // a selection that changed while it ran makes this review stale
-      if (requested !== selectedMods || removals !== remove || chosenFiles !== files || installed !== snapshot) return;
+      if (requested !== selectedMods || removals !== remove || chosenFiles !== files || installed !== snapshot || local !== selectedLocal) return;
       preview = ready;
     } catch (e) {
       error = e instanceof Error ? e.message : String(e);
@@ -197,12 +223,16 @@
         disabled={busy || adding}
         {selected}
         {installed}
+        {locals}
+        {selectedLocal}
+        onselectLocal={toggleLocal}
         removed={remove}
         onselectInstalled={(id, isSelected) => {
           remove = isSelected
             ? [...new Set([...remove, id])]
             : remove.filter((item) => item !== id);
           selectedMods = selectedMods.filter((item) => item.id !== id);
+          selectedLocal = selectedLocal.filter((item) => item !== id);
           preview = null;
         }}
         revision={catalogRevision}
@@ -302,11 +332,15 @@
       {/if}
       <ModReview
         prepared={preview.prepared}
+        localIds={selectedLocal}
         trustedIds={preview.trustedIds}
         currentVersion={preview.snapshot?.version ?? null}
         downgrade={!!preview.downgrade}
       />
       <InstallSpace plan={preview.prepared.plan} />
+      {#if preview.localBuild && preview.bootStart}<p class="note warn">
+          Local mods are untried: start at power-on is turned off before the install. Turn it on again in the overview.
+        </p>{/if}
       <div class="row">
         <button
           class:primary={!preview.downgrade}

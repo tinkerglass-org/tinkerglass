@@ -31,7 +31,7 @@ test("manifest highlighting preserves JSON and classifies escaped values", () =>
   assert.ok(tokens.some((token) => token.kind === "string" && token.text === '"true"'));
 });
 
-test("version options mark the latest and installed releases", () => {
+test("version options mark the latest and installed releases and append the local checkout", () => {
   const source = modSource("https://github.com/owner/example");
   const release = (version: string, sha: string): KnownMod => {
     const item = manifest("alpha", version);
@@ -40,15 +40,15 @@ test("version options mark the latest and installed releases", () => {
   };
   const [newest, installedRelease, old] = [release("2.0.0", "a"), release("1.5.0", "b"), release("1.0.0", "c")];
   const installed = [{ id: "alpha", version: "1.5.0", release: { identity: { source: source.url, tag: "v1.5.0", sha256: "b".repeat(64) } } }] as never;
-  assert.deepEqual(versionOptions([newest, installedRelease, old], (release) => isInstalledRelease({ ...newest, ...release }, installed)).map((o) => o.label),
-    ["v2.0.0 (latest)", "v1.5.0 (installed)", "v1.0.0"]);
+  assert.deepEqual(versionOptions([newest, installedRelease, old], (release) => isInstalledRelease({ ...newest, ...release }, installed), { manifest: manifest("alpha", "3.0.0") }).map((o) => o.label),
+    ["v2.0.0 (latest)", "v1.5.0 (installed)", "v1.0.0", "v3.0.0 (local)"]);
   assert.deepEqual(versionOptions([newest], () => false).map((o) => o.label), ["v2.0.0 (latest)"]);
   const on = (mod: KnownMod, sha: string, platforms: Record<string, string>): KnownMod =>
     ({ ...mod, sha256: sha.repeat(64), manifest: { ...mod.manifest, platforms } as KnownMod["manifest"] });
   assert.deepEqual(versionOptions([on(newest, "a", { zv902: "1.0.1600" }), on(newest, "d", { zv300: "1.0.900" })], () => false).map((o) => o.label),
     ["v2.0.0 (latest) · DJI Goggles 3", "v2.0.0 · DJI Goggles N3"], "two archives of one release are told apart by the goggles");
-  const origin: ListedMod = { kind: "remote", mod: newest };
-  assert.equal(filterMods([origin], "", "local", "all", "name").length, 0);
+  const origin: ListedMod = { kind: "remote", mod: newest, local: { id: "alpha", directory: "alpha" } };
+  assert.equal(filterMods([origin], "", "local", "all", "name").length, 1);
   assert.equal(filterMods([origin], "", "remote", "all", "name").length, 1);
 });
 
@@ -57,9 +57,9 @@ test("catalog filters and sorts metadata without treating missing stars as zero"
   const beta = manifest("beta", "1.2.0", { authors: [{ name: "Zoe" }], license: "MIT", maturity: "eol" });
   const source = modSource("https://github.com/owner/example");
   const mods: ListedMod[] = [
-    { kind: "installed", mod: { id: alpha.id, version: alpha.version, release: null, local: { sha256: "f".repeat(64), meta: { schema: 1, sdk: "1.0.0", manifest: alpha, files: [] } } } },
+    { kind: "local", mod: { id: alpha.id, directory: "alpha", manifest: alpha } },
     { kind: "remote", mod: { source, tag: "v1.2.0", sha256: "a".repeat(64), id: beta.id, name: beta.name, version: beta.version, summary: beta.summary, manifest: beta, stars: 0, downloads: 0, attestations: 0 } },
-    { kind: "installed", mod: { id: "missing", version: "1.0.0", release: null } },
+    { kind: "local", mod: { id: "missing", directory: "missing" } },
   ];
   assert.deepEqual(filterMods(mods, "ADA horizon", "all", "all", "name").map((item) => item.mod.id), ["alpha"]);
   assert.deepEqual(filterMods(mods, "zv902 ^1.0.0", "local", "all", "name").map((item) => item.mod.id), ["alpha"]);
@@ -229,9 +229,11 @@ test("license links use SPDX license pages only for single identifiers", () => {
 });
 
 test("mod details reject route parameters no link produces", async () => {
-  const deps = { listKnownMods: async () => [], currentBundle: () => null, installedSnapshot: async () => null,
-    platform: "zv902", firmware: "1.0.1600" };
+  const deps = { locals: [], listKnownMods: async () => [], currentBundle: () => null, installedSnapshot: async () => null,
+    platform: "zv902", firmware: "1.0.1600",
+    loadBundle: async (): Promise<Bundle> => { throw new Error("unreachable"); } };
   const targets: ModDetailsTarget[] = [
+    { kind: "local", directory: "." }, { kind: "local", directory: ".." }, { kind: "local", directory: "../example" },
     { kind: "installed", id: "x" }, { kind: "installed", id: "" },
     { kind: "remote", source: "https://github.com/a/b/c" }, { kind: "remote", source: "https://user@github.com/a/b" },
     { kind: "remote", source: "https://github.com/a/b?x=1" }, { kind: "remote", source: "https://GitHub.com/a/b" },
@@ -250,8 +252,11 @@ test("catalog and details preserve same-tag variant digests", async () => {
   const key = modSelectionKey(first);
   assert.equal(catalogReleases(compatibleReleases([first, second], "zv902", "1.0.1600"), { [key]: modVariantKey(second) })[0].sha256, second.sha256);
   const incompatible = { ...first, manifest: { ...base, platforms: { zv902: "^2.0.0" } } };
-  const deps = { platform: "zv902", firmware: "1.0.1600", listKnownMods: async () => [incompatible, second],
-    currentBundle: () => null, installedSnapshot: async () => null };
+  const deps = { locals: [], platform: "zv902", firmware: "1.0.1600", listKnownMods: async () => [incompatible, second],
+    currentBundle: () => null, installedSnapshot: async () => null,
+    loadBundle: async (): Promise<Bundle> => ({ source: "local", files: new Map(), meta: {
+      schema: 1, name: "tinkerglass", version: "0.1.0", sdk: "1.0.0", runtime: { files: [] }, mods: [],
+    } }) };
   const target = { kind: "remote" as const, source: source.url, tag: first.tag, id: first.id };
   assert.equal((await loadModDetails(target, deps)).digest, second.sha256);
   const withInstalled = { ...deps, installedSnapshot: async () => ({ mods: [{ id: "alpha", version: "1.0.0",
@@ -272,7 +277,7 @@ test("catalog and details preserve same-tag variant digests", async () => {
   assert.deepEqual(otherDetails.versions?.map((version) => version.sha256), [other.sha256]);
 });
 
-test("mod details resolve the exact source or installed version", async () => {
+test("mod details resolve the exact source, checkout, or installed version", async () => {
   const local = manifest("alpha", "1.0.0");
   const released = manifest("alpha", "2.0.0", { description: "Released" });
   const source = modSource("https://github.com/owner/example");
@@ -287,10 +292,13 @@ test("mod details resolve the exact source or installed version", async () => {
   let snapshot: InstalledMods | null = { dir: "test", version: "1.0.0", mods: [
     { id: "alpha", version: "1.0.0", release: null },
   ] };
-  const deps = { platform: "zv902", firmware: "1.0.1600",
-    listKnownMods: async () => [incompatible, mod, older],
+  const deps = { locals: [{ id: "alpha", directory: "checkout-name" }], platform: "zv902", firmware: "1.0.1600",
+    listKnownMods: async () => [incompatible, mod, older], loadBundle: async () => bundle,
     currentBundle: () => bundle, installedSnapshot: async () => snapshot };
   assert.equal((await loadModDetails({ kind: "remote", source: source.url }, deps)).manifest.version, "2.0.0");
+  const noBundle = { ...deps, loadBundle: async (): Promise<Bundle> => { throw new Error("bundle unavailable"); } };
+  assert.equal((await loadModDetails({ kind: "remote", source: source.url }, noBundle)).manifest.version, "2.0.0");
+  await assert.rejects(loadModDetails({ kind: "local", directory: "checkout-name" }, noBundle), /bundle unavailable/);
   assert.equal((await loadModDetails({ kind: "remote", source: source.url }, { ...deps, firmware: "" })).manifest.version, "3.0.0");
   assert.equal((await loadModDetails({ kind: "remote", source: source.url, tag: "v2.0.0" }, deps)).tag, "v2.0.0");
   const oldDetails = await loadModDetails({ kind: "remote", source: source.url, tag: "v1.0.0" }, deps);
@@ -300,8 +308,12 @@ test("mod details resolve the exact source or installed version", async () => {
   assert.equal(otherDetails.manifest.version, "3.0.0");
   assert.deepEqual(otherDetails.versions?.map(({ tag }) => tag), ["v2.0.0", "v1.0.0"]);
   await assert.rejects(loadModDetails({ kind: "remote", source: source.url, tag: "v4.0.0" }, deps), /not in the marketplace/);
+  assert.equal((await loadModDetails({ kind: "local", directory: "checkout-name" }, deps)).manifest.version, "1.0.0");
   assert.equal((await loadModDetails({ kind: "installed", id: "alpha" }, deps)).manifest.version, "1.0.0");
   await assert.rejects(loadModDetails({ kind: "remote", source: "https://github.com/other/example" }, deps), /not in the marketplace/);
+  await assert.rejects(loadModDetails({ kind: "local", directory: "alpha" }, deps), /not available/);
+  const rootDeps = { ...deps, locals: [{ id: "alpha", directory: "" }] };
+  assert.equal((await loadModDetails({ kind: "local", directory: "" }, rootDeps)).manifest.version, "1.0.0");
   snapshot = { ...snapshot, mods: [{ id: "alpha", version: "2.0.0", release: {
     manifest: released, files: [], identity: { schema: 1, source: source.url, tag: "v2.0.0",
       releaseId: 1, assetId: 2, sha256: mod.sha256 },

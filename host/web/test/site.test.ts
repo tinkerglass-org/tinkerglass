@@ -54,6 +54,8 @@ test("built site: the service worker precaches the whole build", { skip }, async
   assert.ok(cached.includes("fallback.html"));
   assert.match(read("_redirects").toString(), /^([^ \n]*)\/mod\/:host\/:owner\/:repo \1\/fallback 200$/m);
   assert.match(read("_redirects").toString(), /^([^ \n]*)\/mod\/:host\/:owner\/:repo\/:tag \1\/fallback 200$/m);
+  assert.match(read("_redirects").toString(), /^([^ \n]*)\/mod\/local\/:dir \1\/fallback 200$/m);
+  assert.match(read("_redirects").toString(), /^([^ \n]*)\/mod\/local \1\/fallback 200$/m);
   assert.match(read("_redirects").toString(), /^([^ \n]*)\/mod\/installed\/:id \1\/fallback 200$/m);
   w.state.online = false;
   assert.equal(await (await w.fetch(`${BASE}mod/github.com/example/horizon_guide`, "navigate"))!.text(), read("fallback.html").toString());

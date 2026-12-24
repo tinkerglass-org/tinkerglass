@@ -95,7 +95,7 @@ test) are grouped under `tg dev` (`tg dev build`, `tg dev push`, …).
 |---|---|
 | `tg dev build [--only=a,b] [--experimental] [--no-cache] [--platform=<id>]` | compile everything, write `out/tinkerglass-<version>.zip` (regenerates `device/sdk/tg_contract.h` from `contract/` and each mod's `gen/tg_<id>_contract.h` from its `contract.json` first). Sources compile in parallel; each object is kept in `out/cache/obj` and reused while the toolchain and every file the compiler read for it are unchanged (a new header that shadows one already used is not noticed). Tracked alpha mods require `--experimental` or `--only`; local checkouts are included regardless of maturity. `--no-cache` compiles everything without it (release and attested builds). `--platform=<id>` builds for another DJI platform (`TG_PLATFORM`): generated contracts carry `TG_PLATFORM` and that platform's SELinux addresses, and per-platform mod contract values take that platform's |
 | `tg dev build --core-only` | build a platform-only bundle for marketplace composition, excluding local mods |
-| `tg web [--bundle=zip[,zip]\|--platform=<id,...>] [--build] [--base=/x] [--experimental]` | start the app with the working tree's bundle (or build the static site); alpha mods require Developer mode in the app to see them; the app installs the bundle's platform and marketplace releases, never local checkouts (`tg dev push`) |
+| `tg web [--bundle=zip[,zip]\|--platform=<id,...>] [--build] [--base=/x] [--experimental]` | start the app with the working tree's bundle (or build the static site); alpha mods require Developer mode in the app to see them; the dev server's app also lists and installs local checkouts |
 | `tg web --local-proxy [--proxy-port=8787] [--proxy-dir=<dir>] [--proxy-config=<file>]` | the dev server also runs a local [mod proxy](mod-proxy.md) and points the app at it; without it the app gets the public proxy from `contract/mod-proxy.json`, or `VITE_TG_MOD_PROXY` from the environment. Running vite directly: `TG_MOD_PROXY_LOCAL=1` with `TG_MOD_PROXY_PORT`, `TG_MOD_PROXY_DIR`, `TG_MOD_PROXY_CONFIG` |
 | `tg dev check [mod ...] [--dir=<checkout>] [--release=<zip>] [--target=n3\|g3] [--strict] [--list-rules]` | static compatibility check for mods (default N3): manifest platform/SDK ranges, N3 source hazards and built ELF architecture/dependencies/exports/SDK; no goggles, adb or NDK needed; exit 1 on errors (`--strict` also on warnings), `--json` for CI |
 | `tg dev proto-mod --dir=<checkout>` | regenerate nanopb code declared by a standalone mod's `build.protos` |
@@ -146,7 +146,9 @@ pnpm tg web
 
 The web development server watches mod checkouts under `mods-external/`, rebuilds and
 restarts after changes, and retains the last successful bundle on a build
-failure. The web app neither lists nor installs local checkouts: `tg dev push` installs them.
+failure. The app lists the checkouts in its mod catalogue (`/mods`, **Add or remove mods**)
+and installs the selected ones, as `tg dev push` does. An install with a checkout selected
+always turns start at power-on off first; turn it on again in the overview or with `tg boot on`.
 Building local mods
 needs the Android NDK; without it `tg web` skips them and serves this commit's CI
 bundle. Local mods carry indexed metadata so later installs can

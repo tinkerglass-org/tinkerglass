@@ -11,7 +11,7 @@
 // A working transport is never switched. On a failure the page connects again in the default
 // order — the link once, then ADB — and keeps whatever answers; Reconnect does the same.
 import { asset } from "$app/paths";
-import { bootStartState, type BootStartState } from "#core/bootstart.ts";
+import { bootStartState, installBootStart, type BootStartState } from "#core/bootstart.ts";
 import { requireBundleFor, readBundle, sha256Hex, type Bundle } from "#core/bundle.ts";
 import { platformName, detectPlatform, device, firmwareFromBuild, firmwareInfo, targetPlatform, type FirmwareInfo } from "#core/contract.ts";
 import { sleep } from "#core/device.ts";
@@ -26,7 +26,7 @@ import { CommitUnconfirmed, InterfaceBusy, OutdatedGoggles, Role, Topic, connect
 import { isCore } from "#core/mod/manifest.ts";
 import { installedFrom, readInstalledLocalMod, readInstalledMods, readInstalledPanel, type InstalledMod, type InstalledMods } from "#core/mod/installed.ts";
 import {
-  localPlatformBundle, planMarketplace,
+  localBuildRelease, localPlatformBundle, planMarketplace,
   type MarketplaceModSelection, type MarketplacePlan,
 } from "#core/mod/plan.ts";
 import { readLocalModRelease } from "#core/mod/compose.ts";
@@ -46,7 +46,11 @@ import { WebAdbDevice, grantedAdbDevice, sameUsbDevice } from "./webadb.ts";
 import { downloadBrowserMod, downloadSelectedMod, trustedMod } from "./mod-proxy.ts";
 
 export type MarketplacePreview = { snapshot: InstalledMods | null; prepared: MarketplacePlan; bootStart: boolean;
-  downgrade: Update | null; trustedIds: string[] };
+  downgrade: Update | null; localBuild: boolean; trustedIds: string[]; bundleRevision?: string };
+/** mod checkouts of the `tg web` dev server */
+export const localMods: { id: string; directory: string }[] =
+  import.meta.env?.DEV ? JSON.parse(import.meta.env.VITE_TG_LOCAL_MODS ?? "[]") : [];
+export const localModIds = localMods.map(({ id }) => id);
 
 export type Screen = "start" | "connecting" | "install" | "marketplace" | "working" | "overview";
 /** where a connect is: enabling ADB over DUML, waiting for the goggles to come back, reading */
@@ -993,15 +997,27 @@ class App {
   }
 
   async previewMarketplace(selections: MarketplaceModSelection[], remove: string[], files: File[] = [],
-    expected?: InstalledMods | null): Promise<MarketplacePreview> {
+    expected?: InstalledMods | null, localIds: string[] = []): Promise<MarketplacePreview> {
     const allowUntrusted = this.allowUntrusted;
+    if (new Set(localIds).size !== localIds.length || localIds.some((id) => !localModIds.includes(id)))
+      throw new Error("local mods are only available from the local development server");
     await this.ensureGoggles();
     const goggles = this.g;
     if (!goggles) throw new Error("goggles disconnected");
     const snapshot = await this.previewSnapshot(goggles);
     if (expected !== undefined && snapshot?.dir !== expected?.dir)
       throw new Error("installed set changed; reopen the mod catalogue");
-    const bundle = await this.loadBundle();
+    let bundle: Bundle;
+    let bundleRevision: string | undefined;
+    if (localIds.length && import.meta.env.DEV && import.meta.env.VITE_TG_LIVE_BUNDLE) {
+      const response = await this.liveBundle();
+      bundleRevision = response.headers.get("x-tg-revision") ?? undefined;
+      if (!bundleRevision) throw new Error("local bundle has no revision");
+      bundle = await readBundle(new Uint8Array(await response.arrayBuffer()), SOURCE);
+      requireBundleFor(bundle, this.platform);
+    } else {
+      bundle = await this.loadBundle();
+    }
     const platform = bundle.meta.mods.some((mod) => !isCore(mod.manifest.id)) ? localPlatformBundle(bundle) : bundle;
     const downgrade = this.previewDowngrade(snapshot, platform);
     const trustedIds = new Set<string>();
@@ -1034,13 +1050,31 @@ class App {
     };
     const prepared = await planMarketplace(platform, snapshot, selections, remove, this.fw?.version ?? null, exact, latest, local, readLocal, this.fw?.platform);
     if (this.g !== goggles) throw new Error("goggles disconnected while preparing the review");
-    const bootStart = !!(await goggles.status())?.armed;
+    const status = await goggles.status(), bootStart = !!status?.armed;
+    installBootStart(status, localIds.length > 0);   // refuses here, not halfway into the install
     if (this.g !== goggles) throw new Error("goggles disconnected while preparing the review");
-    return { snapshot, prepared, bootStart, downgrade, trustedIds: [...trustedIds] };
+    return { snapshot, prepared, bootStart, downgrade, localBuild: localIds.length > 0,
+      trustedIds: [...trustedIds], bundleRevision };
+  }
+
+  private async liveBundle(): Promise<Response> {
+    const response = await fetch((asset as (p: string) => string)("__tg_live/bundle"), { cache: "no-store" });
+    if (!response.ok) throw new Error(await response.text());
+    return response;
+  }
+
+  private async checkLocalRevision(preview: MarketplacePreview): Promise<void> {
+    if (!preview.bundleRevision) return;
+    const response = await this.liveBundle();
+    const revision = response.headers.get("x-tg-revision");
+    await response.body?.cancel();
+    if (revision !== preview.bundleRevision)
+      throw new Error("local mods changed; review the changes again");
   }
 
   /** Install (or update) the mods to /vendor and start them. Boot start stays as it is: an armed
-   *  one stays armed; it is never switched on here (that is its own switch on the overview). */
+   *  one stays armed; it is never switched on here (that is its own switch on the overview).
+   *  With local mods it is turned off first, like `tg dev push --no-boot-start`. */
   install = (mods: string[], opts: { downgrade?: boolean; marketplace?: MarketplacePreview } = {}) => {
     const update = !!this.status?.installed;
     // over the USB link when the running session switches to the new version in place (its
@@ -1053,6 +1087,7 @@ class App {
       const confirmed = opts.marketplace;
       if (confirmed?.downgrade && (!this.devMode || !opts.downgrade))
         throw new Error("platform downgrades require Developer mode and an explicit downgrade confirmation");
+      if (confirmed?.localBuild) await this.checkLocalRevision(confirmed);
       if (confirmed) {
         if (JSON.stringify(snapshot) !== JSON.stringify(confirmed.snapshot))
           throw new Error("installed set changed; review the changes again");
@@ -1078,14 +1113,21 @@ class App {
       let g = g0;
       try {
         this.log(`installing over ${g.via === "usb" ? "the USB link" : "ADB"}`);
-        const res = await backendOf(fw).install(g, bundle, { mods, bootStart: confirmed?.bootStart ?? !!this.status?.armed }, {
+        const untried = !!confirmed?.localBuild;
+        const bootStart = !untried && (confirmed?.bootStart ?? !!this.status?.armed);
+        const res = await backendOf(fw).install(g, bundle, { mods, bootStart }, {
           ...s, firmware: fw,
           reconnected: (n) => { g = n; },
           preflight: async () => {
             if (JSON.stringify(snapshot) !== JSON.stringify(await this.previewSnapshot(g)))
               throw new Error("installed set changed before installation");
-            if (confirmed && !!(await g.status())?.armed !== confirmed.bootStart)
+            if (confirmed?.localBuild) await this.checkLocalRevision(confirmed);
+            const status = confirmed ? await g.status() : null;
+            if (confirmed && !!status?.armed !== confirmed.bootStart)
               throw new Error("boot start changed before installation");
+            // before anything is written: a build that hangs the goggles must not be the one that boots
+            if (untried && installBootStart(status, true).turnOff)
+              this.log(await backendOf(fw).setBootMode(g, "off", this.session()));
           },
           // the session was stopped (no in-place switch): its stock UI settles from here
           stopped: () => { if (this.progress) this.progress.stoppedAt = Date.now(); },
@@ -1103,7 +1145,7 @@ class App {
             p.upload.total = t;
           },
           usbSwitch: true,
-          bootStartWanted: () => !this.bootOffRequested,
+          bootStartWanted: () => !untried && !this.bootOffRequested,
           client: `web ${bundle.meta.version}${SOURCE === "preview" ? ` preview${PREVIEW_PR ? ` #${PREVIEW_PR}` : ""}` : ""}`,
           // the mods run: show the overview while tgd's check finishes in the background
           // (no longer outdated: a rollback is noticed again when the link is opened after it)

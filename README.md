@@ -70,8 +70,8 @@ Install a first selection, which always includes the core; then open **More** in
 Overview, turn on **Developer mode**, tick **Show and install untrusted mods**, and return
 with **Mods** → **Add or remove mods**.
 
-The web app does not install local checkouts: place one in `mods-external/` and install it
-with `tg dev push`. See [Local mod checkouts](docs/dev.md#local-mod-checkouts).
+A checkout in `mods-external/` shows up in the catalogue of a local `tg web`, or install it
+with `tg dev push`. Installing it turns start at power-on off. See [Local mod checkouts](docs/dev.md#local-mod-checkouts).
 
 A mod is trusted when a verified attestation shows it was built in the `tinkerglass-org`
 organization or attested by a maintainer. Trust does not guarantee that a mod is safe.

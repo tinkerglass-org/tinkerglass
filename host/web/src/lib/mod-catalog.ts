@@ -7,8 +7,11 @@ import { isTrusted, matchesTrust, TRUST_POLICY, type ModTrust, type TrustRole } 
 import { gt, prerelease, rcompare, satisfies, valid } from "semver";
 
 export type ListedMod =
+  | { kind: "local"; mod: { id: string; directory: string; manifest?: Manifest } }
   | { kind: "installed"; mod: InstalledMod }
-  | { kind: "remote"; mod: KnownMod & { trust?: ModTrust } };
+  | { kind: "remote"; mod: KnownMod & { trust?: ModTrust }; local?: { id: string; directory: string; manifest?: Manifest } };
+
+export const LOCAL_VERSION = "local";
 
 export interface VersionOption { value: string; label: string; disabled?: boolean }
 
@@ -16,18 +19,20 @@ export interface VersionOption { value: string; label: string; disabled?: boolea
 const goggles = ({ manifest }: { manifest?: Manifest }): string =>
   manifest?.schema === 3 ? Object.keys(manifest.platforms).map(platformName).join(", ") : "";
 
-/** Dropdown entries: the releases of one mod, newest first. */
+/** Dropdown entries: the releases of one mod (newest first), then its local checkout. */
 export function versionOptions(
   releases: (Pick<KnownMod, "tag" | "version" | "sha256"> & { yanked?: string; manifest?: Manifest })[],
-  isInstalled: (release: Pick<KnownMod, "tag" | "sha256">) => boolean,
+  isInstalled: (release: Pick<KnownMod, "tag" | "sha256">) => boolean, local?: { manifest?: Manifest },
 ): VersionOption[] {
   const latest = releases.find((mod) => mod.yanked === undefined && !prerelease(mod.version));
-  return releases.map((mod): VersionOption => {
+  const options = releases.map((mod): VersionOption => {
     const notes = [mod === latest ? "latest" : "", isInstalled(mod) ? "installed" : ""].filter(Boolean);
     const variants = releases.filter((other) => other.tag === mod.tag).map(goggles);
     const variant = variants.length < 2 ? "" : ` · ${goggles(mod) && new Set(variants).size === variants.length ? goggles(mod) : mod.sha256}`;
     return { value: modVariantKey(mod), label: `v${mod.version}${notes.length ? ` (${notes.join(", ")})` : ""}${variant}` };
   });
+  if (local) options.push({ value: LOCAL_VERSION, label: local.manifest ? `v${local.manifest.version} (local)` : "Local checkout" });
+  return options;
 }
 
 export const modSelectionKey = (mod: Pick<KnownMod, "source" | "id">) => `${mod.source.url}\0${mod.id}`;
@@ -196,8 +201,10 @@ export function filterMods(
   const terms = query.toLocaleLowerCase().trim().split(/\s+/).filter(Boolean);
   return mods.filter((item) => {
     const { kind, mod } = item;
+    const local = item.kind === "remote" ? item.local : undefined;
     const itemOrigin = kind === "installed" ? (mod.release ? "remote" : "local") : kind;
-    if (origins && !origins.includes(itemOrigin)) return false;
+    const hasLocal = kind === "remote" && !!local;
+    if (origins && !origins.some((wanted) => wanted === itemOrigin || wanted === "local" && hasLocal)) return false;
     const manifest = kind === "installed" ? mod.release?.manifest ?? mod.local?.meta.manifest : mod.manifest;
     if (statuses && (!manifest || !statuses.includes(modMaturity(manifest)))) return false;
     const count = kind === "remote" ? mod.attestations : 0;
