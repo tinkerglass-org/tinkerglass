@@ -1135,7 +1135,6 @@ class App {
       let g = g0;
       try {
         this.log(`installing over ${g.via === "usb" ? "the USB link" : "ADB"}`);
-        const usb = this.usb;
         const res = await backendOf(fw).install(g, bundle, { mods, bootStart: (confirmed?.bootStart ?? !!this.status?.armed) && !opts.ram }, {
           ...s, firmware: fw, target: opts.ram ? "ram" : "vendor",
           reconnected: (n) => { g = n; },
@@ -1169,7 +1168,6 @@ class App {
           running: (st) => { this.status = this.bootOffRequested ? { ...st, armed: false } : st; this.outdated = null; this.finalCheck = true; this.screen = "overview"; },
         });
         this.status = res.status;
-        if (res.ok && !opts.ram) this.recordCleanup(usb, 0);
         const u = this.progress!.upload;
         if (u.firstAt !== null && u.done > u.firstDone) {
           const rate = (u.done - u.firstDone) / Math.max(0.001, (Date.now() - u.firstAt) / 1000);

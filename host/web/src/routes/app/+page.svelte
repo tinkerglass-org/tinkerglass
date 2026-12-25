@@ -110,7 +110,7 @@ tg install    # installs the published release with its default mods</pre>
     <UpdateRequired />
   {:else if app.screen === "install"}
     {#if app.cleanupNotice}
-      <div class="note warn" role="status"><Icon name="alert" /> {app.cleanupNotice}</div>
+      <div class="note warn" role="status"><Icon name="alert" /> <span>{app.cleanupNotice} In this app, run Uninstall again from Overview or Diagnostics.</span></div>
     {/if}
     <Install />
   {:else if app.screen === "marketplace"}
