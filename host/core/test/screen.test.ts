@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { mkdtempSync, openSync, closeSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync, writeSync } from "node:fs";
+import { existsSync, mkdtempSync, openSync, closeSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync, writeSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -112,7 +112,12 @@ const writeBack = (n: number, frame: string | null) => PLANE.replace(/plane 7[^]
   `\t\tframe    : ${frame ?? "no free buffer or write done"}\n` +
   `\t\t           frame cnt: ${n}, in queue: 0, out queue: 1\n\t\t           frame total drop: 0, repeat: 0, total repeat: 9\n\t\twrb ref  : none-0\n`);
 
-test("panel shot: one finished frame of the display's own output, never a half-written one", POSIX, async () => {
+/** The wait is timed by /proc/uptime; without it, it counts polls, which a slow frame outlasts. */
+const UPTIME = { skip: !existsSync("/proc/uptime") && "needs /proc/uptime" };
+for (const [why, ms, opts] of [
+  ["", 20, POSIX],
+  [", also when a frame takes longer than many polls", 60, UPTIME],
+] as const) test(`panel shot: one finished frame of the display's own output, never a half-written one${why}`, opts, async () => {
   const d = new FakeDisplay(), W = 64, H = 32, LEN = W * H * 4, BASE = 4096;   // 2 pages a frame
   d.file("mem", new Uint8Array(BASE + 5 * LEN));
   const mem = openSync(join(d.dir, "mem"), "r+");
@@ -128,7 +133,7 @@ test("panel shot: one finished frame of the display's own output, never a half-w
     if (step++ % 2 === 0) { plane(n, true); paint(n, 0, LEN / 2); } else { paint(n, LEN / 2, LEN); plane(n + 1, false); }
   };
   tick();
-  const timer = setInterval(tick, 20);
+  const timer = setInterval(tick, ms);
   try {
     for (const s of [await panelShot(d), await panelShot(d), await panelShot(d), ...await Promise.all([panelShot(d), panelShot(d)])]) {
       assert.deepEqual([s.w, s.h, s.notes], [W, H, []]);

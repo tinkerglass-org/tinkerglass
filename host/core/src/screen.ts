@@ -71,23 +71,31 @@ const BLOCK = 65536;   // the fastest to copy; the picture starts somewhere in t
 /** A file of its own per shot, so that two at once do not take each other's. */
 const shotFile = (dir: string) => `${dir}/tg-panel-${crypto.randomUUID()}.raw`;
 const OUTPUT_DIR = "/tmp";   // RAM: on flash the copy can stall for longer than a round
+/** How long a shot waits for a finished write-back frame, in 1/100 s: a few copies at 30 to 50
+ *  frames a second, each about a frame to wait for and 26 ms to copy. */
+const WAIT_CS = 50;
 
 /** Copy one finished write-back frame to `file` and print its line of /proc/display/plane, or
  *  why there is none. The driver shows the buffer only while it is written, with a frame count:
  *  the count moving on means finished, and moving less than RING until the copy is done means
  *  not overwritten meanwhile. Polls with shell builtins and at a high priority: with the CPU busy
- *  every process start costs a frame or two. */
+ *  every process start costs a frame or two. Gives up after WAIT_CS of /proc/uptime (read by the
+ *  builtin `read`, as the plane file is): a count of polls ran out within one frame on an idle,
+ *  fast machine. Without /proc/uptime it is 300 polls, as before. */
 const outputScript = (file: string) => `renice -n -20 -p $$ >/dev/null 2>&1
 s() { o=; a=; while read -r x y; do
   case "$x $y" in "plane 7"*) o=1;; "VOP 1"*) break;; esac
   [ "$o" ] || continue
   case "$x $y" in *"user disabled"*) echo off; exit;; *"phy: 0x"*) f=$y; a=\${y##*phy: };; "frame cnt: "*) c=\${y#cnt: }; c=\${c%%,*}; break;; esac
 done </proc/display/plane; }
+t() { T=; read -r u v 2>/dev/null </proc/uptime && T=$((\${u%.*}*100+1\${u#*.}-100)); }
+t; E=$((\${T:-0}+${WAIT_CS}))
+k() { [ "$T" ] && t; if [ "$T" ]; then [ "$T" -lt $E ] && [ $n -lt 30000 ]; else [ $n -lt 300 ]; fi; }
 n=0; c=0
-while [ $n -lt 300 ]; do
+while k; do
   s; n=$((n+1)); [ "$a" ] || continue
   A=$((a)); C=$c; F=$f; w=\${f#*res: }; h=\${w#*x}; w=\${w%%x*}; h=\${h%%,*}
-  while [ "$c" = "$C" ] && [ $n -lt 300 ]; do s; n=$((n+1)); done
+  while [ "$c" = "$C" ] && k; do s; n=$((n+1)); done
   [ "$c" = "$C" ] && break
   dd if=/dev/mem bs=${BLOCK} skip=$((A/${BLOCK})) count=$(((A%${BLOCK}+w*h*4+${BLOCK}-1)/${BLOCK})) of=${file} 2>/dev/null || { echo nocopy; exit; }
   s; d=$((c-C)); [ $d -gt 0 ] && [ $d -lt ${RING} ] && { echo "$F"; exit; }
