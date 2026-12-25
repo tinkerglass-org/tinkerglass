@@ -33,6 +33,8 @@ Newest first.
 
 ### Tooling
 
+- Mod pull requests built with `mod-build.yaml` now have a downloadable Actions artifact
+  with one ZIP per supported goggles model.
 - `tg dev check`: static N3 (and G3) compatibility checker for mods — manifest platform/SDK
   ranges, N3 source rules (hard-coded paths, SELinux/kernel-memory access, `/vendor` writes,
   data-tree exec, USB mode, G3 symbols) and built ELF artifacts (architecture, dependencies,

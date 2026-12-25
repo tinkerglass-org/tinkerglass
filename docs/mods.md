@@ -119,6 +119,12 @@ the proxy and direct CLI downloads reject repositories without it before fetchin
 The topic is not publisher verification. Hashes detect corruption; they do not prove
 who published a release. Mod repositories can use the reusable `mod-build.yaml` workflow for
 branch and pull request builds, and `mod-release.yml` to build and publish a matching `v` tag.
+
+To test a pull request without building locally, sign in to GitHub and open the successful
+Actions run in the mod repository. Under **Artifacts**, download `tinkerglass-mod-<id>-pr-<number>`
+and unpack it once. Keep the ZIP for your goggles model intact. Treat PR builds as untrusted.
+The workflow keeps the artifact for 14 days without publishing a release or announcing it to the proxy.
+
 The release workflow requires the `v` prefix, even though archive readers also accept unprefixed tags.
 After publication, it announces the release to `https://api.tinkerglass.org` by default.
 Override the `mod-proxy` input to use another proxy, or set it to `""` to disable announcements.
