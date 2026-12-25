@@ -4,6 +4,7 @@
   import { resolve } from "$app/paths";
   import { app } from "#web/app.svelte.ts";
   import UsbClaimNote from "#web/components/UsbClaimNote.svelte";
+  import UsbHeld from "#web/components/UsbHeld.svelte";
   import Connect from "#web/components/Connect.svelte";
   import DeviceDialog from "#web/components/DeviceDialog.svelte";
   import FirmwareDialog from "#web/components/FirmwareDialog.svelte";
@@ -18,6 +19,7 @@
   import ReportButtons from "#web/components/ReportButtons.svelte";
   import ErrorNote from "#web/components/ErrorNote.svelte";
   import { WRITE_UNKNOWN } from "#web/app.svelte.ts";
+  import { desktopBridge } from "#web/desktop.ts";
 
   onMount(() => {
     app.appOpen = true;
@@ -38,6 +40,15 @@
   const demo = import.meta.env.DEV && typeof location !== "undefined" && location.search.includes("demo=");
   if (demo)
     void import("#web/demo.ts").then((m) => m.demo(new URLSearchParams(location.search).get("demo") ?? ""));
+
+  // the desktop app connects by itself, when it opens and when goggles are plugged in
+  onMount(() => {
+    if (!desktopBridge() || demo) return;
+    void app.autoConnect();
+    const plugged = () => void app.autoConnect();
+    navigator.usb.addEventListener("connect", plugged);
+    return () => navigator.usb.removeEventListener("connect", plugged);
+  });
 
   afterNavigate((nav) => {
     if (!demo && nav.to?.route.id === "/app" && app.status?.installed &&
@@ -66,6 +77,7 @@
       <Icon name="alert" />
       <strong>Something went wrong</strong>
       <Message text={app.error} />
+      <UsbHeld />
       <div class="row"><button class="link" onclick={() => (app.error = null)}>Dismiss</button> <ReportButtons /> <a class="small" href={resolve("/app/diagnostics")}>Diagnostics</a></div>
     </div>
   {/if}
