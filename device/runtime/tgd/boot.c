@@ -31,6 +31,8 @@
  */
 #include <ctype.h>
 #include <errno.h>
+#include <stdarg.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -53,6 +55,84 @@
     "; /system/bin/setprop " TG_INIT_BOOT_TRIGGER_PROPERTY " 1; : "              \
     TG_INIT_PAYLOAD_MARKER
 
+#ifdef TG_LAYOUT_DATA
+/* Goggles 2 data layout: no init rc exists, so the saved command is the whole boot hook. It
+ * runs the build-gated SELinux switch and then tgd from the data root; the marker ends every
+ * path and each command is a shell builtin or a fixed contract path. */
+static char g_data_payload[TG_LIMIT_BOOT_BLOCK_MAX];
+static int g_data_payload_built;
+
+#if defined(TG_G2_SELINUX_BUILD_COUNT) && TG_G2_SELINUX_BUILD_COUNT > 0
+static int pay_add(char *b, size_t cap, size_t *n, const char *fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    int w = vsnprintf(b + *n, cap - *n, fmt, ap);
+    va_end(ap);
+    if (w < 0 || (size_t)w >= cap - *n) return -1;
+    *n += (size_t)w;
+    return 0;
+}
+
+/* Escape a contract string for a shell case pattern, without quoting ordinary builds so the
+ * payload stays a plain readable one-liner (contract builds are digits and dots). */
+static int pay_add_case_lit(char *b, size_t cap, size_t *n, const char *s) {
+    for (; *s; s++) {
+        unsigned char c = (unsigned char)*s;
+        int plain = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                    c == '.' || c == '_' || c == '-' || c == '+';
+        if (!plain && pay_add(b, cap, n, "\\") < 0) return -1;
+        if (pay_add(b, cap, n, "%c", (char)c) < 0) return -1;
+    }
+    return 0;
+}
+
+static const char *build_data_payload(void) {
+    if (g_data_payload_built) return g_data_payload;
+    g_data_payload_built = 1;
+    g_data_payload[0] = 0;
+    static const char *const builds[] = TG_G2_SELINUX_BUILDS;
+    static const uint32_t addrs[] = TG_G2_SELINUX_ADDRS, enforce[] = TG_G2_SELINUX_ENFORCE,
+                          permissive[] = TG_G2_SELINUX_PERMISSIVE;
+    size_t n = 0;
+#define G2_TGD_BOOT "TG_CURRENT_DIR=" TG_PATH_DATA_CURRENT " " TG_PATH_DATA_CURRENT "/" TG_FILE_TGD " boot"
+    if (pay_add(g_data_payload, sizeof g_data_payload, &n,
+                "B=$(/system/bin/getprop ro.dji.build.version); case \"$B\" in ") < 0) goto bad;
+    for (int i = 0; i < TG_G2_SELINUX_BUILD_COUNT; i++) {
+        if (pay_add_case_lit(g_data_payload, sizeof g_data_payload, &n, builds[i]) < 0 ||
+            pay_add(g_data_payload, sizeof g_data_payload, &n, "|") < 0 ||
+            pay_add_case_lit(g_data_payload, sizeof g_data_payload, &n, builds[i]) < 0 ||
+            pay_add(g_data_payload, sizeof g_data_payload, &n,
+                    "\\|*) V=$(/sbin/busybox devmem 0x%x 32 2>/dev/null); "
+                    "case \"$V\" in 0x*|0X*) H=${V#0[xX]}; case \"$H\" in ''|*[!0-9a-fA-F]*) N=-1;; "
+                    "*) N=$((V));; esac;; ''|*[!0-9]*) N=-1;; *) N=$((V));; esac; "
+                    "if [ \"$N\" -eq %u ]; then /sbin/busybox devmem 0x%x 32 %u && ",
+                    (unsigned)addrs[i], (unsigned)enforce[i], (unsigned)addrs[i], (unsigned)permissive[i]) < 0)
+            goto bad;
+        if (pay_add(g_data_payload, sizeof g_data_payload, &n,
+                    "{ /system/bin/setprop " TG_INIT_AUDIO_SERVICE_PROPERTY " 0; "
+                    "( : > " TG_PATH_BOOT_MUSIC_MARKER " ) 2>/dev/null; "
+                    "( : > " TG_PATH_MUTE_SOUND " ) 2>/dev/null; " G2_TGD_BOOT "; } "
+                    "|| { " G2_TGD_BOOT "; }; elif [ \"$N\" -eq %u ]; then "
+                    "{ /system/bin/setprop " TG_INIT_AUDIO_SERVICE_PROPERTY " 0; "
+                    "( : > " TG_PATH_BOOT_MUSIC_MARKER " ) 2>/dev/null; "
+                    "( : > " TG_PATH_MUTE_SOUND " ) 2>/dev/null; " G2_TGD_BOOT "; }; "
+                    "else { " G2_TGD_BOOT "; }; fi;; ",
+                    (unsigned)permissive[i]) < 0)
+            goto bad;
+    }
+#undef G2_TGD_BOOT
+    if (pay_add(g_data_payload, sizeof g_data_payload, &n, "esac; : " TG_INIT_PAYLOAD_MARKER) < 0)
+        goto bad;
+    return g_data_payload;
+bad:
+    g_data_payload[0] = 0;
+    return g_data_payload;
+}
+#else
+static const char *build_data_payload(void) { return ""; }
+#endif
+#endif
+
 /* A tag file longer than this is not ours to rewrite. The stock parser accepts
  * 256 tags of <= 143 + 271 bytes each. */
 #define TAG_FILE_MAX (128 * 1024)
@@ -60,7 +140,11 @@
 #define TAG_LINE "upgrade_tag:" TG_INIT_CACHE_TAG_KEY
 #define TAG_LINE_LEN (sizeof TAG_LINE - 1)
 
+#ifdef TG_LAYOUT_DATA
+const char *boot_payload(void) { return build_data_payload(); }
+#else
 const char *boot_payload(void) { return TG_BOOT_PAYLOAD; }
+#endif
 
 /* ---- reading small files -------------------------------------------------- */
 
@@ -96,10 +180,13 @@ static int read_all(const char *path, char *buf, size_t n) {
 int boot_mode_skip(char *why, size_t n) {
     char v[64];
     if (line_trimmed(TG_PATH_BOOTMODE, v, sizeof v) < 0) {
+#ifndef TG_LAYOUT_DATA
         snprintf(why, n, "cannot read %s", TG_PATH_BOOTMODE);
         return 1;
-    }
-    if (strcmp(v, TG_INIT_BOOTMODE_NORMAL)) {
+#endif
+        /* Goggles 2 has no G3 bootmode node; its init runs start_dji_system (and the saved
+         * command) only from the normal boot action, not from charger mode. */
+    } else if (strcmp(v, TG_INIT_BOOTMODE_NORMAL)) {
         snprintf(why, n, "bootmode %s is not a normal boot", v);
         return 1;
     }
@@ -117,10 +204,15 @@ int boot_mode_skip(char *why, size_t n) {
 /* ---- the trigger files ---------------------------------------------------- */
 
 static int payload_ok(void) {
-    const char *s = TG_BOOT_PAYLOAD;
+    const char *s = boot_payload();
     size_t len = strlen(s);
-    return len > 0 && len < TG_LIMIT_BOOT_BLOCK_MAX && strstr(s, TG_INIT_PAYLOAD_MARKER) &&
-           !strchr(s, '\n') && !strchr(s, '\r');
+    if (!(len > 0 && len < TG_LIMIT_BOOT_BLOCK_MAX && strstr(s, TG_INIT_PAYLOAD_MARKER) &&
+          !strchr(s, '\n') && !strchr(s, '\r'))) return 0;
+#ifdef TG_LAYOUT_DATA
+    if (!(strstr(s, TG_PATH_DATA_CURRENT) && strstr(s, TG_FILE_TGD))) return 0;
+    if (strstr(s, "TG_LAYOUT=")) return 0;
+#endif
+    return 1;
 }
 
 static int file_matches(const char *path, const char *data, size_t len) {
@@ -185,7 +277,8 @@ static int foreign_pending(const char *tp, const char *bp) {
     struct stat st;
     if (lstat(bp, &st) < 0) return 0;
     if (!S_ISREG(st.st_mode)) return 1;
-    if (file_matches(bp, TG_BOOT_PAYLOAD, strlen(TG_BOOT_PAYLOAD))) return 0;
+    const char *payload = boot_payload();
+    if (file_matches(bp, payload, strlen(payload))) return 0;
     char *tags = malloc(TAG_FILE_MAX);
     if (!tags) return 1;
     long v = read_all(tp, tags, TAG_FILE_MAX) == 0 ? tag_value(tags) : -2;
@@ -198,19 +291,25 @@ static int foreign_pending(const char *tp, const char *bp) {
     blk[v] = 0;
     if (!strstr(blk, TG_INIT_PAYLOAD_MARKER)) return 0;
     /* ours from another version (the payload changed, e.g. the dropped sleep): it names our
-     * rc or our property; replace it like any stale trigger of ours */
+     * boot hook; replace it like any stale trigger of ours */
+#ifdef TG_LAYOUT_DATA
+    if (strstr(blk, TG_PATH_DATA_ROOT) && strstr(blk, TG_FILE_TGD)) return 0;
+#else
     if (strstr(blk, TG_PATH_BOOT_RC) || strstr(blk, TG_INIT_BOOT_TRIGGER_PROPERTY)) return 0;
+#endif
     return 1;
 }
 
 int boot_trigger_present(void) {
     if (!payload_ok()) return 0;
+    const char *payload = boot_payload();
+    size_t plen = strlen(payload);
     char bp[TGC_PATH_MAX], tp[TGC_PATH_MAX], *buf;
     block_path(bp, sizeof bp);
     tag_path(tp, sizeof tp);
-    if (!file_matches(bp, TG_BOOT_PAYLOAD, strlen(TG_BOOT_PAYLOAD))) return 0;
+    if (!file_matches(bp, payload, plen)) return 0;
     if (!(buf = malloc(TAG_FILE_MAX))) return 0;
-    int ok = read_all(tp, buf, TAG_FILE_MAX) == 0 && tag_value(buf) == (long)strlen(TG_BOOT_PAYLOAD);
+    int ok = read_all(tp, buf, TAG_FILE_MAX) == 0 && tag_value(buf) == (long)plen;
     free(buf);
     return ok;
 }
@@ -258,7 +357,7 @@ int boot_trigger_plant(void) {
         tgc_log('E', "tgd", "boot payload is invalid (length, newline or marker)");
         return -1;
     }
-    const char *payload = TG_BOOT_PAYLOAD;
+    const char *payload = boot_payload();
     size_t plen = strlen(payload);
     char tp[TGC_PATH_MAX], bp[TGC_PATH_MAX], dir[TGC_PATH_MAX];
     tag_path(tp, sizeof tp);

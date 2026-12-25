@@ -70,6 +70,11 @@ typedef void *(*new_obj_fn)(void *vmt, int dummy);
 #define EW_FMT_RGBA 0
 
 static const tg_host *H;
+#ifdef TG_LAYOUT_DATA
+static const int g_data_layout = 1;   /* Goggles 2 EW object layout (data source at +0x240) */
+#else
+static const int g_data_layout = 0;
+#endif
 static reload_fn g_orig_reload;
 static void *g_more_menu_vmt;
 static add_item_fn g_add_item;
@@ -83,7 +88,7 @@ static new_obj_fn g_new_obj;
 static void *g_vmt_res_bmp;
 
 typedef struct {
-    char id[64], label[64], subtitle[96], icon[256], run[256];
+    char id[64], label[64], subtitle[96], icon[TGC_PATH_MAX], run[TGC_PATH_MAX];
     char args[MAX_ARGS][64];
     int nargs, hidden;
     char mod[64];
@@ -126,7 +131,11 @@ static int api_add(const tg_menu_item *it) {
     if (!s) return -1;
     snprintf(s->label, sizeof s->label, "%s", it->label);
     snprintf(s->subtitle, sizeof s->subtitle, "%s", it->subtitle ? it->subtitle : "");
-    snprintf(s->icon, sizeof s->icon, "%s", it->icon_path ? it->icon_path : "");
+    if (it->icon_path && snprintf(s->icon, sizeof s->icon, "%s", it->icon_path) >= (int)sizeof s->icon) {
+        TG_LOG(H, TG_WARN, "menu: icon path too long, %s skipped", it->id);
+        return -1;
+    }
+    if (!it->icon_path) s->icon[0] = 0;
     s->run[0] = 0;
     s->hidden = 0;
     s->on_select = it->on_select;
@@ -164,9 +173,14 @@ static int add_menu_line(char *line) {
     s->priority = atoi(field[1]);
     snprintf(s->label, sizeof s->label, "%s", field[2]);
     snprintf(s->subtitle, sizeof s->subtitle, "%s", field[3]);
-    if (field[4][0]) snprintf(s->icon, sizeof s->icon, "%s/%s", tgc_current_dir(), field[4]);
-    if (field[5][0] == '/') snprintf(s->run, sizeof s->run, "%s", field[5]);   /* flat /vendor exec (N3) */
-    else snprintf(s->run, sizeof s->run, "%s/%s", tgc_current_dir(), field[5]);
+    int iw = field[4][0] ? snprintf(s->icon, sizeof s->icon, "%s/%s", tgc_current_dir(), field[4]) : 0;
+    int rw = field[5][0] == '/'
+        ? snprintf(s->run, sizeof s->run, "%s", field[5])   /* flat /vendor exec (N3) */
+        : snprintf(s->run, sizeof s->run, "%s/%s", tgc_current_dir(), field[5]);
+    if ((size_t)iw >= sizeof s->icon || (size_t)rw >= sizeof s->run) {
+        TG_LOG(H, TG_WARN, "menu: entry path too long, %s skipped", field[0]);
+        return 0;
+    }
     /* mod id: the part of the entry id before the last '.' */
     snprintf(s->mod, sizeof s->mod, "%s", field[0]);
     char *dot = strrchr(s->mod, '.');
@@ -182,8 +196,8 @@ static int add_menu_line(char *line) {
 
 /* Parse the generated menu file. Malformed lines are skipped and logged. */
 static void load_menu_file(void) {
-    char path[300];
-    snprintf(path, sizeof path, "%s/%s", tgc_current_dir(), TG_FILE_MENU);
+    char path[TGC_PATH_MAX];
+    tgc_join(path, sizeof path, tgc_current_dir(), TG_FILE_MENU);
     FILE *f = fopen(path, "re");
     if (!f) return;
     char line[1024];
@@ -417,6 +431,12 @@ static void *g_main_vmt;   /* N3 stock sidebar (DuThemedControlsMainMenu) */
 static void *g_fake_vmt[64];
 static int zero_count(void *o) { (void)o; return 0; }
 
+/* Goggles 2's MxBindableAbstractMenu keeps the data source at +0x240 (G3: +0x248), and its
+ * item/action objects are smaller (0x98 / 0x30) than the G3 ones the old copies assumed. */
+static void *menu_data_self(void *self) {
+    return (void *)((unsigned long *)self)[g_data_layout ? 72 : 73];
+}
+
 /* add_stock: DJI's own entries go in after ours (the stock Reload was run without them). */
 static void inject(void *self, void *menudata, int add_stock, int main_menu) {
     if (!g_nslots || !g_add_item || !g_new_str) return;
@@ -445,7 +465,8 @@ static void inject(void *self, void *menudata, int add_stock, int main_menu) {
         slot_t *s = &g_slots[i];
         if (!in_more_menu(s)) continue;
         /* clone the template action; slot_obj → our slot, slot_fn → on_tap */
-        if (tmpl[4]) memcpy(s->act_data, (void *)tmpl[4], 64);
+        memset(s->act_data, 0, sizeof s->act_data);
+        if (tmpl[4]) memcpy(s->act_data, (void *)tmpl[4], g_data_layout ? 48 : 64);
         ((unsigned long *)s->act_data)[4] = (unsigned long)s;
         ((unsigned long *)s->act_data)[5] = (unsigned long)on_tap;
         void *name = g_new_str(s->label);              /* EW GC frees them */
@@ -455,7 +476,8 @@ static void inject(void *self, void *menudata, int add_stock, int main_menu) {
         int loaded = s->icon[0] && load_icon(s->icon, &w, &h);
         if (loaded && main_menu) shrink_icon(g_icon_buf, &w, &h, iw, ih);
         void *icon = loaded ? make_icon(w, h, g_icon_buf, frames) : make_icon(iw, ih, NULL, frames);
-        memcpy(s->item_data, tmpl, 256);
+        memset(s->item_data, 0, sizeof s->item_data);
+        memcpy(s->item_data, tmpl, g_data_layout ? 0x98 : 256);
         unsigned long *d = (unsigned long *)s->item_data;
         d[4] = (unsigned long)s->act_data;
         d[16] = (unsigned long)name;
@@ -469,8 +491,12 @@ static void inject(void *self, void *menudata, int add_stock, int main_menu) {
             void *it = get_item(menudata, i);
             if (it) g_add_item(self, it);       /* what the stock Reload does for each item */
         }
-    if (g_set_noi) g_set_noi(self, 0);
-    if (g_postreload) g_postreload(self);
+    /* On G2 CoreVerticalList_OnSetNoOfItems is the wrong class method for this menu and
+     * MxBindableAbstractMenu_Postreload resolves to a stub; AddItemFromData updates the list. */
+    if (!g_data_layout) {
+        if (g_set_noi) g_set_noi(self, 0);
+        if (g_postreload) g_postreload(self);
+    }
     static int logged_main, logged_more;
     if (main_menu ? !logged_main : !logged_more) {
         if (main_menu) logged_main = 1; else logged_more = 1;
@@ -509,7 +535,7 @@ void MxBindableAbstractMenu_Reload(void *self) {
     int is_more = vmt == g_more_menu_vmt, is_main = g_main_vmt && vmt == g_main_vmt &&
         !strcmp(TG_PLATFORM, "zv300");
     if (!is_more && !is_main) { g_orig_reload(self); return; }
-    void *menudata = (void *)((unsigned long *)self)[73];
+    void *menudata = menu_data_self(self);
     if (menudata && g_nslots && g_add_item && g_new_str) {
         /* Our entries go above DJI's (Wireless Streaming comes last). The stock Reload clears
          * the list and then adds the data's items in order, so run it on data that reports no
@@ -520,7 +546,7 @@ void MxBindableAbstractMenu_Reload(void *self) {
         *(void ***)menudata = g_fake_vmt;
         g_orig_reload(self);
         *(void ***)menudata = real;
-        void *now = (void *)((unsigned long *)self)[73];
+        void *now = menu_data_self(self);
         if (now) inject(self, now, now == menudata, is_main);
         return;
     }

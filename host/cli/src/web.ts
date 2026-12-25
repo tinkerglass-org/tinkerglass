@@ -246,7 +246,7 @@ function platformIds(value: string, previous: string[] = []): string[] {
 
 const web = program.command("web").description("start the web app with this tree's mods; an installed copy, without a checkout, serves the site it carries. The app uses the public mod proxy, or with --local-proxy one the dev server runs")
   .addOption(new Option("--bundle <zips>", "serve these built bundles (comma-separated) instead of building").argParser(csv).conflicts("platform"))
-  .addOption(new Option("--platform <ids>", "build for each of these goggles, e.g. zv902,zv300 (comma-separated)").argParser(platformIds).conflicts("bundle"))
+  .addOption(new Option("--platform <ids>", "build for each of these goggles, e.g. zv902,zv300,zv900 (comma-separated)").argParser(platformIds).conflicts("bundle"))
   .option("--build", "write the static site (host/web/build) instead of starting a server")
   .addOption(allowEmpty(new Option("--base <path>", "base path of the static site")))
   .option("--experimental", "include experimental mods")

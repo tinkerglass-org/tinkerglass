@@ -5,7 +5,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { validateModContractSchema, type ModContract, type ModContractValue } from "../../core/src/schema.ts";
-import { targetPlatform } from "../../core/src/contract.ts";
+import { g2Root, targetPlatform } from "../../core/src/contract.ts";
 import { FLAT_INDEX, flatBinName } from "../../core/src/flat.ts";
 import { parse, valid } from "semver";
 import device from "../../../contract/device.json" with { type: "json" };
@@ -17,16 +17,24 @@ const up = (s: string) => s.toUpperCase().replace(/[^A-Z0-9]/g, "_");
 const str = (s: string | number) => JSON.stringify(s);
 
 interface PlatformContract {
+  install?: string;
   selinux_state?: string[];
   limits?: Record<string, number>;
   install_flat?: { vendor_prefix: string; loader: string; boot_rc: string; data_current: string };
 }
 
 /** The platform contract as C defines. A platform with the flat layout has its own paths and limits
- *  (firmware.json) in place of device.json's, and TG_FLAT, which picks tgd's flat variant. */
+ *  (firmware.json) in place of device.json's, and TG_FLAT, which picks tgd's flat variant. The
+ *  Goggles 2 data layout puts its current symlink and version root under paths.data_root and gets
+ *  TG_LAYOUT_DATA, its build-scoped SELinux switch and its input keys. */
 export function genHeader(platform: string = targetPlatform()): string {
   const own = (firmware.platforms as Record<string, PlatformContract>)[platform], flat = own?.install_flat;
-  const devicePaths = flat ? { ...device.paths, current: flat.data_current, boot_rc: flat.boot_rc } : device.paths;
+  const data = own?.install === "data";
+  const devicePaths = flat
+    ? { ...device.paths, current: flat.data_current, boot_rc: flat.boot_rc }
+    : data
+      ? { ...device.paths, current: device.paths.data_current, vendor_root: device.paths.data_root }
+      : device.paths;
   const files = flat ? { ...device.files, index: FLAT_INDEX } : device.files;
   const sdk = parse(device.sdk);
   if (!sdk || valid(device.sdk) !== device.sdk) throw new Error(`contract device.sdk must be a SemVer version: ${device.sdk}`);
@@ -96,6 +104,13 @@ export function genHeader(platform: string = targetPlatform()): string {
   }
   L.push("");
   L.push(...selinuxDefines(platform), "");
+  if (data) {
+    L.push(...g2SelinuxDefines(), "");
+    L.push(...g2KeyDefines(), "");
+    L.push("/* the Goggles 2 data-only layout (contract/firmware.json install: \"data\"): versions live under",
+      " * TG_PATH_DATA_ROOT with TG_PATH_CURRENT as the current symlink; no /vendor writes or boot.rc */",
+      "#define TG_LAYOUT_DATA 1", "");
+  }
   if (flat) {
     const tgd = flatBinName(device.files.tgd, flat);
     if (!tgd) throw new Error(`contract firmware ${platform}: ${device.files.tgd} has no flat name`);
@@ -146,6 +161,42 @@ function selinuxDefines(platform: string): string[] {
     `#define TG_SELINUX_SIGNATURE_COUNT ${firmware.selinux_signature.length}`,
     `#define TG_SELINUX_SIGNATURE { ${firmware.selinux_signature.map(hex).join(", ")} }`,
   ];
+}
+
+function g2SelinuxDefines(): string[] {
+  const entries = Object.entries(g2Root.selinux?.builds ?? {});
+  if (!entries.length) return ["/* Goggles 2 SELinux: no build-scoped switch known */"];
+  const validBuild = (b: string) => /^[0-9]+(\.[0-9]+){3}$/.test(b);
+  const hex = (v: string) => {
+    if (!/^0x[0-9a-f]+$/i.test(v)) throw new Error(`contract firmware: bad G2 SELinux address ${v}`);
+    const n = Number.parseInt(v, 16);
+    if (!Number.isSafeInteger(n) || n > 0xffffffff) throw new Error(`contract firmware: bad G2 SELinux address ${v}`);
+    return `${v}u`;
+  };
+  for (const [build, cfg] of entries) {
+    if (!validBuild(build)) throw new Error(`contract firmware: bad G2 build ${build}`);
+    if (cfg.width !== 32) throw new Error(`contract firmware: G2 SELinux width must be 32 on ${build}`);
+    if (!Number.isInteger(cfg.enforce) || !Number.isInteger(cfg.permissive)
+      || cfg.enforce < 0 || cfg.enforce > 0xffffffff || cfg.permissive < 0 || cfg.permissive > 0xffffffff)
+      throw new Error(`contract firmware: bad G2 SELinux values on ${build}`);
+  }
+  return [
+    "/* Goggles 2 SELinux: a build-scoped 32-bit selinux_enforcing word */",
+    `#define TG_G2_SELINUX_BUILD_COUNT ${entries.length}`,
+    `#define TG_G2_SELINUX_BUILDS { ${entries.map(([b]) => str(b)).join(", ")} }`,
+    `#define TG_G2_SELINUX_ADDRS { ${entries.map(([, c]) => hex(c.address)).join(", ")} }`,
+    `#define TG_G2_SELINUX_ENFORCE { ${entries.map(([, c]) => `${c.enforce}u`).join(", ")} }`,
+    `#define TG_G2_SELINUX_PERMISSIVE { ${entries.map(([, c]) => `${c.permissive}u`).join(", ")} }`,
+  ];
+}
+
+function g2KeyDefines(): string[] {
+  const keys = (device as unknown as { keys_g2?: Record<string, Record<string, string | number>> }).keys_g2 ?? {};
+  const L: string[] = ["/* Goggles 2 input keys (contract device.json keys_g2) */"];
+  for (const [group, fields] of Object.entries(keys))
+    for (const [field, value] of Object.entries(fields))
+      L.push(`#define TG_G2_KEY_${up(group)}_${up(field)} ${typeof value === "string" ? str(value) : value}`);
+  return L;
 }
 
 export interface GenResult { path: string; changed: boolean }

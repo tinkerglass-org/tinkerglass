@@ -6,7 +6,7 @@ import { device, firmwareInfo } from "../src/contract.ts";
 import type { LinkGoggles } from "../src/goggles.ts";
 import { makeFlatPlan, parseFlatIndex, type FlatPlan } from "../src/flat.ts";
 import { composeLocalMods, readLocalModRelease, type LocalModRelease } from "../src/mod/compose.ts";
-import { installedPath, readInstalledLocalMod, readInstalledMods, readInstalledPanel } from "../src/mod/installed.ts";
+import { installedPath, readInstalledLocalMod, readInstalledMods, readInstalledModsFrom, readInstalledPanel } from "../src/mod/installed.ts";
 import { validateManifest } from "../src/mod/manifest.ts";
 import { planMarketplace } from "../src/mod/plan.ts";
 import { writeModRelease } from "../src/mod/release.ts";
@@ -61,6 +61,41 @@ async function installed(): Promise<{ platform: Bundle; mod: LocalModRelease; fl
   } as unknown as LinkGoggles;
   return { platform, mod, flat, files, dev };
 }
+
+test("the installed mods, a panel and a whole local mod are read back from the data-only root", async () => {
+  const g2 = firmwareInfo("01.12.0000", "zv900");
+  const platform = await platformBundle(), mod = await localMod();
+  const composed = await composeLocalMods(platform, [mod]);
+  const bundle = {
+    ...composed,
+    meta: {
+      ...composed.meta, platform: "zv900",
+      mods: composed.meta.mods.map((m) => m.manifest.id === "alpha"
+        ? { ...m, manifest: { ...m.manifest, platforms: { zv300: "1.0.900", zv900: "1.12.0" } } } : m),
+    },
+  };
+  const plan = await makePlan(bundle, { mods: ["alpha"], bootStart: false }, g2.version, g2.platform);
+  const root = `${device.paths.data_root}/${plan.dir}`;
+  const files = new Map<string, Uint8Array>(plan.files.map((f) => [`${root}/${f.path}`, f.data]));
+  files.set(`${root}/${device.files.index}`, enc(plan.index));
+  const status = {
+    installed: true, dir: plan.dir, version: plan.version,
+    mods: plan.mods.map((m) => ({ id: m.manifest.id, version: m.manifest.version,
+      kind: m.manifest.id.startsWith("core.") ? "core" : "mod" })),
+  };
+  const snapshot = await readInstalledModsFrom(async () => status as never, async (path) => {
+    const bytes = files.get(path);
+    if (!bytes) throw new Error(`missing ${path}`);
+    return new TextDecoder().decode(bytes);
+  }, device.paths.data_root);
+  assert.ok(snapshot);
+  assert.equal(snapshot.rootBase, "/data/tinkerglass");
+  assert.equal(installedPath(snapshot, "mods/alpha/alpha.so"), `${root}/mods/alpha/alpha.so`);
+  const read = async (path: string) => files.get(path) ?? null;
+  const panel = await readInstalledPanel(snapshot, snapshot.mods[0], read);
+  assert.match(new TextDecoder().decode(panel.files.get(panel.entry)), /<title>alpha/);
+  assert.equal((await readInstalledLocalMod(snapshot, snapshot.mods[0], read)).sha256, mod.sha256);
+});
 
 test("the installed mods, a panel and a whole local mod are read back from the flat layout", async () => {
   const { mod, files, dev } = await installed();

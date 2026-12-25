@@ -56,6 +56,9 @@ static const char *dash(const char *v) { return v[0] ? v : "-"; }
 
 static void status_text(const tinkerglass_control_v1_TgdStatus *st) {
     printf("tgd: %s\n", st->tgd);
+#ifdef TG_LAYOUT_DATA
+    printf("layout: data\n");
+#endif
     printf("installed: %s\n", yesno(st->installed));
     printf("version: %s\n", dash(st->version));
     printf("dir: %s\n", dash(st->dir));
@@ -207,9 +210,19 @@ int tgd_arm(int on, char *err, size_t n) {
         return 0;
     }
     if (tgd_is_ram()) { snprintf(err, n, "boot start needs a real install, not a RAM one"); return -1; }
-    char rc[TGC_PATH_MAX];
-    P(rc, TG_PATH_BOOT_RC);
-    if (!tgc_exists(rc)) { snprintf(err, n, "boot start is not installed (%s is missing): reinstall", TG_PATH_BOOT_RC); return -1; }
+    if (tgd_layout_data()) {
+        char cur[TGC_PATH_MAX], bin[TGC_PATH_MAX];
+        tgd_current_path(cur, sizeof cur);
+        snprintf(bin, sizeof bin, "%s/%s", cur, TG_FILE_TGD);
+        if (!tgc_exists(bin)) {
+            snprintf(err, n, "boot start is not installed (no current %s): reinstall", TG_FILE_TGD);
+            return -1;
+        }
+    } else {
+        char rc[TGC_PATH_MAX];
+        P(rc, TG_PATH_BOOT_RC);
+        if (!tgc_exists(rc)) { snprintf(err, n, "boot start is not installed (%s is missing): reinstall", TG_PATH_BOOT_RC); return -1; }
+    }
     char d[TGC_PATH_MAX];
     PJ(d, TG_PATH_STATE, TG_FILE_DISABLED);
     if (tgc_exists(d)) { snprintf(err, n, "the kill switch is on (tgd safe off first)"); return -1; }
@@ -358,15 +371,14 @@ static int leave_vendor_image(char **argv) {
     ssize_t len = readlink("/proc/self/exe", exe, sizeof exe);
     if (len < 0 || (size_t)len == sizeof exe) return -1;
     exe[len] = 0;
-    P(root, TG_PATH_VENDOR_ROOT);
+    /* the copy made below, now running (its inode stays): the data root's temp folder is below
+     * the install root, so this check has to come before the root-prefix test */
+    tgc_path(tmp, sizeof tmp, TG_PATH_TMP);
+    snprintf(copy, sizeof copy, "%s/tgd.%d", tmp, (int)getpid());
+    if (!strcmp(copy, exe)) return unlink(copy);
+    tgd_root_path(root, sizeof root);
     size_t n = strlen(root);
-    if (strncmp(exe, root, n) || exe[n] != '/') {
-        /* nothing to leave, and no temp folder needed (core.link's copy of a leftover's tgd); the
-         * copy made below, now running, goes (the open inode stays) */
-        tgc_path(tmp, sizeof tmp, TG_PATH_TMP);
-        snprintf(copy, sizeof copy, "%s/tgd.%d", tmp, (int)getpid());
-        return strcmp(copy, exe) ? 0 : unlink(copy);
-    }
+    if (strncmp(exe, root, n) || exe[n] != '/') return 0;
     if (tgc_tmp_dir(tmp, sizeof tmp) < 0) {
         tgc_log('E', "tgd", "temp folder %s: %s", TG_PATH_TMP, strerror(errno));
         return -1;
@@ -415,7 +427,7 @@ int main(int argc, char **argv) {
         return cmd_finalize(argv[2], argv[3], !strcmp(argv[4], "arm"));
     /* exact operands: a caller of an older syntax must not get an unguarded rollback */
     if ((!strcmp(c, "rollback") && argc == 2) || (!strcmp(c, "revert") && argc == 5) || !strcmp(c, "uninstall")) {
-        if (leave_vendor_image(argv) < 0) return tgd_fail("cannot copy tgd out of /vendor to run %s", c);
+        if (leave_vendor_image(argv) < 0) return tgd_fail("cannot copy tgd out of %s to run %s", tgd_root_contract(), c);
         if (!strcmp(c, "uninstall")) return cmd_uninstall(has & 4);
         return !strcmp(c, "revert") ? cmd_rollback(argv[2], argv[3], argv[4]) : cmd_rollback(NULL, NULL, NULL);
     }

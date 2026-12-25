@@ -61,6 +61,16 @@ test("tinkerglass Goggles N3 (flat tg_* files + tg-adb.sh + trigger) produces ze
   assert.deepEqual(r.warnings, []);
 });
 
+test("tinkerglass Goggles 2 data-only trigger produces zero findings", () => {
+  const r = analyzeOtherModsProbe(
+    cleanProbe({
+      cacheCmd: "B=$(/system/bin/getprop ro.dji.build.version); case \"$B\" in 10.00.81.84|10.00.81.84\\|*) V=$(/sbin/busybox devmem 0x12c85b4 32); TG_CURRENT_DIR=/data/tinkerglass/current /data/tinkerglass/current/bin/tgd boot;; esac; : upgrade_test",
+    }),
+  );
+  assert.deepEqual(r.blocking, []);
+  assert.deepEqual(r.warnings, []);
+});
+
 test("stock DJI upgrade_test saved command is not flagged", () => {
   const r = analyzeOtherModsProbe(
     cleanProbe({ cacheCmd: "upgrade_test --resume-step 2" }),

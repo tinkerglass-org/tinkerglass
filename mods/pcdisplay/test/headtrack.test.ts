@@ -134,6 +134,19 @@ test("-Z runs the hub without the LD_PRELOAD it was started with", () => {
   assert.equal(z.status, 0, z.stderr);
 });
 
+test("-Z looks for the hub under TG_CURRENT_DIR when set", () => {
+  const r = makeRoot();
+  const current = "/data/tinkerglass/current";
+  const hub = join(r.dir, current, "core/bin/tinkerglass_hub");
+  mkdirSync(dirname(hub), { recursive: true });
+  writeFileSync(hub, '#!/bin/sh\ntest "$1" = -Z\n', { mode: 0o755 });
+  const wrong = join(r.dir, "vendor/tinkerglass/current/core/bin/tinkerglass_hub");
+  rmSync(wrong);
+  writeFileSync(wrong, "#!/bin/sh\nexit 7\n", { mode: 0o755 });
+  const z = spawnSync(BRIDGE, ["-Z"], { env: { ...r.env, TG_CURRENT_DIR: current }, encoding: "utf8" });
+  assert.equal(z.status, 0, z.stderr);
+});
+
 test("without a hub: no head tracking, nothing sent, and -Z says why", { timeout: 60_000 }, async () => {
   const r = makeRoot();
   const { b, port } = await startBridge(r);

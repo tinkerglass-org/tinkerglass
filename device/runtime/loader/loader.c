@@ -53,8 +53,9 @@ static const char *dir_name(const char *mod) {
     return strncmp(mod, "core.", 5) == 0 ? mod + 5 : mod;
 }
 
-/* Flat /vendor backend (Goggles N3): the install directory is under /data instead of the versioned
- * /vendor/tinkerglass/current; tgd passes it in TG_CURRENT_DIR there (tgc_current_dir). */
+/* Flat /vendor backend (Goggles N3) and the Goggles 2 data layout: the install directory is under
+ * /data instead of the versioned /vendor/tinkerglass/current; tgd passes the resolved version in
+ * TG_CURRENT_DIR there (tgc_current_dir). */
 static const char *current_dir(void) { return tgc_current_dir(); }
 
 static int host_path_for(const char *mod_id, int kind, const char *mod, char *out, int outlen) {
@@ -70,8 +71,12 @@ static int host_path_for(const char *mod_id, int kind, const char *mod, char *ou
         break;
     default: return -1;
     }
-    tgc_path(out, (size_t)outlen, abs);
-    return (int)strlen(out);
+    char real[TGC_PATH_MAX];
+    tgc_path(real, sizeof real, abs);
+    int n = (int)strlen(real);
+    if (outlen <= 0 || (size_t)n >= (size_t)outlen) return -1;
+    memcpy(out, real, (size_t)n + 1);
+    return n;
 }
 
 static int host_cfg_for(const char *mod_id, const char *mod, const char *key, char *out, int outlen) {

@@ -159,6 +159,22 @@ test("plan: loader first, core in fixed order, the boot rc in every version", as
   assert.match(armed.index, /^boot_rc boot\.rc$/m);
 });
 
+test("plan: a data-only bundle without boot.rc gets no boot_rc line", async () => {
+  const b = await fixture();
+  const files = new Map(b.files);
+  files.delete("boot.rc");
+  const bundle = {
+    ...b,
+    meta: { ...b.meta, platform: "zv900", runtime: { files: b.meta.runtime.files.filter((f) => f.path !== "boot.rc") } },
+    files,
+  };
+  const p = await makePlan(bundle, { mods: [], bootStart: false }, "01.12.0000", "zv900");
+  assert.ok(!p.files.some((f) => f.path === "boot.rc"));
+  assert.doesNotMatch(p.index, /^boot_rc /m);
+  // the Goggles 3 bundle keeps its boot_rc line
+  assert.match((await makePlan(b, { mods: [], bootStart: false }, "01.00.1600", "zv902")).index, /^boot_rc boot\.rc$/m);
+});
+
 test("plan: every selected mod's mod.json in manifests/, core ones too, compact and in the index", async () => {
   const b = await fixture();
   const p = await makePlan(b, { mods: ["pcdisplay"], bootStart: false }, null);

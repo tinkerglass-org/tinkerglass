@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { test } from "node:test";
 import { connectAdb, serverPath } from "../src/adblink.ts";
+import { device, g2FirmwareInfoFromBuild, type FirmwareInfo } from "../src/contract.ts";
 import type { Device, ShellResult } from "../src/device.ts";
 import { ClientMessage, FrameReader, PROTOCOL, Role, ServerMessage, frame, type Pipe } from "../src/link.ts";
 
@@ -14,7 +15,10 @@ class Goggles implements Device {
   readonly files = new Map<string, { data: Uint8Array; mode: number }>();
   pushes = 0;
   started: string[] = [];
+  commands: string[] = [];
   async sh(cmd: string): Promise<ShellResult> {
+    this.commands.push(cmd);
+    if (cmd.startsWith("getenforce")) return { out: "Permissive\n", code: 0 };
     let m = /^\[ -x '([^']+)' \] && sha256sum '([^']+)'$/.exec(cmd);
     if (m) {
       const f = this.files.get(m[1]);
@@ -79,4 +83,26 @@ test("the server is pushed when missing or damaged, and used as it is when intac
   g.files.set(bin, { data, mode: 0o644 });
   await connect();
   assert.equal(g.pushes, 3, "not executable: pushed again");
+});
+
+test("an unsupported Goggles 2 build is refused before any push or server; a verified one switches SELinux first and keeps its server in /data/local/tmp", async () => {
+  const data = Uint8Array.from({ length: 512 }, (_, i) => i & 0xff);
+  const server = { data, sha256: sha(data) };
+  const unsupported = new Goggles() as Goggles & { firmware?: FirmwareInfo };
+  unsupported.firmware = g2FirmwareInfoFromBuild("10.00.81.97");
+  await assert.rejects(connectAdb(unsupported, server, Role.CLI, "tg test"), /no verified data-only runtime/);
+  assert.equal(unsupported.pushes, 0, "nothing was pushed");
+  assert.equal(unsupported.started.length, 0, "no server was started");
+  assert.deepEqual(unsupported.commands, [], "no device command ran");
+
+  const verified = new Goggles() as Goggles & { firmware?: FirmwareInfo };
+  verified.firmware = g2FirmwareInfoFromBuild("10.00.81.84");
+  await (await connectAdb(verified, server, Role.CLI, "tg test")).close();
+  const bin = serverPath(server.sha256, verified.firmware);
+  assert.equal(bin, `${device.paths.shell_tmp}/tinkerglass_link-${server.sha256.slice(0, 16)}`);
+  assert.ok(!bin.startsWith(device.paths.tmp), "the data tree need not exist before the first install");
+  assert.ok(verified.commands[0].startsWith("getenforce"), "the G2 SELinux switch runs before any push or server");
+  assert.equal(verified.pushes, 1);
+  assert.ok(verified.started[0].startsWith(`'${bin}' --socket `), verified.started[0]);
+  assert.ok(verified.files.has(bin));
 });

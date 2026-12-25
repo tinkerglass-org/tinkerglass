@@ -5,7 +5,9 @@ import { test } from "node:test";
 import { compileModule } from "svelte/compiler";
 import ts from "typescript";
 import type { Bundle } from "#core/bundle.ts";
+import { device, firmwareInfo, g2FirmwareInfo, g2FirmwareInfoFromBuild, type FirmwareInfo } from "#core/contract.ts";
 import { FIRST_LINK_BUSY, InterfaceBusy, LinkError, USB_CLASS, USB_LINK_PROTOCOL, USB_SUBCLASS, type LinkEvent } from "#core/link.ts";
+import { validateManifest } from "#core/mod/manifest.ts";
 import { StaysEnforcing } from "#core/selinux.ts";
 import type { WebAdbDevice } from "../src/lib/webadb.ts";
 
@@ -13,8 +15,9 @@ import type { WebAdbDevice } from "../src/lib/webadb.ts";
 // (`WebAdbDevice.connect`) and the server the page runs over ADB (`connectAdb`). Every open
 // transport is counted: the page must never hold the link and ADB at once.
 const fx = globalThis as unknown as {
-  adbConnect: (exact: boolean, usb?: unknown) => Promise<unknown>;
+  adbConnect: (exact: boolean, usb?: unknown, hint?: string) => Promise<unknown>;
   adbGranted: () => unknown;
+  enableAdb?: (usb: unknown, opts: { confirmFirmware: (fw: FirmwareInfo) => Promise<boolean> }) => Promise<unknown>;
 };
 
 test("the web app uses one transport at a time, and only the goggles it is connected to", async (t) => {
@@ -32,6 +35,15 @@ test("the web app uses one transport at a time, and only the goggles it is conne
           export const grantedAdbDevice = async () => globalThis.adbGranted();
           export const sameUsbDevice = (a, b) => a === b || (!!a.serialNumber && a.vendorId === b.vendorId && a.serialNumber === b.serialNumber);`);
         if (specifier === "#core/adblink.ts") return moduleUrl("export const serverOf = () => ({}); export const connectAdb = async (dev) => dev.serve();");
+        if (specifier === "#core/usb.ts") return moduleUrl(`export class UsbClaimError extends Error { constructor(reason) { super("could not claim the goggles' DUML USB interface"); this.reason = reason; } }
+          export class NoDeviceChosenError extends Error { constructor() { super("no device chosen"); this.name = "NoDeviceChosenError"; } }
+          export class UnknownDeviceError extends Error { constructor(id) { super("stopped before enabling ADB"); this.id = id; this.name = "UnknownDeviceError"; } }
+          export const blackboxLinkOn = async () => { throw new Error("unused"); };
+          export const enableAdb = async (usb, opts) => {
+            if (globalThis.enableAdb) return globalThis.enableAdb(usb, opts);
+            await usb.requestDevice({ filters: [{ vendorId: 11427 }] });
+            throw new Error("enableAdb not mocked");
+          };`);
         if (specifier === "#core/link.ts") return moduleUrl(`export * from ${JSON.stringify(linkUrl.href)};
           export const connectLink = async (usb, _role, _client, opts) => usb.connect(opts);`);
       }
@@ -54,7 +66,7 @@ test("the web app uses one transport at a time, and only the goggles it is conne
   let open = 0, most = 0;
   const opened = () => { most = Math.max(most, ++open); };
   /** what the goggles report: the mods run in the tinkerglass USB mode */
-  const goggles = { running: true, vendorRo: undefined as boolean | undefined };
+  const goggles = { running: true, vendorRo: undefined as boolean | null | undefined };
   const tgdStatus = () => ({ installed: true, mods: [], otherVersions: [], session: { running: goggles.running }, usb: { enabled: true, active: true },
     ...(goggles.vendorRo === undefined ? {} : { vendorRo: goggles.vendorRo }) });
 
@@ -89,6 +101,7 @@ test("the web app uses one transport at a time, and only the goggles it is conne
   class AdbFixture {
     closes = 0;
     claimed = true;
+    firmware?: FirmwareInfo;
     constructor(readonly usb: Usb, counted = true) { if (counted) opened(); else this.claimed = false; }
     async close() { this.closes++; if (this.claimed) open--; this.claimed = false; }
     async serve() { return new Link(`adb-${this.usb.serialNumber}`, false); }
@@ -401,6 +414,148 @@ test("the web app uses one transport at a time, and only the goggles it is conne
     await app.reconnect();
     assert.deepEqual([app.lost, chooser], [false, 1], "goggles that answer need no choice");
     await app.disconnect();
+  });
+
+  await t.test("Goggles 2 root-ADB setup sets powerCycle and waits for no ADB", async () => {
+    const stock = g2FirmwareInfo(70);
+    const connectsBefore = adbs.length;
+    let confirmed = false;
+    grant();
+    fx.adbGranted = () => undefined;
+    fx.enableAdb = async (_usb, opts) => {
+      confirmed = await opts.confirmFirmware(stock);
+      return { alreadyEnabled: false, firmware: stock, needsPowerCycle: true, platform: "zv900" };
+    };
+    app.disconnected = false;
+    app.lost = false;
+    app.error = null;
+    app.fw = null;
+    app.status = null;
+    app.powerCycle = false;
+    const connecting = app.connect();
+    while (!app.fwQuestion) await new Promise((r) => setTimeout(r, 1));
+    assert.equal(app.fwQuestion.fw.version, "01.05.0000");
+    app.answerFirmware(true);
+    await connecting;
+    await idle();
+    assert.equal(confirmed, true);
+    assert.deepEqual([app.powerCycle, app.screen, app.fw?.version, app.fw?.platform], [true, "start", "01.05.0000", "zv900"]);
+    assert.equal(adbs.length, connectsBefore, "no ADB connection or wait after the root-ADB write");
+    await app.disconnect();
+    assert.deepEqual([app.powerCycle, app.needClick], [false, false]);
+    fx.enableAdb = undefined;
+    fx.adbGranted = () => b;
+    grant(b);
+  });
+
+  await t.test("an unsupported Goggles 2 build stays read-only without a server or health polls", async () => {
+    const g2old = g2FirmwareInfoFromBuild("10.00.81.97");
+    const originalConnect = fx.adbConnect;
+    const hints: (string | undefined)[] = [];
+    let serves = 0;
+    fx.adbConnect = async (_exact, _usb, hint) => {
+      hints.push(hint);
+      const d = new AdbFixture(b);
+      d.firmware = g2old;
+      d.serve = async () => { serves++; throw new Error("server should not start"); };
+      adbs.push(d);
+      return d;
+    };
+    fx.adbGranted = () => b;
+    grant(b);
+    app.disconnected = false;
+    app.lost = false;
+    app.error = null;
+    app.g = null;
+    app.dev = null;
+    app.usb = null;
+    app.status = null;
+    app.fw = g2FirmwareInfo(70);
+    app.powerCycle = true;
+    app.screen = "start";
+    await app.pickDevice();
+    await idle();
+    assert.deepEqual(hints, ["zv900"], "the stock G2 firmware asks ADB for zv900");
+    assert.equal(app.powerCycle, false);
+    assert.equal(app.screen, "unsupported");
+    assert.equal(app.fw?.version, "01.14.0000");
+    assert.equal(app.fw?.build, "10.00.81.97");
+    assert.equal(app.fw?.platformSupported, false);
+    assert.equal(app.status, null);
+    assert.equal(serves, 0, "the page never starts its server over ADB");
+    const tick = () => (app as unknown as { healthTick(): Promise<void> }).healthTick();
+    await tick();
+    await tick();
+    assert.equal(serves, 0, "the health poll does not start the server either");
+    assert.equal(app.screen, "unsupported");
+    await app.disconnect();
+    assert.equal(app.powerCycle, false);
+    fx.adbConnect = originalConnect;
+    fx.adbGranted = () => b;
+  });
+
+  await t.test("noteFw updates stock Goggles 2 firmware to the root-ADB build and keeps g.firmware in step", async () => {
+    const root = g2FirmwareInfoFromBuild("10.00.81.84");
+    const fakeG = { firmware: undefined as FirmwareInfo | undefined };
+    app.fw = g2FirmwareInfo(70);
+    app.g = fakeG as unknown as typeof app.g;
+    (app as unknown as { noteFw(d: { firmware?: FirmwareInfo }): void }).noteFw({ firmware: root });
+    assert.deepEqual([app.fw?.platform, app.fw?.version, app.fw?.build, app.fw?.platformSupported], ["zv900", "01.12.0000", "10.00.81.84", true]);
+    assert.equal(app.g?.firmware?.version, "01.12.0000");
+    app.g = null;
+    app.fw = null;
+  });
+
+  await t.test("the default selection filters schema 3 mods on the connected platform and firmware", () => {
+    const mod = (id: string, platforms: Record<string, string>) => ({
+      manifest: validateManifest({
+        schema: 3, sdk: "^1.0.0", id, name: id, version: "1.0.0", platforms, default: true,
+        summary: "test", build: { preload: { src: ["main.c"] } },
+      }),
+      files: [],
+    });
+    app.bundle = {
+      source: "local", files: new Map(),
+      meta: { schema: 2, name: "tinkerglass", version: "0.5.0", sdk: device.sdk, runtime: { files: [] },
+        mods: [mod("g3only", { zv902: "1.0.1600" }), mod("g2ok", { zv900: "1.12.0" })] },
+    };
+    app.status = null;
+    app.fw = g2FirmwareInfoFromBuild("10.00.81.84");
+    assert.deepEqual(app.selection(), ["g2ok"]);
+    app.fw = firmwareInfo("01.00.1600", "zv902");
+    assert.deepEqual(app.selection(), ["g3only"]);
+    app.bundle = null;
+    app.fw = null;
+  });
+
+  await t.test("data-layout status with vendor_ro null lifts writeUnknown and hides the USB chips", async () => {
+    const g2 = g2FirmwareInfoFromBuild("10.00.81.84");
+    grant(b);
+    app.disconnected = false;
+    app.lost = false;
+    app.fw = g2;
+    app.status = null;
+    await app.reconnect();
+    assert.equal(app.g?.via, "usb");
+    goggles.vendorRo = null;
+    app.writeUnknown = true;
+    app.writeCheckError = "old";
+    await app.checkWrite();
+    assert.equal(app.writeUnknown, false);
+    assert.equal(app.writeCheckError, null);
+    app.writeUnknown = true;
+    await app.refresh();
+    assert.equal(app.writeUnknown, false);
+    app.status = {
+      ...(app.status as NonNullable<typeof app.status>),
+      installed: true, ram: false, usb: { enabled: true, active: false, restart: false },
+    };
+    assert.equal(app.usbStock, false, "no USB mode chip on the data-only layout");
+    app.status = { ...app.status, usb: { enabled: true, active: false, restart: true } };
+    assert.equal(app.usbRestart, false, "no USB restart note on the data-only layout");
+    goggles.vendorRo = undefined;
+    await app.disconnect();
+    app.fw = null;
   });
 
   await t.test("the unknown-device question ends when its device goes, also before it is asked", { timeout: 2000 }, async () => {

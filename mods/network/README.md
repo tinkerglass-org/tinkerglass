@@ -9,7 +9,8 @@ Two modes, `hotspot` and `join`, shown on the goggles and in the app as **Hotspo
 - **hotspot** (the default): the goggles host a WPA2 hotspot `ap_ssid` (default `tinkerglass`, password `ap_psk`, default
   `tinkerglass`) on 5 GHz channel 36 by default, or 2.4 GHz when **5 GHz hotspot** is off;
   address `192.168.4.1/24`, DHCP 192.168.4.50 to .150 from
-  dnsmasq. No gateway or DNS is handed out, so a PC keeps its own internet route.
+  dnsmasq (BusyBox udhcpd on Goggles 2). No gateway or DNS is handed out, so a PC keeps its own
+  internet route.
 - **join**, Join: the goggles join the Wi-Fi network `ssid` (2.4 or 5 GHz, kept to `band`) with `psk`
   (empty: open) and take an address by DHCP (busybox udhcpc, no default route is added).
 - **DJI's Wi-Fi comes first**: `dji_network` owns the radio while the goggles' own Wi-Fi is on.
@@ -161,7 +162,8 @@ never printed or stored in the state.
 
 `signal` always prints one JSON object (`--json` is accepted and changes nothing): `link`, `mode`,
 the band fields, `rssi_dbm`, `link_mbps` and `signal_error`. A joined link reads `wpa_cli
-signal_poll` (`AVG_RSSI` first). A hotspot reads `hostapd_cli all_sta`: with `--peer IP` the
+signal_poll` (`AVG_RSSI` first). A hotspot reads hostapd's `all_sta` (`hostapd_cli` on Goggles 3,
+the control socket directly on Goggles 2, which has no `hostapd_cli`): with `--peer IP` the
 station that has that address in the ARP table (the viewer), else the weakest station, never an
 average. Without a reading there it falls back to `/proc/net/wireless`. On fw 01.00.1600 the
 driver gives hostapd no `signal=` per station and `/proc/net/wireless` has no row in AP mode, so a
@@ -204,7 +206,8 @@ The mod's row and card on the goggles' Home, its line in the LIVE footer and its
 `status` in the run directory ([docs/mods.md](../../docs/mods.md), Home), written whenever the state
 file changes and by the holder each poll, only when its text changes. It names the state's `pid` and
 `start`: hotspot (green, the name, address and how many devices, one `device` line each: complete
-rows of the ARP table on its interface, named from dnsmasq's leases), join (the network, address
+rows of the ARP table on its interface, named from dnsmasq's leases on Goggles 3; Goggles 2's
+udhcpd leases are not named), join (the network, address
 and `signal`'s dBm as bars; amber below `network.weak_dbm`), starting or stopping (amber). While
 the link is down there is no file and Home shows Off. A press that brings nothing up leaves a red file without `pid`
 that says why and what to do, until the next state change replaces it; the Network page shows it under the switch:
@@ -251,21 +254,34 @@ daemons, because `wifi_down()` stops every daemon recorded in the run directory 
 
 ## Wi-Fi bring-up
 
-`src/wifi*.c`; paths, tools and timeouts under `wifi` in `contract.json`.
+`src/wifi*.c`; paths, tools and timeouts under `wifi` and `wifi_g2` in `contract.json`. Goggles 2 is
+recognized at compile time (`TG_LAYOUT_DATA` in the generated `zv900` contract header).
 
-- When no `wlan*` interface exists it makes sure `/data/misc/wifi/wifi_board_config.ini` exists
-  (the driver reads it at load; copied once from `/vendor/firmware/wifi_board_ww.ini`, as DJI's
-  `dji_network` does; DJI's file is never replaced: the one stock path docs/safety.md I1 allows),
-  loads `cfg80211.ko` and `sprdwl_ng.ko` and waits up to 10 s for the interface.
-- hostapd and wpa_supplicant run as the `wifi` user with control sockets in `sockets/` in the run
-  directory (DJI's `/data/misc/wifi/sockets` is left alone): the program hands them their config
-  and records their pids itself (they cannot write a pidfile in its run directory), also when
-  their start failed or was stopped, finding the process by name and its config path on the
-  command line. A daemon whose record cannot be written is stopped and `up` fails: `down` finds
-  only what is recorded.
+- On Goggles 3, when no `wlan*` interface exists it makes sure `/data/misc/wifi/wifi_board_config.ini`
+  exists (the driver reads it at load; copied once from `/vendor/firmware/wifi_board_ww.ini`, as
+  DJI's `dji_network` does; DJI's file is never replaced: the one stock path docs/safety.md I1
+  allows), loads `cfg80211.ko` and `sprdwl_ng.ko` and waits up to 10 s for the interface.
+- On Goggles 2 it loads `cfg80211.ko` if needed and Broadcom's `bcmdhd.ko` instead (the module's
+  firmware and NVRAM paths are built in; no board INI is created), and waits for `wlan0`. The
+  hotspot uses BusyBox `udhcpd` (no `dnsmasq` is installed there), with its config, pidfile and
+  lease file in the run directory; `hostapd`/`wpa_supplicant` control requests (hotspot status and
+  `signal`) go straight to their control sockets because Goggles 2 has no `hostapd_cli`.
+  **Validated on the bench Goggles 2** (hotspot up/down through the UI switch and `tg dev open
+  network`, direct hostapd control-socket status, `udhcpd`, join timeout cleanup and `wlan0`
+  cleanup); **not yet validated** on G2: a successful join/DHCP lease, a client associating to
+  the hotspot, and the panel in a browser.
+- hostapd and wpa_supplicant run with control sockets in `sockets/` in the run directory (DJI's
+  `/data/misc/wifi/sockets` is left alone): the program hands them their config and records their
+  pids itself (they cannot write a pidfile in its run directory), also when their start failed or
+  was stopped, finding the process by name and its config path on the command line. A daemon whose
+  record cannot be written is stopped and `up` fails: `down` finds only what is recorded. On
+  Goggles 2 the DHCP server is BusyBox `udhcpd`: the program records the real `busybox` process
+  (same start time and `udhcpd.conf` on its command line) in `udhcpd.pid`, while udhcpd's own
+  pidfile goes to `/dev/null`.
 - The holder's polls (association, frequency) ask wpa_supplicant's control socket directly, from an
   abstract-namespace address: nothing is created in the run directory, which is on flash, each poll
-  (`wpa_cli` would bind and remove a client socket there every time).
+  (`wpa_cli` would bind and remove a client socket there every time). Hostapd's status reads use the
+  same direct request (Goggles 2 has no `hostapd_cli`).
 - Every bring-up command is killed by a stop (`tgd` kills the program 3 s after its SIGTERM); the
   rollback's commands are not.
 - wpa_supplicant does not scan by itself on this driver: the program asks for a scan every 6 s
@@ -282,8 +298,8 @@ daemons, because `wifi_down()` stops every daemon recorded in the run directory 
 
 `test/network.test.ts` (Linux and a C compiler): the program built for the host with
 `-DTG_WIFI_HOST_TEST`, a fake root (`TG_WIFI_ROOT`) and a command log (`TG_WIFI_DRY_RUN`): configs,
-command order, refusals, board ini, stale daemons, down, the command runner (exit status, timeout,
-stop), udhcpc's script and the lease renewal, band (scan lists, the out-of-band verdict, the
-hotspot toggle and country, roaming out), `signal`, and the CLI contract (state file, holder,
+command order, refusals, board ini, the G2 bcmdhd/BusyBox-udhcpd path, stale daemons, down, the
+command runner (exit status, timeout, stop), udhcpc's script and the lease renewal, band (scan lists,
+the out-of-band verdict, the hotspot toggle and country, roaming out), `signal`, and the CLI contract (state file, holder,
 `changed`, exit codes, toggle, `status --json`). `test/settings.test.ts`: the checks the app and
 `tg network` share. Screen Cast's `test/net_ask.test.ts` runs its side against this program.

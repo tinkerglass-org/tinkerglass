@@ -4,7 +4,7 @@ import type { BundleMod } from "../../core/src/bundle.ts";
 import { Code, LinkError } from "../../core/src/link.ts";
 import { hiddenSettings, validateManifest } from "../../core/src/mod/manifest.ts";
 import { settingsText } from "../../core/src/plan.ts";
-import { changeConfig, checkChanges, ConfigRefused, networkProblems, parseSettingsSchema, type ConfigGoggles } from "../src/config-cmd.ts";
+import { changeConfig, checkChanges, ConfigRefused, installedSchema, networkProblems, parseSettingsSchema, type ConfigGoggles } from "../src/config-cmd.ts";
 
 const mod = (id: string, config: Record<string, unknown>) => ({
   manifest: validateManifest({ schema: 2, id, name: id, version: "1", summary: "s", build: { preload: { src: ["m.c"] } }, config }),
@@ -98,6 +98,22 @@ test("a change with any refused value writes nothing", async () => {
     return true;
   });
   assert.deepEqual(sets, []);
+});
+
+test("the settings file path follows the layout: Goggles 2 reads /data/tinkerglass/current/settings, the default stays Goggles 3", async () => {
+  const paths: string[] = [];
+  const g: ConfigGoggles = {
+    async readFile(path) { paths.push(path); return new TextEncoder().encode(settings); },
+    async getConfig() { return {}; },
+    async setConfig() { return { config: {}, reload: false, reloading: false }; },
+  };
+  const dataPath = "/data/tinkerglass/current/settings";
+  assert.deepEqual(await installedSchema(g, "net", dataPath), schema);
+  assert.equal(paths.at(-1), dataPath);
+  await installedSchema(g, "net");
+  assert.equal(paths.at(-1), "/vendor/tinkerglass/current/settings");
+  await changeConfig(g, "net", { portal: "on" }, dataPath);
+  assert.equal(paths.at(-1), dataPath);
 });
 
 test("valid values go to the goggles in the form they store; without a settings file the goggles alone check them", async () => {

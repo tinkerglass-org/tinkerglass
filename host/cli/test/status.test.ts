@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { firmwareInfo } from "../../core/src/contract.ts";
+import { firmwareInfo, g2FirmwareInfoFromBuild } from "../../core/src/contract.ts";
 import type { TgdStatus } from "../../core/src/tgd.ts";
 import { statusText } from "../src/status.ts";
 
@@ -43,4 +43,17 @@ test("status: not installed, and many mods fill columns within the width", () =>
   const grid = lines.slice(at + 1, lines.indexOf("", at));
   assert.ok(grid.length > 1 && grid.length < 12);
   assert.ok(lines.every((l) => l.length <= 80), "fits the width");
+});
+
+test("status: Goggles 2 data layout shows no /vendor or USB row, names the model, build and data-only install", () => {
+  const g2 = g2FirmwareInfoFromBuild("10.00.81.84");
+  const text = statusText(status({ vendor_ro: null, usb: { enabled: false, active: false, restart: false } }), g2);
+  assert.match(text, /^ {2}model {7}DJI Goggles 2 \(zv900\)$/m);
+  assert.match(text, /^ {2}firmware {4}● 01\.12\.0000 {2}supported {2}build 10\.00\.81\.84$/m);
+  assert.match(text, /^ {2}install {5}data-only under \/data\/tinkerglass \(no \/vendor writes\)$/m);
+  assert.doesNotMatch(text, /^ {2}\/vendor/m);
+  assert.doesNotMatch(text, /^ {2}USB mode/m);
+  const none = statusText(null, g2);
+  assert.match(none, /^ {2}install {5}data-only under \/data\/tinkerglass \(no \/vendor writes\)$/m);
+  assert.doesNotMatch(none, /^ {2}\/vendor/m);
 });

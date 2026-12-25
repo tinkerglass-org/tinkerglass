@@ -29,12 +29,12 @@ jobs:
       - run: pnpm test
       - name: Version matches the tag
         run: test "v$(node -p 'require("./package.json").version')" = "${GITHUB_REF_NAME}"
-      - run: pnpm tg dev build --core-only --no-cache && pnpm tg dev build --core-only --no-cache --platform=zv300
+      - run: pnpm tg dev build --core-only --no-cache && pnpm tg dev build --core-only --no-cache --platform=zv300 && pnpm tg dev build --core-only --no-cache --platform=zv900
       # the zip's name and its bundle.json (what the app and the goggles read) carry the tag's version
       - name: Bundle version matches the tag
         run: |
           want="${GITHUB_REF_NAME#v}"
-          for zip in "out/tinkerglass-$want.zip" "out/tinkerglass-$want-zv300.zip"; do
+          for zip in "out/tinkerglass-$want.zip" "out/tinkerglass-$want-zv300.zip" "out/tinkerglass-$want-zv900.zip"; do
             got="$(unzip -p "$zip" bundle.json | node -p 'JSON.parse(require("fs").readFileSync(0, "utf8")).version')"
             if [ "$got" != "$want" ]; then echo "::error::bundle $zip has version $got, the tag wants $want"; exit 1; fi
           done

@@ -66,8 +66,8 @@ jobs:
       - name: Build device code, including experimental mods (compile check)
         run: pnpm tg dev build --experimental
       # attested on main, so without objects from the experimental build above
-      - name: Build the core-only bundles (Goggles 3, Goggles N3)
-        run: pnpm tg dev build --core-only --no-cache && pnpm tg dev build --core-only --no-cache --platform=zv300
+      - name: Build the core-only bundles (Goggles 3, Goggles N3, Goggles 2)
+        run: pnpm tg dev build --core-only --no-cache && pnpm tg dev build --core-only --no-cache --platform=zv300 && pnpm tg dev build --core-only --no-cache --platform=zv900
       - name: Committed generated contract headers are current
         run: |
           git diff --exit-code device/sdk/tg_contract.h ':(glob)mods/*/gen/**'

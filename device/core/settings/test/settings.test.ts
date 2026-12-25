@@ -64,11 +64,11 @@ function root(conf?: string, mods = bundle(background)) {
 }
 
 const remember = (r: string) => join(r, "data/tinkerglass/run/settings.remember");
-function run(r: string, keys: string, dump?: string, keepFocus = false, text?: string) {
+function run(r: string, keys: string, dump?: string, keepFocus = false, text?: string, extraEnv: NodeJS.ProcessEnv = {}) {
   if (!keepFocus) rmSync(remember(r), { force: true });
   const p = spawnSync(BIN, [], {
     env: { ...process.env, TG_ROOT: r, TG_UI_KEYS: keys, TG_UI_FONTS: join(REPO, "device/lib/ui/font"),
-      ...(dump ? { TG_UI_DUMP: dump } : {}), ...(text ? { TG_UI_TEXT: text } : {}) },
+      ...(dump ? { TG_UI_DUMP: dump } : {}), ...(text ? { TG_UI_TEXT: text } : {}), ...extraEnv },
     encoding: "utf8", timeout: 20000,
   });
   assert.equal(p.status, 0, p.stderr);
@@ -567,9 +567,9 @@ const status = (r: string, id: string, ...lines: string[]) => writeFileSync(join
 const K = { SUBMENU: 0, TOGGLE: 1, HEADER: 5, HERO: 7, LIVE: 8, ROW: 9, ALERT: 10, NOTE: 11, FILTER: 12, BAR: 13, LOG: 14, METER: 15 } as const;
 interface Item { kind: number; label: string; value: string; detail: string; tag: string; dot: string; icon: number; level: number; sel: boolean; keys: string }
 interface Screen { title: string; note: string; content: boolean; live: { label: string; value: string; dot: string }[]; items: Item[] }
-function screens(r: string, keys: string, remember = false): Screen[] {
+function screens(r: string, keys: string, remember = false, extraEnv: NodeJS.ProcessEnv = {}): Screen[] {
   const file = join(mkdtempSync(join(TMP, "text-")), "screens.txt");
-  run(r, keys, undefined, remember, file);
+  run(r, keys, undefined, remember, file, extraEnv);
   const out: Screen[] = [];
   for (const line of readFileSync(file, "utf8").split("\n")) {
     const f = line.split("\t");
@@ -581,7 +581,7 @@ function screens(r: string, keys: string, remember = false): Screen[] {
   }
   return out;
 }
-const last = (r: string, keys: string) => screens(r, keys).at(-1)!;
+const last = (r: string, keys: string, extraEnv: NodeJS.ProcessEnv = {}) => screens(r, keys, false, extraEnv).at(-1)!;
 const of = (s: Screen, kind: number) => s.items.filter((i) => i.kind === kind);
 const DOT = { GREY: "ff6b7b7e", GREEN: "ff3ec46d", AMBER: "ffffb020", RED: "ffe5484d", BLUE: "ff3b8cf6" };
 const MODS_LIST = "DOWN,OK";   // the Mods list, by name: Background, PC Display, Stream (radar has no page)
@@ -1599,6 +1599,29 @@ test("a crowded tail keeps the latest errors, across midnight and source boundar
   assert.deepEqual(of(home, K.ALERT).map((i) => i.label), ["bridge  ·  second today", "bridge  ·  first today"]);
   const logs = last(r, `${ERRORS},DOWN,OK`);
   assert.equal(logs.items.find((i) => i.sel)?.label, "bridge: first today", "the second error opens its own row, not just its source");
+});
+
+test("settings and menu files come from TG_CURRENT_DIR, and saves validate against its schema", () => {
+  const ov = validateManifest({
+    schema: 2, id: "override", name: "Override", version: "1", summary: "s",
+    build: { bins: { app: { src: ["o.c"] } } },
+    menu: [{ label: "Start", run: "app" }],
+    config: { mode: { type: "enum", label: "Mode", default: "one", options: ["one", "two"], live: true } },
+  });
+  const r = root();
+  const current = join(r, "data/tinkerglass/current");
+  mkdirSync(current, { recursive: true });
+  writeFileSync(join(current, "settings"), settingsText(bundle(ov)));
+  writeFileSync(join(current, "menu"), menuText(bundle(ov)));
+  mkdirSync(join(r, "data/tinkerglass/run/menu"), { recursive: true });
+  const env = { TG_CURRENT_DIR: "/data/tinkerglass/current" };
+  assert.deepEqual(last(r, RAIL, env).items.map((i) => i.label), ["Override"]);
+  const page = last(r, `${RAIL},OK`, env);
+  assert.deepEqual(page.items.slice(0, 2).map((i) => i.label), ["Start", "Mode"]);
+  run(r, `${RAIL},OK,OK`, undefined, false, undefined, env);
+  assert.equal(launched(r), "override.0\n");
+  run(r, `${RAIL},OK,DOWN,RIGHT,BACK,BACK`, undefined, false, undefined, env);
+  assert.equal(conf(r, "override"), "mode=two\n");
 });
 
 test("a slider can cross zero and saturate at either 32-bit bound", () => {

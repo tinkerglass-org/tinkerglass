@@ -62,7 +62,7 @@ int main(int argc, char **argv) {
     if (!strcmp(mode, "hold")) {
         int fd = open_or_die(name);
         printf("subscribe %d\n", tg_hub_subscribe(fd, TG_HUB_TOPIC_IMU));
-        while (read_samples(fd, 50, -1) == 0) {}
+        while (read_samples(fd, 10, -1) == 0) {}
         return 1;
     }
     if (!strcmp(mode, "slow") && argc >= 5) {

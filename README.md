@@ -25,7 +25,9 @@
 ---
 
 tinkerglass installs, configures and runs mods on the DJI Goggles 3 over USB, and experimentally on
-the DJI Goggles N3 (firmware `01.00.0900` only). Open the web
+the DJI Goggles N3 (firmware `01.00.0900` only) and DJI Goggles 2 (`zv900`, build `10.00.81.84` /
+firmware `01.12.0000` only, through a data-only runtime under `/data/tinkerglass` with `tg`; other
+G2 builds are recognized and refused read-only). Open the web
 app in Chrome or Edge (desktop or Android), click **Install**, and the mods show up in the
 goggles' own menu. There is nothing to download and no account, the stock system partitions
 are never modified, and one click puts the goggles back the way they were.

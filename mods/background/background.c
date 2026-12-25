@@ -15,8 +15,9 @@
  * picture would defeat.
  *
  * Live: the home image shows a singleton bitmap object
- * (ZV902ResourcesBackgroundExternBitmap, what ZV902Resources_GetBackgroundExternalBitmap
- * returns). Its Reload (DuBitmapExternBitmap_Reload) posts a new load request for the same
+ * (ZV902ResourcesBackgroundExternBitmap on Goggles 3, ZV900ResourcesBackgroundExternBitmap on
+ * Goggles 2, what the matching *_GetBackgroundExternalBitmap getter returns). Its Reload
+ * (DuBitmapExternBitmap_Reload) posts a new load request for the same
  * name; when the image loader is done, the bitmap is swapped and the image repaints. The
  * loader's change notice (tg_mod_changed) brings a new choice or a new uploaded picture, and
  * core.display runs the Reload on the UI thread (Embedded Wizard is not thread-safe). `stat`

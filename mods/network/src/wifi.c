@@ -57,7 +57,8 @@ void wifi_down(void) {
     int mine = g_used || ours;
     if (mine && !proc_find("hostapd") && !proc_find("wpa_supplicant") && (g_if[0] || iface_find(g_if, sizeof g_if) == 0))
         iface_reset(g_if);
-    static const char *const files[] = { "hostapd.conf", "wpa_supplicant.conf", "dnsmasq.conf", "dnsmasq.leases", DHCP_LEASE_FILE };
+    static const char *const files[] = { "hostapd.conf", "wpa_supplicant.conf", "dnsmasq.conf", "dnsmasq.leases",
+                                         "udhcpd.conf", "udhcpd.leases", DHCP_LEASE_FILE };
     for (size_t i = 0; i < sizeof files / sizeof *files; i++) {
         char p[NET_PATH_MAX];
         sys_run_path(p, sizeof p, files[i]);
@@ -86,11 +87,12 @@ static int reassoc_ms(void) {
     return TG_WIFI_JOIN_ASSOC_MS;
 }
 
-/* ap needs dnsmasq as well: without it no client gets an address; join needs its DHCP lease */
+/* ap needs its DHCP server as well: without it no client gets an address; join needs its DHCP lease */
 int wifi_alive(const net_cfg_t *c, char *why, size_t n) {
     static long long lost_at, blind_at;
     if (!wifi_dry_run()) {
-        const char *gone = c->mode == NET_AP ? (!daemon_alive("hostapd") ? "hostapd" : !daemon_alive("dnsmasq") ? "dnsmasq" : NULL)
+        const char *dhcp = dhcp_server_name();
+        const char *gone = c->mode == NET_AP ? (!daemon_alive("hostapd") ? "hostapd" : !daemon_alive(dhcp) ? dhcp : NULL)
                                              : !daemon_alive("wpa_supplicant") ? "wpa_supplicant" : NULL;
         if (gone) {
             snprintf(why, n, "%s is gone", gone);

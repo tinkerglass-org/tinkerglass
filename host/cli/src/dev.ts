@@ -11,7 +11,7 @@ dev.command("build").description("regenerate generated code, compile runtime, co
   .option("--experimental", "include experimental mods")
   .option("--no-cache", "compile everything without the object cache (release builds)")
   .option("--out <dir>", "write the bundle here")
-  .addOption(new Option("--platform <id>", "goggles platform to build for, e.g. zv300").env("TG_PLATFORM"))
+  .addOption(new Option("--platform <id>", "goggles platform to build for, e.g. zv300, zv900").env("TG_PLATFORM"))
   .action(act<{ only?: string[]; coreOnly?: boolean; experimental?: boolean; cache: boolean; out?: string; platform?: string }>(async ({ opts, out, json }) => {
     if (opts.platform) process.env.TG_PLATFORM = opts.platform;
     const r = await build(ROOT, {

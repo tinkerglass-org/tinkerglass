@@ -20,6 +20,7 @@
 #define TG_PATH_BLACKBOX_LOG "/blackbox/system/system.log"
 #define TG_PATH_SOC_MONITOR "/sys/devices/platform/soc/f8100000.apb/f8046000.omc"
 #define TG_PATH_DATA_ROOT "/data/tinkerglass"
+#define TG_PATH_DATA_CURRENT "/data/tinkerglass/current"
 #define TG_PATH_CONFIG "/data/tinkerglass/config"
 #define TG_PATH_DATA "/data/tinkerglass/data"
 #define TG_PATH_STATE "/data/tinkerglass/state"
@@ -46,6 +47,10 @@
 #define TG_PATH_RADIO_CALIBRATION "/cali/sdr/nvram"
 #define TG_PATH_USB_SYSFS "/sys/bus/usb/devices"
 #define TG_PATH_USB_NODES "/dev/bus/usb"
+#define TG_PATH_BOOT_MUSIC_MARKER "/tmp/boot_music_play_done"
+#define TG_PATH_MUTE_SOUND "/cache/mute_sound"
+#define TG_PATH_GFLY_DIR "/blackbox/gls_flyctrl"
+#define TG_PATH_FG_PM_CONTROL "/sys/bus/platform/devices/f2600000.fg_pm/power/control"
 
 #define TG_FILE_INDEX "index"
 #define TG_FILE_MENU "menu"
@@ -136,6 +141,7 @@
 #define TG_INIT_AGING_MODES { "aging_test", "aging_test_local", "aging_test_full_cam", "link" }
 #define TG_INIT_BUILD_PROPERTIES_COUNT 2
 #define TG_INIT_BUILD_PROPERTIES { "ro.dji.build.version", "ro.build.display.id" }
+#define TG_INIT_AUDIO_SERVICE_PROPERTY "dji.audio_service"
 
 #define TG_LIMIT_LOG_BYTES 262144
 #define TG_LIMIT_LOG_LINE 512

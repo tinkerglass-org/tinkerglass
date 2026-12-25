@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { EventEmitter } from "node:events";
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { connect, createServer, type AddressInfo, type Socket } from "node:net";
 import { PassThrough } from "node:stream";
 import { registerHooks } from "node:module";
@@ -8,7 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { device } from "../../core/src/contract.ts";
-import { readyLine, socketPipe } from "../src/adb.ts";
+import { AdbDevice, readyLine, socketPipe } from "../src/adb.ts";
 import { frame } from "../../core/src/duml.ts";
 import { main } from "../src/cli.ts";
 
@@ -42,6 +43,42 @@ test("tg adb --serial opens only the matching DJI USB device, never a fallback",
 test("a server program that cannot start fails the readiness wait, not the process", async () => {
   const p = spawn(join(tmpdir(), "tg-no-such-program"), [], { stdio: ["pipe", "pipe", "pipe"] });
   await assert.rejects(readyLine(p, "listening", 5000, "the server"), /^Error: the server could not start: spawn .* ENOENT$/);
+});
+
+test("the ADB server falls back to a pty when the device refuses shell -T", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "tg-adb-pty-"));
+  const portFile = join(dir, "port");
+  const server = createServer((s) => { s.on("error", () => {}); });
+  await new Promise<void>((ok) => server.listen(0, "127.0.0.1", ok));
+  writeFileSync(portFile, String((server.address() as AddressInfo).port));
+  const fake = join(dir, "adb");
+  writeFileSync(fake, `#!/bin/sh
+if [ "$1" = "-s" ]; then shift 2; fi
+case "$1" in
+  shell)
+    if [ "$2" = "-T" ]; then echo "error: device only supports allocating a pty" >&2; exit 1; fi
+    echo "listening test-sock"
+    while read line; do :; done
+    exit 0 ;;
+  forward)
+    if [ "$2" = "tcp:0" ]; then cat "$FAKE_PORT_FILE"; exit 0; fi
+    exit 0 ;;
+esac
+exit 1
+`);
+  chmodSync(fake, 0o755);
+  const prev = process.env.ADB;
+  process.env.ADB = fake;
+  process.env.FAKE_PORT_FILE = portFile;
+  try {
+    const pipe = await new AdbDevice("fake").connectServer("tinkerglass_link --socket test-sock", "listening test-sock", "test-sock", 5000);
+    await pipe.close();
+  } finally {
+    if (prev === undefined) delete process.env.ADB; else process.env.ADB = prev;
+    delete process.env.FAKE_PORT_FILE;
+    server.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test("frames still on their way when the server's shell ends are read before the pipe fails", async () => {

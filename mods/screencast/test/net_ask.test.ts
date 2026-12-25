@@ -2,7 +2,7 @@
 // itself built for the host with its dry run (mods/network/test).
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -100,6 +100,19 @@ test("a status that exits at once fails the stuck-probe test cleanly: nothing is
   writeFileSync(quick, "#!/bin/sh\nexit 0\n", { mode: 0o700 });
   g.env.TG_NETWORK_BIN = quick;
   assert.equal(g.ask("stuck"), "held=0 took_ok=0 pid_kept=0 reaped_while_stuck=1 reaped_after=1 bad_calls=0");
+});
+
+test("the network program is looked up under TG_CURRENT_DIR when set", () => {
+  const g = goggles("mode=hotspot\n");
+  const current = join(g.root, "data/tinkerglass/current");
+  mkdirSync(join(current, "mods/network/bin"), { recursive: true });
+  symlinkSync(PROGRAM, join(current, "mods/network/bin/network"));
+  delete (g.env as Partial<typeof g.env>).TG_NETWORK_BIN;
+  g.env.TG_CURRENT_DIR = current;
+  g.network("up");
+  try {
+    assert.match(g.ask("current"), /^wifi hotspot wlan0 192\.168\.4\.1 holder=\d+:\d+$/);
+  } finally { g.network("down"); }
 });
 
 test("a starting link that goes down is never brought back; cancellation issues no command", () => {

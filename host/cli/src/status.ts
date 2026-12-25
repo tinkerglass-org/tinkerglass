@@ -1,7 +1,7 @@
 // The human answer of `tg status`: sections of labelled rows, what needs attention last. Colour only where asked for.
 import { backendOf } from "../../core/src/backend.ts";
 import { failedStarts } from "../../core/src/bootstart.ts";
-import type { FirmwareInfo } from "../../core/src/contract.ts";
+import { platformName, type FirmwareInfo } from "../../core/src/contract.ts";
 import { isHealthy, suspect, type TgdStatus } from "../../core/src/tgd.ts";
 
 export interface StatusStyle {
@@ -39,15 +39,21 @@ export function statusText(s: TgdStatus | null, fw: FirmwareInfo, style: StatusS
     for (const m of more) lines.push(`${" ".repeat(INDENT + LABEL)}${dim(m)}`);
   };
   const vendor = (v: boolean | null) => v === null ? tag("warn", "unknown") : v ? tag("ok", "read-only") : tag("bad", "READ-WRITE");
-  const firmware = fw.status === "supported" ? tag("ok", `${fw.version ?? "unknown"}  supported`)
-    : tag("warn", `${fw.version ?? "unknown"}  ${fw.status}${fw.latest ? `; only ${fw.latest} is supported` : ""}`);
+  const backend = backendOf(fw);
+  const dataOnly = backend.kind === "data";
+  const build = dataOnly && fw.build ? `  build ${fw.build}` : "";
+  const model = dataOnly ? `${platformName(fw.platform)} (${fw.platform})` : fw.platform;
+  const firmware = fw.status === "supported" ? tag("ok", `${fw.version ?? "unknown"}  supported${build}`)
+    : tag("warn", `${fw.version ?? "unknown"}  ${fw.status}${fw.latest ? `; only ${fw.latest} is supported` : ""}${build}`);
+  const installRow = () => row("install", dim("data-only under /data/tinkerglass (no /vendor writes)"));
 
   if (!s?.installed) {
     lines.push(`${bold("tinkerglass")}  ${tag("off", "not installed")}`);
     section("Goggles");
-    row("model", fw.platform);
+    row("model", model);
     row("firmware", firmware);
-    if (s) row("/vendor", vendor(s.vendor_ro));
+    if (dataOnly) installRow();
+    else if (s) row("/vendor", vendor(s.vendor_ro));
     if (s?.index_error) row("index", s.index_error);
     return lines.join("\n");
   }
@@ -57,7 +63,7 @@ export function statusText(s: TgdStatus | null, fw: FirmwareInfo, style: StatusS
   const warnings = [
     ...(bad ? [`the last crash points at ${bad}`] : []),
     ...(s.tree ? [`directories: ${s.tree} (repaired at the next start)`] : []),
-    ...(backendOf(fw).usbMode && s.usb.restart ? ["restart the goggles once: an older boot.rc is loaded"] : []),
+    ...(backend.usbMode && s.usb.restart ? ["restart the goggles once: an older boot.rc is loaded"] : []),
     ...(fw.status !== "supported" ? [`firmware ${fw.version ?? "unknown"} is ${fw.status}`] : []),
   ];
   const state: [Tone, string] = !s.session.running ? ["off", "not running"] : healthy ? ["ok", "healthy"] : ["warn", "starting"];
@@ -67,11 +73,12 @@ export function statusText(s: TgdStatus | null, fw: FirmwareInfo, style: StatusS
   lines.push(head + " ".repeat(Math.max(2, gap)) + badge);
 
   section("Goggles");
-  row("model", fw.platform);
+  row("model", model);
   row("firmware", firmware);
   if (s.battery) row("battery", `${s.battery.soc} %${s.battery.charging ? "  charging" : ""}  ${(s.battery.temp_c10 / 10).toFixed(1)} °C`);
-  row("/vendor", vendor(s.vendor_ro));
-  if (backendOf(fw).usbMode)
+  if (dataOnly) installRow();
+  else row("/vendor", vendor(s.vendor_ro));
+  if (backend.usbMode)
     row("USB mode", tag(s.usb.active ? "ok" : "off", `${s.usb.enabled ? "on" : "off"} at boot start, ${s.usb.active ? "active now" : "not active now"}`));
 
   section("Session");

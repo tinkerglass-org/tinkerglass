@@ -188,6 +188,17 @@ static inline int snd_decide(int c, int volume, const char *wav, unsigned count,
     return SND_PLAY;
 }
 
+/* Whether audio_play(wav) on the WAV path (Goggles 2) is muted: Off with
+ * Apply to all sounds mutes every WAV; Off alone mutes only the clicks and
+ * leaves the connected chime, warnings and unknown WAVs stock. Any other
+ * choice passes the WAV path through, since it has no buzzer patterns. */
+static inline int snd_audio_mute(int c, int all, const char *wav) {
+    if (c != SND_OFF) return 0;
+    if (all) return 1;
+    int kind = snd_kind_of(wav);
+    return kind >= 0 && kind != SND_DONE;
+}
+
 /* The duty to play one of DJI's own notes with (one the UI's sound passed on
  * to DJI's player), -1 to keep it silent. Our own notes never come here:
  * they are scaled once, by play(). */

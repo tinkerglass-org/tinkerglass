@@ -1,14 +1,17 @@
-// How tinkerglass is installed, started and removed on the connected goggles. The two layouts differ
+// How tinkerglass is installed, started and removed on the connected goggles. The layouts differ
 // in that, so each has a backend, picked here once from the firmware contract:
 //   versioned (Goggles 3)  install.ts: requests of the control protocol; tgd swaps
 //                          /vendor/tinkerglass/v<version>-<id>
 //   flat (Goggles N3)      flatbackend.ts: the host writes flat files into /vendor, SELinux stays
 //                          enforcing
-// Everything else (status, settings, files, logs, stop, reboot) is the same on both and goes to the
+//   data (Goggles 2)       databackend.ts: the same protocol requests, versions under
+//                          /data/tinkerglass, no USB mode, no RAM try
+// Everything else (status, settings, files, logs, stop, reboot) is the same on all and goes to the
 // goggles through LinkGoggles. Hosts (`tg`, the web app) ask a backend, and whether it has a part;
 // only backends look at the layout (host/core/test/backend.test.ts checks that).
 import type { Bundle } from "./bundle.ts";
 import { device, platformName, type FirmwareInfo } from "./contract.ts";
+import { dataBackend } from "./databackend.ts";
 import { flatBackend } from "./flatbackend.ts";
 import type { LinkGoggles } from "./goggles.ts";
 import { install, reloadSession, setBootMode, startSession, uninstall, type BootMode, type InstallOpts, type InstallResult, type SessionOpts, type SessionResult } from "./install.ts";
@@ -27,7 +30,7 @@ export interface HostOpts {
   service?: () => Promise<ServiceChannel>;
 }
 
-/** What only some goggles have. */
+/** What only some goggles have, and what their layout is for hosts' text. */
 export interface BackendParts {
   /** an install into RAM (`target: "ram"`), a try that a restart undoes */
   readonly ram: boolean;
@@ -35,6 +38,10 @@ export interface BackendParts {
   readonly usbMode: boolean;
   /** the version before, to swap back to */
   readonly rollback: boolean;
+  /** the installation layout, for status and messages (not a rule hosts apply themselves) */
+  readonly kind: "versioned" | "flat" | "data";
+  /** the current version directory (settings and menu) */
+  readonly currentDir: string;
 }
 
 export interface Backend extends BackendParts {
@@ -56,7 +63,7 @@ const versionedBackend: Backend = {
     const index = new TextEncoder().encode(plan.index).length;
     return { vendor: plan.files.reduce((sum, f) => sum + f.data.length, index), data: 0 };
   },
-  ram: true, usbMode: true, rollback: true,
+  ram: true, usbMode: true, rollback: true, kind: "versioned", currentDir: device.paths.current,
   install, uninstall,
   start: startSession,
   reload: (g, o) => reloadSession(g, o),
@@ -65,7 +72,9 @@ const versionedBackend: Backend = {
 
 /** The backend for this firmware; the versioned one while the firmware is not known. */
 export const backendOf = (fw: FirmwareInfo | null | undefined): Backend =>
-  fw?.installLayout === "vendor_flat" ? flatBackend(fw) : versionedBackend;
+  fw?.installLayout === "vendor_flat" ? flatBackend(fw)
+  : fw?.installLayout === "data" ? dataBackend(fw)
+  : versionedBackend;
 
 /** Throws, naming the goggles, when they do not have what a command is about. */
 export function requirePart(fw: FirmwareInfo | null | undefined, part: keyof BackendParts, what: string): void {

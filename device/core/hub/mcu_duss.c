@@ -137,7 +137,7 @@ int mcu_listen(mcu_packet_cb cb) {
      * leave it alone (and never stop it) */
     if (create_client(api.sketch_get_config_file_name(), "media_service", "media_player",
                       HOST_MEDIA_PLAYER, &g_client_mp) < 0) {
-        tgc_log('W', "hub.imu", "test:3 unavailable (liveview ATW active?): no head tracking now");
+        tgc_log('W', "hub.imu", "test:3 unavailable (no media_service/media_player route, or liveview ATW active): no head tracking now");
         return -1;
     }
     static duss_cmd_desc_t desc;

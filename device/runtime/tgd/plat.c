@@ -14,7 +14,7 @@
 #include <sys/statvfs.h>
 #include <unistd.h>
 
-#include "tgc.h"
+#include "tgd.h"
 
 #ifndef TG_HOST
 #include <linux/input.h>
@@ -28,6 +28,15 @@ int plat_service(const char *name, int start) {
 #ifdef TG_FLAT
     /* what DJI's own rc starts and stops the stock UI by; ctl.* needs permissive */
     if (!strcmp(name, TG_INIT_UI_SERVICE)) return plat_prop_set(TG_INIT_TRIGGER_PROPERTY, start ? "1" : "0");
+#else
+    if (tgd_layout_data()) {
+        /* Goggles 2 has no ctl.start/ctl.stop for the stock UI; its init watches this property. */
+        if (strcmp(name, TG_INIT_UI_SERVICE)) {
+            tgc_log('W', "tgd", "service %s cannot be controlled in the data layout", name);
+            return -1;
+        }
+        return plat_prop_set(TG_INIT_TRIGGER_PROPERTY, start ? "1" : "0");
+    }
 #endif
     return plat_prop_set(start ? "ctl.start" : "ctl.stop", name);
 }
@@ -208,6 +217,20 @@ int plat_prop_set(const char *name, const char *value) {
         if (fd >= 0) { ssize_t w = write(fd, line, strlen(line)); (void)w; close(fd); }
         return 0;
     }
+#ifdef TG_LAYOUT_DATA
+    /* simulated init: on Goggles 2 the glasses service trigger property starts/stops dji_glasses */
+    if (!strcmp(name, TG_INIT_TRIGGER_PROPERTY)) {
+        char svc[160], sp[TGC_PATH_MAX];
+        snprintf(svc, sizeof svc, "init.svc.%s", TG_INIT_UI_SERVICE);
+        prop_path(sp, sizeof sp, svc);
+        tgc_write_str(sp, !strcmp(value, "1") ? "running" : "stopped");
+        char log[TGC_PATH_MAX], line[256];
+        tgc_path(log, sizeof log, "/props/ctl.log");
+        snprintf(line, sizeof line, "%s %s\n", name, value);
+        int fd = open(log, O_WRONLY | O_CREAT | O_APPEND, 0644);
+        if (fd >= 0) { ssize_t w = write(fd, line, strlen(line)); (void)w; close(fd); }
+    }
+#endif
     prop_path(p, sizeof p, name);
     return tgc_write_str(p, value);
 }

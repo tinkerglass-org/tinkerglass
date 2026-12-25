@@ -64,6 +64,11 @@ export interface InstallOpts extends SessionOpts {
   /** over ADB: put the goggles into the tinkerglass USB mode after the commit (the switch ends
    *  the ADB connection: needs `reconnect`) */
   usbSwitch?: boolean;
+  /** the commit step's line in the log; default "installing: writing /vendor" */
+  writeNote?: string;
+  /** called after the commit and its journal entry, before the USB switch and start (a layout's
+   *  post-commit step, e.g. default settings for a first install) */
+  onCommitted?: (g: LinkGoggles, plan: Plan, o: InstallOpts) => Promise<void>;
 }
 
 export interface SessionResult {
@@ -287,7 +292,7 @@ export async function install(g0: LinkGoggles, bundle: Bundle, sel: Selection, o
   const stage = await upload(c.g, plan, opts);
 
   opts.step?.("commit");
-  log(ram ? "installing into RAM…" : "installing: writing /vendor (do not switch the goggles off until this step ends)…");
+  log(ram ? "installing into RAM…" : `${opts.writeNote ?? "installing: writing /vendor"} (do not switch the goggles off until this step ends)…`);
   const commit = await c.g.link.commit(stage, ram, opts.detail);
   if (!commit.committed) throw new Error(`install failed: ${commit.message}`);
   const { dir, installId, previous } = commit.committed;
@@ -299,6 +304,7 @@ export async function install(g0: LinkGoggles, bundle: Bundle, sel: Selection, o
   opts.written?.();
   log(commit.message);
   await c.g.link.journal(`${ram ? "RAM install" : "install"} ${plan.dir} (${plan.mods.map((m) => m.manifest.id).join(",")}) by ${opts.client ?? "host"}`);
+  if (opts.onCommitted) await opts.onCommitted(c.g, plan, opts);
 
   // PC apps need the tinkerglass USB mode, which a boot start enters by itself; a host install
   // over ADB enters it here: the new files are in place and no session runs yet. A first install

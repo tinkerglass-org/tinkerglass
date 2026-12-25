@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Bundle, BundleMod } from "../src/bundle.ts";
-import { detectPlatform, device, firmwareFromBuild, firmwareFromIncremental, firmwareInfo } from "../src/contract.ts";
+import {
+  detectPlatform, device, firmwareFromBuild, firmwareFromIncremental, firmwareInfo, KNOWN_PLATFORMS,
+  g2BuildSupported, g2FirmwareInfo, g2FirmwareInfoFromBuild, g2Root, tgdPath, versionRoot,
+} from "../src/contract.ts";
 import type { Device, ShellResult } from "../src/device.ts";
 import type { LinkGoggles } from "../src/goggles.ts";
 import { frame, parseHandshake } from "../src/duml.ts";
@@ -155,4 +158,63 @@ test("Goggles 3 (zv902) defaults are unchanged", () => {
   assert.deepEqual([fw.platform, fw.status, fw.latest, fw.adbCmdId, fw.bootStart], ["zv902", "supported", "01.00.1600", 100, true]);
   assert.deepEqual([fw.selinuxState, fw.selinuxEnforceOffset], [["0x17b6648", "0x17e6888"], 1]);
   assert.match(stayedEnforcing(fw), /^SELinux stays enforcing: firmware 01\.00\.1600 has no known selinux_state address, .* Restart the goggles and connect again\.$/);
+});
+
+test("Goggles 2 (zv900) is a known data-only platform with only its verified build supported", () => {
+  assert.ok(KNOWN_PLATFORMS.includes("zv900"));
+  assert.equal(detectPlatform("zv900"), "zv900");
+  assert.equal(detectPlatform("e3t_zv900"), "zv900");
+
+  const fw = firmwareInfo("01.12.0000", "zv900");
+  assert.equal(fw.platform, "zv900");
+  assert.equal(fw.version, "01.12.0000");
+  assert.equal(fw.status, "supported");
+  assert.equal(fw.latest, "01.12.0000");
+  assert.equal(fw.build, "10.00.81.84");
+  assert.equal(fw.installLayout, "data");
+  assert.equal(fw.platformSupported, true);
+  assert.equal(fw.bootStart, true);
+  assert.equal(fw.flat, null);
+  assert.deepEqual(fw.selinuxState, []);
+  assert.equal(fw.adbCmdId, null);
+  assert.deepEqual(fw.scanCmdIds, []);
+  assert.match(fw.bootStartNote ?? "", /tg boot on/);
+
+  assert.equal(firmwareFromBuild("10.00.81.84", "zv900"), "01.12.0000");
+  assert.equal(firmwareFromBuild("10.00.81.84|display-id", "zv900"), "01.12.0000");
+  assert.equal(firmwareFromBuild("10.00.81.97", "zv900"), "01.14.0000");
+  assert.equal(firmwareFromBuild("10.00.99.99", "zv900"), null);
+  assert.equal(firmwareFromBuild("10.00.81.84", "zv902"), null);
+
+  assert.equal(g2BuildSupported("10.00.81.84"), true);
+  assert.equal(g2BuildSupported("10.00.81.84|display"), true);
+  assert.equal(g2BuildSupported("10.00.81.97"), false);
+  assert.equal(g2BuildSupported(null), false);
+
+  const verified = g2FirmwareInfoFromBuild("10.00.81.84");
+  assert.deepEqual(
+    [verified.platform, verified.version, verified.build, verified.status, verified.latest, verified.installLayout, verified.platformSupported, verified.bootStart],
+    ["zv900", "01.12.0000", "10.00.81.84", "supported", "01.12.0000", "data", true, true],
+  );
+  const other = g2FirmwareInfoFromBuild("10.00.81.97");
+  assert.deepEqual(
+    [other.platform, other.version, other.build, other.status, other.latest, other.installLayout, other.platformSupported, other.bootStart],
+    ["zv900", "01.14.0000", "10.00.81.97", "untested", "01.12.0000", "data", false, false],
+  );
+  const unknown = g2FirmwareInfoFromBuild("10.00.99.99");
+  assert.equal(unknown.version, null);
+  assert.equal(unknown.status, "unknown");
+  assert.equal(unknown.platformSupported, false);
+  assert.equal(g2FirmwareInfo(70).version, "01.05.0000");
+  assert.equal(g2FirmwareInfo(81).version, "01.14.0000");
+  assert.equal(g2FirmwareInfo(null).platformSupported, false);
+
+  assert.equal(g2Root.platform, "zv900");
+  assert.equal(g2Root.selinux.builds["10.00.81.84"].address, "0x12c85b4");
+  assert.equal(versionRoot(fw), "/data/tinkerglass");
+  assert.equal(tgdPath(fw), "/data/tinkerglass/current/bin/tgd");
+  assert.equal(versionRoot(firmwareInfo("01.00.1600", "zv902")), "/vendor/tinkerglass");
+  assert.equal(tgdPath(firmwareInfo("01.00.1600", "zv902")), "/vendor/tinkerglass/current/bin/tgd");
+  assert.equal(versionRoot(firmwareInfo("01.00.0900", "zv300")), "/data/tinkerglass/current");
+  assert.equal(tgdPath(firmwareInfo("01.00.0900", "zv300")), "/vendor/tg_tgd");
 });

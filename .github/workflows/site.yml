@@ -27,7 +27,7 @@ jobs:
           node-version: 24
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      - run: pnpm tg dev build --core-only --no-cache && pnpm tg dev build --core-only --no-cache --platform=zv300
+      - run: pnpm tg dev build --core-only --no-cache && pnpm tg dev build --core-only --no-cache --platform=zv300 && pnpm tg dev build --core-only --no-cache --platform=zv900
       - run: pnpm tg web --build --bundle="$(ls out/tinkerglass-*.zip | paste -sd, -)"
         env:
           VITE_TG_MOD_PROXY: ${{ vars.MOD_PROXY_URL }}
@@ -35,7 +35,7 @@ jobs:
       - name: Bundle version is the release's
         run: |
           if [ "$GITHUB_REF_TYPE" = tag ]; then want="${GITHUB_REF_NAME#v}"; else want="$(node -p 'require("./package.json").version')"; fi
-          for zip in host/web/build/bundle/tinkerglass.zip host/web/build/bundle/tinkerglass-zv300.zip; do
+          for zip in host/web/build/bundle/tinkerglass.zip host/web/build/bundle/tinkerglass-zv300.zip host/web/build/bundle/tinkerglass-zv900.zip; do
             got="$(unzip -p "$zip" bundle.json | node -p 'JSON.parse(require("fs").readFileSync(0, "utf8")).version')"
             if [ "$got" != "$want" ]; then echo "::error::$zip has version $got, the release is $want"; exit 1; fi
           done

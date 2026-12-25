@@ -20,6 +20,11 @@
  * of sounding, so DJI's timing, repeats and stop stay as they are. Notes from
  * our own thread are already scaled and pass untouched.
  *
+ * Goggles 2's UI plays WAV files through libapp_util.so's audio_play(type, wav,
+ * sync, a, b). Its BuzzerManager::playBack is a stub, so the melody sets have
+ * no path there: only the audio_play interposer applies, silencing it under
+ * Off (all WAVs with "Apply to all sounds", clicks only without).
+ *
  * The settings are live: the loader's change notice (tg_mod_changed) re-reads them and plays
  * the new choice or volume once as a preview, so no UI reload is needed.
  * SPDX-License-Identifier: AGPL-3.0-or-later
@@ -40,16 +45,19 @@ TG_MOD("sounds");
 #define PREVIEW_WAV "2-ButtonAndSelectBox.wav"   /* what Original's preview asks DJI for */
 
 typedef int (*buzzer_play_fn)(unsigned int, const char *, bool, unsigned int);
+typedef int (*audio_play_fn)(unsigned int, const char *, int, int, int);
 typedef void *(*get_instance_fn)(void);
 typedef int (*play_back_fn)(void *, int, int, int);
 typedef int (*gs_playback_fn)(void *, unsigned int, unsigned int, int);
 
 static const tg_host *H;
-static int g_active;                 /* tg_mod_init ran and DJI's buzzer API was found */
+static int g_active;                 /* tg_mod_init ran: audio_play muting may be active */
+static int g_buzzer;                 /* BuzzerManager found and our worker runs */
 static int g_choice = SND_ORIGINAL;
 static int g_volume = SND_VOL_DEFAULT;
 static int g_all = 1;                /* volume and Off apply to every buzzer sound */
 static buzzer_play_fn g_real_play;
+static audio_play_fn g_real_audio;   /* the real audio_play */
 static gs_playback_fn g_real_note;   /* the real gs_buzzer_playback */
 static pthread_t g_worker;           /* our thread: its notes are scaled already */
 static get_instance_fn g_instance;   /* BuzzerManager::getInstance() */
@@ -74,7 +82,7 @@ static void request(const snd_pattern *p, int stock) {
  * ran; resolve the real function lazily. */
 __attribute__((visibility("default")))
 int buzzer_play(unsigned int id, const char *wav, bool sync, unsigned int count) {
-    if (__atomic_load_n(&g_active, __ATOMIC_ACQUIRE)) {
+    if (__atomic_load_n(&g_buzzer, __ATOMIC_ACQUIRE)) {
         const snd_pattern *p = NULL;
         switch (snd_decide(__atomic_load_n(&g_choice, __ATOMIC_RELAXED), __atomic_load_n(&g_volume, __ATOMIC_RELAXED),
                            wav, count, &p)) {
@@ -91,10 +99,25 @@ int buzzer_play(unsigned int id, const char *wav, bool sync, unsigned int count)
     return real ? real(id, wav, sync, count) : 0;
 }
 
+/* Exported: Goggles 2's UI WAVs (libapp_util.so audio_play); preloaded into
+ * children too, where tg_mod_init never ran, so resolve lazily and delegate. */
+__attribute__((visibility("default")))
+int audio_play(unsigned int type, const char *wav, int sync, int a, int b) {
+    if (__atomic_load_n(&g_active, __ATOMIC_ACQUIRE) &&
+        snd_audio_mute(__atomic_load_n(&g_choice, __ATOMIC_RELAXED), __atomic_load_n(&g_all, __ATOMIC_RELAXED), wav))
+        return 1;
+    audio_play_fn real = __atomic_load_n(&g_real_audio, __ATOMIC_RELAXED);
+    if (!real) {
+        real = (audio_play_fn)dlsym(RTLD_NEXT, "audio_play");
+        __atomic_store_n(&g_real_audio, real, __ATOMIC_RELAXED);
+    }
+    return real ? real(type, wav, sync, a, b) : 0;
+}
+
 /* Exported: every buzzer note, DJI's and ours, goes through here. */
 __attribute__((visibility("default")))
 int gs_buzzer_playback(void *buzzer, unsigned int hz, unsigned int duty, int ms) {
-    if (__atomic_load_n(&g_active, __ATOMIC_ACQUIRE) && !pthread_equal(pthread_self(), g_worker)) {
+    if (__atomic_load_n(&g_buzzer, __ATOMIC_ACQUIRE) && !pthread_equal(pthread_self(), g_worker)) {
         int d = snd_note_duty(__atomic_load_n(&g_choice, __ATOMIC_RELAXED), __atomic_load_n(&g_volume, __ATOMIC_RELAXED),
                               __atomic_load_n(&g_all, __ATOMIC_RELAXED), (int)duty);
         if (d < 0) {   /* silent, but as long as the note: DJI's timing stays */
@@ -141,6 +164,7 @@ static int read_all(void) {
 
 /* Play the current choice once at the current volume (after a change). */
 static void preview(void) {
+    if (!__atomic_load_n(&g_buzzer, __ATOMIC_ACQUIRE)) return;
     int c = __atomic_load_n(&g_choice, __ATOMIC_RELAXED);
     if (c == SND_OFF) return;
     if (c == SND_ORIGINAL && __atomic_load_n(&g_volume, __ATOMIC_RELAXED) == 100) request(NULL, 1);   /* DJI's own */
@@ -186,25 +210,35 @@ int tg_mod_init(const tg_host *host) {
     g_volume = read_volume();
     g_all = read_all();
 
-    /* C++ members of DJI's BuzzerManager (libapp_util.so), by their mangled names */
+#ifdef TG_LAYOUT_DATA
+    const int data_layout = 1;
+#else
+    const int data_layout = 0;
+#endif
+    /* C++ members of DJI's BuzzerManager (libapp_util.so), by their mangled names. Goggles 2's
+     * BuzzerManager::playBack is a no-op stub; its UI uses the audio_play WAV path, so do not
+     * start the melody worker or claim buzzer support there. */
     g_instance = (get_instance_fn)dlsym(RTLD_DEFAULT, "_ZN13BuzzerManager11getInstanceEv");
     g_play_back = (play_back_fn)dlsym(RTLD_DEFAULT, "_ZN13BuzzerManager8playBackEiii");
-    if (!g_instance || !g_play_back) {
+    if (data_layout) {
+        TG_LOG(H, TG_INFO, "Goggles 2: audio_play WAV path; melody sets are not available, Off mutes WAVs");
+    } else if (!g_instance || !g_play_back) {
         TG_LOG(H, TG_WARN, "DJI's buzzer API not found; all sounds stay stock");
         return 0;   /* harmless: stock sounds, not a failed start */
+    } else {
+        pthread_condattr_t ca;
+        pthread_condattr_init(&ca);
+        pthread_condattr_setclock(&ca, CLOCK_MONOTONIC);
+        pthread_cond_init(&g_cv, &ca);
+        pthread_condattr_destroy(&ca);
+        pthread_attr_t a;
+        pthread_attr_init(&a);
+        pthread_attr_setdetachstate(&a, PTHREAD_CREATE_DETACHED);
+        int r = pthread_create(&g_worker, &a, worker, NULL);
+        pthread_attr_destroy(&a);
+        if (r != 0) { TG_LOG(H, TG_ERROR, "no sound thread; all sounds stay stock"); return 0; }
+        __atomic_store_n(&g_buzzer, 1, __ATOMIC_RELEASE);
     }
-
-    pthread_condattr_t ca;
-    pthread_condattr_init(&ca);
-    pthread_condattr_setclock(&ca, CLOCK_MONOTONIC);
-    pthread_cond_init(&g_cv, &ca);
-    pthread_condattr_destroy(&ca);
-    pthread_attr_t a;
-    pthread_attr_init(&a);
-    pthread_attr_setdetachstate(&a, PTHREAD_CREATE_DETACHED);
-    int r = pthread_create(&g_worker, &a, worker, NULL);
-    pthread_attr_destroy(&a);
-    if (r != 0) { TG_LOG(H, TG_ERROR, "no sound thread; all sounds stay stock"); return 0; }
 
     __atomic_store_n(&g_active, 1, __ATOMIC_RELEASE);
     TG_LOG(H, TG_INFO, "sound set: %s, volume %d %%, all sounds %s", snd_choice_name(g_choice), g_volume,

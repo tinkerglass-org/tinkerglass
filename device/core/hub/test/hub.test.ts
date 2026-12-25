@@ -5,10 +5,11 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync, writeSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { linuxC } from "../../../../host/testing.ts";
 import { device } from "../../../../host/core/src/contract.ts";
+import { genHeader } from "../../../../host/cli/src/gen.ts";
 import { fileURLToPath } from "node:url";
 import { buildHostTgd, buildHostHub, fakeEnv, makeFakeRoot } from "../../../runtime/tgd/test/hostbuild.ts";
 import { killAll, tmpDir } from "../../../../host/leftovers.ts";
@@ -18,12 +19,29 @@ const { after, before, describe, test } = linuxC;
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), "../../../..");
 const BIN = tmpDir("hub-bin-");
 const HUB = join(BIN, "tinkerglass_hub");
+const G2_HUB = join(BIN, "tinkerglass_hub_g2");
 const CLIENT = join(BIN, "client");
 const TGD = join(BIN, "tgd");
 const procs: ChildProcess[] = [];
 
+/** The hub built for the Goggles 2 data layout: the generated zv900 contract header
+ *  (TG_LAYOUT_DATA) is force-included before the default SDK header. */
+function buildG2Hub(out: string): void {
+  const header = join(BIN, "tg_contract_g2.h");
+  writeFileSync(header, genHeader("zv900"));
+  const hub = join(REPO, "device/core/hub");
+  execFileSync("cc", [
+    "-DTG_HOST", '-DTG_BUILD_VERSION="test"', "-O1", "-g", "-Wall", "-Wextra", "-Wno-unused-parameter",
+    "-Wno-format-truncation", "-std=gnu11", "-include", header, "-I", join(REPO, "device/sdk"),
+    "-I", join(REPO, "device/runtime/common"), "-o", out,
+    ...["hub", "imu", "mcu_fake"].map((f) => join(hub, `${f}.c`)),
+    join(REPO, "device/runtime/common/tgc.c"), "-lm", "-lpthread",
+  ], { stdio: "inherit" });
+}
+
 before(() => {
   buildHostHub(REPO, HUB);
+  buildG2Hub(G2_HUB);
   buildHostTgd(REPO, TGD);
   execFileSync("cc", ["-O1", "-g", "-Wall", "-Wextra", "-Werror", "-std=gnu11", "-I", join(REPO, "device/sdk"),
     "-o", CLIENT, join(REPO, "device/core/hub/test/client.c"), "-lm"], { stdio: "inherit" });
@@ -62,8 +80,8 @@ const exited = (c: ChildProcess) => new Promise<number | null>((res) => {
   if (c.exitCode !== null || c.signalCode !== null) res(c.exitCode); else c.on("exit", (code) => res(code));
 });
 
-async function startHub(r: Root): Promise<ChildProcess> {
-  const h = spawn(HUB, [], { env: r.env, stdio: "ignore" });
+async function startHub(r: Root, hub = HUB): Promise<ChildProcess> {
+  const h = spawn(hub, [], { env: r.env, stdio: "ignore" });
   procs.push(h);
   await until(() => existsSync(join(r.dir, "data/tinkerglass/run/hub/hub.sock")), 4000, "hub socket");
   return h;
@@ -82,7 +100,7 @@ async function run(r: Root, ...args: string[]): Promise<string> {
   await exited(c.p);
   return c.out();
 }
-/** samples counted by a `hold` client so far (it prints a line per 50) */
+/** samples counted by a `hold` client so far (it prints a line per 10) */
 const held = (c: Client) => [...c.out().matchAll(/samples (\d+)/g)].reduce((s, m) => s + Number(m[1]), 0);
 
 async function stopHub(h: ChildProcess) {
@@ -223,6 +241,160 @@ describe("hub: IMU provider", () => {
     assert.ok(ms >= 1400 && ms < 5000, `stopped in ${ms} ms`);
     assert.match(log(r), /helper did not stop in 1500 ms, killing it/);
     assert.match(log(r), /stopper done/);
+  });
+
+  function gflyRecord(tick: number, q: [number, number, number, number] = [1, 0, 0, 0]): Buffer {
+    const rec = Buffer.alloc(100);
+    rec[0] = 0x55;
+    rec.writeUInt16LE(100, 1);
+    rec.writeUInt16LE(0x4A4D, 4);
+    rec.writeUInt32LE(tick >>> 0, 6);
+    const payload = Buffer.alloc(88);
+    payload.writeFloatLE(q[0], 54); payload.writeFloatLE(q[1], 58);
+    payload.writeFloatLE(q[2], 62); payload.writeFloatLE(q[3], 66);
+    const key = tick & 0xff;
+    for (let j = 0; j < 88; j++) rec[10 + j] = payload[j] ^ key;
+    return rec;
+  }
+  function gflyDir(r: Root): string {
+    const dir = join(r.dir, "blackbox/gls_flyctrl");
+    mkdirSync(dir, { recursive: true });
+    return dir;
+  }
+  const PM_CONTROL = "sys/bus/platform/devices/f2600000.fg_pm/power/control";
+  function gflyAppend(file: string, count: number, startTick = 0): void {
+    const fd = openSync(file, "a");
+    for (let i = 0; i < count; i++) writeSync(fd, gflyRecord((startTick + i * 19200) >>> 0));
+    closeSync(fd);
+  }
+  /** Append `count` records in slices the hub's client socket holds without dropping samples,
+   *  waiting for the `hold` client to consume each slice first (a loaded host is not a slow client). */
+  async function gflyStream(file: string, a: Client, already: number, count = 200, startTick = 0): Promise<number> {
+    let got = already;
+    for (let i = 0; i < count; i += 40) {
+      const n = Math.min(40, count - i);
+      gflyAppend(file, n, (startTick + i * 19200) >>> 0);
+      got += Math.floor(n / 2);
+      await until(() => held(a) >= got, 10000, `GFLY samples ${got}`);
+    }
+    return got;
+  }
+
+  test("Goggles 2: GFLY tailer publishes decimated 100 Hz pose, holds fg_pm and restores its original value", async () => {
+    const r = makeRoot();
+    const dir = gflyDir(r);
+    const file = join(dir, "GFLY001.DAT");
+    writeFileSync(file, Buffer.alloc(0x100));
+    mkdirSync(join(r.dir, dirname(PM_CONTROL)), { recursive: true });
+    writeFileSync(join(r.dir, PM_CONTROL), "suspend\n");
+    const h = await startHub(r, G2_HUB);
+    const a = client(r, "a", "hold");
+    await until(() => /subscribe 0/.test(a.out()), 3000, "subscribed");
+    await until(() => read(r, PM_CONTROL) === "on\n", 3000, "fg_pm held");
+    assert.equal(readFileSync(join(r.dir, PM_CONTROL), "utf8"), "on\n", "O_TRUNC leaves no bytes of the longer original");
+    await sleep(250);
+    await gflyStream(file, a, 0);
+    assert.match(log(r), /Goggles 2: tailing/);
+    assert.deepEqual(mcuLog(r), [], "the G2 GFLY path never touches the MCU");
+    assert.equal(marker(r), false);
+    a.p.kill("SIGKILL");
+    await stopHub(h);
+    await until(() => read(r, PM_CONTROL) === "suspend\n", 3000, "fg_pm released to the original value");
+    assert.equal(readFileSync(join(r.dir, PM_CONTROL), "utf8"), "suspend\n", "the original value is restored exactly");
+    assert.deepEqual(mcuLog(r), []);
+  });
+
+  test("Goggles 2: without GFLY files the IMU is unavailable, with no MCU traffic", async () => {
+    const r = makeRoot();
+    const h = await startHub(r, G2_HUB);
+    const a = client(r, "a", "hold");
+    await until(() => /event -5/.test(a.out()), 3000, "TG_HUB_E_UNAVAILABLE on G2");
+    assert.deepEqual(mcuLog(r), [], "neither start nor stop");
+    assert.equal(marker(r), false);
+    assert.match(log(r), /GFLY files are not readable|helper exited with 3/);
+    await sleep(2500);
+    assert.deepEqual(mcuLog(r), []);
+    assert.equal(starts(r), 0);
+    a.p.kill("SIGKILL");
+    await stopHub(h);
+    assert.deepEqual(mcuLog(r), []);
+    const helper = spawnSync(G2_HUB, ["--imu-helper"], { env: r.env, encoding: "utf8" });
+    assert.equal(helper.status, 3);
+    assert.deepEqual(mcuLog(r), []);
+    const stop = spawnSync(G2_HUB, ["-Z"], { env: r.env, encoding: "utf8" });
+    assert.equal(stop.status, 0, stop.stderr);
+    assert.match(stop.stderr, /Goggles 2 uses the GFLY provider/);
+    assert.deepEqual(mcuLog(r), []);
+  });
+
+  test("Goggles 2: GFLY rotation picks the highest numeric file and keeps streaming", async () => {
+    const r = makeRoot();
+    const dir = gflyDir(r);
+    const one = join(dir, "GFLY001.DAT");
+    writeFileSync(one, Buffer.alloc(0));
+    mkdirSync(join(r.dir, dirname(PM_CONTROL)), { recursive: true });
+    writeFileSync(join(r.dir, PM_CONTROL), "auto\n");
+    const h = await startHub(r, G2_HUB);
+    const a = client(r, "a", "hold");
+    await until(() => /subscribe 0/.test(a.out()), 3000, "subscribed");
+    await until(() => /tailing .*GFLY001\.DAT/.test(log(r)), 3000, "tailing GFLY001");
+    const first = await gflyStream(one, a, 0);
+    // GFLY002 and GFLY010 appear; the numeric latest is GFLY010, whatever readdir order is
+    const two = join(dir, "GFLY002.DAT");
+    const ten = join(dir, "GFLY010.DAT");
+    writeFileSync(two, Buffer.alloc(0));
+    writeFileSync(ten, Buffer.alloc(0));
+    await until(() => /switched GFLY file to .*GFLY010\.DAT/.test(log(r)), 15000, "switched to GFLY010");
+    assert.doesNotMatch(log(r), /switched GFLY file to .*GFLY002\.DAT/);
+    await sleep(100);
+    await gflyStream(ten, a, first);
+    a.p.kill("SIGKILL");
+    await stopHub(h);
+    assert.deepEqual(mcuLog(r), []);
+    assert.equal(marker(r), false);
+  });
+
+  test("Goggles 2: GFLY resyncs past junk and bad quaternions; without an fg_pm file it keeps streaming", async () => {
+    const r = makeRoot();
+    const dir = gflyDir(r);
+    const file = join(dir, "GFLY001.DAT");
+    writeFileSync(file, Buffer.alloc(0));
+    const h = await startHub(r, G2_HUB);
+    const a = client(r, "a", "hold");
+    await until(() => /subscribe 0/.test(a.out()), 3000, "subscribed");
+    await until(() => /tailing .*GFLY001\.DAT/.test(log(r)), 3000, "tailer started");
+    await sleep(250);
+    const fd = openSync(file, "a");
+    writeSync(fd, Buffer.from([1, 2, 3, 4, 6, 7, 8, 9, 10, 11, 12]));
+    writeSync(fd, gflyRecord(123, [2, 0, 0, 0]));   // norm 4: rejected, stream continues
+    closeSync(fd);
+    await gflyStream(file, a, 0);
+    assert.doesNotMatch(log(r), /cannot hold fg_pm runtime reference/, "no warning when the control file is absent");
+    assert.deepEqual(mcuLog(r), []);
+    assert.equal(marker(r), false);
+    a.p.kill("SIGKILL");
+    await stopHub(h);
+    assert.equal(read(r, PM_CONTROL), "", "no fg_pm file is created");
+    assert.deepEqual(mcuLog(r), []);
+  });
+
+  test("Goggles 2: a failing fg_pm control logs a warning but GFLY still streams", async () => {
+    const r = makeRoot();
+    const dir = gflyDir(r);
+    const file = join(dir, "GFLY001.DAT");
+    writeFileSync(file, Buffer.alloc(0));
+    mkdirSync(join(r.dir, PM_CONTROL), { recursive: true });   // a directory: readable check true, open fails
+    const h = await startHub(r, G2_HUB);
+    const a = client(r, "a", "hold");
+    await until(() => /subscribe 0/.test(a.out()), 3000, "subscribed");
+    await until(() => /cannot hold fg_pm runtime reference/.test(log(r)), 3000, "fg_pm warning");
+    await sleep(100);
+    await gflyStream(file, a, 0);
+    assert.deepEqual(mcuLog(r), []);
+    assert.equal(marker(r), false);
+    a.p.kill("SIGKILL");
+    await stopHub(h);
+    assert.deepEqual(mcuLog(r), []);
   });
 
   test("test:3 unavailable: nothing is started, subscribers hear why, the hub retries", async () => {

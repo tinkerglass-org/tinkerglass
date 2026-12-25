@@ -17,7 +17,7 @@
 #include "tg_contract.h"
 #include "tg_network_contract.h"
 
-static const char *const DAEMONS[] = { "hostapd", "dnsmasq", "wpa_supplicant" };
+static const char *const DAEMONS[] = { "hostapd", "dnsmasq", "wpa_supplicant", "udhcpd" };
 #define NDAEMONS (sizeof DAEMONS / sizeof *DAEMONS)
 
 static const volatile sig_atomic_t *g_stop;
@@ -158,6 +158,16 @@ long long sys_ms(void) {
     clock_gettime(CLOCK_BOOTTIME, &t);
     return t.tv_sec * 1000LL + t.tv_nsec / 1000000;
 }
+
+int wifi_g2_layout(void) {
+#ifdef TG_LAYOUT_DATA
+    return 1;
+#else
+    return 0;
+#endif
+}
+
+const char *dhcp_server_name(void) { return wifi_g2_layout() ? TG_WIFI_G2_DHCP_SERVER : "dnsmasq"; }
 
 void sys_stop_on(const volatile sig_atomic_t *flag) { g_stop = flag; }
 
@@ -424,12 +434,17 @@ static int cmdline_has(pid_t pid, const char *comm) {
     return strstr(b, conf) != NULL;
 }
 
+/* BusyBox keeps /proc/<pid>/comm as "busybox" (or the applet name on some builds) when started as udhcpd. */
+static int comm_matches(pid_t pid, const char *comm) {
+    return comm_is(pid, comm) || (!strcmp(comm, "udhcpd") && comm_is(pid, "busybox"));
+}
+
 /* The process a pidfile records is still the daemon we started: same name, same start time, our config. A
  * pid that someone else (DJI's own hostapd) has since been given is not ours to signal. */
 static int alive(pid_t pid, unsigned long long start, const char *comm) {
     char proc[NET_PATH_MAX];
     sys_path(proc, sizeof proc, "/proc");
-    return pid > 1 && start && comm_is(pid, comm) && proc_start(proc, pid) == start && cmdline_has(pid, comm) && (wifi_dry_run() || kill(pid, 0) == 0);
+    return pid > 1 && start && comm_matches(pid, comm) && proc_start(proc, pid) == start && cmdline_has(pid, comm) && (wifi_dry_run() || kill(pid, 0) == 0);
 }
 
 static int was_stopped(pid_t pid, unsigned long long start) {
@@ -451,7 +466,7 @@ static pid_t proc_scan(const char *comm, int ours) {
         char *end;
         long pid = strtol(e->d_name, &end, 10);
         if (e->d_name[0] < '0' || e->d_name[0] > '9' || *end || pid <= 1) continue;
-        unsigned long long start = comm_is((pid_t)pid, comm) ? proc_start(p, (pid_t)pid) : 0;
+        unsigned long long start = comm_matches((pid_t)pid, comm) ? proc_start(p, (pid_t)pid) : 0;
         if (start && !was_stopped((pid_t)pid, start) && (!ours || cmdline_has((pid_t)pid, comm))) found = (pid_t)pid;
     }
     closedir(d);
@@ -494,7 +509,7 @@ int daemon_alive(const char *comm) { return owned_pid(comm) != 0; }
 static int daemon_record(const char *comm, char *err, size_t n) {
     unsigned long long start;
     pid_t pid = pidfile_pid(comm, &start);
-    if (!pid || !comm_is(pid, comm) || !cmdline_has(pid, comm)) pid = proc_scan(comm, 1);
+    if (!pid || !comm_matches(pid, comm) || !cmdline_has(pid, comm)) pid = proc_scan(comm, 1);
     if (!pid) return 0;
     char proc[NET_PATH_MAX], p[NET_PATH_MAX], b[48];
     sys_path(proc, sizeof proc, "/proc");

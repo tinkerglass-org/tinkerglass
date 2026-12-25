@@ -15,6 +15,7 @@
     "blackbox_log": "/blackbox/system/system.log",
     "soc_monitor": "/sys/devices/platform/soc/f8100000.apb/f8046000.omc",
     "data_root": "/data/tinkerglass",
+    "data_current": "/data/tinkerglass/current",
     "config": "/data/tinkerglass/config",
     "data": "/data/tinkerglass/data",
     "state": "/data/tinkerglass/state",
@@ -40,7 +41,11 @@
     "radio_firmware_set": "/vendor/modem_firmware/sparrow2/za530_pro",
     "radio_calibration": "/cali/sdr/nvram",
     "usb_sysfs": "/sys/bus/usb/devices",
-    "usb_nodes": "/dev/bus/usb"
+    "usb_nodes": "/dev/bus/usb",
+    "boot_music_marker": "/tmp/boot_music_play_done",
+    "mute_sound": "/cache/mute_sound",
+    "gfly_dir": "/blackbox/gls_flyctrl",
+    "fg_pm_control": "/sys/bus/platform/devices/f2600000.fg_pm/power/control"
   },
   "files": {
     "index": "index",
@@ -138,7 +143,8 @@
     "build_properties": [
       "ro.dji.build.version",
       "ro.build.display.id"
-    ]
+    ],
+    "audio_service_property": "dji.audio_service"
   },
   "limits": {
     "log_bytes": 262144,
@@ -222,6 +228,23 @@
     "cw_code": 336
   },
   "bypass_key": "BACK",
+  "keys_g2_note": "Goggles 2 input (fw 10.00.81.84): the back button is gpio_keys KEY_PROG3; navigation is the cyttsp5_mt touchpad (ABS_MT type B). The host drives it with tap and swipe gestures; the stock UI reads it as EW TOUCH.",
+  "keys_g2": {
+    "button": {
+      "dev": "event0",
+      "type": 1,
+      "code": 202
+    },
+    "touch": {
+      "dev": "event7",
+      "type": 3,
+      "max": 1319,
+      "tap_px": 40,
+      "swipe_px": 120,
+      "tap_ms": 1200,
+      "swipe_ms": 2000
+    }
+  },
   "usb": {
     "vid": 11427,
     "pid": 32,

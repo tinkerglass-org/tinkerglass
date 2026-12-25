@@ -116,6 +116,18 @@ test("beta can be selected by default; alpha and end-of-life cannot", () => {
   assert.match(resolveSelection(b, ["mod_eol"], null).warnings.join("\n"), /end-of-life/);
 });
 
+test("default selection follows the connected platform and firmware", () => {
+  const g3 = mod("g3", { default: true, platforms: { zv902: "1.0.1600" } });
+  const g2 = mod("g2", { default: true, platforms: { zv900: "1.12.0" } });
+  const both = mod("both", { default: true, platforms: { zv902: "1.0.1600", zv900: "1.12.0" } });
+  const b = bundle([g3, g2, both]);
+  assert.deepEqual(defaultSelection(b, "zv902"), ["g3", "both"]);
+  assert.deepEqual(defaultSelection(b, "zv900"), ["g2", "both"]);
+  assert.deepEqual(defaultSelection(b, { platform: "zv902", firmware: "01.00.1600" }), ["g3", "both"]);
+  assert.deepEqual(defaultSelection(b, { platform: "zv900", firmware: "01.12.0000" }), ["g2", "both"]);
+  assert.deepEqual(defaultSelection(b, { platform: "zv900", firmware: "01.14.0000" }), []);
+});
+
 test("schema 3 selection validates versions, requirements and conflicts", () => {
   const alpha = mod("alpha", { requires: { beta: "^2.0.0" }, conflicts: { gamma: "<2.0.0" } });
   const beta = mod("beta", { version: "2.0.0" });

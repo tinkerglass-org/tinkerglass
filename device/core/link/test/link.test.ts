@@ -10,7 +10,7 @@ import { appendFileSync, utimesSync, chmodSync, copyFileSync, createReadStream, 
 import { dirname, join, resolve } from "node:path";
 import { linuxC } from "../../../../host/testing.ts";
 import { fileURLToPath } from "node:url";
-import { buildHostLink, buildHostTgd, fakeMem, MEM_B } from "../../../runtime/tgd/test/hostbuild.ts";
+import { buildHostLink, buildHostTgd, fakeMem, MEM_B, MEM_G2 } from "../../../runtime/tgd/test/hostbuild.ts";
 import { BootMode, ClientMessage, Code, ControlLink, FILE_CHUNK, FRAME_HEADER, FrameReader, LinkError, PROTOCOL, PowerAction, SessionMode, Role, ServerMessage, Topic, UsbAction, frame, settings, type LinkEvent, type Pipe } from "../../../../host/core/src/link.ts";
 import { LinkGoggles } from "../../../../host/core/src/goggles.ts";
 import { readyLine, socketPipe } from "../../../../host/cli/src/adb.ts";
@@ -25,6 +25,7 @@ const { after, before, describe, test } = linuxC;
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), "../../../..");
 const BIN = tmpDir("link-bin-");
 const LINK = join(BIN, "tinkerglass_link");
+const LINK_G2 = join(BIN, "tinkerglass_link_g2");
 const TGD = join(BIN, "tgd");
 // the apps: our own programs, compiled here. Not copies of sleep/true: where coreutils is one
 // multi-call binary (uutils, Ubuntu 26.04) a copy named "app" is neither.
@@ -45,6 +46,7 @@ async function until(f: () => boolean, ms = 5000, what = "condition") {
 
 before(() => {
   buildHostLink(REPO, LINK);
+  buildHostLink(REPO, LINK_G2, "zv900");
   buildHostTgd(REPO, TGD);
   for (const [m, out] of Object.entries(APPS)) {
     writeFileSync(`${out}.c`, APP_SRC[m as keyof typeof APPS]);
@@ -1592,5 +1594,166 @@ describe("core.link streams", { timeout: 120_000 }, () => {
     await exited(echo.p);
     assert.equal(echo.out(), "listening\neof\n");
     await l.close();
+  });
+});
+
+/** A Goggles 2 data-only root: version v1-test under data/tinkerglass with data-tree dirs (0771),
+ * its fake tgd, props and the build-scoped SELinux word (0 permissive unless given). */
+function g2Root(opts: { build?: string; word?: number; versions?: string[] } = {}) {
+  const dir = realpathSync(tmpDir("link-g2-"));
+  const root = join(dir, "data/tinkerglass"), name = "v1-test";
+  const version = join(root, name), run = join(root, "run");
+  for (const d of ["config", "data", "state", "log", "run", "run/ui", "run/demo", "data/demo"])
+    mkdirSync(join(root, d), { recursive: true });
+  for (const d of [root, ...["config", "data", "state", "log", "run", "run/ui", "run/demo", "data/demo"].map((x) => join(root, x))])
+    chmodSync(d, 0o771);
+  mkdirSync(join(version, "bin"), { recursive: true });
+  for (const v of opts.versions ?? []) {
+    const other = join(root, v);
+    mkdirSync(join(other, "bin"), { recursive: true });
+    writeFileSync(join(other, "bin/tgd"), "#!/bin/sh\necho \"done $1\"\n");
+    chmodSync(join(other, "bin/tgd"), 0o755);
+  }
+  writeFileSync(join(version, "bin/tgd"), "#!/bin/sh\necho \"done $1\"\n");
+  chmodSync(join(version, "bin/tgd"), 0o755);
+  writeFileSync(join(version, "index"), [
+    "tinkerglass-index 1", "version 0.1.0", "id 12345678", `sdk ${device.sdk}`,
+    `file bin/tgd 0755 exec ${SHA0} 0`, `file lib/loader.so 0644 lib ${SHA0} 0`,
+    "preload lib/loader.so", "mod demo 1.0.0 mod", "dir demo", "",
+  ].join("\n"));
+  symlinkSync(name, join(root, "current"));
+  mkdirSync(join(dir, "props"), { recursive: true });
+  writeFileSync(join(dir, "props/ro.dji.build.version"), opts.build ?? "10.00.81.84");
+  fakeMem(dir, { [MEM_G2]: opts.word ?? 0 });
+  return { dir, version, run, env: { ...process.env, TG_ROOT: dir } };
+}
+
+describe("core.link --socket on the Goggles 2 data layout (zv900)", { timeout: 60_000 }, () => {
+  test("status, stage, commit boot_start and setBoot work under the data root without /vendor", async () => {
+    const r = g2Root();
+    const { link: l } = await serverLink(r, LINK_G2);
+    await l.hello(Role.CLI, "tg g2", 4000);
+    const g = new LinkGoggles(l, "adb");
+    const st = await g.status();
+    assert.ok(st);
+    assert.deepEqual([st.installed, st.version, st.dir], [true, "0.1.0", "v1-test"]);
+    assert.equal(st.boot_start_installed, true);
+    assert.equal(st.vendor_ro, null);
+    assert.equal(st.ram, false);
+    assert.deepEqual(st.usb, { enabled: false, active: false, restart: false });
+    assert.equal(st.tree, null);
+    const stage = await l.newStage();
+    assert.match(stage, /^\/data\/tinkerglass\/tmp\/stage-[0-9a-f]{16}$/);
+    assert.ok(existsSync(join(r.dir, stage)));
+    mkdirSync(join(r.dir, stage, "files/bin"), { recursive: true });
+    const idf = join(r.dir, "commit-id");
+    writeFileSync(join(r.dir, stage, "files/bin/tgd"),
+      `#!/bin/sh\nid=\nprev=\nfor a in "$@"; do [ "$prev" = "--id" ] && id="$a"; prev="$a"; done\n` +
+      `root="$TG_ROOT/data/tinkerglass"\n` +
+      `echo "$id" > "${idf}"\n` +
+      `ln -sfn v2-fake "$root/current"\n` +
+      `echo "vendor $id v2-fake v1-test" > "$root/state/install_id"\n` +
+      `echo "installed v2-fake (install id $id, previous v1-test)"\n`);
+    chmodSync(join(r.dir, stage, "files/bin/tgd"), 0o755);
+    const res = await l.commit(stage, false);
+    assert.equal(res.code, Code.OK, res.message);
+    assert.equal(res.committed?.dir, "v2-fake");
+    assert.equal(res.committed?.installId, readFileSync(idf, "utf8").trim());
+    assert.equal(res.committed?.previous, "v1-test");
+    assert.equal(res.committed?.bootStart, true, "the data layout reports boot_start without a boot rc");
+    assert.ok(!existsSync(join(r.dir, "vendor/tinkerglass")), "no /vendor tree");
+    assert.ok(!existsSync(join(r.dir, stage)), "the stage is removed after commit");
+    await l.close();
+  });
+
+  test("setBoot runs arm and disarm through the data-root tgd", async () => {
+    const r = g2Root();
+    const calls = join(r.dir, "tgd.calls");
+    writeFileSync(join(r.version, "bin/tgd"), `#!/bin/sh\necho "$*" >> "${calls}"\necho "done $1"\n`);
+    chmodSync(join(r.version, "bin/tgd"), 0o755);
+    const { link: l } = await serverLink(r, LINK_G2);
+    await l.hello(Role.CLI, "tg g2", 4000);
+    await l.setBoot(BootMode.ON);
+    await l.setBoot(BootMode.OFF);
+    await l.start();
+    await l.stop();
+    assert.deepEqual(readFileSync(calls, "utf8").trim().split("\n"), ["arm", "disarm", "start --detach", "stop"]);
+    await l.close();
+  });
+
+  test("uninstall counts leftover versions under the data root and runs the leftover tgd from tmp", async () => {
+    const r = g2Root({ versions: ["v2-old"] });
+    const v1 = join(r.dir, "data/tinkerglass/v1-test");
+    writeFileSync(join(v1, "bin/tgd"),
+      `#!/bin/sh\nroot="$TG_ROOT/data/tinkerglass"\nif [ "$1" = "uninstall" ]; then\n` +
+      `  rm -f "$root/current"\n  rm -rf "${v1}"\n` +
+      `  echo "removed; config and data kept"\nfi\n`);
+    chmodSync(join(v1, "bin/tgd"), 0o755);
+    const v2 = join(r.dir, "data/tinkerglass/v2-old");
+    writeFileSync(join(v2, "bin/tgd"),
+      `#!/bin/sh\nroot="$TG_ROOT/data/tinkerglass"\n` +
+      `if [ "$1" = "uninstall" ]; then rm -rf "${v2}"; echo "removed"; fi\n`);
+    chmodSync(join(v2, "bin/tgd"), 0o755);
+    const { link: l } = await serverLink(r, LINK_G2);
+    await l.hello(Role.CLI, "tg g2", 4000);
+    const res = await l.uninstall(false);
+    assert.equal(res.uninstalled?.left, 1, "v2-old remains under the data root");
+    assert.ok(!existsSync(join(r.dir, "vendor/tinkerglass")), "no /vendor tree");
+    const again = await l.uninstall(false);
+    assert.equal(again.uninstalled?.left, 0, "the leftover tgd removed v2-old");
+    assert.ok(!existsSync(v2));
+    assert.ok(!existsSync(v1));
+    assert.deepEqual(readdirSync(join(r.dir, "data/tinkerglass/tmp")).filter((n) => n.startsWith("tgd-leftover")), [], "the leftover copy is gone");
+    await l.close();
+  });
+
+  test("--socket switches the stock G2 SELinux word to permissive before serving", async () => {
+    const r = g2Root({ word: 1 });
+    const enforce = () => readFileSync(join(r.dir, "dev/mem")).readUInt32LE(MEM_G2);
+    assert.equal(enforce(), 1);
+    const { link: l } = await serverLink(r, LINK_G2, { TG_TEST_SELINUX_DENIED: "1" });
+    await l.hello(Role.CLI, "tg g2", 4000);
+    assert.equal(enforce(), 0, "permissive before it served");
+    assert.match(linkLines(r).join("\n"), /adb: SELinux permissive \(Goggles 2 selinux_enforcing at 0x12c85b4\)/);
+    await l.close();
+  });
+
+  test("--socket refuses an unknown G2 SELinux word or build without writing", async () => {
+    for (const [what, opts, re] of [
+      ["another word", { word: 2 }, /not the contract value; left alone/],
+      ["an unknown build", { word: 1, build: "10.00.67.17" }, /has no SELinux switch; left alone/],
+    ] as const) {
+      const r = g2Root(opts);
+      const word = opts.word ?? 0;
+      const p = spawn(LINK_G2, ["--socket", `tg-g2-${randomBytes(8).toString("hex")}`], {
+        env: { ...r.env, TG_TEST_SELINUX_DENIED: "1" }, stdio: ["pipe", "pipe", "pipe"],
+      });
+      procs.push(p);
+      let out = "";
+      p.stdout!.on("data", (b) => { out += b; });
+      const t0 = Date.now();
+      await new Promise((ok) => p.once("close", ok));
+      assert.equal(p.exitCode, 3, what);
+      assert.equal(out, "enforcing\n", what);
+      assert.ok(Date.now() - t0 < 2000, `${what}: refused at once, took ${Date.now() - t0} ms`);
+      assert.equal(readFileSync(join(r.dir, "dev/mem")).readUInt32LE(MEM_G2), word, `${what}: nothing written`);
+      assert.match(linkLines(r).join("\n"), re, what);
+      assert.ok(!existsSync(join(r.dir, "vendor/tinkerglass")), what);
+    }
+  });
+
+  test("--socket refuses when /dev/mem is missing, without writing", async () => {
+    const r = g2Root({ word: 1 });
+    unlinkSync(join(r.dir, "dev/mem"));
+    const p = spawn(LINK_G2, ["--socket", `tg-g2-${randomBytes(8).toString("hex")}`], {
+      env: { ...r.env, TG_TEST_SELINUX_DENIED: "1" }, stdio: ["pipe", "pipe", "pipe"],
+    });
+    procs.push(p);
+    let out = "";
+    p.stdout!.on("data", (b) => { out += b; });
+    await new Promise((ok) => p.once("close", ok));
+    assert.equal(p.exitCode, 3);
+    assert.equal(out, "enforcing\n");
+    assert.match(linkLines(r).join("\n"), /cannot open \/dev\/mem/);
   });
 });

@@ -75,6 +75,13 @@ static inline int wifi_dry_run(void) {
 static inline int wifi_dry_run(void) { return 0; }
 #endif
 
+/* 1 in the Goggles 2 data-only layout (TG_LAYOUT_DATA): Broadcom bcmdhd and BusyBox udhcpd, no board INI. */
+int wifi_g2_layout(void);
+/* the hotspot DHCP server process name ("dnsmasq", or "udhcpd" on Goggles 2) */
+const char *dhcp_server_name(void);
+/* hostapd or wpa_supplicant control request; the dry run logs the tool's command line instead */
+int wifi_ctrl_request(const char *ifname, const char *tool, const char *cli, const char *wire, char *out, size_t n);
+
 /* net_cli.c */
 int net_cli(int argc, char **argv);
 

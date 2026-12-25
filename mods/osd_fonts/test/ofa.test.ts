@@ -7,7 +7,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { validateManifest } from "../../../host/core/src/mod/manifest.ts";
+import { supportsFirmware, validateManifest } from "../../../host/core/src/mod/manifest.ts";
 import { ccSanitized, hostC } from "../../../host/testing.ts";
 import { buildOfa, CHARS, FACES, ofaGlyphs, type Face } from "../web/ofa.ts";
 import { tmpDir } from "../../../host/leftovers.ts";
@@ -46,6 +46,9 @@ test("the bundled atlases are valid, sorted and cover what their settings promis
 test("every bundled goggles_font choice has its atlas, and the manifest is valid", () => {
   const m = validateManifest(JSON.parse(readFileSync(resolve(HERE, "../mod.json"), "utf8")));
   assert.ok(m.schema === 3 && m.maturity === "stable");
+  assert.ok(supportsFirmware(m, "zv902", "01.00.1600"));
+  assert.ok(supportsFirmware(m, "zv900", "01.12.0000"));
+  assert.equal(supportsFirmware(m, "zv900", "01.14.0000"), false);
   const choices = m.config?.goggles_font?.options ?? [];
   assert.deepEqual(choices, ["dji", "inav", "atkinson", "uploaded"]);
   for (const c of choices.filter((c) => c !== "dji" && c !== "uploaded")) assert.ok(existsSync(join(ASSETS, `goggles-${c}.ofa`)), c);

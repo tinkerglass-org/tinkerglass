@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-/* ap: hostapd serves the hotspot, dnsmasq hands out addresses (no gateway, no DNS). */
+/* ap: hostapd serves the hotspot, dnsmasq (or BusyBox udhcpd on Goggles 2) hands out addresses (no gateway, no DNS). */
 #define _GNU_SOURCE
+#include <errno.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -31,15 +32,14 @@ static int start_hostapd(const net_cfg_t *c, const char *ifname, const char *soc
     return daemon_start("hostapd", argv, err, n);
 }
 
-/* state=ENABLED at the start of a line (the ssid[0]= line may hold any text); when hostapd_cli never answers,
+/* state=ENABLED at the start of a line (the ssid[0]= line may hold any text); when hostapd never answers,
  * carry on */
-static int wait_enabled(const char *ifname, const char *sock, char *err, size_t n) {
+static int wait_enabled(const char *ifname, char *err, size_t n) {
     char st[512], state[64] = "no state";
-    const char *argv[] = { TG_WIFI_HOSTAPD_CLI, "-p", sock, "-s", sock, "-i", ifname, "status", NULL };
     long long end = sys_ms() + TG_WIFI_AP_WAIT_MS;
     int answered = 0;
     for (;;) {
-        if (sys_run(argv, 1000, st, sizeof st) == 0) {
+        if (wifi_ctrl_request(ifname, TG_WIFI_HOSTAPD_CLI, "status", "STATUS", st, sizeof st) == 0) {
             char v[48];
             answered = 1;
             if (cfg_value(st, "state", v, sizeof v)) {
@@ -61,8 +61,24 @@ static int set_address(const char *ifname, char *err, size_t n) {
     return iface_flush(ifname, err, n) || iface_add(ifname, cidr, err, n) || iface_up(ifname, err, n) ? -1 : 0;
 }
 
-static int start_dnsmasq(const char *ifname, char *err, size_t n) {
+static int start_dhcp(const char *ifname, char *err, size_t n) {
     char conf[NET_PATH_MAX], leases[NET_PATH_MAX], pid[NET_PATH_MAX], text[NET_CONF_MAX];
+    if (wifi_g2_layout()) {
+        sys_run_path(conf, sizeof conf, "udhcpd.conf");
+        sys_run_path(leases, sizeof leases, "udhcpd.leases");
+        /* BusyBox writes its own pidfile asynchronously; let it go to /dev/null and record our pid/start below
+         * (daemon_start finds the busybox process by its config path and writes our udhcpd.pid). */
+        int len = snprintf(text, sizeof text,
+                           "start %s\nend %s\ninterface %s\npidfile /dev/null\nlease_file %s\n"
+                           "option subnet %s\noption lease %d\n",
+                           TG_WIFI_DHCP_FIRST, TG_WIFI_DHCP_LAST, ifname, leases,
+                           TG_WIFI_AP_NETMASK, TG_WIFI_G2_DHCP_LEASE_S);
+        if (sys_write_conf(conf, text, len, 0, err, n)) return -1;
+        /* BusyBox udhcpd wants its lease file to exist before it starts. */
+        if (sys_write(leases, 0600, "", 0) < 0) return net_fail(err, n, "cannot write %s: %s", leases, strerror(errno));
+        const char *argv[] = { TG_WIFI_BUSYBOX, TG_WIFI_G2_DHCP_SERVER, conf, NULL };
+        return daemon_start(TG_WIFI_G2_DHCP_SERVER, argv, err, n);
+    }
     sys_run_path(conf, sizeof conf, "dnsmasq.conf");
     sys_run_path(leases, sizeof leases, "dnsmasq.leases");
     daemon_pidfile(pid, sizeof pid, "dnsmasq");
@@ -75,11 +91,12 @@ static int start_dnsmasq(const char *ifname, char *err, size_t n) {
     return daemon_start("dnsmasq", argv, err, n);
 }
 
-/* what the host test cannot see: hostapd and dnsmasq stay up, the address is there */
+/* what the host test cannot see: hostapd and the DHCP server stay up, the address is there */
 static int check_running(const char *ifname, char *err, size_t n) {
+    const char *dhcp = dhcp_server_name();
     long long end = sys_ms() + DNSMASQ_WAIT_MS;
-    while (!daemon_alive("dnsmasq")) {
-        if (sys_ms() >= end) return net_fail(err, n, "dnsmasq is not running after start");
+    while (!daemon_alive(dhcp)) {
+        if (sys_ms() >= end) return net_fail(err, n, "%s is not running after start", dhcp);
         if (sys_nap(100)) return net_fail(err, n, "interrupted");
     }
     if (!daemon_alive("hostapd")) return net_fail(err, n, "hostapd exited during setup (its log: logcat -s hostapd)");
@@ -93,8 +110,8 @@ int ap_up(const net_cfg_t *c, net_addr_t *a, char *err, size_t n) {
     const char *ifname = a->ifname;
     char sock[NET_PATH_MAX];
     sys_sockets_dir(sock, sizeof sock);
-    if (start_hostapd(c, ifname, sock, err, n) || wait_enabled(ifname, sock, err, n) || set_address(ifname, err, n) ||
-        start_dnsmasq(ifname, err, n) || (!wifi_dry_run() && check_running(ifname, err, n)))
+    if (start_hostapd(c, ifname, sock, err, n) || wait_enabled(ifname, err, n) || set_address(ifname, err, n) ||
+        start_dhcp(ifname, err, n) || (!wifi_dry_run() && check_running(ifname, err, n)))
         return -1;
     snprintf(a->ip, sizeof a->ip, "%s", TG_WIFI_AP_ADDRESS);
     return 0;

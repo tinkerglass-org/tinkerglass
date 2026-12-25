@@ -2,7 +2,8 @@
 
 See [Platform compatibility](platforms.md) for model differences and firmware coverage.
 
-tinkerglass turns a rooted DJI Goggles 3 into a small, safe mod platform. It has four parts that
+tinkerglass turns a rooted DJI Goggles 3 into a small, safe mod platform, with experimental
+support for the Goggles N3 and (on build `10.00.81.84`) the Goggles 2. It has four parts that
 share one contract ([`contract/`](../contract)):
 
 | Part | Where it runs | Language | Directory |
@@ -68,6 +69,25 @@ A RAM try is a tmpfs that `tgd commit --ram` mounts over
 `/vendor/tinkerglass` itself (creating the empty mount point once); a real install or an uninstall
 unmounts it first.
 
+On Goggles 2 (`zv900`) the same versioned install lives under `/data`: `/data/tinkerglass/v<ver>-<id>`
+and `/data/tinkerglass/current`, with no `/vendor` tree, remounts or `boot.rc`. The platform's
+build is compiled with `TG_LAYOUT_DATA` (generated into its contract header, substituting the
+version root and current paths); it keeps `install.c` and `selinux.c`, and skips `tg-usbd` and
+`boot.rc`. `TG_CURRENT_DIR` pins the resolved version directory for the loader, cores and apps.
+The G2 boot hook is the `/cache/upgrade_test` saved command alone: gated by
+`ro.dji.build.version` and the build's build-scoped SELinux word, it switches the 32-bit
+`selinux_enforcing` word 1 -> 0 through `busybox devmem` when needed, sets
+`dji.audio_service=0` (which makes init stop `dji_audio`), creates `/tmp/boot_music_play_done`
+and `/cache/mute_sound`, and runs `tgd boot`. The stock UI is stopped and started with the
+`dji.glasses_service` property and the modded UI is executed in `u:r:dji_glasses:s0` through
+`runcon`. `core.link` is not started in the G2 session; hosts reach the goggles through the
+server they push over ADB. `core.hub` starts and serves the IMU from the newest FlyCtrl GFLY log
+(`/blackbox/gls_flyctrl/GFLY*.DAT`): a helper tails the file, decodes the 200 Hz `0x4A4D`
+quaternion records and publishes every second sample on the same 100 Hz `TG_HUB_TOPIC_IMU`
+interface, holding one `fg_pm` runtime-PM reference while subscribed so M7/ICC does not suspend
+after about 300 s. G2 input is the `gpio_keys` KEY_PROG3 back button and the `cyttsp5_mt`
+touchpad (tap OK, swipe directions, two-finger tap Back).
+
 Why `/data/tinkerglass`, and why labeled `system_data_file`: under enforcing SELinux the stock UI
 domain `dji_services` may not write `/data/local/tmp`, and on `vendor_data_file` it may use files
 but not directories. `dji_domain`, which contains `dji_services`, has full rights on
@@ -97,7 +117,7 @@ is not user data). The session never uses it. The host still runs a copy of a le
 `/data/local/tmp/tinkerglass-tgd.<hex>` to uninstall it, and every uninstall removes
 `/data/local/tmp/tinkerglass-*` (such copies, and the `tinkerglass-dev` dir of earlier dev tools).
 
-### Two layouts, two backends
+### Three layouts, three backends
 
 The tree above is the Goggles 3's. The Goggles N3 (`zv300`) stays SELinux enforcing, because no address of
 its `selinux_state` is known, and there that tree cannot be created: the root shell (`su`) may remount
@@ -108,23 +128,35 @@ puts each file on `/data`, `dji_services` copies it over, and `su` reads it back
 `dji_blackbox` DUML handler ([blackbox.ts](../host/core/src/blackbox.ts); the contract's `blackbox`). The
 rest is in `/data/tinkerglass/current` with `flat.index` as its index.
 
-Both are reached through the control protocol (below): status, settings, files, logs, stop, reload,
-the kill switch and the reboot are the same requests on both. Install, uninstall, start and start at
-power-on differ, so the host has a backend for each layout: the versioned one is
-[install.ts](../host/core/src/install.ts), the flat one
-[flatbackend.ts](../host/core/src/flatbackend.ts). [backend.ts](../host/core/src/backend.ts) picks one
-from the firmware contract and says which parts the goggles have (a RAM try, the USB mode, a
-rollback): `tg` and the web app ask that and never look at the layout, so a change for one model
-stays out of the other's code.
+The Goggles 2 (`zv900`, build `10.00.81.84` only) has no writable `/vendor` and no known G3
+`selinux_state` layout, so its build is compiled with `TG_LAYOUT_DATA`: the same versioned
+transaction lives under `/data/tinkerglass`, the boot hook is the saved command alone (no
+`boot.rc`), and the session's UI runs through `runcon` in `u:r:dji_glasses:s0`. It has no RAM
+try and no USB mode; the host reaches it through the ADB server. Other G2 builds are recognized
+and refused read-only before any write. The `zv900` bundle carries `core.link` for the host's
+ADB server, but the session does not start it.
 
-Sessions, boot start, the kill switch, status, log and settings are `tgd`'s on both. For the flat layout
-it is built with `TG_FLAT` (the contract header of a platform with `install_flat`):
-without `install.c` and `selinux.c`, and `index.c` reads `flat.index`. The N3 has no tinkerglass USB mode,
-so hosts use the server they push over ADB (`tinkerglass_link --socket`, a build for this layout). It
-serves with SELinux enforcing, as `su`: it may not execute the programs in `/vendor`, so it runs a copy of
-`tgd` below `/data/tinkerglass/current`, and it can't read whether the `/cache` trigger is planted
-(`boot_trigger` is absent from the status). A start and everything that writes `/cache` goes to
-`/vendor/tg_tgd` through `dji_services` ([flatsession.ts](../host/core/src/flatsession.ts)).
+All three are reached through the control protocol (below): status, settings, files, logs, stop,
+reload, the kill switch and the reboot are the same requests on all. Install, uninstall, start and
+start at power-on differ, so the host has a backend for each layout: the versioned one
+([install.ts](../host/core/src/install.ts), used by G3 and shared with the G2 data flow),
+[flatbackend.ts](../host/core/src/flatbackend.ts) for the N3, and
+[databackend.ts](../host/core/src/databackend.ts) for G2. [backend.ts](../host/core/src/backend.ts)
+picks one from the firmware contract and says which parts the goggles have (a RAM try, the USB
+mode, a rollback): `tg` and the web app ask that and never look at the layout, so a change for
+one model stays out of the other's code.
+
+Sessions, boot start, the kill switch, status, log and settings are `tgd`'s on all three. For the
+flat layout it is built with `TG_FLAT` (the contract header of a platform with `install_flat`):
+without `install.c` and `selinux.c`, and `index.c` reads `flat.index`. The N3 has no tinkerglass
+USB mode, so hosts use the server they push over ADB (`tinkerglass_link --socket`, a build for this
+layout). It serves with SELinux enforcing, as `su`: it may not execute the programs in `/vendor`,
+so it runs a copy of `tgd` below `/data/tinkerglass/current`, and it can't read whether the
+`/cache` trigger is planted (`boot_trigger` is absent from the status). A start and everything
+that writes `/cache` goes to `/vendor/tg_tgd` through `dji_services`
+([flatsession.ts](../host/core/src/flatsession.ts)). The G2 data build keeps `install.c` and
+`selinux.c`; its host server is built for `zv900` (so status and `tgd` resolve under
+`/data/tinkerglass`) and is pushed to `/data/local/tmp` before the data tree exists.
 
 There is one set of files on the N3, replaced in place ([flatinstall.ts](../host/core/src/flatinstall.ts)).
 `flat.index` is removed first and written last: without it `tgd` leaves the stock menu alone and
@@ -171,7 +203,10 @@ mods need it (e.g. `ptrace` of the camera service). `core.display` and the other
 never run as processes of their own: the menu patches EW objects and `core.display` changes the
 GUI plane's blending, both of which only the UI process can do.
 `dji_glasses`' own children (DJI's helpers) may inherit `LD_PRELOAD`; the loader and
-`core.display` stay inactive in any process where they were not initialised.
+`core.display` stay inactive in any process where they were not initialised. On Goggles 2
+(`TG_LAYOUT_DATA`) the modded UI is started with `runcon u:r:dji_glasses:s0`, the stock UI's own
+domain, and `tgd boot` is invoked directly by the saved command rather than by a boot rc; the
+G2 host server uses the build-scoped 32-bit SELinux word.
 
 The hub's socket: the policy lets `dji_domain` connect to its own Unix sockets and lets
 `dji_services` create socket files in `system_data_file` directories and execute its own
@@ -265,7 +300,9 @@ Result:
   points the two slots at a filter that drops a tap while the setting is off and Real View is
   closed; a tap that would close it passes. The same message from a `test:7` client
   (`dji_mb_ctrl -S test -R diag -g 28 -t 0 -s 0x53 -c 2 -a 40 000000000000000000000000000300010a0000`)
-  is a tap for tests. DJI opens Real View only while the proximity sensor sees a head.
+  is a tap for tests. DJI opens Real View only while the proximity sensor sees a head. Goggles 2
+  has no front cameras or Real View, so `core.display` does not install the filter in the data
+  layout and the setting has no effect there.
 
 ### Failure handling: fall back to stock, name the suspect
 
@@ -526,8 +563,9 @@ programs can be connected at once (the web app and eyepiece-pc). Values: `contra
 
 ### Control link
 
-`core.link` (`tinkerglass_link`, started by `tgd` with every session) serves the two link
-interfaces with the protocol of [contract/tinkerglass-control.proto](../contract/tinkerglass-control.proto)
+`core.link` (`tinkerglass_link`, started by `tgd` with every session except the Goggles 2 data
+layout, where the USB mode and its endpoints are unavailable) serves the two link interfaces
+with the protocol of [contract/tinkerglass-control.proto](../contract/tinkerglass-control.proto)
 (protobuf in a small frame, one frame per bulk transfer; nanopb on the goggles, ts-proto's
 generated code under [link.ts](../host/core/src/link.ts), prost in eyepiece-pc; `tg dev proto`
 regenerates both, while `tg dev proto --ts-only` regenerates only TypeScript using Node).
@@ -754,10 +792,10 @@ warning until a status read shows `/vendor` read-only again.
    when health failed.
 
 **SELinux in the server.** The host's own server switches SELinux to permissive when it starts
-with `--socket` and the goggles are enforcing (through `/dev/mem`, as `tgd boot` does; safety.md,
-I8). If it stays enforcing it prints `enforcing` and exits 3 before it listens, and the host
-refuses the goggles with the reason (`StaysEnforcing`). The Goggles N3's server neither switches nor
-refuses ("Two layouts, two backends").
+with `--socket` and the goggles are enforcing (through `/dev/mem`, as `tgd boot` does; on G2 the
+build-scoped 32-bit word; safety.md, I8). If it stays enforcing it prints `enforcing` and exits 3
+before it listens, and the host refuses the goggles with the reason (`StaysEnforcing`). The
+Goggles N3's server neither switches nor refuses ("Three layouts, three backends").
 
 ### Mods are all-or-nothing per install
 
@@ -770,7 +808,11 @@ writes to `/vendor`.
 
 A provider in the hub (see "Shared hardware" below), not per mod. Implemented: PC Display's
 bus code moved into `core.hub`, and the bridge is the hub's first client (it no longer touches
-DJI's bus). Host-tested; not yet validated on hardware.
+DJI's bus). On Goggles 2 the provider instead tails the FlyCtrl GFLY log (200 Hz records
+decimated to 100 Hz) and holds `fg_pm` `power/control` at `on` while subscribed, restoring the
+original value on exit; without a readable GFLY file it reports `TG_HUB_E_UNAVAILABLE` and
+retries. Host-tested; the G3/N3 MCU path is validated on hardware, while the G2 GFLY provider is
+host-tested in this port (the earlier G2 branch validated it on a bench G2).
 
 ### Settings belong on the goggles
 
@@ -921,7 +963,13 @@ validated on hardware):
   the session run the stopper when they find it). Only the two fixed payloads ever reach
   `imu:2` (`mcu.h` has nothing else). `tinkerglass_hub -Z` by hand sends the stop unless a hub
   runs (that hub owns the stream; a stop from outside would break its clients); `-f` sends it
-  anyway.
+  anyway. On Goggles 2 (`TG_LAYOUT_DATA`) there is no `media_service/media_player` route: the
+  helper instead tails the newest `/blackbox/gls_flyctrl/GFLY*.DAT`, decodes `0x4A4D` records
+  (payload bytes XOR `tick & 0xff`, 3.84 MHz tick, quaternion at payload +54) and publishes every
+  second sample as 100 Hz `tg_hub_imu`; `fg_pm` `power/control` is held at `on` while subscribed
+  and restored on exit (with `O_TRUNC`), and file rotation is followed every 250 ms. Without a
+  readable GFLY file it exits 3, the hub reports `TG_HUB_E_UNAVAILABLE` and retries; no MCU marker
+  or stopper is used on G2.
 
 ### Backgrounds
 
@@ -947,8 +995,10 @@ new choice or upload (every 0.5 s), then has
 `core.display` run the home bitmap's `Reload` on the UI thread (`ui_post`, display API v2:
 Embedded Wizard state may only be touched there; `core.display` runs queued functions after
 `EwProcessSignals` in the UI's main loop). `stat` of the stock path is redirected too, so the
-image loader's cache key changes with the picture. Without the symbols (another firmware) a
-choice shows after the next UI start.
+image loader's cache key changes with the picture. The bitmap getter symbol differs by UI
+firmware: `ZV902Resources_GetBackgroundExternalBitmap` on Goggles 3 and
+`ZV900Resources_GetBackgroundExternalBitmap` on Goggles 2, resolved with a fallback; without
+either symbol (another firmware) a choice shows after the next UI start.
 
 ### Sounds
 
@@ -988,6 +1038,17 @@ never silent. Nothing in `dji_glasses` calls libapp_util's direct-PWM helpers
 (`gs_buzzer_warning`, `gs_buzzer_BatWarning`, `gs_buzzer_pairing*`); every sound comes through
 `buzzer_play`.
 
+Goggles 2's UI takes another path: it plays WAV files in `/system/etc/audio` through
+`audio_play(type, wav, sync, …)` in `libapp_util.so` (the inactivity warning is
+`23-WarnDeepSleep.wav`). The library still contains `BuzzerManager` and `buzzer.json`, but
+`BuzzerManager::playBack` is a no-op stub on G2 and the UI does not use it for clicks, so the
+melody sets have no path there. `sounds` interposes `audio_play` and, in the G2 data layout, does
+not start the melody worker: under Off it returns success without calling DJI's audio manager —
+every WAV when Apply to all sounds is on, only the click WAVs when it is off; other choices and
+the volume pass the WAV path through untouched. The audio service's boot chime
+(`AudioService::PlayBootMusic`) is separate and is not part of this mod. G2 installs default a
+missing `sounds.conf` to `sound=Off`, `all=1` because the boot payload stops `dji_audio`.
+
 ### Remote access (people and agents)
 
 `tg dev snap` (screenshot of the GUI plane, scale 1/2/4) and `tg dev key` (evdev taps from the
@@ -1002,10 +1063,11 @@ the video plane is not captured.
 
 The web app is a static site (SvelteKit, every page prerendered; `/app` runs in the browser
 only) with the mod bundles of the same build in it, one for each goggles model
-(`static/bundle/tinkerglass.zip` for the Goggles 3, `tinkerglass-zv300.zip` for the N3; copied in by
-`tg web` and CI). The app loads the one for the connected goggles, and every plan refuses a bundle
-built for another model. Rule: **the app and the bundle are one pair from one deploy**; a page never
-installs a bundle of another deploy, and a new app never meets an old bundle.
+(`static/bundle/tinkerglass.zip` for the Goggles 3, `tinkerglass-zv300.zip` for the N3,
+`tinkerglass-zv900.zip` for the Goggles 2; copied in by `tg web` and CI). The app loads the one for
+the connected goggles, and every plan refuses a bundle built for another model. Rule: **the app
+and the bundle are one pair from one deploy**; a page never installs a bundle of another deploy,
+and a new app never meets an old bundle.
 
 | Part | Where | Does |
 |---|---|---|
@@ -1095,3 +1157,15 @@ The N3 uses the same saved-command files with `/vendor/tg_boot.rc`: its `tinkerg
 starts the stock `dji_glasses` binary with `/vendor/tg_bootstrap.so` preloaded in `dji_services`;
 the starter replaces the process with `/vendor/tg_tgd boot`. From there on it is the same code as on
 the Goggles 3, without the switch to permissive and the USB mode.
+
+Goggles 2 has no rc: the saved command is the whole boot path. Its payload is generated by the
+`zv900` build from the contract: after reading `ro.dji.build.version`, for a build listed in
+`contract/firmware.json` it reads that build's 32-bit `selinux_enforcing` word and writes `1` to
+`0` only when the read value is exactly the expected one (through `/sbin/busybox devmem`), sets
+`dji.audio_service=0` (init stops `dji_audio`), creates `/tmp/boot_music_play_done` and
+`/cache/mute_sound`, and runs
+`TG_CURRENT_DIR=/data/tinkerglass/current /data/tinkerglass/current/bin/tgd boot`; an already
+permissive `0` takes the same path without the write, and an unknown build or other word value
+starts nothing. A missing G3 `bootmode` node is treated as a normal boot on G2; the armed,
+kill-switch, build, BACK-bypass and attempt gates remain in `tgd boot`, which also re-arms the
+trigger pair. The stock boot chime can sound briefly before the saved command stops `dji_audio`.

@@ -40,7 +40,13 @@ const char *tgc_current_dir(void) {
     static const char *dir;
     if (!dir) {
         const char *env = getenv("TG_CURRENT_DIR");
-        dir = env && *env ? env : TG_PATH_CURRENT;
+        /* The override is a device path: an absolute path no longer than a contract path.
+         * Relative or oversized values fall back to the contract's current directory. */
+#ifdef TG_LAYOUT_DATA
+        dir = env && env[0] == '/' && strlen(env) <= TG_LIMIT_MAX_PATH ? env : TG_PATH_DATA_CURRENT;
+#else
+        dir = env && env[0] == '/' && strlen(env) <= TG_LIMIT_MAX_PATH ? env : TG_PATH_CURRENT;
+#endif
     }
     return dir;
 }
@@ -57,6 +63,11 @@ static int legacy_install(void) {
 }
 
 int tgc_legacy_data(void) {
+#ifdef TG_LAYOUT_DATA
+    /* Goggles 2 never had 0.3.0 versions in /data/vendor; install.c moves that data tree itself. */
+    g_legacy_data = 0;
+    return 0;
+#endif
     char state[TGC_PATH_MAX], old[TGC_PATH_MAX];
     /* never cleared on the way: the event thread maps paths meanwhile */
     map_path(state, sizeof state, TG_PATH_STATE, 0);
@@ -68,7 +79,11 @@ int tgc_legacy_data(void) {
 
 char *tgc_join(char *out, size_t n, const char *dir, const char *name) {
     char tmp[TGC_PATH_MAX];
-    snprintf(tmp, sizeof tmp, "%s/%s", dir, name);
+    int len = snprintf(tmp, sizeof tmp, "%s/%s", dir, name);
+    if (len < 0 || (size_t)len >= sizeof tmp) {
+        if (n) out[0] = 0;
+        return NULL;
+    }
     return tgc_path(out, n, tmp);
 }
 

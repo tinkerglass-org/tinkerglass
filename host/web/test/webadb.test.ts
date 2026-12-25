@@ -173,6 +173,64 @@ test("pushFile gives the pushed file its mode: this firmware's adbd forces 0644 
   assert.deepEqual(cmds.filter((c) => c.startsWith("chmod")), ["chmod 755 '/data/tinkerglass/tmp/x'"]);
 });
 
+test("WebADB connects to Goggles 2 build 10.00.81.84: data-only firmware info, no host-side SELinux writes", async (t) => {
+  const calls: string[] = [];
+  let closed = 0;
+  const raw = { vendorId: 1, serialNumber: "goggles-2" };
+  const device = { serial: "goggles-2", raw, async connect() { return { inEndpoint: { endpointNumber: 1 }, outEndpoint: { endpointNumber: 2 } }; } };
+  const saved = Object.getOwnPropertyDescriptor(AdbDaemonWebUsbDeviceManager, "BROWSER")!;
+  Object.defineProperty(AdbDaemonWebUsbDeviceManager, "BROWSER", { value: { async getDevices() { return [device]; } } });
+  t.after(() => Object.defineProperty(AdbDaemonWebUsbDeviceManager, "BROWSER", saved));
+  t.mock.method(AdbDaemonTransport, "authenticate", async () => ({ serial: "goggles-2", clientFeatures: [], async close() { closed++; } }));
+  t.mock.method(WebAdbDevice.prototype, "sh", async (cmd: string) => {
+    calls.push(cmd);
+    if (cmd.startsWith("getprop ro.product.device")) return { code: 0, out: "e3t_zv900\n" };
+    if (cmd.startsWith("getprop ro.dji.build.version")) return { code: 0, out: "10.00.81.84\n" };
+    if (cmd.startsWith("getenforce")) return { code: 0, out: "Permission denied\n" };
+    return { code: 0, out: "" };
+  });
+  const dev = await WebAdbDevice.connect(false);
+  assert.deepEqual(
+    [dev.firmware?.platform, dev.firmware?.version, dev.firmware?.build, dev.firmware?.status,
+      dev.firmware?.platformSupported, dev.firmware?.installLayout, dev.firmware?.bootStart],
+    ["zv900", "01.12.0000", "10.00.81.84", "supported", true, "data", true],
+  );
+  assert.match(dev.firmware?.bootStartNote ?? "", /data-only runtime under \/data\/tinkerglass.*boot start is armed/);
+  assert.equal("permissive" in dev, false, "the Device contract has no permissive field");
+  assert.equal(closed, 0, "the connection stays open");
+  assert.ok(!calls.some((c) => /devmem|mount|runcon/.test(c)), "the server switches SELinux, not the web connection");
+  await dev.close();
+  assert.equal(closed, 1);
+});
+
+test("WebADB keeps an unsupported Goggles 2 build read-only: no memory writes", async (t) => {
+  const calls: string[] = [];
+  let closed = 0;
+  const raw = { vendorId: 1, serialNumber: "goggles-2-old" };
+  const device = { serial: "goggles-2-old", raw, async connect() { return { inEndpoint: { endpointNumber: 1 }, outEndpoint: { endpointNumber: 2 } }; } };
+  const saved = Object.getOwnPropertyDescriptor(AdbDaemonWebUsbDeviceManager, "BROWSER")!;
+  Object.defineProperty(AdbDaemonWebUsbDeviceManager, "BROWSER", { value: { async getDevices() { return [device]; } } });
+  t.after(() => Object.defineProperty(AdbDaemonWebUsbDeviceManager, "BROWSER", saved));
+  t.mock.method(AdbDaemonTransport, "authenticate", async () => ({ serial: "goggles-2-old", clientFeatures: [], async close() { closed++; } }));
+  t.mock.method(WebAdbDevice.prototype, "sh", async (cmd: string) => {
+    calls.push(cmd);
+    if (cmd.startsWith("getprop ro.product.device")) return { code: 0, out: "e3t_zv900\n" };
+    if (cmd.startsWith("getprop ro.dji.build.version")) return { code: 0, out: "10.00.81.97\n" };
+    if (cmd.startsWith("getenforce")) return { code: 0, out: "Permission denied\n" };
+    return { code: 0, out: "" };
+  });
+  const dev = await WebAdbDevice.connect(false);
+  assert.equal(dev.firmware?.platform, "zv900");
+  assert.equal(dev.firmware?.version, "01.14.0000");
+  assert.equal(dev.firmware?.build, "10.00.81.97");
+  assert.equal(dev.firmware?.status, "untested");
+  assert.equal(dev.firmware?.platformSupported, false);
+  assert.equal(dev.firmware?.bootStart, false);
+  assert.ok(!calls.some((c) => /devmem|mount|runcon/.test(c)), "no device-changing command");
+  await dev.close();
+  assert.equal(closed, 1);
+});
+
 test("reconnect prefers the original USB device and never guesses between serial matches", async (t) => {
   const usb = (serialNumber: string, vendorId = 1) => ({ raw: { vendorId, serialNumber } as USBDevice });
   const original = usb("n3"), first = usb("n3"), second = usb("n3"), other = usb("n3", 2);

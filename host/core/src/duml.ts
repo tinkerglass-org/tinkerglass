@@ -58,6 +58,47 @@ export function makePkt(dst: number, cmdSet: number, cmdId: number, payload: num
   return frame([HOST, dst, seq & 0xff, (seq >> 8) & 0xff, ack, cmdSet, cmdId, ...payload]);
 }
 
+export const CMD_TYPE_ACK = 0x40;
+export const CMD_TYPE_REPLY = 0xc0;
+const FRAME_MAX = 1023;
+const FRAME_MIN = 13;
+
+export interface DumlFrame {
+  sender: number;
+  receiver: number;
+  seq: number;
+  cmdType: number;
+  cmdSet: number;
+  cmdId: number;
+  payload: Uint8Array;
+}
+
+/** Split complete, CRC-valid DUML v1 frames from a stream, skipping garbage and keeping a
+ *  trailing partial frame for the next read. */
+export function takeFrames(input: Uint8Array): { frames: DumlFrame[]; rest: Uint8Array } {
+  const frames: DumlFrame[] = [];
+  let pos = 0;
+  while (pos + 4 <= input.length) {
+    if (input[pos] !== 0x55) { pos++; continue; }
+    const len = input[pos + 1] | ((input[pos + 2] & 0x03) << 8);
+    const version = (input[pos + 2] >> 2) & 0x3f;
+    if (version !== 1 || len < FRAME_MIN || len > FRAME_MAX) { pos++; continue; }
+    // Validate the header CRC as soon as its four bytes are here, before waiting for the
+    // advertised length (a corrupted length must not swallow a valid following frame).
+    if (crc8(input.subarray(pos, pos + 3)) !== input[pos + 3]) { pos++; continue; }
+    if (pos + len > input.length) break;
+    const f = input.subarray(pos, pos + len);
+    const want = f[len - 2] | (f[len - 1] << 8);
+    if (crc16(f.subarray(0, len - 2)) !== want) { pos++; continue; }
+    frames.push({
+      sender: f[4], receiver: f[5], seq: f[6] | (f[7] << 8), cmdType: f[8],
+      cmdSet: f[9], cmdId: f[10], payload: f.slice(11, len - 2),
+    });
+    pos += len;
+  }
+  return { frames, rest: input.slice(pos) };
+}
+
 /** Encode the dji_blackbox 19/31 payload: 01 02 00 <len> "foo;<cmd>" 00.
  *  Rejects NUL and UTF-8 byte lengths over the 1-byte cap (254). */
 function blackboxPayload(cmd: string, cfg: BlackboxConfig, allowAny: boolean): Uint8Array {

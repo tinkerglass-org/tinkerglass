@@ -295,7 +295,8 @@ export function analyzeOtherModsProbe(input: OtherModsProbeInput): OtherModsRepo
     unreadable.push(CACHE_CMD_PATH);
   } else {
     const cmd = input.cacheCmd.trim();
-    const isOurs = cmd.includes(device.paths.boot_rc) || cmd.includes("/vendor/tg_boot.rc");
+    const isOurs = cmd.includes(device.paths.boot_rc) || cmd.includes("/vendor/tg_boot.rc") ||
+      cmd.includes(`${device.paths.data_current}/${device.files.tgd}`);
     if (cmd && !isOurs && FOREIGN_TRIGGER_RE.test(cmd)) {
       const mod = /helmi/i.test(cmd)
         ? "helmi-mod"

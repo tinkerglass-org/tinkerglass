@@ -4,11 +4,12 @@
 // The server is always the host's version, so there is no protocol to match; it works with
 // nothing installed, a broken install or an older one. It makes SELinux permissive before it
 // serves, and refuses with `enforcing` (exit 3) when that does not take.
+import { backendOf } from "./backend.ts";
 import type { Bundle } from "./bundle.ts";
-import { device } from "./contract.ts";
+import { device, g2Root, type FirmwareInfo } from "./contract.ts";
 import { pushFile, shOk, shq, type Device } from "./device.ts";
 import { ControlLink, type Role } from "./link.ts";
-import { StaysEnforcing } from "./selinux.ts";
+import { StaysEnforcing, prepareG2Selinux, requireSupportedPlatform } from "./selinux.ts";
 
 /** The server program of a bundle and its sha256 (from the bundle's file list). */
 export interface Server { data: Uint8Array; sha256: string }
@@ -21,8 +22,13 @@ export function serverOf(bundle: Bundle): Server {
   return { data, sha256: entry.sha256 };
 }
 
-/** Where a server lives on the goggles: one folder per build, so hosts of other versions keep theirs. */
-export const serverPath = (sha256: string) => `${device.paths.tmp}/host-${sha256.slice(0, 16)}/tinkerglass_link`;
+/** Where a server lives on the goggles: one folder per build, so hosts of other versions keep theirs.
+ *  The Goggles 2 data layout has no /data/tinkerglass tree before the first install, so its server
+ *  goes directly into the existing ADB shell's tmp folder. */
+export const serverPath = (sha256: string, fw?: FirmwareInfo | null) =>
+  backendOf(fw).kind === "data"
+    ? `${device.paths.shell_tmp}/tinkerglass_link-${sha256.slice(0, 16)}`
+    : `${device.paths.tmp}/host-${sha256.slice(0, 16)}/tinkerglass_link`;
 
 const hex = (n: number) => [...crypto.getRandomValues(new Uint8Array(n))].map((b) => b.toString(16).padStart(2, "0")).join("");
 
@@ -32,7 +38,13 @@ const hex = (n: number) => [...crypto.getRandomValues(new Uint8Array(n))].map((b
  *  so nothing else of ours is written there before it runs. */
 export async function connectAdb(dev: Device, server: Server, role: Role, client: string): Promise<ControlLink> {
   if (!dev.connectServer) throw new Error(`${dev.label}: cannot reach a server on the goggles`);
-  const bin = serverPath(server.sha256);
+  // An unknown model or unverified Goggles 2 build stays read-only: nothing is pushed or started.
+  if (dev.firmware) requireSupportedPlatform(dev.firmware);
+  // Goggles 2 is made permissive through its build-scoped kernel word before the server starts;
+  // the server's own switch for the same build stays as the C side of the same check.
+  if (dev.firmware?.platform === g2Root.platform && dev.firmware.platformSupported)
+    await prepareG2Selinux(dev, dev.firmware).catch(() => false);
+  const bin = serverPath(server.sha256, dev.firmware);
   // checked, not just found: a damaged copy (a full disk, someone's test) would fail every read
   // until the next boot empties the folder
   const have = (await dev.sh(`[ -x ${shq(bin)} ] && sha256sum ${shq(bin)}`)).out.trim().split(/\s+/)[0];

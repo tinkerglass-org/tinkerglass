@@ -54,6 +54,28 @@ async function platformFixture(): Promise<Bundle> {
   };
 }
 
+async function g2PlatformFixture(missing?: string): Promise<Bundle> {
+  const data = new TextEncoder().encode("runtime");
+  const sha256 = await sha256Hex(data);
+  const files = [
+    { path: device.files.tgd, mode: "0755" as const, label: "exec" as const },
+    { path: device.files.loader, mode: "0644" as const, label: "lib" as const },
+  ].filter((file) => file.path !== missing).map((file) => ({ ...file, size: data.length, sha256 }));
+  return {
+    source: "local", files: new Map(files.map((file) => [file.path, data])),
+    meta: { schema: 1, name: "tinkerglass", version: "0.1.1", sdk: device.sdk, platform: "zv900", runtime: { files }, mods: [] },
+  };
+}
+
+test("a data-only platform bundle needs no tg-usbd or boot.rc, but still tgd and loader", async () => {
+  const unexpected = async () => { throw new Error("unexpected read"); };
+  await planMarketplace(await g2PlatformFixture(), null, [], [], "01.12.0000", unexpected, unexpected, [], undefined, "zv900");
+  await assert.rejects(planMarketplace(await g2PlatformFixture(device.files.tgd), null, [], [], "01.12.0000",
+    unexpected, unexpected, [], undefined, "zv900"), /platform bundle lacks valid bin\/tgd/);
+  await assert.rejects(planMarketplace(await g2PlatformFixture(device.files.loader), null, [], [], "01.12.0000",
+    unexpected, unexpected, [], undefined, "zv900"), /platform bundle lacks valid lib\/loader\.so/);
+});
+
 function snapshot(releases: GitHubRelease[], legacy: string[] = []): InstalledMods {
   return { dir: "v0.1.1-00000000", version: "0.1.1", mods: [
     ...releases.map((release) => ({ id: release.mod.meta.manifest.id, version: release.mod.meta.manifest.version,

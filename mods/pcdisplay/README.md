@@ -26,8 +26,9 @@ panel or a dialog is open.
 PC side: [eyepiece-pc](https://github.com/tinkerglass-org/eyepiece-pc) (desktop capture,
 encoding, opentrack output) or the PC Display panel of the tinkerglass web app.
 
-Status: tested on firmware 01.00.1600 (menu launch, Back exit, hardware decode,
-head tracking).
+Status: tested on Goggles 3 firmware 01.00.1600 (menu launch, Back exit, hardware decode,
+head tracking). Goggles 2 (`zv900`) is not supported: it has no tinkerglass USB mode and no
+`core.link` session, and its display/media/input paths are not ported.
 
 ## Usage
 

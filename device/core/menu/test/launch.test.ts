@@ -2,7 +2,7 @@
 // (device/sdk/tg_request.h): every request is started once, none replaces or removes another.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { linuxC } from "../../../../host/testing.ts";
 import { tmpDir } from "../../../../host/leftovers.ts";
@@ -27,18 +27,22 @@ async function until(ok: () => boolean, what: string) {
   assert.ok(ok(), what);
 }
 
-function setup() {
+function setup(extraEnv: NodeJS.ProcessEnv = {}) {
   const dir = mkdtempSync(join(TMP, "run-"));
-  const out = join(dir, "out"), by = join(dir, "by"), app = join(dir, "app");
-  writeFileSync(app, `#!/bin/sh\necho "$*" >> "${out}"\necho "$* $TG_LAUNCHED_BY" >> "${by}"\n`);
+  const out = join(dir, "out"), by = join(dir, "by"), envlog = join(dir, "env"), app = join(dir, "app");
+  writeFileSync(app, `#!/bin/sh\necho "$*" >> "${out}"\necho "$* $TG_LAUNCHED_BY" >> "${by}"\n` +
+    `echo "current=\${TG_CURRENT_DIR-} layout=\${TG_LAYOUT-} preload=\${LD_PRELOAD+x} other=\${TG_OTHER+x} mod=\${TG_MOD_ID-}" >> "${envlog}"\n`);
   chmodSync(app, 0o755);
   const drive = (...cmds: string[]) =>
-    execFileSync(BIN, [join(dir, "launch-"), app], { input: ["line demo.0|1|Demo|||mods/demo/bin/app|", ...cmds].join("\n") + "\n" })
-      .toString().trim().split("\n").slice(1);
+    execFileSync(BIN, [join(dir, "launch-"), app], {
+      input: ["line demo.0|1|Demo|||mods/demo/bin/app|", ...cmds].join("\n") + "\n",
+      env: { ...process.env, ...extraEnv },
+    }).toString().trim().split("\n").slice(1);
   const started = () => (existsSync(out) ? readFileSync(out, "utf8").split("\n").filter(Boolean).sort() : []);
   const left = () => readdirSync(dir).filter((f) => f.includes("launch-"));
   const launchedBy = () => (existsSync(by) ? readFileSync(by, "utf8").split("\n").filter(Boolean).sort() : []);
-  return { dir, drive, started, left, launchedBy };
+  const spawnedEnv = () => (existsSync(envlog) ? readFileSync(envlog, "utf8").split("\n").filter(Boolean) : []);
+  return { dir, drive, started, left, launchedBy, spawnedEnv };
 }
 
 test("a request left while the worker reads another waits for its next turn", async () => {
@@ -108,4 +112,36 @@ test("an icon too large for the N3's sidebar is scaled to fit; a smaller one sta
       const want = ((pos + 0.5) * 104 / 64 - 0.5) * 2;
       assert.ok(Math.abs(parseInt(v.slice(at, at + 2), 16) - want) <= 1, `pixel ${i}: ${v}, want ${want}`);
     }
+});
+
+test("the menu file and its entry paths follow TG_CURRENT_DIR", () => {
+  const root = mkdtempSync(join(TMP, "current-"));
+  const current = "/data/tinkerglass/current";
+  mkdirSync(join(root, current), { recursive: true });
+  writeFileSync(join(root, current, "menu"), "demo.0\t1\tDemo\t\tmods/demo/icon\tmods/demo/bin/app\t\n");
+  const run = (env: NodeJS.ProcessEnv) =>
+    execFileSync(BIN, [join(root, "launch-"), "/bin/true"], { input: "load\n", env: { ...env, TG_ROOT: root }, encoding: "utf8" })
+      .trim().split("\n");
+  assert.deepEqual(run({ ...process.env, TG_CURRENT_DIR: current }), [
+    "loaded 1",
+    `demo.0\t${current}/mods/demo/icon\t${current}/mods/demo/bin/app`,
+  ]);
+  // unset: the contract's current path is read under TG_ROOT and prefixes the entry paths
+  mkdirSync(join(root, "/vendor/tinkerglass/current"), { recursive: true });
+  writeFileSync(join(root, "/vendor/tinkerglass/current/menu"), "base.0\t1\tBase\t\tmods/base/icon\tmods/base/bin/app\t\n");
+  const clean = { ...process.env };
+  delete clean.TG_CURRENT_DIR;
+  assert.deepEqual(run(clean), [
+    "loaded 1",
+    "base.0\t/vendor/tinkerglass/current/mods/base/icon\t/vendor/tinkerglass/current/mods/base/bin/app",
+  ]);
+});
+
+test("spawned apps inherit TG_CURRENT_DIR and lose LD_PRELOAD and other TG_*", async () => {
+  const { drive, spawnedEnv } = setup({
+    TG_CURRENT_DIR: "/data/tinkerglass/current", TG_LAYOUT: "data", TG_OTHER: "drop", LD_PRELOAD: "",
+  });
+  drive("put demo.0 hi", "take");
+  await until(() => spawnedEnv().length === 1, "app started");
+  assert.deepEqual(spawnedEnv(), ["current=/data/tinkerglass/current layout= preload= other= mod=demo"]);
 });

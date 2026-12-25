@@ -117,6 +117,12 @@ tg dev push osd_fonts                    # reload the UI (no reboot)
 Verified on the goggles with an aircraft sending a Betaflight OSD: the text and symbol layers
 compose into full atlases (576×540 HD, 704×660 Auto), `font` and `icons` switch live, back to DJI's
 included, and DJI's own UI stays as it is. The INAV canvas has not been tried on hardware yet.
+Goggles 2 (`zv900`, firmware 01.12.0000) exports the same EW 11.00 descriptors, view hooks and
+`EwFnt*` entry points and is declared in `mod.json`. **Validated on the bench Goggles 2**:
+initialization loaded both overlay canvases, live `font=betaflight` re-applied them without a UI
+restart, and `goggles_font=atkinson` served the four `DuFontOSDFontSize` faces (108 glyphs) before
+restoring `auto`/`dji`. **Not yet validated** on G2: an aircraft sending a Betaflight/INAV OSD
+(the overlay hooks were not exercised) and `uploaded` goggles font.
 Without an aircraft the goggles never ask for an atlas — the mod then logs `ready: …` and nothing
 else — and when they do ask, they load **both** canvases (BFAuto and BFHD) even with a single
 canvas selected.

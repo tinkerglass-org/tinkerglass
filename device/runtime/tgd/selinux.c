@@ -2,19 +2,138 @@
  * The switch to SELinux permissive: `tgd boot`'s, after every boot gate, and the host's server's
  * when it starts over ADB (docs/safety.md, I8; why: docs/architecture.md). DJI's `setenforce 0` is
  * reachable only through its ADB-enable handler, so this clears the enforce byte through /dev/mem,
- * which dji_services and the ADB shell may map. RAM only.
+ * which dji_services and the ADB shell may map. Goggles 3 clears the selinux_state byte layout;
+ * Goggles 2 has a build-scoped 32-bit selinux_enforcing word and only writes its exact contract
+ * enforce value to permissive.
  *
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
 #include <errno.h>
 #include <fcntl.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
 #include <unistd.h>
 
 #include "tgd.h"
+
+#ifdef TG_LAYOUT_DATA
+
+#if defined(TG_G2_SELINUX_BUILD_COUNT) && TG_G2_SELINUX_BUILD_COUNT > 0
+static int g2_build_index(const char *build) {
+    static const char *const builds[] = TG_G2_SELINUX_BUILDS;
+    char b[128];
+    snprintf(b, sizeof b, "%s", build ? build : "");
+    char *bar = strchr(b, '|');
+    if (bar) *bar = 0;
+    char *s = b;
+    while (*s == ' ' || *s == '\t') s++;
+    size_t n = strlen(s);
+    while (n && (s[n - 1] == ' ' || s[n - 1] == '\t')) s[--n] = 0;
+    for (int i = 0; i < TG_G2_SELINUX_BUILD_COUNT; i++)
+        if (!strcmp(s, builds[i])) return i;
+    return -1;
+}
+
+/* Goggles 2: selinux_enforcing is a 32-bit word at a build-scoped address; only the contract's
+ * enforce value is written to permissive. The boot payload usually switched it already. */
+static int g2_permissive(const char *comp, const char *who) {
+    static const uint32_t addrs[] = TG_G2_SELINUX_ADDRS, enforce[] = TG_G2_SELINUX_ENFORCE,
+                          permissive[] = TG_G2_SELINUX_PERMISSIVE;
+    int lost = 0;
+#ifdef TG_HOST
+    /* TG_TEST_SELINUX_STUCK: the store is lost, leaving the caller to see it still enforcing (as on
+     * a unit whose /dev/mem refuses it). */
+    lost = getenv("TG_TEST_SELINUX_STUCK") != NULL;
+#endif
+    char build[128];
+    plat_prop_get("ro.dji.build.version", build, sizeof build);
+    int idx = g2_build_index(build);
+    if (idx < 0) {
+        tgc_log('W', comp, "%s: Goggles 2 build %s has no SELinux switch; left alone", who, build);
+        return -1;
+    }
+    char p[TGC_PATH_MAX];
+    P(p, TG_PATH_DEV_MEM);
+    int fd = open(p, O_RDWR | O_SYNC | O_CLOEXEC);
+    if (fd < 0) {
+        tgc_log('W', comp, "%s: cannot open %s: %s", who, TG_PATH_DEV_MEM, strerror(errno));
+        return -1;
+    }
+    long page = sysconf(_SC_PAGESIZE);
+    if (page <= 0) page = 4096;
+    uint32_t a = addrs[idx], base = a & ~(uint32_t)(page - 1);
+    size_t len = (a - base) + 4;
+    uint8_t *m = mmap(NULL, len, PROT_READ | PROT_WRITE, MAP_SHARED, fd, (off_t)base);
+    if (m == MAP_FAILED) {
+        tgc_log('W', comp, "%s: cannot map 0x%x: %s", who, (unsigned)base, strerror(errno));
+        close(fd);
+        return -1;
+    }
+    uint32_t word = *(volatile uint32_t *)(m + (a - base));
+    int rc = -1;
+    if (word == permissive[idx]) {
+        tgc_log('I', comp, "%s: SELinux already permissive (Goggles 2 selinux_enforcing at 0x%x)", who, (unsigned)a);
+        rc = 0;
+    } else if (word == enforce[idx]) {
+        if (!lost) *(volatile uint32_t *)(m + (a - base)) = permissive[idx];
+        tgc_log('I', comp, "%s: SELinux permissive (Goggles 2 selinux_enforcing at 0x%x)", who, (unsigned)a);
+        rc = 0;
+    } else {
+        tgc_log('W', comp, "%s: Goggles 2 selinux_enforcing at 0x%x is 0x%x, not the contract value; left alone",
+                who, (unsigned)a, (unsigned)word);
+    }
+    munmap(m, len);
+    close(fd);
+    return rc;
+}
+#else
+static int g2_permissive(const char *comp, const char *who) {
+    tgc_log('W', comp, "%s: no Goggles 2 SELinux switch in the contract; left alone", who);
+    return -1;
+}
+#endif
+
+int selinux_permissive(const char *comp, const char *who) { return g2_permissive(comp, who); }
+
+int selinux_enforcing(void) {
+#ifdef TG_HOST
+#if defined(TG_G2_SELINUX_BUILD_COUNT) && TG_G2_SELINUX_BUILD_COUNT > 0
+    static const uint32_t addrs[] = TG_G2_SELINUX_ADDRS, enforce[] = TG_G2_SELINUX_ENFORCE,
+                          permissive[] = TG_G2_SELINUX_PERMISSIVE;
+    char build[128];
+    plat_prop_get("ro.dji.build.version", build, sizeof build);
+    int idx = g2_build_index(build);
+    if (idx < 0) return -1;
+    char p[TGC_PATH_MAX];
+    P(p, TG_PATH_DEV_MEM);
+    int fd = open(p, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return -1;
+    uint8_t b[4];
+    int r = -1;
+    if (pread(fd, b, sizeof b, (off_t)addrs[idx]) == (ssize_t)sizeof b) {
+        uint32_t word = (uint32_t)b[0] | (uint32_t)b[1] << 8 | (uint32_t)b[2] << 16 | (uint32_t)b[3] << 24;
+        if (word == enforce[idx]) r = 1;
+        else if (word == permissive[idx]) r = 0;
+    }
+    close(fd);
+    /* TG_TEST_SELINUX_DENIED: as on the goggles under enforcing, where the read is denied, so the
+     * mode cannot be told while the store still says enforcing. */
+    if (getenv("TG_TEST_SELINUX_DENIED") && r == 1) r = -1;
+    return r;
+#else
+    return -1;
+#endif
+#else
+    char v[8] = "";
+    if (tgc_read("/sys/fs/selinux/enforce", v, sizeof v) <= 0) return -1;
+    return v[0] == '0' ? 0 : v[0] == '1' ? 1 : -1;
+#endif
+}
+
+#else
 
 int selinux_permissive(const char *comp, const char *who) {
     static const uint32_t addrs[] = TG_SELINUX_STATE, sigs[] = TG_SELINUX_SIGNATURE;
@@ -89,3 +208,5 @@ int selinux_enforcing(void) {
     return v[0] == '0' ? 0 : v[0] == '1' ? 1 : -1;
 #endif
 }
+
+#endif

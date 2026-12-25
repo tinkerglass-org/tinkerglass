@@ -172,11 +172,11 @@ test("Vite config loading does not bind the proxy port", async () => {
   }
 });
 
-function writeMod(dir: string, id: string, maturity: "stable" | "alpha" | "beta" = "stable", requires?: Record<string, string>) {
+function writeMod(dir: string, id: string, maturity: "stable" | "alpha" | "beta" = "stable", requires?: Record<string, string>,
+  platforms: Record<string, string> = { zv902: "1.0.1600" }) {
   mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, "mod.json"), JSON.stringify({
-    schema: 3, sdk: ">=1.0.0", id, name: id, version: "1.0.0", maturity,
-    platforms: { zv902: "1.0.1600" },
+    schema: 3, sdk: ">=1.0.0", id, name: id, version: "1.0.0", maturity, platforms,
     summary: "local", build: { preload: { src: ["main.c"] } }, ...(requires ? { requires } : {}),
   }));
 }
@@ -223,6 +223,17 @@ test("build selection gates tracked alpha mods but includes local checkouts", ()
     assert.deepEqual(selectBuildMods(project, { coreOnly: true }).map(({ manifest }) => manifest.id), ["core.menu"]);
     writeMod(join(project, "mods-external", "local"), "local", "alpha", { alpha: "^1.0.0" });
     assert.deepEqual(selectBuildMods(project, {}).map(({ manifest }) => manifest.id), ["core.menu", "alpha", "beta", "local"]);
+  } finally { rmSync(project, { recursive: true, force: true }); }
+});
+
+test("a build for one platform leaves mods without that platform out", () => {
+  const project = makeProjectRoot();
+  try {
+    writeMod(join(project, "mods", "g3only"), "g3only");
+    writeMod(join(project, "mods", "g2only"), "g2only", "stable", undefined, { zv900: "1.12.0" });
+    writeMod(join(project, "mods", "both"), "both", "stable", undefined, { zv902: "1.0.1600", zv900: "1.12.0" });
+    assert.deepEqual(selectBuildMods(project, {}).map(({ manifest }) => manifest.id), ["core.menu", "both", "g3only"]);
+    assert.deepEqual(selectBuildMods(project, { platform: "zv900" }).map(({ manifest }) => manifest.id), ["core.menu", "both", "g2only"]);
   } finally { rmSync(project, { recursive: true, force: true }); }
 });
 

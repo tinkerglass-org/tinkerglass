@@ -1,7 +1,7 @@
 // The firmware warning: shown on every page while connected goggles run a firmware other than
 // the tested one (untested, or not known at all), however the connection came about.
 import { platformName, type FirmwareInfo } from "#core/contract.ts";
-import { installsEnforcing } from "#core/selinux.ts";
+import { installsEnforcing, platformUnsupported } from "#core/selinux.ts";
 
 export interface FirmwareWarning {
   title: string;
@@ -9,6 +9,11 @@ export interface FirmwareWarning {
 }
 
 export function firmwareWarning(fw: FirmwareInfo | null, connected: boolean): FirmwareWarning | null {
+  if (connected && fw && !fw.platformSupported)
+    return {
+      title: fw.version ? `${platformName(fw.platform)} build ${fw.version} is not supported` : `${platformName(fw.platform)} is not supported`,
+      body: platformUnsupported(fw),
+    };
   if (!connected || !fw || fw.status === "supported") return null;
   const flat = installsEnforcing(fw)
     ? ` Support for the ${platformName(fw.platform)} is experimental.` : "";

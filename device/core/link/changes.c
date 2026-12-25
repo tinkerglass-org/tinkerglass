@@ -34,6 +34,11 @@ static void child_exec(char *const argv[], int domain) {
     signal(SIGPIPE, SIG_IGN);
     setsid();
 #ifndef TG_HOST
+#ifdef TG_LAYOUT_DATA
+    /* Goggles 2 has no dji_services domain for the host run: tgd runs from the ADB shell
+     * and spawns the modded UI in dji_glasses itself (session.c). */
+    (void)domain;
+#else
     if (domain) {
         int fd = open("/proc/self/attr/exec", O_WRONLY | O_CLOEXEC);
         if (fd < 0 || write(fd, TG_INIT_SESSION_DOMAIN, strlen(TG_INIT_SESSION_DOMAIN)) < 0) {
@@ -42,6 +47,7 @@ static void child_exec(char *const argv[], int domain) {
         }
         close(fd);
     }
+#endif
 #else
     (void)domain;
 #endif
@@ -355,8 +361,13 @@ void do_commit(const ctx *c, const tinkerglass_control_v1_Commit *q, response *r
                  tgd_current_dir(cur, sizeof cur) == 0 && !strcmp(cur, cm->dir)));
     if (mine) {
         r->which_body = tinkerglass_control_v1_Response_committed_tag;
-        tgc_path(p, sizeof p, TG_PATH_BOOT_RC);
-        cm->boot_start = !q->ram && tgc_exists(p);
+        if (tgd_layout_data()) {
+            /* the data layout has no boot rc: current/bin/tgd (required by commit) starts at power-on */
+            cm->boot_start = !q->ram;
+        } else {
+            tgc_path(p, sizeof p, TG_PATH_BOOT_RC);
+            cm->boot_start = !q->ram && tgc_exists(p);
+        }
     } else if (rc == 0) {
         set_msg(r, tinkerglass_control_v1_Code_CODE_FAILED, "the commit reported success but left no receipt for the current version");
     }
@@ -407,10 +418,12 @@ void do_rollback(const ctx *c, response *r) {
     rolled(r, cur, tgd1(c, r, bin, "rollback", NULL, 1));
 }
 
-/* Version dirs left on /vendor (busy ones an uninstall kept); with `tgd`, the first that has one. */
+/* Version dirs left under the install root (busy ones an uninstall kept); with `tgd`, the first
+ * that has one. */
 static int version_dirs(char *tgd, size_t n) {
     char root[TGC_PATH_MAX], p[TGC_PATH_MAX];
-    tgc_path(root, sizeof root, TG_PATH_VENDOR_ROOT);
+    if (tgd_layout_data()) tgd_root_path(root, sizeof root);
+    else tgc_path(root, sizeof root, TG_PATH_VENDOR_ROOT);
     DIR *d = opendir(root);
     if (!d) return 0;
     int count = 0;
@@ -462,7 +475,8 @@ void do_uninstall(const ctx *c, const tinkerglass_control_v1_Uninstall *q, respo
         if (tgc_tmp_dir(tmp, sizeof tmp) < 0) { set_msg(r, tinkerglass_control_v1_Code_CODE_IO, "temp folder: %s", strerror(errno)); return; }
         snprintf(copy, sizeof copy, "%s/tgd-leftover.%d", tmp, (int)getpid());
         if (tgc_copy_file(bin, copy, 0755) < 0) { set_msg(r, tinkerglass_control_v1_Code_CODE_IO, "cannot copy %s: %s", bin, strerror(errno)); return; }
-        lg('I', "uninstall with the tgd of %s, kept on /vendor by an earlier uninstall", bin);
+        if (tgd_layout_data()) lg('I', "uninstall with the tgd of %s, kept under %s by an earlier uninstall", bin, tgd_root_contract());
+        else lg('I', "uninstall with the tgd of %s, kept on /vendor by an earlier uninstall", bin);
         snprintf(bin, sizeof bin, "%s", copy);
     }
     int ram = tgd_is_ram();

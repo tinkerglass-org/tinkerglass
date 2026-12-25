@@ -2,7 +2,7 @@
 // (lib/firmware.ts): measured where possible, unknown when not.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { device, firmwareFromBuild, firmwareInfo } from "../../core/src/contract.ts";
+import { device, firmwareFromBuild, firmwareInfo, g2FirmwareInfoFromBuild } from "../../core/src/contract.ts";
 import type { SessionProgress } from "../../core/src/session.ts";
 import { firmwareWarning } from "../src/lib/firmware.ts";
 import { SLOW_S, TYPICAL, bytes, estimate, formatRemaining, timeline, uploadRate } from "../src/lib/progress.ts";
@@ -93,6 +93,19 @@ test("firmware warning: whenever connected goggles run anything but the tested f
   assert.match(firmwareWarning(firmwareInfo(null), true)!.title, /Unknown firmware/);
   assert.equal(firmwareWarning(firmwareInfo("01.00.1500"), false), null, "not connected: no warning");
   assert.equal(firmwareWarning(null, true), null, "not read yet");
+});
+
+test("firmware warning: Goggles 2 builds without a verified data-only runtime are named as read-only", () => {
+  const verified = g2FirmwareInfoFromBuild("10.00.81.84");
+  assert.equal(firmwareWarning(verified, true), null, "the verified G2 build is supported");
+  assert.equal(firmwareWarning(verified, false), null, "not connected: no warning");
+  const newer = g2FirmwareInfoFromBuild("10.00.81.97");
+  const warning = firmwareWarning(newer, true)!;
+  assert.equal(warning.title, "DJI Goggles 2 build 01.14.0000 is not supported");
+  assert.equal(warning.body, "DJI Goggles 2 build 10.00.81.97 has no verified data-only runtime or SELinux switch in this build; nothing was changed on the goggles.");
+  const unknown = g2FirmwareInfoFromBuild("10.00.99.99");
+  assert.equal(firmwareWarning(unknown, true)!.title, "DJI Goggles 2 is not supported");
+  assert.match(firmwareWarning(unknown, true)!.body, /no verified data-only runtime or SELinux switch|no verified data-only runtime build/);
 });
 
 test("a restart (no steps from the core) moves on with the session's phase", () => {

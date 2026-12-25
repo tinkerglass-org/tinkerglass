@@ -694,6 +694,7 @@ test("a start that looks fine early but never gets healthy is still rolled back"
   const f = await goggles();
   const first = await install(f.g, await bundle("0.1.0"), { mods: [], bootStart: false }, f.opts());
   writeFileSync(join(f.root, "ui.mode"), "late-crash");
+  writeFileSync(join(f.root, "ui.late_crash_s"), "0.25");   // die well before the 1.2 s health check
   let early = false;
   const res = await install(f.g, await bundle("0.2.0"), { mods: [], bootStart: false }, f.opts({ healthTimeoutMs: 15000, running: () => { early = true; } }));
   assert.equal(early, true, "the early report was seen");

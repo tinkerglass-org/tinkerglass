@@ -50,5 +50,12 @@
     "ssid_max": 32,
     "psk_min": 8,
     "psk_max": 63
+  },
+  "wifi_g2": {
+    "$comment": "Goggles 2 (zv900, TG_LAYOUT_DATA): the Broadcom bcmdhd driver (its firmware and NVRAM paths are built into the module, and it needs no board INI) and BusyBox udhcpd as the hotspot's DHCP server (no dnsmasq or hostapd_cli is installed; udhcpd's own pidfile is sent to /dev/null and the network program records the verified busybox pid/start). Hostapd and wpa_supplicant control requests go straight to their control sockets.",
+    "module_name": "bcmdhd",
+    "module": "/system/lib/modules/bcmdhd.ko",
+    "dhcp_server": "udhcpd",
+    "dhcp_lease_s": 43200
   }
 }

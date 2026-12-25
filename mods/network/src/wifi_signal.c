@@ -185,19 +185,21 @@ static void fill_freq_from_running(wifi_signal_t *s, const char *mode) {
  * was read, a cut-off list may hold a weaker station after the cut */
 static void signal_ap(const char *ifname, const char *peer, wifi_signal_t *s) {
     static char st[16384];
-    char sock[NET_PATH_MAX], arp[4096], mac[18] = "";
-    sys_sockets_dir(sock, sizeof sock);
-    const char *one[] = { TG_WIFI_HOSTAPD_CLI, "-p", sock, "-s", sock, "-i", ifname, "sta", mac, NULL };
-    const char *sta[] = { TG_WIFI_HOSTAPD_CLI, "-p", sock, "-s", sock, "-i", ifname, "all_sta", NULL };
-    const char *status[] = { TG_WIFI_HOSTAPD_CLI, "-p", sock, "-s", sock, "-i", ifname, "status", NULL };
+    char arp[4096], mac[18] = "";
     if (peer && *peer) {
         read_file(TG_WIFI_PROC_ARP, arp, sizeof arp);
         if (!mac_of_ip(arp, peer, ifname, mac)) mac[0] = 0;
     }
-    if (mac[0] && sys_run(one, TG_WIFI_SIGNAL_MS, st, sizeof st) == 0) parse_all_sta(st, mac, s);
-    if (!s->have_rssi && sys_run(sta, TG_WIFI_SIGNAL_MS, st, sizeof st) == 0 && strlen(st) < sizeof st - 1)
+    if (mac[0]) {
+        char cli[48], wire[48];
+        snprintf(cli, sizeof cli, "sta %s", mac);
+        snprintf(wire, sizeof wire, "STA %s", mac);
+        if (wifi_ctrl_request(ifname, TG_WIFI_HOSTAPD_CLI, cli, wire, st, sizeof st) == 0) parse_all_sta(st, mac, s);
+    }
+    if (!s->have_rssi && wifi_ctrl_request(ifname, TG_WIFI_HOSTAPD_CLI, "all_sta", "ALL_STA", st, sizeof st) == 0 &&
+        strlen(st) < sizeof st - 1)
         parse_all_sta(st, NULL, s);
-    if (sys_run(status, TG_WIFI_SIGNAL_MS, st, sizeof st) == 0) {
+    if (wifi_ctrl_request(ifname, TG_WIFI_HOSTAPD_CLI, "status", "STATUS", st, sizeof st) == 0) {
         int f;
         if (int_key(st, "freq", &f) && f > 0) s->freq_mhz = f;
     }

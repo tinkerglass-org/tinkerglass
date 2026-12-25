@@ -58,6 +58,8 @@ int iface_find(char *out, size_t n) {
 static int board_ini(char *err, size_t n) {
     static char buf[32768];
     char dst[NET_PATH_MAX], src[NET_PATH_MAX], dir[NET_PATH_MAX], fdpath[32];
+    /* Goggles 2's bcmdhd reads its firmware and NVRAM from fixed /vendor/firmware paths itself. */
+    if (wifi_g2_layout()) return 0;
     sys_path(dst, sizeof dst, "%s", TG_WIFI_BOARD_INI);
     if (access(dst, F_OK) == 0) return 0;
     sys_path(src, sizeof src, "%s", TG_WIFI_BOARD_INI_SOURCE);
@@ -83,21 +85,26 @@ static int module_loaded(const char *name) {
 }
 
 static int load_driver(char *err, size_t n) {
-    if (module_loaded(TG_WIFI_MODULE_NAME)) return 0;
+    const char *name = wifi_g2_layout() ? TG_WIFI_G2_MODULE_NAME : TG_WIFI_MODULE_NAME;
+    const char *module = wifi_g2_layout() ? TG_WIFI_G2_MODULE : TG_WIFI_MODULE;
+    if (module_loaded(name)) return 0;
     if (!module_loaded(TG_WIFI_MODULE_DEP_NAME)) {
         const char *dep[] = { TG_WIFI_INSMOD, TG_WIFI_MODULE_DEP, NULL };
         if (sys_step("loading " TG_WIFI_MODULE_DEP_NAME, dep, TG_WIFI_CMD_MS, err, n)) return -1;
     }
-    const char *drv[] = { TG_WIFI_INSMOD, TG_WIFI_MODULE, NULL };
-    return sys_step("loading " TG_WIFI_MODULE_NAME, drv, TG_WIFI_IFACE_WAIT_MS, err, n);
+    const char *drv[] = { TG_WIFI_INSMOD, module, NULL };
+    char what[64];
+    snprintf(what, sizeof what, "loading %s", name);
+    return sys_step(what, drv, TG_WIFI_IFACE_WAIT_MS, err, n);
 }
 
 static int wait_iface(char *out, size_t n, char *err, size_t en) {
     long long end = sys_ms() + TG_WIFI_IFACE_WAIT_MS;
+    const char *name = wifi_g2_layout() ? TG_WIFI_G2_MODULE_NAME : TG_WIFI_MODULE_NAME;
     while (iface_find(out, n) < 0) {
         if (sys_ms() >= end)
-            return net_fail(err, en, "no %s* interface within %d s of loading %s (kernel log: dmesg | grep sprd-wlan)",
-                             TG_WIFI_INTERFACE_PREFIX, TG_WIFI_IFACE_WAIT_MS / 1000, TG_WIFI_MODULE_NAME);
+            return net_fail(err, en, "no %s* interface within %d s of loading %s (kernel log: dmesg | grep %s)",
+                             TG_WIFI_INTERFACE_PREFIX, TG_WIFI_IFACE_WAIT_MS / 1000, name, wifi_g2_layout() ? "-i dhd" : "sprd-wlan");
         if (sys_nap(100)) return net_fail(err, en, "interrupted");
     }
     return 0;

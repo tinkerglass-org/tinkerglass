@@ -808,7 +808,7 @@ static int ap_devices(const char *ifname, char *out, size_t n) {
     size_t at = 0;
     int count = 0;
     out[0] = 0;
-    sys_run_path(p, sizeof p, "dnsmasq.leases");
+    sys_run_path(p, sizeof p, wifi_g2_layout() ? "udhcpd.leases" : "dnsmasq.leases");
     if (sys_read(p, leases, sizeof leases) < 0) leases[0] = 0;
     sys_path(p, sizeof p, "%s", TG_WIFI_PROC_ARP);
     if (sys_read(p, arp, sizeof arp) <= 0) return 0;

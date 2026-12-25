@@ -189,9 +189,9 @@ export function settingsText(mods: BundleMod[]): string {
 export async function makePlan(bundle: Bundle, sel: Selection, firmware: string | null, platform: string = targetPlatform()): Promise<Plan> {
   requireBundleFor(bundle, platform);
   const { mods, warnings } = resolveSelection(bundle, sel.mods, firmware, platform);
-  /* the boot rc is part of every version; it only runs when init parses it
-   * after the trigger set ctl.loadrc, and `tgd arm` is what plants that */
-  const bootRc = device.files.boot_rc;
+  /* the boot rc is part of versioned versions; it only runs when init parses it
+   * after the trigger set ctl.loadrc, and `tgd arm` is what plants that. The data-only layout
+   * (Goggles 2) has no boot.rc at all. */
   const files: StageFile[] = [];
   const take = (e: FileEntry) => {
     const data = bundle.files.get(e.path);
@@ -236,7 +236,7 @@ export async function makePlan(bundle: Bundle, sel: Selection, firmware: string 
   lines.push(`preload ${device.files.loader}`, ...preload.map((p) => `preload ${p}`));
   for (const m of mods) lines.push(`mod ${m.manifest.id} ${m.manifest.version} ${isCore(m.manifest.id) ? "core" : "mod"}`);
   for (const m of mods) lines.push(`dir ${dirName(m.manifest.id)}`);
-  lines.push(`boot_rc ${bootRc}`);
+  if (files.some((f) => f.path === device.files.boot_rc)) lines.push(`boot_rc ${device.files.boot_rc}`);
 
   return {
     version: bundle.meta.version, id, dir: `v${bundle.meta.version}-${id}`,
@@ -244,10 +244,15 @@ export async function makePlan(bundle: Bundle, sel: Selection, firmware: string 
   };
 }
 
-/** Default selection: every stable or beta mod marked default and targeting this platform. */
-export function defaultSelection(bundle: Bundle, platform: string = targetPlatform()): string[] {
+/** Default selection: every stable or beta mod marked default and targeting this platform; with a
+ *  firmware too, schema 3 mods that do not support it stay out. */
+export function defaultSelection(bundle: Bundle, target?: string | { platform: string; firmware: string | null }): string[] {
+  const platform = typeof target === "string" ? target : target?.platform ?? targetPlatform();
+  const firmware = typeof target === "object" && target ? target.firmware : null;
   return bundle.meta.mods
-    .filter((m) => !isCore(m.manifest.id) && m.manifest.default && !isAlpha(m.manifest) && modMaturity(m.manifest) !== "eol" && supportsPlatform(m.manifest, platform))
+    .filter((m) => !isCore(m.manifest.id) && m.manifest.default && !isAlpha(m.manifest) && modMaturity(m.manifest) !== "eol" &&
+      supportsPlatform(m.manifest, platform) &&
+      (!firmware || m.manifest.schema !== 3 || supportsFirmware(m.manifest, platform, firmware)))
     .map((m) => m.manifest.id);
 }
 

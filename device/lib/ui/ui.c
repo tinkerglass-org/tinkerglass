@@ -563,6 +563,8 @@ typedef struct __attribute__((packed)) {
     int32_t hoffset, voffset;
 } disp_blend_t;
 
+static int layout_data(void);
+
 static int hal_load(void) {
     static int done;
     if (done) return done > 0 ? 0 : -1;
@@ -628,7 +630,7 @@ static int screen_open(tg_ui *ui) {
         U32(d, 0x60) = LUMA;                    /* chroma offset */
         U32(d, 0x68) = TG_UI_H / 2;             /* chroma height */
         U32(d, 0x6c) = LUMA / 2;                /* chroma bytes */
-        U32(d, 0xb0) = 2;                       /* planes */
+        U32(d, layout_data() ? 0x80 : 0xb0) = 2;   /* planes (G2 duss_frame_buffer: +0x80) */
         ui->desc[i] = d;
         ui->va[i] = va;
     }
@@ -794,14 +796,139 @@ void tg_ui_motion(tg_ui *ui, int on) {
 
 /* ---- device: buttons ----------------------------------------------------- */
 
+#ifdef TG_LAYOUT_DATA
+static int layout_data(void) { return 1; }
+#else
+static int layout_data(void) { return 0; }
+#endif
+
 static const struct { const char *dev; int code; int key; } KEYMAP[] = {
     { TG_KEY_UP_DEV, TG_KEY_UP_CODE, TG_UI_UP },       { TG_KEY_DOWN_DEV, TG_KEY_DOWN_CODE, TG_UI_DOWN },
     { TG_KEY_LEFT_DEV, TG_KEY_LEFT_CODE, TG_UI_LEFT }, { TG_KEY_RIGHT_DEV, TG_KEY_RIGHT_CODE, TG_UI_RIGHT },
     { TG_KEY_OK_DEV, TG_KEY_OK_CODE, TG_UI_OK },       { TG_KEY_BACK_DEV, TG_KEY_BACK_CODE, TG_UI_BACK },
 };
 
+#ifdef TG_LAYOUT_DATA
+/* Goggles 2's touchpad (cyttsp5_mt, ABS_MT type B): tap = OK, swipe = a direction,
+ * two-finger tap = Back. The only Linux button (gpio_keys KEY_PROG3) is Back. */
+#define G2_SLOTS 10
+typedef struct {
+    int active, in_down, sx, sy, x, y;
+    long id;
+    int64_t t;
+} g2_slot;
+static struct {
+    g2_slot s[G2_SLOTS];
+    int cur, fingers, maxf, was;
+    int64_t t0;
+    /* The kernel keeps each slot's last absolute value: an unchanged initial position event is
+     * not repeated. Remember them so a tap starting where the last one ended still has a start. */
+    int last_x[G2_SLOTS], last_y[G2_SLOTS];
+    unsigned char have_x[G2_SLOTS], have_y[G2_SLOTS];
+} g2t;
+
+static void g2_touch_reset(void) {
+    memset(g2t.s, 0, sizeof g2t.s);
+    for (int i = 0; i < G2_SLOTS; i++) {
+        g2t.s[i].sx = g2t.s[i].sy = g2t.s[i].x = g2t.s[i].y = -1;
+    }
+    g2t.cur = g2t.fingers = g2t.maxf = g2t.was = 0;
+    g2t.t0 = 0;
+}
+
+static int g2_touch_event(const struct input_event *ev, int64_t now) {
+    if (ev->type == EV_ABS) {
+        int v = ev->value;
+        switch (ev->code) {
+        case ABS_MT_SLOT:
+            if (v >= 0 && v < G2_SLOTS) g2t.cur = v;
+            break;
+        case ABS_MT_TRACKING_ID: {
+            g2_slot *s = &g2t.s[g2t.cur];
+            if (v >= 0) {
+                if (!s->active) {
+                    s->active = 1;
+                    s->in_down = 1;
+                    s->sx = s->x = g2t.have_x[g2t.cur] ? g2t.last_x[g2t.cur] : -1;
+                    s->sy = s->y = g2t.have_y[g2t.cur] ? g2t.last_y[g2t.cur] : -1;
+                    s->t = now;
+                    s->id = v;
+                    if (++g2t.fingers > g2t.maxf) g2t.maxf = g2t.fingers;
+                    if (!g2t.t0) g2t.t0 = now;
+                    g2t.was = 1;
+                }
+            } else if (s->active) {
+                s->active = 0;
+                if (g2t.fingers > 0) g2t.fingers--;
+            }
+            break;
+        }
+        case ABS_MT_POSITION_X:
+        case ABS_MT_POSITION_Y: {
+            g2_slot *s = &g2t.s[g2t.cur];
+            if (s->active) {
+                if (ev->code == ABS_MT_POSITION_X) {
+                    if (s->in_down || s->sx < 0) s->sx = v;
+                    s->x = v;
+                    g2t.last_x[g2t.cur] = v;
+                    g2t.have_x[g2t.cur] = 1;
+                } else {
+                    if (s->in_down || s->sy < 0) s->sy = v;
+                    s->y = v;
+                    g2t.last_y[g2t.cur] = v;
+                    g2t.have_y[g2t.cur] = 1;
+                }
+            }
+            break;
+        }
+        }
+    } else if (ev->type == EV_SYN && ev->code == SYN_REPORT && g2t.was && g2t.fingers == 0) {
+        int key = 0;
+        int64_t dt = now - g2t.t0;
+        g2_slot *p = NULL;
+        int moved = 0;
+        for (int i = 0; i < G2_SLOTS; i++) {
+            g2_slot *s = &g2t.s[i];
+            if (s->sx < 0 && s->sy < 0) continue;
+            if (!p) p = s;
+            int dx = s->sx >= 0 && s->x >= 0 ? s->x - s->sx : 0;
+            int dy = s->sy >= 0 && s->y >= 0 ? s->y - s->sy : 0;
+            if (dx < 0) dx = -dx;
+            if (dy < 0) dy = -dy;
+            if (dx > moved) moved = dx;
+            if (dy > moved) moved = dy;
+        }
+        if (g2t.maxf >= 2) {
+            if (dt <= TG_G2_KEY_TOUCH_TAP_MS && moved <= TG_G2_KEY_TOUCH_TAP_PX) key = TG_UI_BACK;
+        } else if (p) {
+            int dx = p->sx >= 0 && p->x >= 0 ? p->x - p->sx : 0;
+            int dy = p->sy >= 0 && p->y >= 0 ? p->y - p->sy : 0;
+            int ax = dx < 0 ? -dx : dx, ay = dy < 0 ? -dy : dy;
+            if (dt <= TG_G2_KEY_TOUCH_SWIPE_MS &&
+                (ax >= TG_G2_KEY_TOUCH_SWIPE_PX || ay >= TG_G2_KEY_TOUCH_SWIPE_PX))
+                key = ax >= ay ? (dx < 0 ? TG_UI_LEFT : TG_UI_RIGHT) : (dy < 0 ? TG_UI_UP : TG_UI_DOWN);
+            else if (dt <= TG_G2_KEY_TOUCH_TAP_MS && ax <= TG_G2_KEY_TOUCH_TAP_PX && ay <= TG_G2_KEY_TOUCH_TAP_PX)
+                key = TG_UI_OK;
+        }
+        g2_touch_reset();
+        return key;
+    } else if (ev->type == EV_SYN && ev->code == SYN_REPORT) {
+        for (int i = 0; i < G2_SLOTS; i++) if (g2t.s[i].active) g2t.s[i].in_down = 0;
+    }
+    return 0;
+}
+
+static int g_g2_keys;
+#endif
+
 static int keys_open(tg_ui *ui) {
+#ifdef TG_LAYOUT_DATA
+    const char *devs[2] = { TG_G2_KEY_BUTTON_DEV, TG_G2_KEY_TOUCH_DEV };
+    g_g2_keys = 1;
+    g2_touch_reset();
+#else
     const char *devs[2] = { TG_KEY_BACK_DEV, TG_KEY_UP_DEV };
+#endif
     for (int i = 0; i < 2; i++) {
         char p[64];
         snprintf(p, sizeof p, "%s/%s", TG_PATH_INPUT_DIR, devs[i]);
@@ -811,6 +938,18 @@ static int keys_open(tg_ui *ui) {
          * enforcing the grab is refused and core.display keeps the keys from the hidden UI */
         if (ioctl(ui->key_fd[i], EVIOCGRAB, 1) < 0) ui_log(ui, 'I', "no grab on %s (%s): core.display filters the UI's keys", p, strerror(errno));
     }
+#ifdef TG_LAYOUT_DATA
+    /* The kernel drops an initial coordinate equal to the slot's last value; start from it. */
+    struct input_absinfo ai;
+    if (ioctl(ui->key_fd[1], EVIOCGABS(ABS_MT_POSITION_X), &ai) == 0) {
+        g2t.last_x[0] = ai.value;
+        g2t.have_x[0] = 1;
+    }
+    if (ioctl(ui->key_fd[1], EVIOCGABS(ABS_MT_POSITION_Y), &ai) == 0) {
+        g2t.last_y[0] = ai.value;
+        g2t.have_y[0] = 1;
+    }
+#endif
     if (ui->motion) motion_open(ui);
     return 0;
 }
@@ -879,7 +1018,50 @@ static int motion_read(tg_ui *ui, int dev) {
     return moved ? pointer_event(ui, ui->touch.x, ui->touch.y, 0) : TG_UI_NONE;
 }
 
+#ifdef TG_LAYOUT_DATA
+static int key_next_data(tg_ui *ui, int timeout_ms) {
+    int64_t end = timeout_ms < 0 ? -1 : tgc_mono_ms() + timeout_ms;
+    while (!g_stop) {
+        answer_screencap(ui);
+        ui_state_poll(ui);
+        int64_t now = tgc_mono_ms();
+        if (ui->back_down_ms[0] && now - ui->back_down_ms[0] >= 1500) { ui->back_down_ms[0] = 0; return UI_KEY_BACK_HELD; }
+        if (end >= 0 && now >= end) return TG_UI_NONE;
+        struct pollfd pf[2] = { { ui->key_fd[0], POLLIN, 0 }, { ui->key_fd[1], POLLIN, 0 } };
+        int wait = end >= 0 && end - now < 100 ? (int)(end - now) : 100;
+        int r = poll(pf, 2, wait);
+        if (r < 0 && errno != EINTR) return TG_UI_EXIT;
+        if (r <= 0) continue;
+        for (int i = 0; i < 2; i++) {
+            if (pf[i].revents & (POLLERR | POLLHUP | POLLNVAL)) return TG_UI_EXIT;
+            if (!(pf[i].revents & POLLIN)) continue;
+            struct input_event ev;
+            while (read(ui->key_fd[i], &ev, sizeof ev) == (ssize_t)sizeof ev) {
+                int key = 0;
+                if (i == 0 && ev.type == EV_KEY && ev.code == TG_G2_KEY_BUTTON_CODE) {
+                    if (ev.value == 1) ui->back_down_ms[0] = tgc_mono_ms();
+                    else if (ev.value == 0 && ui->back_down_ms[0]) { ui->back_down_ms[0] = 0; key = TG_UI_BACK; }
+                } else if (i == 1) {
+                    key = g2_touch_event(&ev, tgc_mono_ms());
+                }
+                if (!key) continue;
+                if (tgc_mono_ms() - ui->opened_ms < 400) {   /* the press that opened us */
+                    ui->st_dropped++;
+                    ui_state_flush(ui);
+                    continue;
+                }
+                return key;
+            }
+        }
+    }
+    return TG_UI_EXIT;
+}
+#endif
+
 static int key_next(tg_ui *ui, int timeout_ms) {
+#ifdef TG_LAYOUT_DATA
+    if (g_g2_keys) return key_next_data(ui, timeout_ms);
+#endif
     int64_t end = timeout_ms < 0 ? -1 : tgc_mono_ms() + timeout_ms;
     const char *devs[2] = { TG_KEY_BACK_DEV, TG_KEY_UP_DEV };
     while (!g_stop) {

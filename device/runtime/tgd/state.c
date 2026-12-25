@@ -30,6 +30,19 @@ int tgd_fail(const char *fmt, ...) {
     return 1;
 }
 
+int tgd_layout_data(void) {
+#ifdef TG_LAYOUT_DATA
+    return 1;
+#else
+    return 0;
+#endif
+}
+
+const char *tgd_root_contract(void) { return tgd_layout_data() ? TG_PATH_DATA_ROOT : TG_PATH_VENDOR_ROOT; }
+const char *tgd_current_contract(void) { return tgd_layout_data() ? TG_PATH_DATA_CURRENT : TG_PATH_CURRENT; }
+void tgd_root_path(char *out, size_t n) { tgc_path(out, n, tgd_root_contract()); }
+void tgd_current_path(char *out, size_t n) { tgc_path(out, n, tgd_current_contract()); }
+
 int tgd_current_dir(char *out, int n) {
     char cur[TGC_PATH_MAX], target[TGC_PATH_MAX];
     out[0] = 0;
@@ -40,7 +53,7 @@ int tgd_current_dir(char *out, int n) {
     if (tgc_exists(cur)) snprintf(out, (size_t)n, "%s", TG_PATH_CURRENT);
     return 0;
 #endif
-    P(cur, TG_PATH_CURRENT);
+    tgd_current_path(cur, sizeof cur);
     ssize_t r = readlink(cur, target, sizeof target);
     if (r < 0) return errno == ENOENT ? 0 : -1;
     /* swap_current writes a bare version dir name; anything else is not ours to interpret */
@@ -55,13 +68,13 @@ int tgd_version_path(char *out, size_t n) {
     char cur[128];
     if (tgd_current_dir(cur, sizeof cur) < 0 || !cur[0]) return -1;
     if (cur[0] == '/') tgc_path(out, n, cur);
-    else tgc_join(out, n, TG_PATH_VENDOR_ROOT, cur);
+    else tgc_join(out, n, tgd_root_contract(), cur);
     return 0;
 }
 
 int tgd_lock_vendor(int flags) {
     char vm[TGC_PATH_MAX];
-#ifdef TG_FLAT
+#if defined(TG_FLAT) || defined(TG_LAYOUT_DATA)
     tgc_path(vm, sizeof vm, TG_PATH_DATA_ROOT);   /* ours; under enforcing nothing is known of /vendor's lock */
 #else
     tgc_path(vm, sizeof vm, TG_PATH_VENDOR_MOUNT);
@@ -75,7 +88,7 @@ int tgd_lock_vendor(int flags) {
 
 int tgd_load_current(idx_t *x, char *err, int errlen) {
     char p[TGC_PATH_MAX];
-    PJ(p, TG_PATH_CURRENT, TG_FILE_INDEX);
+    PJ(p, tgd_current_contract(), TG_FILE_INDEX);
     return idx_load(x, p, err, errlen);
 }
 
@@ -163,7 +176,7 @@ void tgd_status_fill(tgd_status *st) {
     static __thread idx_t x;        /* large: not on the stack; per thread, core.link serves both interfaces at once */
     char err[200];
     /* any version's index: the host's server reads older installs too (an SDK check is the start's) */
-    PJ(p, TG_PATH_CURRENT, TG_FILE_INDEX);
+    PJ(p, tgd_current_contract(), TG_FILE_INDEX);
     st->installed = idx_read(&x, p, err, sizeof err) == 0;
     tgd_current_dir(cur, sizeof cur);
     if (st->installed) {
@@ -184,7 +197,7 @@ void tgd_status_fill(tgd_status *st) {
     st->ram = tgd_is_ram();
 
     /* other version dirs (a previous one waits for finalize/rollback) */
-    P(p, TG_PATH_VENDOR_ROOT);
+    tgd_root_path(p, sizeof p);
     DIR *d = opendir(p);
     if (d) {
         struct dirent *e;
@@ -193,8 +206,12 @@ void tgd_status_fill(tgd_status *st) {
         closedir(d);
     }
 
-    P(p, TG_PATH_BOOT_RC);
-    st->boot_start_installed = tgc_exists(p);
+    int boot_installed = tgd_layout_data();
+    if (!boot_installed) {
+        P(p, TG_PATH_BOOT_RC);
+        boot_installed = tgc_exists(p);
+    }
+    st->boot_start_installed = boot_installed;
     if ((st->has_boot_trigger = boot_trigger_readable())) st->boot_trigger = boot_trigger_present();
     PJ(p, TG_PATH_STATE, TG_FILE_ARMED);
     st->armed = tgc_exists(p);
@@ -225,14 +242,15 @@ void tgd_status_fill(tgd_status *st) {
         st->session.has_health = read_health(&st->session.health);
     }
     plat_service_state(TG_INIT_UI_SERVICE, st->stock_ui, sizeof st->stock_ui);
-    int ro = plat_is_ro(TG_PATH_VENDOR_MOUNT);
+    int ro = tgd_layout_data() ? -1 : plat_is_ro(TG_PATH_VENDOR_MOUNT);
     st->has_vendor_ro = ro == 0 || ro == 1;
     st->vendor_ro = ro == 1;
 }
 
 
 int tgd_is_ram(void) {
+    if (tgd_layout_data()) return 0;
     char root[TGC_PATH_MAX];
-    P(root, TG_PATH_VENDOR_ROOT);
+    tgd_root_path(root, sizeof root);
     return plat_is_tmpfs(root);
 }

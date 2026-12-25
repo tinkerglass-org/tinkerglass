@@ -6,6 +6,7 @@
  *   put <line>    a writer's request
  *   from <writer> <line>   that writer's request (the console is "settings", its key core.display's "display")
  *   race <line>   a writer's request, left while the next take reads one
+ *   load          read the menu file for TG_CURRENT_DIR; "loaded <n>" and each id, icon, run
  *   shrink <w> <h> <maxw> <maxh> <RRGGBBAA>...   scales that icon: "<w> <h> <RRGGBBAA>..."
  *   take          one turn of the worker; "taken"
  *   wake <line>   that request, published 200 ms into a wait of 5 s: "woken" when it ends the wait, else "slept"
@@ -105,6 +106,11 @@ int main(int argc, char **argv) {
             for (int i = 0; i < n[0] * n[1]; i++)
                 printf(" %02x%02x%02x%02x", g_icon_buf[i * 4], g_icon_buf[i * 4 + 1], g_icon_buf[i * 4 + 2], g_icon_buf[i * 4 + 3]);
             printf("\n");
+        } else if (!strcmp(line, "load")) {
+            load_menu_file();
+            printf("loaded %d\n", g_nslots);
+            for (int i = 0; i < g_nslots; i++)
+                printf("%s\t%s\t%s\n", g_slots[i].id, g_slots[i].icon, g_slots[i].run);
         } else if (!strncmp(line, "put ", 4)) put(line + 4);
         else if (!strncmp(line, "from ", 5) && strchr(line + 5, ' ')) {
             char *writer = line + 5, *rest = strchr(writer, ' ');

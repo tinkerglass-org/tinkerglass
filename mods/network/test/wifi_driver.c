@@ -71,6 +71,10 @@ int main(int argc, char **argv) {
     } else if (!strcmp(cmd, "assoc") && argc == 3) {
         int lo, hi, mhz = join_freq(argv[2], &lo, &hi);
         printf("associated=%d freq=%d\n", join_associated(argv[2]), mhz);
+    } else if (!strcmp(cmd, "signal") && argc >= 4) {
+        wifi_signal_t s;
+        wifi_signal(argv[2], argv[3], argc > 4 ? argv[4] : NULL, &s);
+        printf("rssi=%d have=%d freq=%d error=%s\n", s.rssi, s.have_rssi, s.freq_mhz, s.error);
     } else if (!strcmp(cmd, "dhcp")) {
         printf("rc=%d\n", wifi_dhcp_event(argc - 1, argv + 1));
     } else if (!strcmp(cmd, "seen") && argc == 5) {

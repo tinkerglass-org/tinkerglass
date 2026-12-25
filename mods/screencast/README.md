@@ -15,6 +15,9 @@ The drone's video on a PC, over USB or the network (Wi-Fi, through the Network m
   is about 125 Mbit/s and arrives with about 30 ms of delay. The bridge keeps only the newest
   frame when the PC is behind.
 
+Status: Goggles 3 with firmware 01.00.1600 only. Goggles 2 (`zv900`) is not supported: it has
+no tinkerglass USB mode/control link, and the media channel/plane paths are G3-specific.
+
 ## Use
 
 ```sh

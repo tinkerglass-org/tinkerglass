@@ -2,7 +2,7 @@
   import { onDestroy } from "svelte";
   import { resolve } from "$app/paths";
   import { app } from "#web/app.svelte.ts";
-  import { INTERACTIVE_SHELL } from "#core/contract.ts";
+  import { device, INTERACTIVE_SHELL } from "#core/contract.ts";
   import type { ShellSession } from "#core/link.ts";
   import Icon from "./Icon.svelte";
   import Remote from "./Remote.svelte";
@@ -91,8 +91,7 @@
     <h3><Icon name="terminal" size={18} /> Developer</h3>
     <span class="small muted mono">tgd {app.status?.tgd} · {app.g?.via === "usb" ? "USB link" : app.dev?.label ?? "ADB"}{app.status?.ram ? " · temporary install" : ""}</span>
   </div>
-  <p class="small muted">Installs go to <code>/vendor/tinkerglass</code> (a try: a RAM overlay over it), settings and data to
-    <code>/data/tinkerglass</code>. Sessions run in the stock UI's SELinux domain, permissive (connecting switches goggles that booted stock).
+  <p class="small muted">Installs go to <code>{app.backend.kind === "data" ? device.paths.data_root : app.backend.kind === "flat" ? (app.fw?.flat?.data_current ?? device.paths.data_root) : device.paths.vendor_root}</code>{app.backend.kind === "data" ? " (data-only; no /vendor writes)" : app.backend.kind === "flat" ? " (flat runtime)" : " (a try: a RAM overlay over it)"}, settings and data to <code>{device.paths.data_root}</code>. {app.backend.kind === "data" ? "Goggles 2 sessions launch the UI in the dji_glasses domain; there is no USB mode." : "Sessions run in the stock UI's SELinux domain, permissive (connecting switches goggles that booted stock)."}
     <a href={resolve("/app/diagnostics")}>Diagnostics</a></p>
 
   <label class="check small">

@@ -50,9 +50,45 @@ interface PlatformFirmware {
 /** A platform's dji_blackbox ADB command (Goggles N3: no WMS ADB command). */
 export type BlackboxConfig = NonNullable<PlatformFirmware["blackbox"]>;
 
+export interface G2SelinuxBuild {
+  address: string;
+  width: number;
+  enforce: number;
+  permissive: number;
+}
+
+export interface G2RootInfo {
+  platform: string;
+  name: string;
+  product: string;
+  marker: string;
+  duml: {
+    sender: number;
+    version_target: number;
+    wireless_target: number;
+    version_cmd: [number, number];
+    get_ssid: [number, number];
+    set_ssid: [number, number];
+    minor_offset: number;
+    root_build: number;
+    max_name: number;
+    ignore: [number, number][];
+  };
+  builds: Record<string, { version: string; build: string; root: boolean }>;
+  android_builds: Record<string, string>;
+  selinux: { builds: Record<string, G2SelinuxBuild> };
+  steps: { name: string; pause_ms: number }[];
+  restore_pause_ms: number;
+  window_ms: number;
+  probe_ms: number;
+}
+
+/** Goggles 2 root-ADB procedure in stock USB mode (contract/firmware.json g2). */
+export const g2Root = (firmware as unknown as { g2: G2RootInfo }).g2;
+
 const platforms = firmware.platforms as Record<string, PlatformFirmware>;
 
-/** Platform IDs declared in contract/firmware.json (e.g. "zv902", "zv300"). */
+/** Platform IDs declared in contract/firmware.json (e.g. "zv902", "zv300", "zv900"). */
 export const KNOWN_PLATFORMS: readonly string[] = Object.keys(platforms);
 
 /** The platform this build targets: TG_PLATFORM when set (a build for another platform), else
@@ -95,17 +131,29 @@ export interface FirmwareInfo {
   blackbox: BlackboxConfig | null;
   selinuxState: string[];
   selinuxEnforceOffset: number;
-  /** "versioned" = tgd swaps /vendor/tinkerglass/v<version>-<id> (zv902); "vendor_flat" = flat /vendor files on enforcing goggles (zv300) */
-  installLayout: "versioned" | "vendor_flat";
+  /** "versioned" = tgd swaps /vendor/tinkerglass/v<version>-<id> (zv902); "vendor_flat" = flat /vendor files on enforcing goggles (zv300); "data" = Goggles 2 data-only runtime under /data/tinkerglass with current symlink */
+  installLayout: "versioned" | "vendor_flat" | "data";
   flat: FlatInstallConfig | null;
+  /** the Android build of the firmware entry (ro.dji.build.version), when known */
+  build: string | null;
+  /** whether this build can install and run its runtime on the platform/firmware */
+  platformSupported: boolean;
   /** whether init on this firmware reads our .rc (boot start possible) */
   bootStart: boolean;
   bootStartNote?: string;
 }
 
+/** Whether a Goggles 2 Android build has a verified data-only runtime (the build-scoped SELinux
+ *  switch in contract/firmware.json). Other G2 builds stay read-only. */
+export function g2BuildSupported(build: string | null | undefined): boolean {
+  return !!build && Object.hasOwn(g2Root.selinux.builds, build.split("|")[0].trim());
+}
+
 export function firmwareInfo(version: string | null, platform: string = targetPlatform()): FirmwareInfo {
   const p = platforms[platform];
   const e = version ? p?.firmware[version] : undefined;
+  const build = e?.build ?? null;
+  const installLayout = p?.install === "vendor_flat" ? "vendor_flat" : p?.install === "data" ? "data" : "versioned";
   return {
     platform,
     version,
@@ -116,10 +164,52 @@ export function firmwareInfo(version: string | null, platform: string = targetPl
     blackbox: p?.blackbox ?? null,
     selinuxState: p?.selinux_state ?? [],
     selinuxEnforceOffset: firmware.selinux_enforce_offset,
-    installLayout: p?.install === "vendor_flat" ? "vendor_flat" : "versioned",
+    installLayout,
     flat: p?.install_flat ?? null,
+    build,
+    platformSupported: !!p && (installLayout !== "data" || g2BuildSupported(build)),
     bootStart: e?.boot_start === true,
     bootStartNote: e ? e.boot_start_note : "untested firmware",
+  };
+}
+
+/** Firmware info for Goggles 2's stock-mode root procedure, from its DUML build field. */
+export function g2FirmwareInfo(build: number | null): FirmwareInfo {
+  const entry = build === null ? undefined : g2Root.builds[String(build)];
+  const base = firmwareInfo(entry?.version ?? null, g2Root.platform);
+  return {
+    ...base,
+    build: entry?.build ?? null,
+    status: entry ? "untested" : "unknown",
+    latest: g2Root.builds[String(g2Root.duml.root_build)]?.version ?? base.latest,
+    platformSupported: false,
+    installLayout: "data",
+    bootStart: false,
+    bootStartNote: entry?.root
+      ? `${g2Root.name} root ADB is prepared through ${g2Root.marker}; it needs a power-cycle`
+      : `${g2Root.name} has no tinkerglass runtime in this build`,
+  };
+}
+
+/** Firmware info for a rooted Goggles 2 from ro.dji.build.version. */
+export function g2FirmwareInfoFromBuild(build: string): FirmwareInfo {
+  const head = build.split("|")[0].trim();
+  const version = head ? g2Root.android_builds[head] ?? null : null;
+  const runtime = g2BuildSupported(head);
+  const supportedVersion = Object.entries(g2Root.android_builds)
+    .filter(([b]) => Object.hasOwn(g2Root.selinux.builds, b)).map(([, v]) => v).at(-1) ?? null;
+  return {
+    ...g2FirmwareInfo(null),
+    version,
+    status: runtime ? "supported" : version ? "untested" : "unknown",
+    build: head || null,
+    platformSupported: runtime,
+    installLayout: "data",
+    bootStart: runtime,
+    latest: supportedVersion ?? version ?? g2FirmwareInfo(null).latest,
+    bootStartNote: runtime
+      ? `${g2Root.name} ${version ?? head}: data-only runtime under ${device.paths.data_root}; the /cache/upgrade_test trigger starts it once boot start is armed`
+      : `${g2Root.name} build ${head || "unknown"} has no verified data-only runtime in this build`,
   };
 }
 
@@ -135,6 +225,23 @@ export const BUILD_ID_SH = device.init.build_properties.map((p) => `$(getprop ${
 export const flatLayoutAt = (dir: string | undefined): FlatInstallConfig | null =>
   Object.values(platforms).find((p) => p.install_flat?.data_current === dir)?.install_flat ?? null;
 
+export const TGD = `${device.paths.current}/${device.files.tgd}`;
+
+/** Where a platform's version directories live: /vendor/tinkerglass on Goggles 3, /data/tinkerglass
+ *  on the Goggles 2 data-only runtime, the data current symlink on the N3 flat layout. */
+export const versionRoot = (fw?: Pick<FirmwareInfo, "installLayout" | "flat"> | null): string => {
+  if (fw?.installLayout === "data") return device.paths.data_root;
+  if (fw?.installLayout === "vendor_flat") return fw.flat?.data_current ?? device.paths.data_current;
+  return device.paths.vendor_root;
+};
+
+/** The tgd binary of the installed current version for a platform. */
+export const tgdPath = (fw?: Pick<FirmwareInfo, "installLayout" | "flat"> | null): string => {
+  if (fw?.installLayout === "data") return `${device.paths.data_current}/${device.files.tgd}`;
+  if (fw?.installLayout === "vendor_flat") return fw.flat ? `${fw.flat.vendor_prefix}tgd` : TGD;
+  return TGD;
+};
+
 /** The command for an interactive root shell (web terminal, `tg dev shell` without a command).
  * DJI's /system/etc/mkshrc, which every interactive mksh runs, loops on `check_secure_debug` on
  * production units ("[sec_debug_state:206] secure debug value 0x0") and waits for a debug
@@ -148,9 +255,9 @@ export function firmwareFromBuild(build: string, platform: string = targetPlatfo
   const head = build.split("|")[0].trim();
   if (!head) return null;
   const fw = platforms[platform]?.firmware;
-  if (!fw) return null;
-  for (const [formal, e] of Object.entries(fw))
+  if (fw) for (const [formal, e] of Object.entries(fw))
     if (e.build && e.build === head) return formal;
+  if (platform === g2Root.platform) return g2Root.android_builds[head] ?? null;
   return null;
 }
 

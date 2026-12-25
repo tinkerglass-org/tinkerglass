@@ -20,6 +20,16 @@
 /* Print {"ok":false,"error":...} and return 1. */
 int tgd_fail(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 
+/* 1 when this tgd is built for the Goggles 2 data-only layout (TG_LAYOUT_DATA): versions live under
+ * TG_PATH_DATA_ROOT with TG_PATH_DATA_CURRENT as the current symlink, never under /vendor. */
+int tgd_layout_data(void);
+/* The contract's install root and current symlink for this build's layout. */
+const char *tgd_root_contract(void);
+const char *tgd_current_contract(void);
+/* The same, as real paths on this host/device (tgc_path). */
+void tgd_root_path(char *out, size_t n);
+void tgd_current_path(char *out, size_t n);
+
 /* The status as the control protocol has it (TgdStatus); error set when the state is not
  * readable from this domain (state.c). */
 struct _tinkerglass_control_v1_TgdStatus;

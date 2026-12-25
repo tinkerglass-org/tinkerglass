@@ -1,0 +1,61 @@
+// The generated platform contract header: G3/N3 stay as before, zv900 gets the data layout,
+// its paths, build-scoped SELinux switch and Goggles 2 input keys.
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { test } from "node:test";
+import { device } from "../../core/src/contract.ts";
+import { genHeader, HEADER_PATH } from "../src/gen.ts";
+
+const root = join(import.meta.dirname, "../../..");
+
+test("the committed default (Goggles 3) contract header is current", () => {
+  assert.equal(readFileSync(join(root, HEADER_PATH), "utf8"), genHeader(device.platform));
+});
+
+test("Goggles 3 and N3 headers do not carry the Goggles 2 data layout or G2 macros", () => {
+  for (const platform of ["zv902", "zv300"]) {
+    const h = genHeader(platform);
+    assert.doesNotMatch(h, /^#define TG_LAYOUT_DATA 1$/m, platform);
+    assert.doesNotMatch(h, /^#define TG_G2_/m, platform);
+  }
+  const g3 = genHeader("zv902");
+  assert.match(g3, /^#define TG_PATH_CURRENT "\/vendor\/tinkerglass\/current"$/m);
+  assert.match(g3, /^#define TG_PATH_VENDOR_ROOT "\/vendor\/tinkerglass"$/m);
+  assert.match(g3, /^#define TG_PATH_DATA_CURRENT "\/data\/tinkerglass\/current"$/m);
+  assert.match(g3, /^#define TG_INIT_AUDIO_SERVICE_PROPERTY "dji\.audio_service"$/m);
+  const n3 = genHeader("zv300");
+  assert.match(n3, /^#define TG_FLAT 1$/m);
+  assert.match(n3, /^#define TG_PATH_CURRENT "\/data\/tinkerglass\/current"$/m);
+});
+
+test("the zv900 header selects the data layout, data paths, G2 SELinux builds and keys", () => {
+  const h = genHeader("zv900");
+  assert.match(h, /^#define TG_PLATFORM "zv900"$/m);
+  assert.match(h, /^#define TG_LAYOUT_DATA 1$/m);
+  assert.doesNotMatch(h, /^#define TG_FLAT 1$/m);
+  assert.match(h, /^#define TG_PATH_CURRENT "\/data\/tinkerglass\/current"$/m);
+  assert.match(h, /^#define TG_PATH_VENDOR_ROOT "\/data\/tinkerglass"$/m);
+  assert.match(h, /^#define TG_PATH_DATA_ROOT "\/data\/tinkerglass"$/m);
+  assert.match(h, /^#define TG_PATH_DATA_CURRENT "\/data\/tinkerglass\/current"$/m);
+  assert.match(h, /^#define TG_PATH_BOOT_MUSIC_MARKER "\/tmp\/boot_music_play_done"$/m);
+  assert.match(h, /^#define TG_PATH_MUTE_SOUND "\/cache\/mute_sound"$/m);
+  assert.match(h, /^#define TG_PATH_GFLY_DIR "\/blackbox\/gls_flyctrl"$/m);
+  assert.match(h, /^#define TG_PATH_FG_PM_CONTROL "\/sys\/bus\/platform\/devices\/f2600000\.fg_pm\/power\/control"$/m);
+
+  assert.match(h, /^#define TG_G2_SELINUX_BUILD_COUNT 1$/m);
+  assert.match(h, /^#define TG_G2_SELINUX_BUILDS \{ "10\.00\.81\.84" \}$/m);
+  assert.match(h, /^#define TG_G2_SELINUX_ADDRS \{ 0x12c85b4u \}$/m);
+  assert.match(h, /^#define TG_G2_SELINUX_ENFORCE \{ 1u \}$/m);
+  assert.match(h, /^#define TG_G2_SELINUX_PERMISSIVE \{ 0u \}$/m);
+  assert.match(h, /^#define TG_G2_KEY_BUTTON_DEV "event0"$/m);
+  assert.match(h, /^#define TG_G2_KEY_BUTTON_TYPE 1$/m);
+  assert.match(h, /^#define TG_G2_KEY_BUTTON_CODE 202$/m);
+  assert.match(h, /^#define TG_G2_KEY_TOUCH_DEV "event7"$/m);
+  assert.match(h, /^#define TG_G2_KEY_TOUCH_TYPE 3$/m);
+  assert.match(h, /^#define TG_G2_KEY_TOUCH_MAX 1319$/m);
+  assert.match(h, /^#define TG_G2_KEY_TOUCH_TAP_PX 40$/m);
+  assert.match(h, /^#define TG_G2_KEY_TOUCH_SWIPE_PX 120$/m);
+  assert.match(h, /^#define TG_G2_KEY_TOUCH_TAP_MS 1200$/m);
+  assert.match(h, /^#define TG_G2_KEY_TOUCH_SWIPE_MS 2000$/m);
+});

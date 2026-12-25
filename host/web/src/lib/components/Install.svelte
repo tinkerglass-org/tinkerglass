@@ -63,6 +63,13 @@
       <span>There is no "Try" on them: an install stays until you uninstall it. If the new version does not start, the previous one comes back by itself.</span>
     </div>
   {/if}
+  {#if app.backend.kind === "data"}
+    <div class="note plain">
+      <Icon name="info" />
+      <strong>Data-only runtime.</strong>
+      <span>Installs live under /data/tinkerglass; nothing is written to /vendor. There is no "Try": an install stays until you uninstall it, and a failed start rolls back to the previous version by itself.</span>
+    </div>
+  {/if}
   {#if !reinstall}
     <ExperimentalWarning />
   {/if}

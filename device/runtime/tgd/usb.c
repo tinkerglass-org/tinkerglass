@@ -57,6 +57,7 @@ static const char *const EPS[] = {
 static void setting_path(char *p, size_t n) { tgc_join(p, n, TG_PATH_STATE, TG_FILE_USB_MODE); }
 
 int usb_mode_enabled(void) {
+    if (tgd_layout_data()) return 0;
     char p[TGC_PATH_MAX], v[16] = "";
     setting_path(p, sizeof p);
     if (tgc_read(p, v, sizeof v) < 0) return 1;
@@ -70,6 +71,7 @@ static int eps_ready(void) {
 }
 
 int usb_mode_active(void) {
+    if (tgd_layout_data()) return 0;
     char udc[64] = "", state[PROP_MAX] = "";
     plat_prop_get("sys.usb.state", state, sizeof state);
     if (strcmp(state, TG_USB_CONFIG_MODE)) return 0;
@@ -111,6 +113,7 @@ static int loaded_other_than(const char *want) {
 
 /* An update without a restart: what a restart would load differs from what init runs. */
 int usb_old_rc_loaded(void) {
+    if (tgd_layout_data()) return 0;
     char want[PROP_MAX];
     installed_layout(want, sizeof want);
     return loaded_other_than(want);
@@ -201,6 +204,7 @@ static void enter_detached(void) {
 }
 
 void usb_mode_start(void) {
+    if (tgd_layout_data()) return;
     if (!usb_mode_enabled()) {
         tgc_log('I', "usb", "USB mode off (tgd usb on); USB stays as DJI set it");
         return;
@@ -215,6 +219,7 @@ void usb_mode_start(void) {
  * to run under init: `sys.usb.config=none` makes init stop adbd and kill everything in its
  * cgroup, setsid children of an ADB shell included, which would leave USB unbound. */
 static int cmd_usb_enter(void) {
+    if (tgd_layout_data()) return tgd_fail("the USB mode is not available in the data layout (Goggles 2)");
     tgc_log('I', "usb", "switching in 3000 ms (init service)");
     tgc_sleep_ms(3000);
     enter();
@@ -225,6 +230,7 @@ static int cmd_usb_enter(void) {
 /* tgd usb switch: enter the mode now, in a host session. Has init start the switch as a service
  * (never in this process or a child: see cmd_usb_enter) and answers first. */
 static int cmd_usb_switch(void) {
+    if (tgd_layout_data()) return tgd_fail("the USB mode is not available in the data layout (Goggles 2)");
     if (!usb_mode_enabled()) return tgd_fail("the USB mode is off (tgd usb on)");
     if (usb_mode_active()) {
         printf("already in the tinkerglass USB mode\n");
@@ -248,6 +254,13 @@ static int cmd_usb_switch(void) {
 /* tgd usb [on|off|switch]: the setting takes effect at the next boot start */
 int cmd_usb(const char *arg) {
     char p[TGC_PATH_MAX];
+    if (tgd_layout_data()) {
+        if (arg) return tgd_fail("the USB mode is not available in the data layout (Goggles 2)");
+        char cfg[PROP_MAX] = "";
+        plat_prop_get("sys.usb.config", cfg, sizeof cfg);
+        printf("USB mode off at boot start, not active now (sys.usb.config %s)\n", cfg);
+        return 0;
+    }
     if (arg && !strcmp(arg, "switch")) return cmd_usb_switch();
     if (arg && !strcmp(arg, "enter")) return cmd_usb_enter();
     setting_path(p, sizeof p);

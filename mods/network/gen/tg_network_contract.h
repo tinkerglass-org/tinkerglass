@@ -49,4 +49,9 @@
 #define TG_WIFI_PSK_MIN 8
 #define TG_WIFI_PSK_MAX 63
 
+#define TG_WIFI_G2_MODULE_NAME "bcmdhd"
+#define TG_WIFI_G2_MODULE "/system/lib/modules/bcmdhd.ko"
+#define TG_WIFI_G2_DHCP_SERVER "udhcpd"
+#define TG_WIFI_G2_DHCP_LEASE_S 43200
+
 #endif /* TG_NETWORK_CONTRACT_H */

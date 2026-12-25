@@ -122,3 +122,12 @@ test("the mod looks for the uploaded picture under the name the app stores it, o
   const source = readFileSync(resolve(HERE, "../background.c"), "utf8");
   assert.equal(/^#define MINE "(.+)"$/m.exec(source)?.[1], manifest.data!.image.file);
 });
+
+test("the contract maps the Goggles 2 background picture and bitmap getter", () => {
+  const contract = JSON.parse(readFileSync(resolve(HERE, "../contract.json"), "utf8"));
+  assert.equal(contract.stock.picture.zv900, "background_disconnect.jpg");
+  assert.equal(contract.live.get_bitmap.zv900, "ZV900Resources_GetBackgroundExternalBitmap");
+  assert.equal(contract.live.get_bitmap.zv902, "ZV902Resources_GetBackgroundExternalBitmap");
+  assert.equal(contract.live.get_bitmap.zv300, "ZV300Resources_GetBackgroundExternalBitmap");
+  assert.equal(contract.live.reload, "DuBitmapExternBitmap_Reload");
+});

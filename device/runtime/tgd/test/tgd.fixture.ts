@@ -25,7 +25,7 @@ after(() => rmSync(BIN_DIR, { recursive: true, force: true }));
 
 // ---- fixtures ----------------------------------------------------------------
 
-export const roots: string[] = [];
+export const roots: Root[] = [];
 export const sessions: ChildProcess[] = [];
 
 /** After each test its sessions are stopped as init would stop them: `tgd stop` for each root
@@ -35,7 +35,7 @@ export const sessions: ChildProcess[] = [];
  *  orphans the UI on purpose kills it in its own body (`killUi`). */
 afterEach(async () => {
   const dirs = roots.splice(0);
-  for (const dir of dirs) spawnSync(TGD, ["stop"], { env: fakeEnv(dir), timeout: 10000 });
+  for (const r of dirs) spawnSync(r.bin ?? TGD, ["stop"], { env: r.env, timeout: 10000 });
   for (const c of sessions.splice(0)) {
     if (c.exitCode !== null || c.signalCode !== null) continue;
     c.kill("SIGTERM");
@@ -43,21 +43,23 @@ afterEach(async () => {
     if (!gone) await killAll([c]);
   }
   const end = Date.now() + 3000;   // a stopping session needs a moment to wind down
-  while (Date.now() < end && dirs.some((dir) => leftovers(dir).length > 0)) await sleep(50);
-  const left = dirs.flatMap((dir) => reap(dir));
+  while (Date.now() < end && dirs.some((r) => leftovers(r.dir).length > 0)) await sleep(50);
+  const left = dirs.flatMap((r) => reap(r.dir));
   if (left.length > 0) assert.fail(`left running by the test:\n  ${describeLeftovers(left)}`);
 });
 
 export function makeRoot(base = tmpdir()): Root {
   const dir = base === tmpdir() ? tmpDir("tgd-root-") : realpathSync(mkdtempSync(join(base, "tgd-root-")));
-  roots.push(dir);
+  const r: Root = { dir, env: fakeEnv(dir) };
+  roots.push(r);
   makeFakeRoot(dir);
-  return { dir, env: fakeEnv(dir) };
+  return r;
 }
 
 export const withEnv = (r: Root, env: NodeJS.ProcessEnv): Root => ({ ...r, env: { ...r.env, ...env } });
 export const vendorEntries = (r: Root) => readdirSync(join(r.dir, "vendor/tinkerglass")).sort();
-export const published = (r: Root, dir: unknown) => existsSync(join(r.dir, "vendor/tinkerglass", String(dir)));
+export const installedEntries = (r: Root) => readdirSync(installRoot(r)).sort();
+export const published = (r: Root, dir: unknown) => existsSync(join(installRoot(r), String(dir)));
 
 export function leaseBase(info = readFileSync("/proc/self/mountinfo", "utf8")): string | null {
   const unesc = (s: string) => s.replace(/\\([0-7]{3})/g, (_, o: string) => String.fromCharCode(parseInt(o, 8)));
@@ -81,6 +83,8 @@ export const leasePrerequisite = "needs an executable non-overlay temp directory
 export interface Root {
   dir: string;
   env: NodeJS.ProcessEnv;
+  bin?: string;                 // tgd binary; default TGD (Goggles 3 build)
+  layout?: "vendor" | "data";   // default "vendor"
 }
 
 export const sha = (b: Buffer | string) => createHash("sha256").update(b).digest("hex");
@@ -133,8 +137,9 @@ export interface TgdResult {
   [k: string]: unknown;
 }
 
-const currentOf = (r: Root) => { try { return readlinkSync(join(r.dir, "vendor/tinkerglass/current")); } catch { return ""; } };
-const versionDirs = (r: Root) => { try { return readdirSync(join(r.dir, "vendor/tinkerglass")).filter((d) => d.startsWith("v")).length; } catch { return 0; } };
+export const installRoot = (r: Root) => join(r.dir, r.layout === "data" ? "data/tinkerglass" : "vendor/tinkerglass");
+export const currentOf = (r: Root) => { try { return readlinkSync(join(installRoot(r), "current")); } catch { return ""; } };
+export const versionDirs = (r: Root) => { try { return readdirSync(installRoot(r)).filter((d) => d.startsWith("v")).length; } catch { return 0; } };
 
 /** `tgd status`'s "name: value" lines, typed back ("-" none, yes/no booleans, lists split). */
 export function parseStatus(out: string): Record<string, unknown> {
@@ -155,7 +160,7 @@ export function tgd(r: Root, ...args: string[]): TgdResult {
   const receiptPath = "data/tinkerglass/state/install_id";
   const receiptOf = () => { try { return read(r, receiptPath); } catch { return ""; } };   // a test may block it with a dir
   const before = { current: currentOf(r), receipt: receiptOf(), ram: receiptOf().startsWith("ram ") };
-  const p = spawnSync(TGD, args, { env: r.env, encoding: "utf8", timeout: 20000 });
+  const p = spawnSync(r.bin ?? TGD, args, { env: r.env, encoding: "utf8", timeout: 20000 });
   const out = p.stdout ?? "";
   const line = out.trim().split("\n").filter(Boolean).pop() ?? "";
   const res: TgdResult = { ok: p.status === 0, code: p.status, line, out };
@@ -189,14 +194,16 @@ export function tgd(r: Root, ...args: string[]): TgdResult {
     case "log":
       res.log = out;
       break;
-    case "usb":
+    case "usb": {
+      const m = /^USB mode (on|off) at boot start, (active|not active) now/.exec(line);
       Object.assign(res, {
-        enabled: !existsSync(join(r.dir, "data/tinkerglass/state/usb_mode")),
+        enabled: m ? m[1] === "on" : !existsSync(join(r.dir, "data/tinkerglass/state/usb_mode")),
         switching: /^switching to/.test(line),
-        active: /^(already )?in the tinkerglass USB mode/.test(line) || /, active now /.test(line),
+        active: m ? m[2] === "active" : (/^(already )?in the tinkerglass USB mode/.test(line) || /, active now /.test(line)),
         restart: /older boot\.rc is loaded/.test(line),
       });
       break;
+    }
     case "start":
       res.detached = /^started \(pid \d+\)/.test(line);
       break;
@@ -217,7 +224,7 @@ export const ctl = (r: Root) => read(r, "props/ctl.log");
 /** The install ID of the receipt, if it is current's. */
 export const installId = (r: Root) => {
   const [, id, dir] = read(r, "data/tinkerglass/state/install_id").split(" ");
-  return dir === readlinkSync(join(r.dir, "vendor/tinkerglass/current")) ? id : "";
+  return dir === currentOf(r) ? id : "";
 };
 export const vendorRo = (r: Root) => !existsSync(join(r.dir, "mounts/vendor.rw"));
 export const sleep = (ms: number) => new Promise((res) => setTimeout(res, ms));
@@ -233,7 +240,7 @@ export function session(r: Root, mode: "boot" | "start"): ChildProcess {
   // runs and would outlive the test; the USB mode is off unless a test turns it on.
   const usb = join(r.dir, "data/tinkerglass/state/usb_mode");
   if (mode === "boot" && existsSync(dirname(usb)) && !existsSync(usb)) writeFileSync(usb, "off\n");
-  const c = spawn(TGD, [mode], { env: r.env, stdio: "ignore" });
+  const c = spawn(r.bin ?? TGD, [mode], { env: r.env, stdio: "ignore" });
   sessions.push(c);
   return c;
 }

@@ -30,6 +30,8 @@ const duty = (d: number, v: number) => Number(run(["duty", String(d), String(v)]
 /** the duty a note of DJI's player gets (-1 = silent) */
 const note = (choice: string, volume: number, all: boolean, d: number) =>
   Number(run(["note", choice, String(volume), all ? "1" : "0", String(d)])[0][0]);
+const audio = (choice: string, all: boolean, wav: string) =>
+  run(["audio", choice, all ? "1" : "0", wav])[0][0];
 
 const manifest = validateManifest(JSON.parse(readFileSync(resolve(HERE, "../mod.json"), "utf8")));
 const SETS = ["Soft click", "Chime", "Bubble", "Wood", "Tick"];
@@ -185,4 +187,20 @@ test("Apply to all sounds on: DJI's own notes get the volume, and Off silences t
 test("Apply to all sounds off: DJI's own notes stay stock, even with Off", () => {
   for (const choice of ["Original", ...SETS, "Off"])
     for (const v of [10, 200]) assert.equal(note(choice, v, false, 8), 8, `${choice} ${v} %`);
+});
+
+test("WAV path (audio_play): only Off mutes; with Apply to all on, every WAV", () => {
+  const allWavs = [...Object.values(CLICKS).flat(), "13-Connected.wav", ...STOCK_ALWAYS];
+  for (const choice of ["Original", ...SETS, "Loud", ""])
+    for (const all of [true, false])
+      for (const wav of allWavs) assert.equal(audio(choice, all, wav), "pass", `${choice} all=${all}: ${wav}`);
+  for (const wav of allWavs) assert.equal(audio("Off", true, wav), "mute", wav);
+});
+
+test("WAV path with Off and Apply to all off: clicks mute, the connected chime and other WAVs pass", () => {
+  for (const wav of Object.values(CLICKS).flat()) {
+    assert.equal(audio("Off", false, wav), "mute", wav);
+    assert.equal(audio("Off", false, `/system/etc/audio/${wav}`), "mute", wav);
+  }
+  for (const wav of ["13-Connected.wav", ...STOCK_ALWAYS]) assert.equal(audio("Off", false, wav), "pass", wav);
 });

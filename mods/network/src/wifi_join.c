@@ -43,15 +43,16 @@ static int start_wpa_supplicant(const net_cfg_t *c, const char *ifname, const ch
     return daemon_start("wpa_supplicant", argv, err, n);
 }
 
-/* What the holder asks every poll, straight from wpa_supplicant's control socket. wpa_cli would bind a client
- * socket in the run dir (-s: DJI's default directory is off limits) and unlink it, every second, on flash; this
- * binds an abstract-namespace name instead (autobind), which no filesystem holds. The dry run keeps the
- * command line. cli: wpa_cli's word for it; wire: the request itself. */
-static int wpa_request(const char *ifname, const char *cli, const char *wire, char *out, size_t n) {
+/* What the holder asks every poll, straight from wpa_supplicant's or hostapd's control socket. The CLI would
+ * bind a client socket in the run dir (-s: DJI's default directory is off limits) and unlink it on flash; this
+ * binds an abstract-namespace name instead (autobind), which no filesystem holds. hostapd_cli is not installed
+ * on Goggles 2, so the status and signal reads use the socket there too. The dry run keeps the command line.
+ * cli: the CLI's word for it; wire: the request itself. */
+int wifi_ctrl_request(const char *ifname, const char *tool, const char *cli, const char *wire, char *out, size_t n) {
     char sock[NET_PATH_MAX];
     sys_sockets_dir(sock, sizeof sock);
     if (wifi_dry_run()) {
-        const char *argv[] = { TG_WIFI_WPA_CLI, "-p", sock, "-s", sock, "-i", ifname, cli, NULL };
+        const char *argv[] = { tool, "-p", sock, "-s", sock, "-i", ifname, cli, NULL };
         return sys_run(argv, 1000, out, n);
     }
     struct sockaddr_un to = { .sun_family = AF_UNIX }, me = { .sun_family = AF_UNIX };
@@ -69,6 +70,10 @@ static int wpa_request(const char *ifname, const char *cli, const char *wire, ch
     if (r < 0) return -1;
     out[r] = 0;
     return 0;
+}
+
+static int wpa_request(const char *ifname, const char *cli, const char *wire, char *out, size_t n) {
+    return wifi_ctrl_request(ifname, TG_WIFI_WPA_CLI, cli, wire, out, n);
 }
 
 int join_freq(const char *ifname, int *lo, int *hi) {

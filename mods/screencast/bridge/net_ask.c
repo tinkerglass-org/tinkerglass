@@ -67,9 +67,22 @@ static char **child_env(void) {
     return env;
 }
 
+static const char *current_dir(void) {
+    const char *d = getenv("TG_CURRENT_DIR");
+    return d && *d ? d : TG_PATH_CURRENT;
+}
+
 static pid_t spawn_status(int pfd[2]) {
     const char *override = getenv("TG_NETWORK_BIN");
-    const char *path = override && *override ? override : TG_PATH_CURRENT "/" TG_NETWORK_BIN;
+    const char *dir = current_dir();
+    char generated[512];
+    const char *path;
+    if (override && *override) path = override;
+    else {
+        int n = snprintf(generated, sizeof generated, "%s/%s", dir, TG_NETWORK_BIN);
+        if (n < 0 || (size_t)n >= sizeof generated) return -1;
+        path = generated;
+    }
     char **env = child_env();
     if (!env || pipe2(pfd, O_CLOEXEC) < 0) {
         free(env);

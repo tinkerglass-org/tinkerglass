@@ -40,3 +40,7 @@ returns NULL ([view.h](view.h)). It only removes rows, so rows other mods add to
 that build.
 
 What has been checked on the goggles is in [docs/safety.md](../../docs/safety.md).
+
+Goggles 2 (`zv900`) is not ported: its `libew_gls.so` has the same data-source offsets and
+symbols, but the Select Aircraft product-type table and `show_<type>` settings are Goggles 3
+(01.00.1600) values; G2's table/config keys have not been derived or validated.
