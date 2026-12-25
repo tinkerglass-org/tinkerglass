@@ -55,7 +55,7 @@ async function launch(c: Conn, fw: FirmwareInfo, run: ServiceRunner, o: SessionO
   return { ok: isHealthy(s), status: s };
 }
 
-const PARTS = { ram: false, usbMode: false, rollback: false } as const;
+const PARTS = { usbMode: false, rollback: false } as const;
 
 /** Turns start at power-on on or off; no step in between opens anything (install.ts, setBootMode). */
 async function arm(c: Conn, fw: FirmwareInfo, run: ServiceRunner, on: boolean): Promise<string> {
@@ -107,7 +107,6 @@ export const flatBackend = (fw: FirmwareInfo): Backend => {
       const { log } = opts, selection = { mods: sel.mods, bootStart: false }, c = new Conn(g, opts);
       opts.step?.("check");
       const plan = await makePlan(bundle, selection, fw.version, fw.platform);
-      if (opts.target === "ram") throw new Error("a RAM install is not supported on this firmware: it installs flat into /vendor");
       await opts.preflight?.();
       await assertNoOtherMods(dev(c));
       refuseKilled(await c.status());   // the start after the install would be refused

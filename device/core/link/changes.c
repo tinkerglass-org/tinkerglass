@@ -268,7 +268,7 @@ void do_stage(response *r) {
     snprintf(r->body.stage.path, sizeof r->body.stage.path, "%s/%s", TG_PATH_TMP, name);
 }
 
-/* The install receipt: "<ram|vendor> <id> <dir> <previous|->" (install.c) */
+/* The install receipt: "vendor <id> <dir> <previous|->" (install.c) */
 static int read_receipt(tinkerglass_control_v1_Committed *cm) {
     char p[TGC_PATH_MAX], line[256], mode[8], prev[96];
     tgc_join(p, sizeof p, TG_PATH_STATE, TG_FILE_INSTALL_ID);
@@ -278,8 +278,8 @@ static int read_receipt(tinkerglass_control_v1_Committed *cm) {
     return 0;
 }
 
-/* What `tgd commit` published, from its own last line: "installed <dir>[ in RAM] (install id <id>,
- * previous <prev>)" on success, "receipt <id> published for <dir> (previous: <prev>), but ..." on
+/* What `tgd commit` published, from its own last line: "installed <dir> (install id <id>, previous
+ * <prev>)" on success, "receipt <id> published for <dir> (previous: <prev>), but ..." on
  * exit 3. The receipt file is shared: a second interface's commit can replace it before this one
  * reads it. */
 static int commit_identity(const char *line, const char *want_id, tinkerglass_control_v1_Committed *cm) {
@@ -338,10 +338,7 @@ void do_commit(const ctx *c, const tinkerglass_control_v1_Commit *q, response *r
         return;
     }
     for (size_t i = 0; i < sizeof rb; i++) snprintf(want_id + 2 * i, 3, "%02x", rb[i]);
-    char *argv[8] = { bin, "commit", (char *)q->stage };
-    int ai = 3;
-    if (q->ram) argv[ai++] = "--ram";
-    argv[ai++] = "--id"; argv[ai++] = want_id; argv[ai] = NULL;
+    char *argv[] = { bin, "commit", (char *)q->stage, "--id", want_id, NULL };
     int rc = run_tgd(c, r, argv, 0, 1);
     char now[256] = "";
     tgc_join(p, sizeof p, TG_PATH_STATE, TG_FILE_INSTALL_ID);   /* again: the data tree may have moved */
@@ -356,7 +353,7 @@ void do_commit(const ctx *c, const tinkerglass_control_v1_Commit *q, response *r
     if (mine) {
         r->which_body = tinkerglass_control_v1_Response_committed_tag;
         tgc_path(p, sizeof p, TG_PATH_BOOT_RC);
-        cm->boot_start = !q->ram && tgc_exists(p);
+        cm->boot_start = tgc_exists(p);
     } else if (rc == 0) {
         set_msg(r, tinkerglass_control_v1_Code_CODE_FAILED, "the commit reported success but left no receipt for the current version");
     }
@@ -465,21 +462,12 @@ void do_uninstall(const ctx *c, const tinkerglass_control_v1_Uninstall *q, respo
         lg('I', "uninstall with the tgd of %s, kept on /vendor by an earlier uninstall", bin);
         snprintf(bin, sizeof bin, "%s", copy);
     }
-    int ram = tgd_is_ram();
     tgd1(c, r, bin, "uninstall", flag, 1);
     if (copy[0]) unlink(copy);
     remove_local_tmp();
     if (r->code != tinkerglass_control_v1_Code_CODE_OK) return;
     r->which_body = tinkerglass_control_v1_Response_uninstalled_tag;
     r->body.uninstalled.left = (uint32_t)version_dirs(NULL, 0);
-    r->body.uninstalled.ram = ram;
-}
-
-void do_leave_ram(const ctx *c, response *r) {
-    char bin[TGC_PATH_MAX];
-    if (need_tgd(r, bin, sizeof bin) < 0) return;
-    if (!g_adb && tgd_is_ram() && tgc_session_running()) { after_answer(c, r, bin, "leave-ram", "ending the RAM try"); return; }
-    tgd1(c, r, bin, "leave-ram", NULL, 0);
 }
 
 /* run/switch.req, taken by the running supervisor within its 200 ms tick. */

@@ -10,15 +10,6 @@ import { localBuildRelease, localPlatformBundle, planLocalMods, planMarketplace,
 import { downloadProxiedMod } from "../src/mod/proxy.ts";
 import { readModRelease, writeModRelease, type ModReleaseMeta } from "../src/mod/release.ts";
 import { githubModSource, modSource } from "../src/mod/source.ts";
-import { fitsRamInstall } from "../src/plan.ts";
-
-test("RAM install size limit matches the device boundary", () => {
-  const limit = Math.floor(device.limits.ram_bytes / 3);
-  const entry = { path: "test", size: limit, sha256: "", mode: "0644" as const, label: "file" as const };
-  const file = { path: entry.path, entry, data: new Uint8Array(limit) };
-  assert.equal(fitsRamInstall({ files: [file] }), true);
-  assert.equal(fitsRamInstall({ files: [file, { ...file, data: new Uint8Array(1) }] }), false);
-});
 
 async function fixture(id: string, owner = "owner", version = "1.0.0", extra: Record<string, unknown> = {}): Promise<GitHubRelease> {
   const source = githubModSource(`https://github.com/${owner}/tinkerglass-mod-${id}`);
@@ -134,7 +125,7 @@ test("plans check mods against the connected goggles' platform, not the build's 
   await planLocalMods(bundle, null, ["alpha"], "01.00.0900", read, undefined, undefined, "zv300");
 });
 
-test("local RAM preview retains exact releases and explicitly replaces only selected IDs", async () => {
+test("local preview retains exact releases and explicitly replaces only selected IDs", async () => {
   const platform = await platformFixture();
   const alpha = await fixture("alpha");
   const beta = await fixture("beta");
@@ -187,7 +178,7 @@ test("local RAM preview retains exact releases and explicitly replaces only sele
   await assert.rejects(planLocalMods(conflicted, snapshot([beta]), ["alpha"], null, exact), /conflicts with beta/);
 });
 
-test("local RAM preview retains proxied releases and installed ZIP mods", async () => {
+test("local preview retains proxied releases and installed ZIP mods", async () => {
   const platform = await platformFixture();
   const alpha = await fixture("alpha", "local");
   const beta = await fixture("beta");
@@ -234,7 +225,7 @@ test("local RAM preview retains proxied releases and installed ZIP mods", async 
   } finally { globalThis.fetch = fetchBefore; }
 });
 
-test("local RAM preview combines selected proxy releases with local mods", async () => {
+test("local preview combines selected proxy releases with local mods", async () => {
   const platform = await platformFixture();
   const alpha = await fixture("alpha", "local", "1.0.0", { requires: { beta: "^1.0.0" } });
   const oldBeta = await fixture("beta");

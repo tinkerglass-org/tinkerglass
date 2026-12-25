@@ -644,7 +644,7 @@ describe("core.link", { timeout: 60_000 }, () => {
       // a later commit takes the shared receipt and current before this one's answer goes out
       `echo "vendor ${other} v3-other v2-fake" > "${state}/install_id"\nln -sfn v3-other "${cur}"\n` +
       `echo "installed v2-fake (install id $id, previous v1-test)"\n`);
-    const res = await l.commit(st, false);
+    const res = await l.commit(st);
     assert.equal(res.code, Code.OK, res.message);
     assert.equal(res.committed?.dir, "v2-fake");
     assert.equal(res.committed?.installId, readFileSync(idf, "utf8").trim());
