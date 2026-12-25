@@ -95,8 +95,8 @@ export interface FirmwareInfo {
   blackbox: BlackboxConfig | null;
   selinuxState: string[];
   selinuxEnforceOffset: number;
-  /** "versioned" = tgd swaps /vendor/tinkerglass/v<version>-<id> (zv902); "vendor_flat" = flat /vendor files on enforcing goggles (zv300) */
-  installLayout: "versioned" | "vendor_flat";
+  /** "versioned" = tgd swaps /vendor/tinkerglass/v<version>-<id> (zv902); "vendor_flat" = flat /vendor files on enforcing goggles (zv300); "data" = Goggles 2 data-only layout (static compatibility profile; runtime not implemented in this build) */
+  installLayout: "versioned" | "vendor_flat" | "data";
   flat: FlatInstallConfig | null;
   /** whether init on this firmware reads our .rc (boot start possible) */
   bootStart: boolean;
@@ -116,7 +116,7 @@ export function firmwareInfo(version: string | null, platform: string = targetPl
     blackbox: p?.blackbox ?? null,
     selinuxState: p?.selinux_state ?? [],
     selinuxEnforceOffset: firmware.selinux_enforce_offset,
-    installLayout: p?.install === "vendor_flat" ? "vendor_flat" : "versioned",
+    installLayout: p?.install === "vendor_flat" ? "vendor_flat" : p?.install === "data" ? "data" : "versioned",
     flat: p?.install_flat ?? null,
     bootStart: e?.boot_start === true,
     bootStartNote: e ? e.boot_start_note : "untested firmware",

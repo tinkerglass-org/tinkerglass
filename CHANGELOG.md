@@ -33,13 +33,20 @@ Newest first.
 
 ### Tooling
 
-- `tg dev check`: static N3 (and G3) compatibility checker for mods — manifest platform/SDK
-  ranges, N3 source rules (hard-coded paths, SELinux/kernel-memory access, `/vendor` writes,
-  data-tree exec, USB mode, G3 symbols) and built ELF artifacts (architecture, dependencies,
-  preload exports, embedded SDK), with `--json`, `--strict`, `--list-rules` and a reusable
-  `COMPAT_RULES` API ([docs/mods.md](docs/mods.md)).
+- `tg dev check`: static N3, Goggles 2 (`zv900`) and G3 compatibility checker for mods — manifest
+  platform/SDK ranges, N3 source rules (hard-coded paths, SELinux/kernel-memory access, `/vendor`
+  writes, data-tree exec, USB mode, G3 symbols), Goggles 2 rules (data-only layout, vendor writes,
+  SELinux switch, boot trigger, USB mode, G3 symbols/EW-UI/input/runtime-owned state, `core.link`
+  unavailable and `core.hub` IMU unavailable, and exact verified firmware range) and built ELF
+  artifacts (architecture, dependencies, preload exports, embedded SDK), with `--json`, `--strict`,
+  `--list-rules` and a reusable `COMPAT_RULES` API ([docs/mods.md](docs/mods.md)).
 - `tg dev push <mod...>` builds only the mods it names and what they require, so its size warning is
   about what it installs.
+- Goggles 2 (`zv900`) contract facts for the compatibility checker (static profile only; G2
+  runtime/install support is deferred): data-only install layout, `/data/tinkerglass/current`,
+  boot-marker/mute-sound paths, `dji.audio_service` and `keys_g2`; only firmware
+  `01.12.0000`/build `10.00.81.84` is listed as the verified G2 build. A `data` install layout
+  selects a refusing stub backend with no RAM/USB/rollback support until the runtime lands.
 - `tg dev snap` saves the display's own output in the 1080p mode, so it shows exactly what the panel
   shows; in the 720p camera mode it still blends the layers itself, and says so.
 

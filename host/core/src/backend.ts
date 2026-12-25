@@ -1,9 +1,11 @@
-// How tinkerglass is installed, started and removed on the connected goggles. The two layouts differ
+// How tinkerglass is installed, started and removed on the connected goggles. The layouts differ
 // in that, so each has a backend, picked here once from the firmware contract:
 //   versioned (Goggles 3)  install.ts: requests of the control protocol; tgd swaps
 //                          /vendor/tinkerglass/v<version>-<id>
 //   flat (Goggles N3)      flatbackend.ts: the host writes flat files into /vendor, SELinux stays
 //                          enforcing
+//   data (Goggles 2)       static compatibility profile only: the data-only runtime is not
+//                          implemented in this build, so every operation refuses
 // Everything else (status, settings, files, logs, stop, reboot) is the same on both and goes to the
 // goggles through LinkGoggles. Hosts (`tg`, the web app) ask a backend, and whether it has a part;
 // only backends look at the layout (host/core/test/backend.test.ts checks that).
@@ -63,9 +65,27 @@ const versionedBackend: Backend = {
   setBootMode: (g, mode, o) => setBootMode(g, mode, o.detail),
 };
 
+const dataUnavailable = async (): Promise<never> => {
+  throw new Error("the DJI Goggles 2 data-only runtime is not implemented in this build");
+};
+
+/** Goggles 2's data layout until the G2 runtime lands: no operation is silently sent to /vendor. */
+const dataBackend: Backend = {
+  ownPaths: [device.paths.data_root],
+  installBytes: dataUnavailable,
+  ram: false, usbMode: false, rollback: false,
+  install: dataUnavailable,
+  uninstall: dataUnavailable,
+  start: dataUnavailable,
+  reload: dataUnavailable,
+  setBootMode: dataUnavailable,
+};
+
 /** The backend for this firmware; the versioned one while the firmware is not known. */
 export const backendOf = (fw: FirmwareInfo | null | undefined): Backend =>
-  fw?.installLayout === "vendor_flat" ? flatBackend(fw) : versionedBackend;
+  fw?.installLayout === "vendor_flat" ? flatBackend(fw)
+    : fw?.installLayout === "data" ? dataBackend
+      : versionedBackend;
 
 /** Throws, naming the goggles, when they do not have what a command is about. */
 export function requirePart(fw: FirmwareInfo | null | undefined, part: keyof BackendParts, what: string): void {

@@ -74,6 +74,25 @@
           "boot_start_note": "the stock upgrade_test saved-command hook in /cache/upgrade_test sets ctl.loadrc /vendor/tg_boot.rc and dji.tinkerglass.boot=1; init starts /system/bin/dji_glasses with /vendor/tg_bootstrap.so preloaded in dji_services, which becomes `/vendor/tg_tgd boot`. It starts the mods only while start at power-on is on, which it is not after an install."
         }
       }
+    },
+    "zv900": {
+      "name": "DJI Goggles 2",
+      "latest": "01.12.0000",
+      "install": "data",
+      "$comment_install": "Goggles 2 static compatibility-checker profile only: the data-only runtime and install support are not implemented in this tree yet (separate G2 runtime work). The profile models a data-only layout with no /vendor writes or remounts and no boot.rc; versions live under /data/tinkerglass with /data/tinkerglass/current as the current symlink, and boot start uses the /cache/upgrade_test saved-command hook and a build-gated SELinux switch. Only build 10.00.81.84 (firmware 01.12.0000) is the verified G2 build; other G2 builds stay read-only. RAM installs and USB mode are unavailable; core.link is not started in the data layout, and core.hub is present but its IMU provider reports unavailable. dji.tinkerglass.boot is a G3/N3-only init property and is not used by the G2 data-only boot.",
+      "$comment_selinux": "Goggles 2 uses a 32-bit selinux_enforcing word instead of the selinux_state byte layout of Goggles 3; this checker profile uses no physical address.",
+      "selinux_state": [],
+      "$comment_adb": "The Goggles 3 DUML ADB command does not work on zv900; ADB uses the Goggles 2 stock-mode procedure, not a WMS command.",
+      "adb_cmd_id": null,
+      "scan_cmd_ids": [],
+      "firmware": {
+        "01.12.0000": {
+          "status": "untested",
+          "build": "10.00.81.84",
+          "boot_start": false,
+          "boot_start_note": "runtime implementation is deferred; this build only has the static Goggles 2 compatibility profile and cannot arm the data-only boot hook yet."
+        }
+      }
     }
   }
 }

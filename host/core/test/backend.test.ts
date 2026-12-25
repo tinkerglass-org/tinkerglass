@@ -14,7 +14,7 @@ const HOST = resolve(fileURLToPath(import.meta.url), "../../..");
 const sources = ["core/src", "cli/src", "web/src"].flatMap((dir) =>
   readdirSync(join(HOST, dir), { recursive: true, encoding: "utf8" })
     .filter((f) => /\.(ts|svelte)$/.test(f) && !/(^|\/)gen\//.test(f))
-    .map((f) => ({ path: relative(HOST, join(HOST, dir, f)), text: readFileSync(join(HOST, dir, f), "utf8") })));
+    .map((f) => ({ path: relative(HOST, join(HOST, dir, f)).split("\\").join("/"), text: readFileSync(join(HOST, dir, f), "utf8") })));
 /** The names a file imports as values (not types) from a core module. */
 const imports = (text: string, module: string): string[] =>
   [...text.matchAll(/^\s*import (type )?\{([^}]*)\} from "([^"]+)"/gm)]
@@ -23,6 +23,7 @@ const imports = (text: string, module: string): string[] =>
 
 test("only the backends and the flat layout's own modules look at the layout", () => {
   const allowed = ["backend", "contract", "flat", "flatinstall", "flatsession", "selinux", "vendorpush"].map((m) => `core/src/${m}.ts`);
+  allowed.push("core/src/mod/compat.ts");   // static compatibility profiles, not an install operation
   const found = sources.filter((s) => /installLayout|vendor_flat/.test(s.text)).map((s) => s.path);
   assert.deepEqual(found.filter((p) => !allowed.includes(p)), [], "ask backendOf(firmware) instead: an operation, or whether it has the part");
 });
@@ -43,19 +44,35 @@ test("hosts reach the layout-dependent operations through a backend only", () =>
 
 test("the firmware picks the backend; unknown firmware gets the versioned one", () => {
   const g3 = backendOf(firmwareInfo("01.00.1600", "zv902")), n3 = backendOf(firmwareInfo("01.00.0900", "zv300"));
+  const g2 = backendOf(firmwareInfo("01.12.0000", "zv900"));
   assert.notEqual(g3.ram, n3.ram);
+  assert.notEqual(g2.ram, g3.ram);
   assert.deepEqual([g3.ownPaths, n3.ownPaths], [["/vendor/tinkerglass", "/data/tinkerglass"], ["/vendor/tg_*", "/data/tinkerglass"]]);
   assert.equal(backendOf(null), g3);
   assert.equal(backendOf(firmwareInfo(null, "zv902")), g3);
   assert.equal(backendOf(firmwareInfo(null, "zv300")).ram, n3.ram, "an unknown N3 firmware is still an N3");
+  assert.equal(backendOf(firmwareInfo(null, "zv900")).ram, g2.ram, "an unknown G2 firmware is still a G2");
 });
 
 test("the optional parts: what each layout has, and an error that names the goggles", () => {
   const parts = (platform: string) => { const b = backendOf(firmwareInfo(null, platform)); return [b.ram, b.usbMode, b.rollback]; };
   assert.deepEqual(parts("zv902"), [true, true, true]);
   assert.deepEqual(parts("zv300"), [false, false, false]);
+  assert.deepEqual(parts("zv900"), [false, false, false]);
   assert.throws(() => requirePart(firmwareInfo("01.00.0900", "zv300"), "usbMode", "the tinkerglass USB mode"), /^Error: the tinkerglass USB mode is not available on the DJI Goggles N3$/);
   requirePart(null, "rollback", "a rollback");
+});
+
+test("the Goggles 2 data profile refuses every operation until its runtime lands", async () => {
+  const g2 = backendOf(firmwareInfo("01.12.0000", "zv900"));
+  const unused = new Proxy({}, { get: () => { throw new Error("unexpected device access"); } }) as LinkGoggles;
+  const install = g2.install(unused, {} as never, { mods: [], bootStart: false }, { log: () => {} });
+  await assert.rejects(install, /Goggles 2 data-only runtime is not implemented in this build/);
+  await assert.rejects(g2.installBytes({} as never, firmwareInfo("01.12.0000", "zv900")), /Goggles 2 data-only runtime is not implemented in this build/);
+  await assert.rejects(g2.uninstall(unused, false, { log: () => {} }), /Goggles 2 data-only runtime/);
+  await assert.rejects(g2.start(unused, { log: () => {} }), /Goggles 2 data-only runtime/);
+  await assert.rejects(g2.reload(unused, { log: () => {} }), /Goggles 2 data-only runtime/);
+  await assert.rejects(g2.setBootMode(unused, "on", { log: () => {} }), /Goggles 2 data-only runtime/);
 });
 
 test("the Goggles 3 backend never opens the service channel", async () => {

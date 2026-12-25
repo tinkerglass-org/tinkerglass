@@ -6,7 +6,7 @@ Set `platforms` in `mod.json` to the DJI platforms the mod supports, each with a
 ```sh
 cp -r mods/template mods/my_mod        # then set "id" in mod.json and TG_MOD("my_mod")
 pnpm tg dev build --experimental              # include tracked alpha mods
-pnpm tg dev check my_mod                      # static N3 compatibility check (manifest, sources)
+pnpm tg dev check my_mod                      # static compatibility check (default N3; --target=g2 or g3; manifest, sources)
 pnpm tg dev push my_mod                       # RAM install on the goggles, gone after a reboot
 pnpm tg logs -f --mod=my_mod
 ```
