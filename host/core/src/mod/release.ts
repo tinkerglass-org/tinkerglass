@@ -1,4 +1,4 @@
-import { lte, major, prerelease, valid } from "semver";
+import { lte, major, parse, valid } from "semver";
 import { strFromU8, strToU8, Unzip, UnzipInflate, UnzipPassThrough, zipSync } from "fflate";
 import { sha256Hex, type FileEntry } from "../bundle.ts";
 import { device, KNOWN_PLATFORMS } from "../contract.ts";
@@ -27,10 +27,14 @@ export function platformManifests(manifest: Manifest, only?: string): { platform
 /** A release's mod archives: `tinkerglass-mod.zip`, or `tinkerglass-mod-<variant>.zip` for several variants. */
 export const isModArchiveName = (name: string) => name === MOD_RELEASE_ASSET || /^tinkerglass-mod-.+\.zip$/.test(name);
 
-/** A release tag the marketplace accepts: a stable SemVer version such as `v1.2.3` or `1.2.3`, at most 64 characters. */
+export function releaseTagKind(tag: string): "stable" | "prerelease" | undefined {
+  if (tag.length > 64 || !/^v?\d[0-9A-Za-z.+-]*$/.test(tag)) return;
+  const version = parse(tag);
+  if (version) return version.prerelease.length ? "prerelease" : "stable";
+}
+
 export function isStableTag(tag: string): boolean {
-  const version = tag.replace(/^v/, "");
-  return tag.length <= 64 && /^v?\d/.test(tag) && !!valid(version) && !prerelease(version);
+  return releaseTagKind(tag) === "stable";
 }
 
 export interface PanelFile {

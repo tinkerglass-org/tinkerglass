@@ -52,7 +52,7 @@
       "get": {
         "operationId": "listRepos",
         "summary": "List cached repositories",
-        "description": "No upstream discovery. Includes yanked variants. Repositories are sorted by URL ascending.",
+        "description": "No upstream discovery. Includes yanked variants. Repositories are sorted by URL ascending. Stable releases precede any opted-in prereleases, newest first within each group.",
         "responses": {
           "200": {
             "description": "Cached catalog.",
@@ -137,7 +137,7 @@
       "get": {
         "operationId": "getRepoModDownloads",
         "summary": "Read cached mod downloads across releases",
-        "description": "Cache-only sum across all cached releases and variants of this mod, including yanked variants. Unknown repositories or mods return 404.",
+        "description": "Cache-only sum across visible releases and variants of this mod, including yanked variants. Unknown repositories or mods return 404.",
         "responses": {
           "200": { "description": "Local download count.",
             "headers": { "Cache-Control": { "$ref": "#/components/headers/MetadataCacheControl" } }, "content": {
@@ -162,7 +162,7 @@
         "summary": "List cached repository releases",
         "description": "Cache-only; does not contact the forge. Includes yanked variants.",
         "responses": {
-          "200": { "description": "Cached releases, newest first.",
+          "200": { "description": "Stable releases followed by any opted-in prereleases, newest first within each group.",
             "headers": { "Cache-Control": { "$ref": "#/components/headers/MetadataCacheControl" } }, "content": {
             "application/json": { "schema": { "$ref": "#/components/schemas/ReleaseList" } }
           } },
@@ -191,14 +191,14 @@
       "post": {
         "operationId": "announceLatestRelease",
         "summary": "Resolve and cache the forge's latest stable release",
-        "description": "Uses proxy forge credentials. Applies the same admission, validation and rate limits as a tagged announcement.",
+        "description": "Uses proxy forge credentials. The resolved tag and the returned repository exclude prereleases even when the proxy allows them by tag.",
         "responses": {
           "200": {
             "description": "Resolved tag and cached repository.",
             "content": { "application/json": { "schema": {
               "type": "object", "required": ["tag", "repo"],
               "properties": {
-                "tag": { "$ref": "#/components/schemas/ReleaseSelector" },
+                "tag": { "$ref": "#/components/schemas/StableReleaseSelector" },
                 "repo": { "$ref": "#/components/schemas/Repo" }
               }
             } } }
@@ -222,7 +222,7 @@
       "post": {
         "operationId": "announceRelease",
         "summary": "Fetch and cache a repository release",
-        "description": "No request body. Atomically validates all matching mod archives and refreshes attestations for each digest. Requires the tinkerglass-mod GitHub topic. Pinned upstream identities and digests must match. Attestation lookup failures do not fail an otherwise valid announcement.",
+        "description": "No request body. Atomically validates all matching mod archives and refreshes attestations for each digest. Requires the tinkerglass-mod GitHub topic. Drafts are rejected. A prerelease requires allowPrereleases, a SemVer prerelease tag and GitHub's prerelease flag. Pinned upstream identities and digests must match. Attestation lookup failures do not fail an otherwise valid announcement.",
         "responses": {
           "200": { "$ref": "#/components/responses/Repo" },
           "400": { "$ref": "#/components/responses/Error" },
@@ -682,7 +682,7 @@
       "MetadataCacheControl": { "schema": { "const": "public, max-age=0, s-maxage=60, must-revalidate" } },
       "ArchiveCacheControl": { "schema": { "const": "public, max-age=0, s-maxage=300, must-revalidate" } },
       "ArchiveETag": { "schema": { "type": "string", "pattern": "^\"sha256-[0-9a-f]{64}\"$" } },
-      "ResolvedTag": { "schema": { "type": "string" }, "description": "Stable release tag." },
+      "ResolvedTag": { "schema": { "$ref": "#/components/schemas/ReleaseSelector" }, "description": "Resolved release tag." },
       "ArchiveDigest": { "schema": { "$ref": "#/components/schemas/Digest" } },
       "ReleaseId": { "schema": { "type": "integer", "minimum": 1 } },
       "AssetId": { "schema": { "type": "integer", "minimum": 1 } }
@@ -767,7 +767,13 @@
         "not": { "pattern": "\\.\\." }
       },
       "ReleaseSelector": {
-        "description": "Stable SemVer release tag, with optional v prefix. No prerelease tags.",
+        "description": "SemVer release tag with optional v prefix. Prerelease tags require the proxy's allowPrereleases option.",
+        "type": "string",
+        "maxLength": 64,
+        "pattern": "^v?(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(-(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(\\.(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*)?(\\+[0-9A-Za-z-]+(\\.[0-9A-Za-z-]+)*)?$"
+      },
+      "StableReleaseSelector": {
+        "description": "Stable SemVer release tag with optional v prefix.",
         "type": "string",
         "maxLength": 64,
         "pattern": "^v?(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(\\+[0-9A-Za-z-]+(\\.[0-9A-Za-z-]+)*)?$"
@@ -834,8 +840,9 @@
         "type": "object",
         "required": ["tag", "releaseId", "mods"],
         "properties": {
-          "tag": { "type": "string" },
+          "tag": { "$ref": "#/components/schemas/ReleaseSelector" },
           "releaseId": { "type": "integer", "minimum": 1 },
+          "prerelease": { "const": true, "description": "Present only for GitHub prereleases." },
           "mods": {
             "type": "object",
             "description": "Manifest mod IDs mapped to variants; select a variant by its sha256.",

@@ -11,7 +11,7 @@ export interface ModRow {
 }
 export interface ReleaseRow {
   mod: string; tag: string; mod_id: string; release_id: number; asset_id: number; sha256: string; size: number;
-  manifest: string; downloads: number; yanked: string | null;
+  manifest: string; downloads: number; yanked: string | null; prerelease: number;
 }
 export interface ReleasePinRow {
   mod: string; tag: string; release_id: number; asset_id: number; sha256: string; size: number;
@@ -63,7 +63,7 @@ export class Store {
         CREATE TABLE IF NOT EXISTS lookup_generations (digest TEXT PRIMARY KEY, generation INTEGER NOT NULL);
       `);
       let currentVersion = (this.db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version;
-      if (currentVersion > 9) throw new Error(`unsupported proxy database version ${currentVersion}`);
+      if (currentVersion > 10) throw new Error(`unsupported proxy database version ${currentVersion}`);
       if (currentVersion < 2) {
         const columns = this.db.prepare("PRAGMA table_info(releases)").all() as unknown as { name: string }[];
         if (!columns.some((column) => column.name === "mod_id")) {
@@ -147,6 +147,11 @@ export class Store {
         if (!columns.some((column) => column.name === "github_id"))
           this.db.exec("ALTER TABLE bundles ADD COLUMN github_id INTEGER");
         this.db.exec("PRAGMA user_version = 9");
+        currentVersion = 9;
+      }
+      if (currentVersion < 10) {
+        this.db.exec("ALTER TABLE releases ADD COLUMN prerelease INTEGER NOT NULL DEFAULT 0 CHECK (prerelease IN (0, 1))");
+        this.db.exec("PRAGMA user_version = 10");
       }
       this.db.exec("COMMIT");
     } catch (error) {
@@ -166,7 +171,8 @@ export class Store {
   releases(key: string): ReleaseRow[] {
     const rows = this.db.prepare("SELECT * FROM releases WHERE mod = ?").all(key) as unknown as ReleaseRow[];
     const v = (tag: string) => valid(tag.replace(/^v/, "")) ?? "0.0.0";
-    return rows.sort((a, b) => rcompare(v(a.tag), v(b.tag)) || a.tag.localeCompare(b.tag) ||
+    // Older clients take the first release they see for each mod.
+    return rows.sort((a, b) => a.prerelease - b.prerelease || rcompare(v(a.tag), v(b.tag)) || a.tag.localeCompare(b.tag) ||
       a.mod_id.localeCompare(b.mod_id) || a.sha256.localeCompare(b.sha256));
   }
   release(key: string, tag: string): ReleaseRow[] {
@@ -236,15 +242,15 @@ export class Store {
         return false;
       }
       const insert = this.db.prepare(`INSERT INTO releases
-        (mod, tag, mod_id, release_id, asset_id, sha256, size, manifest)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?)`);
+        (mod, tag, mod_id, release_id, asset_id, sha256, size, manifest, prerelease)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`);
       const pin = this.db.prepare(`INSERT INTO release_pins (mod, tag, release_id, asset_id, sha256, size)
         VALUES (?, ?, ?, ?, ?, ?)`);
       const image = this.db.prepare(`INSERT INTO release_images
           (mod, tag, mod_id, variant_sha256, image_index, path, sha256, size, media_type)
           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`);
       for (const r of rows) {
-        insert.run(r.mod, r.tag, r.mod_id, r.release_id, r.asset_id, r.sha256, r.size, r.manifest);
+        insert.run(r.mod, r.tag, r.mod_id, r.release_id, r.asset_id, r.sha256, r.size, r.manifest, r.prerelease);
         pin.run(r.mod, r.tag, r.release_id, r.asset_id, r.sha256, r.size);
       }
       for (const item of images)

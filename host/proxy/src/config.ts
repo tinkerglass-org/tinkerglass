@@ -8,6 +8,7 @@ import { canonicalIp } from "./rate-limit.ts";
 export interface ProxyConfig {
   refreshSeconds: number;
   maxArchiveBytes: number;
+  allowPrereleases: boolean;
   adminPublicKey?: string;
   requestsPerMinute: number;
   trustedProxies: string[];
@@ -41,7 +42,8 @@ function readAdminKeyFile(file: string): string {
 export function parseConfig(value: unknown, env: Record<string, string | undefined> = {}): ProxyConfig {
   if (value === undefined) value = {};
   if (!object(value)) throw new Error("proxy config must be a JSON object");
-  noUnknown(value, ["refreshSeconds", "maxArchiveBytes", "adminPublicKey", "requestsPerMinute", "trustedProxies", "discordWebhookUrl"], "config");
+  noUnknown(value, ["refreshSeconds", "maxArchiveBytes", "allowPrereleases", "adminPublicKey", "requestsPerMinute",
+    "trustedProxies", "discordWebhookUrl"], "config");
   if (env.TG_PROXY_UPLOAD_TOKEN !== undefined)
     throw new Error("TG_PROXY_UPLOAD_TOKEN is no longer supported; configure TG_PROXY_ADMIN_PUBLIC_KEY");
   const refreshSeconds = value.refreshSeconds === undefined ? 3600 : value.refreshSeconds;
@@ -51,6 +53,8 @@ export function parseConfig(value: unknown, env: Record<string, string | undefin
   if (typeof maxArchiveBytes !== "number" || !Number.isSafeInteger(maxArchiveBytes) || maxArchiveBytes <= 0 ||
       maxArchiveBytes > device.limits.ram_bytes)
     throw new Error(`config maxArchiveBytes must be 1..${device.limits.ram_bytes}`);
+  const allowPrereleases = value.allowPrereleases === undefined ? false : value.allowPrereleases;
+  if (typeof allowPrereleases !== "boolean") throw new Error("config allowPrereleases must be a boolean");
   if (env.TG_PROXY_ADMIN_PUBLIC_KEY !== undefined && env.TG_PROXY_ADMIN_PUBLIC_KEY_FILE !== undefined)
     throw new Error("set only one of TG_PROXY_ADMIN_PUBLIC_KEY and TG_PROXY_ADMIN_PUBLIC_KEY_FILE");
   const envAdminPublicKey = env.TG_PROXY_ADMIN_PUBLIC_KEY_FILE !== undefined
@@ -73,7 +77,7 @@ export function parseConfig(value: unknown, env: Record<string, string | undefin
   if (discordWebhookUrl !== undefined && (typeof discordWebhookUrl !== "string" || !isDiscordWebhookUrl(discordWebhookUrl)))
     throw new Error("discordWebhookUrl must be a https://discord.com/api/webhooks/<id>/<token> URL");
   return {
-    refreshSeconds, maxArchiveBytes, requestsPerMinute, trustedProxies,
+    refreshSeconds, maxArchiveBytes, allowPrereleases, requestsPerMinute, trustedProxies,
     ...(adminPublicKey !== undefined ? { adminPublicKey } : {}),
     ...(discordWebhookUrl !== undefined ? { discordWebhookUrl } : {}),
   };

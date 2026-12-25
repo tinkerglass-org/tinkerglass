@@ -102,7 +102,7 @@ test("the OpenAPI Manifest schema accepts a valid schema 3 manifest", () => {
   assert.ok(validate(manifest), JSON.stringify(validate.errors));
 });
 
-async function archive(version: string, id = "alpha", platforms = { zv902: "1.0.1600" },
+async function archive(version: string, id = "alpha", platforms: Record<string, string> = { zv902: "1.0.1600" },
   imageFiles: { path: string; bytes: Uint8Array }[] = []): Promise<Uint8Array> {
   const data = new TextEncoder().encode(`library ${version}`);
   const path = `mods/${id}/${id}.so`;
@@ -119,7 +119,7 @@ async function archive(version: string, id = "alpha", platforms = { zv902: "1.0.
 
 interface Asset { assetId: number; name: string; zip: Uint8Array; digest?: boolean; }
 interface Release { tag: string; id: number; assetId: number; zip: Uint8Array; digest?: boolean; assets?: number;
-  variants?: Asset[]; prerelease?: boolean; apiPath?: string; }
+  variants?: Asset[]; prerelease?: boolean; draft?: boolean; apiPath?: string; }
 
 function github(releases: Record<string, Release[]>, calls: { url: string; auth: string | null }[] = []) {
   const state = { down: false, stars: 7, topics: ["tinkerglass-mod"], attestations: [] as unknown[], pages: undefined as Record<string, unknown> | undefined };
@@ -140,7 +140,7 @@ function github(releases: Record<string, Release[]>, calls: { url: string; auth:
         digest: asset.digest === false ? null : `sha256:${await sha256Hex(asset.zip)}`,
       })));
       return Response.json({ id: r.id, url: `https://api.github.com/repos/${r.apiPath ?? rel[1]}/releases/${r.id}`,
-        tag_name: r.tag, draft: false, prerelease: !!r.prerelease, assets });
+        tag_name: r.tag, draft: !!r.draft, prerelease: !!r.prerelease, assets });
     }
     const asset = /\/releases\/assets\/(\d+)$/.exec(url);
     if (asset) {
@@ -150,7 +150,8 @@ function github(releases: Record<string, Release[]>, calls: { url: string; auth:
     if (object) {
       const entries = Object.values(releases).flat().flatMap((r) =>
         r.variants ?? [{ assetId: r.assetId, zip: r.zip }]);
-      return new Response(entries.find((a) => a.assetId === Number(object[1]))!.zip);
+      const asset = entries.find((a) => a.assetId === Number(object[1]))!;
+      return new Response(Uint8Array.from(asset.zip));
     }
     if (/\/repos\/[^/]+\/[^/]+$/.test(url)) return Response.json({ stargazers_count: state.stars, topics: state.topics });
     if (url.includes("/attestations/")) {
@@ -272,6 +273,104 @@ test("announces only explicit tagged releases at the release endpoint", async ()
     assert.equal((await fetch(`${running.url}${release}`, { method: "POST" })).status, 200);
     assert.equal((await fetch(`${running.url}${REPO}?tag=v1.0.0`, { method: "POST" })).status, 405);
   } finally { await running?.close(); await h.done(); }
+});
+
+test("prereleases require an explicit tag, a matching GitHub flag and an opt-in", async () => {
+  assert.equal(parseConfig({}).allowPrereleases, false);
+  assert.throws(() => parseConfig({ allowPrereleases: "true" }), /boolean/);
+  const tag = "v2.0.0-pr.42";
+  const release = { tag, id: 2, assetId: 12, zip: await archive("2.0.0-pr.42"), prerelease: true };
+  const h = await harness({ "owner/any-name": [
+    release, { ...release, tag: "v2.0.0" }, { ...release, tag: "v2.0.0-rc.1", prerelease: false },
+    { ...release, tag: "2.0.0-pr.43", draft: true },
+  ] }, { config: { allowPrereleases: true } });
+  const post = (path: string) => h.call(`${REPO}/-/${path}`, { method: "POST" });
+  try {
+    const validate = new Ajv2020({ strict: false }).compile(proxyOpenApi.components.schemas.ReleaseSelector);
+    assert.ok(validate(tag));
+    const stable = new Ajv2020({ strict: false }).compile(proxyOpenApi.components.schemas.StableReleaseSelector);
+    assert.ok(stable("v1.0.0+build-2"));
+    assert.ok(!stable(tag));
+    for (const invalid of ["latest", "v1.0.0-pr.01", "v1.0.0-pr..2", "1.0.0-" + "a".repeat(59)]) {
+      assert.ok(!validate(invalid), invalid);
+      assert.equal((await post(`releases/${invalid}`)).status, 400, invalid);
+    }
+    assert.equal(h.gh.calls.length, 0);
+    for (const path of ["latest", "releases/v2.0.0", "releases/v2.0.0-rc.1", "releases/2.0.0-pr.43"])
+      assert.equal((await post(path)).status, 422, path);
+    release.prerelease = false;
+    assert.equal((await post("latest")).status, 422);
+    assert.ok(!h.gh.calls.some(({ url }) => url.includes("/releases/assets/")));
+    assert.deepEqual(await (await h.call("/repos")).json(), { repos: [] });
+  } finally { await h.done(); }
+});
+
+test("prerelease variants survive restart but stay out of latest and stable-only catalogs", async () => {
+  const tag = "v2.0.0-pr.42";
+  const zip = await archive("2.0.0-pr.42");
+  const n3 = await archive("2.0.0-pr.42", "alpha", { zv300: "1.0.900" });
+  const h = await harness({ "owner/any-name": [
+    { tag: "v1.0.0", id: 1, assetId: 11, zip: await archive("1.0.0") },
+    { tag, id: 2, assetId: 12, zip, prerelease: true, variants: [
+      { assetId: 12, name: "tinkerglass-mod.zip", zip },
+      { assetId: 13, name: "tinkerglass-mod-zv300.zip", zip: n3 },
+    ] },
+  ] }, { config: { allowPrereleases: true } });
+  const path = `${REPO}/-/releases/${tag}`;
+  const download = (digest: string) => `${path}/mods/alpha/variants/${digest}/archive`;
+  try {
+    assert.equal((await h.call(path, { method: "POST" })).status, 200);
+    const latest = await (await h.call(`${REPO}/-/latest`, { method: "POST" })).json() as
+      { tag: string; repo: { releases: { tag: string }[] } };
+    assert.equal(latest.tag, "v1.0.0");
+    assert.deepEqual(latest.repo.releases.map((r) => r.tag), ["v1.0.0"]);
+    assert.ok(!Object.hasOwn(latest.repo.releases[0], "prerelease"));
+    const listing = await (await h.call("/repos")).json() as { repos: { releases: { tag: string; prerelease?: true }[] }[] };
+    assert.deepEqual(listing.repos[0].releases.map((r) => [r.tag, r.prerelease]), [["v1.0.0", undefined], [tag, true]]);
+    await h.proxy.close();
+    h.gh.state.down = true;
+    const reopened = h.open();
+    try {
+      assert.deepEqual(await (await reopened.handle(new Request(`${BASE}/repos`))).json(), listing);
+      for (const bytes of [zip, n3]) {
+        const cached = await reopened.handle(new Request(BASE + download(await sha256Hex(bytes))));
+        assert.deepEqual(new Uint8Array(await cached.arrayBuffer()), bytes);
+      }
+    } finally { await reopened.close(); }
+    const stable = h.open({ config: {} });
+    const get = (url: string) => stable.handle(new Request(BASE + url));
+    try {
+      assert.deepEqual(await (await get("/repos")).json(), { repos: [latest.repo] });
+      assert.equal((await get(download(await sha256Hex(zip)))).status, 400);
+      assert.deepEqual(await (await get(`${REPO}/-/mods/alpha/downloads`)).json(), { downloads: 0 });
+    } finally { await stable.close(); }
+  } finally { await h.done(); }
+});
+
+test("a prerelease fetched by archive stays pinned and blob repair rechecks GitHub", async () => {
+  const tag = "1.2.3-rc.1+build-2";
+  const zip = await archive(tag);
+  const digest = await sha256Hex(zip);
+  const release = { tag, id: 2, assetId: 12, zip, prerelease: true };
+  const h = await harness({ "owner/any-name": [release] }, { config: { allowPrereleases: true } });
+  const path = `${REPO}/-/releases/${tag}`;
+  const download = () => h.call(`${path}/mods/alpha/variants/${digest}/archive`);
+  try {
+    assert.deepEqual(new Uint8Array(await (await download()).arrayBuffer()), zip);
+    release.zip = await archive(tag, "other");
+    assert.equal((await h.call(path, { method: "POST" })).status, 502);
+    release.zip = zip;
+    rmSync(join(h.dir, "sha256", digest));
+    release.prerelease = false;
+    assert.equal((await download()).status, 422);
+    release.prerelease = true;
+    assert.deepEqual(new Uint8Array(await (await download()).arrayBuffer()), zip);
+    const stable = h.open({ config: {} });
+    try {
+      assert.deepEqual(await (await stable.handle(new Request(BASE + "/repos"))).json(), { repos: [] });
+      assert.equal((await stable.handle(new Request(BASE + REPO))).status, 404);
+    } finally { await stable.close(); }
+  } finally { await h.done(); }
 });
 
 test("repository catalog returns a RepoList and old routes are unavailable", async () => {
@@ -1093,10 +1192,11 @@ test("migrates legacy cache metadata and rolls back invalid manifests", async ()
         const columns = migrated.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[];
         assert.ok(!columns.some(({ name }) => name === "first_seen" || name === "last_seen"), table);
       }
-      assert.equal((migrated.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, 9);
+      assert.equal((migrated.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, 10);
       assert.equal((migrated.prepare("SELECT COUNT(*) AS count FROM release_images").get() as { count: number }).count, 0);
       assert.equal((migrated.prepare("SELECT COUNT(*) AS count FROM release_pins").get() as { count: number }).count, 1);
       assert.equal((migrated.prepare("SELECT yanked FROM releases").get() as { yanked: string | null }).yanked, null);
+      assert.equal((migrated.prepare("SELECT prerelease FROM releases").get() as { prerelease: number }).prerelease, 0);
     } finally { migrated.close(); }
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
@@ -1126,7 +1226,7 @@ test("migrates release-scoped images to each cached variant", () => {
   try {
     const store = new Store(dir);
     try {
-      assert.equal((store.db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, 9);
+      assert.equal((store.db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, 10);
       const migratedImages = store.db.prepare(`SELECT variant_sha256, image_index, path
         FROM release_images ORDER BY variant_sha256`).all() as {
           variant_sha256: string; image_index: number; path: string;
@@ -1189,7 +1289,7 @@ test("concurrent proxy starts recheck migration state after acquiring the lock",
     await Promise.all([first, second]);
     const migrated = new Store(dir);
     try {
-      assert.equal((migrated.db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, 9);
+      assert.equal((migrated.db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, 10);
       assert.equal((migrated.db.prepare("SELECT COUNT(*) AS count FROM releases").get() as { count: number }).count, 1000);
     } finally { migrated.close(); }
   } finally {
@@ -1227,7 +1327,7 @@ test("removes timestamps from current proxy databases without losing cached data
         const columns = store.db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[];
         assert.ok(!columns.some(({ name }) => name === "first_seen" || name === "last_seen"), table);
       }
-      assert.equal((store.db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, 9);
+      assert.equal((store.db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, 10);
       assert.equal(store.release("github.com/a/b", "v1.0.0")[0].yanked, null);
     } finally { store.close(); }
   } finally { rmSync(dir, { recursive: true, force: true }); }
@@ -1589,7 +1689,7 @@ test("failed release insertion does not leave an empty catalog entry", () => {
     store.db.exec("CREATE TRIGGER reject_release BEFORE INSERT ON releases BEGIN SELECT RAISE(FAIL, 'test failure'); END");
     assert.throws(() => store.addModRelease({ key: "github.com/a/b", host: "github.com", url: "https://github.com/a/b" }, [{
       mod: "github.com/a/b", tag: "v1.0.0", mod_id: "alpha", release_id: 1, asset_id: 1, sha256: "a".repeat(64),
-      size: 1, manifest: "{}",
+      size: 1, manifest: "{}", prerelease: 0,
     }]), /test failure/);
     assert.equal(store.mod("github.com/a/b"), undefined);
   } finally { store.close(); rmSync(dir, { recursive: true, force: true }); }
@@ -1604,7 +1704,7 @@ test("failed archive publication rolls back rows and only removes unreferenced b
   const secondDigest = "b".repeat(64);
   const row = (digest: string, assetId: number) => ({
     mod: mod.key, tag: "v1.0.0", mod_id: "alpha", release_id: 1, asset_id: assetId,
-    sha256: digest, size: 1, manifest: "{}",
+    sha256: digest, size: 1, manifest: "{}", prerelease: 0,
   });
   try {
     const staged = store.stageBlob(firstDigest, first);
@@ -2086,12 +2186,14 @@ test("discord webhook: new mod, new version and newly trusted mods are announced
   const v1 = await archive("1.0.0");
   const v2 = await archive("1.1.0");
   const sha1 = await sha256Hex(v1);
+  const preview = await archive("1.0.0-rc.1");
   const posts: { url: string; body: { embeds: { title: string; fields: { name: string; value: string }[] }[] } }[] = [];
   const releases = { "owner/any-name": [
+    { tag: "v1.0.0-rc.1", id: 3, assetId: 13, zip: preview, prerelease: true },
     { tag: "v1.1.0", id: 2, assetId: 12, zip: v2 }, { tag: "v1.0.0", id: 1, assetId: 11, zip: v1 }] };
   const base = github(releases);
   const h = await harness(releases, {
-    config: { discordWebhookUrl: hook }, maintainers: ["zuim"],
+    config: { discordWebhookUrl: hook, allowPrereleases: true }, maintainers: ["zuim"],
     fetch: async (input, init) => {
       if (String(input) !== hook) return base.fetcher(input, init);
       posts.push({ url: String(input), body: JSON.parse(String(init?.body)) });
@@ -2102,6 +2204,11 @@ test("discord webhook: new mod, new version and newly trusted mods are announced
   });
   const titles = () => posts.map((p) => p.body.embeds[0].title);
   try {
+    assert.equal((await h.call(`${REPO}/-/releases/v1.0.0-rc.1`, { method: "POST" })).status, 200);
+    const sha = await sha256Hex(preview);
+    assert.equal((await h.call(attestations(sha, "v1.0.0-rc.1"), {
+      method: "POST", body: JSON.stringify(bundle(sha)),
+    })).status, 200);
     assert.equal((await h.call(`${REPO}/-/releases/v1.0.0`, { method: "POST" })).status, 200);
     await h.proxy.close();
     assert.deepEqual(titles(), ["🆕 New mod alpha"]);
@@ -2672,7 +2779,7 @@ test("server streams archives without buffering and handles cancelled downloads"
   store.writeBlob(digest, bytes);
   store.addModRelease({ key: "github.com/owner/any-name", host: "github.com", url: "https://github.com/owner/any-name" }, [{
     mod: "github.com/owner/any-name", tag: "v1.0.0", mod_id: "alpha", release_id: 1, asset_id: 11,
-    sha256: digest, size: bytes.length, manifest: "{}",
+    sha256: digest, size: bytes.length, manifest: "{}", prerelease: 0,
   }]);
   store.close();
   const running = await serveProxy({ dir, port: 0, refresh: false, log: () => {} });
@@ -2825,7 +2932,7 @@ test("server shutdown cancels upstream work and does not wait for open connectio
   store.writeBlob(digest, bytes);
   store.addModRelease({ key: "github.com/owner/any-name", host: "github.com", url: "https://github.com/owner/any-name" }, [{
     mod: "github.com/owner/any-name", tag: "v1.0.0", mod_id: "alpha", release_id: 1, asset_id: 11,
-    sha256: digest, size: bytes.length, manifest: "{}",
+    sha256: digest, size: bytes.length, manifest: "{}", prerelease: 0,
   }]);
   store.close();
   let entered!: () => void;
@@ -2884,7 +2991,7 @@ test("store repin is idempotent and rejects stale mappings without leaving negat
     const key = "github.com/owner/repo";
     const sha = "a".repeat(64);
     store.addModRelease({ key, host: "github.com", url: `https://${key}` }, [{
-      mod: key, tag: "v1.0.0", mod_id: "alpha", release_id: 1, asset_id: 10, sha256: sha, size: 1, manifest: "{}",
+      mod: key, tag: "v1.0.0", mod_id: "alpha", release_id: 1, asset_id: 10, sha256: sha, size: 1, manifest: "{}", prerelease: 0,
     }]);
     store.repin(key, "v1.0.0", 2, [[10, 20]]);
     store.repin(key, "v1.0.0", 2, [[10, 20]]);

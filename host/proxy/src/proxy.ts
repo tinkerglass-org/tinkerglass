@@ -1,6 +1,6 @@
 import type { FileHandle } from "node:fs/promises";
 import { Readable } from "node:stream";
-import { isStableTag, readModRelease } from "../../core/src/mod/release.ts";
+import { readModRelease, releaseTagKind } from "../../core/src/mod/release.ts";
 import { modImageType } from "../../core/src/mod/manifest.ts";
 import type { ModSource } from "../../core/src/mod/source.ts";
 import { parseAttestationBundle } from "../../core/src/mod/attestation.ts";
@@ -56,11 +56,6 @@ const MAX_YANK_BODY_BYTES = 4096;
 
 interface Ref { host: string; path: string; key: string; url: string; forge: Forge; source: ModSource; }
 
-function checkTag(tag: string): string {
-  if (!isStableTag(tag)) throw new ProxyError(400, "invalid release tag");
-  return tag;
-}
-
 function jsonResponse(status: number, body: unknown, headers: Record<string, string> = {}): Response {
   return new Response(JSON.stringify(body), {
     status, headers: { "content-type": "application/json", "cache-control": "no-store", ...headers },
@@ -112,7 +107,8 @@ export function createProxy(options: ProxyOptions = {}): Proxy {
   const maintainers = options.maintainers ?? githubMaintainers(TRUST_POLICY);
   const verifyUpload = options.verifyUpload ?? verifyAttestation;
   const master = new AbortController();
-  const forge = makeForge({ fetch: options.fetch ?? fetch, signal: master.signal, timeoutMs: options.timeoutMs ?? 60_000, env });
+  const forge = makeForge({ fetch: options.fetch ?? fetch, signal: master.signal, timeoutMs: options.timeoutMs ?? 60_000,
+    env, allowPrereleases: config.allowPrereleases });
   if (env.TG_PROXY_TOKEN_GITHUB_COM || env.GITHUB_TOKEN)
     log("warning: forge tokens configured; releases they can read may be exposed to anyone who can reach this unauthenticated proxy");
   const policy: TrustPolicy = { org: TRUST_POLICY.org, maintainers: options.maintainers ?? TRUST_POLICY.maintainers };
@@ -127,6 +123,12 @@ export function createProxy(options: ProxyOptions = {}): Proxy {
     const promise = run().finally(() => flights.delete(key));
     flights.set(key, promise);
     return promise;
+  }
+
+  function checkTag(tag: string): string {
+    const kind = releaseTagKind(tag);
+    if (!kind || (kind === "prerelease" && !config.allowPrereleases)) throw new ProxyError(400, "invalid release tag");
+    return tag;
   }
 
   function makeRef(host: string, segments: string[]): Ref {
@@ -189,7 +191,8 @@ export function createProxy(options: ProxyOptions = {}): Proxy {
     return trust;
   }
 
-  const liveOwners = (digest: string) => store.releasesByDigest(digest, GITHUB_HOST).filter((o) => o.yanked === null);
+  const liveOwners = (digest: string) => store.releasesByDigest(digest, GITHUB_HOST)
+    .filter((o) => !o.prerelease && o.yanked === null);
 
   async function announce(kind: AnnouncementKind, o: Owner, trust: ModTrust) {
     if (!notifier) return;
@@ -304,7 +307,6 @@ export function createProxy(options: ProxyOptions = {}): Proxy {
         throw error;
       }
       if (fr.tag !== tag) throw new ProxyError(502, "forge returned a different tag");
-      try { checkTag(fr.tag); } catch { throw new ProxyError(422, "release tag is not a stable SemVer version"); }
       if (fr.assets.some((asset) => asset.size !== undefined && asset.size > config.maxArchiveBytes))
         throw new ProxyError(413, "archive exceeds size limit");
       const existing = store.release(ref.key, fr.tag);
@@ -374,14 +376,16 @@ export function createProxy(options: ProxyOptions = {}): Proxy {
             rows.push({
               mod: ref.key, tag: fr.tag, mod_id: manifest.id, release_id: fr.releaseId, asset_id: asset.assetId,
               sha256: digest, size: bytes.length, manifest: JSON.stringify(manifest), downloads: 0, yanked: null,
+              prerelease: Number(fr.prerelease),
             });
           }
           // read right before the insert, so a concurrent release of another tag cannot also count a mod as new
-          const known = new Set(store.releases(ref.key).map((r) => r.mod_id));
+          const known = new Set(store.releases(ref.key).filter((r) => !r.prerelease).map((r) => r.mod_id));
           fresh = store.addModRelease({ key: ref.key, host: ref.host, url: ref.url }, rows, staged, releaseImages);
           if (fresh) {
             log(`cached ${ref.key}@${fr.tag} (${rows.length} archives)`);
-            for (const row of rows) kinds.set(row.mod_id, known.has(row.mod_id) ? "new-version" : "new-mod");
+            if (!fr.prerelease)
+              for (const row of rows) kinds.set(row.mod_id, known.has(row.mod_id) ? "new-version" : "new-mod");
           } else {
             const concurrent = store.release(ref.key, fr.tag);
             if (!concurrent.length) throw new Error("concurrent release disappeared");
@@ -424,17 +428,20 @@ export function createProxy(options: ProxyOptions = {}): Proxy {
     return repaired;
   }
 
-  function view(key: string) {
+  function view(key: string, includePrereleases = config.allowPrereleases) {
     const mod = store.mod(key);
     if (!mod) return undefined;
     const releases = new Map<string, {
-      tag: string; releaseId: number;
+      tag: string; releaseId: number; prerelease?: true;
       mods: Record<string, { assetId: number; sha256: string; size: number; manifest: unknown; yanked?: string }[]>;
     }>();
-    for (const r of store.releases(key)) {
+    const rows = store.releases(key);
+    for (const r of rows) {
+      if (r.prerelease && !includePrereleases) continue;
       let release = releases.get(r.tag);
       if (!release) {
         release = { tag: r.tag, releaseId: r.release_id, mods: Object.create(null) };
+        if (r.prerelease) release.prerelease = true;
         releases.set(r.tag, release);
       }
       (release.mods[r.mod_id] ??= []).push({
@@ -442,6 +449,7 @@ export function createProxy(options: ProxyOptions = {}): Proxy {
         ...(r.yanked !== null ? { yanked: r.yanked } : {}),
       });
     }
+    if (rows.length && !releases.size) return undefined;
     return { url: mod.url, releases: [...releases.values()] };
   }
 
@@ -557,9 +565,8 @@ export function createProxy(options: ProxyOptions = {}): Proxy {
         const ref = makeRef(host, rest.slice(0, dash));
         beforeUpstream();
         const upstream = await ref.forge.release(ref.path);
-        try { checkTag(upstream.tag); } catch { throw new ProxyError(422, "release tag is not a stable SemVer version"); }
-        const rows = await resolve(ref, upstream.tag, true, beforeUpstream, upstream);
-        return jsonResponse(200, { tag: upstream.tag, repo: view(ref.key) });
+        await resolve(ref, upstream.tag, true, beforeUpstream, upstream);
+        return jsonResponse(200, { tag: upstream.tag, repo: view(ref.key, false) });
       }
       if (tail.length === 2 && tail[0] === "releases") {
         if (request.method === "DELETE") {
@@ -615,7 +622,8 @@ export function createProxy(options: ProxyOptions = {}): Proxy {
         if (!MOD_ID.test(tail[1])) throw new ProxyError(400, "invalid mod id");
         const ref = makeRef(host, rest.slice(0, dash));
         if (!store.mod(ref.key)) throw new ProxyError(404, "repository not found");
-        const variants = store.releases(ref.key).filter((row) => row.mod_id === tail[1]);
+        const variants = store.releases(ref.key).filter((row) =>
+          row.mod_id === tail[1] && (config.allowPrereleases || !row.prerelease));
         if (!variants.length) throw new ProxyError(404, "mod not found");
         return metadataResponse({ downloads: variants.reduce((total, variant) => total + variant.downloads, 0) });
       }
@@ -811,7 +819,7 @@ export function createProxy(options: ProxyOptions = {}): Proxy {
           allow(request, ["GET"]);
           const repos = store.mods().filter((m) => m.host === GITHUB_HOST);
           repos.sort((a, b) => a.url < b.url ? -1 : a.url > b.url ? 1 : 0);
-          return metadataResponse({ repos: repos.map((repo) => view(repo.key)!) });
+          return metadataResponse({ repos: repos.map((repo) => view(repo.key)).filter((repo) => repo !== undefined) });
         }
         return repoRoute(request, segments.slice(1), beforeUpstream);
     }

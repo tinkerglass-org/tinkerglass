@@ -42,6 +42,8 @@ Newest first.
   about what it installs.
 - `tg dev snap` saves the display's own output in the 1080p mode, so it shows exactly what the panel
   shows; in the 720p camera mode it still blends the layers itself, and says so.
+- The mod proxy can cache GitHub prereleases by tag with `allowPrereleases` enabled.
+  The catalog marks them with `prerelease: true`. `/-/latest` still returns only stable releases.
 
 ### Goggles N3
 
