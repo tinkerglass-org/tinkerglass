@@ -780,6 +780,21 @@ test("install refuses when another mod or leftover shim is present", async () =>
   assert.ok(!existsSync(join(f.root, "vendor/tinkerglass")), "nothing installed on /vendor");
 });
 
+test("the check for other mods reads the stock /vendor/etc/init files of the connected platform", async () => {
+  const f = await goggles();
+  mkdirSync(join(f.root, "vendor/etc/init"), { recursive: true });
+  for (const name of ["android.hardware.configstore@1.1-service.rc", "init.e3t.rc", "init.e3t.usb.rc"])
+    writeFileSync(join(f.root, "vendor/etc/init", name), "on boot\n");
+  const passed = new Error("past the check");
+  const stopAfterCheck = (st: Step) => { if (st === "prepare") throw passed; };
+  // the O4 ships these three: its RAM install goes on past the check
+  await assert.rejects(async () => install(f.g, await bundle("0.1.0"), { mods: [], bootStart: false },
+    f.opts({ firmware: firmwareInfo("01.00.0400", "za530"), target: "ram", step: stopAfterCheck })), (e) => e === passed);
+  // the same files on the Goggles 3 are another mod's
+  await assert.rejects(async () => install(f.g, await bundle("0.1.0"), { mods: [], bootStart: false }, f.opts({ step: stopAfterCheck })),
+    (e: unknown) => e instanceof OtherModInstalledError && e.findings.length === 3);
+});
+
 linuxC.describe("install", { concurrency: 8 }, () => {
   for (const [name, fn] of cases) linuxC.test(name, fn);
 });

@@ -90,6 +90,7 @@ export async function readInstalledModsFrom(
   const files = new Map<string, { hash: string; size: number; mode: string; label: string }>();
   const flatFiles = flat && flatIndexFiles(index, flat), flatPaths: Record<string, string> = {};
   const indexMods: { id: string; version: string; kind: string }[] = [];
+  const services: string[] = [];
   let version = "", id = "", header = false;
   if (flatFiles) {
     const info = parseFlatIndex(index);
@@ -106,6 +107,7 @@ export async function readInstalledModsFrom(
     } else if (fields[0] === "version" && fields.length === 2 && !version) version = fields[1];
     else if (fields[0] === "id" && fields.length === 2 && !id) id = fields[1];
     else if (fields[0] === "mod" && fields.length === 4) indexMods.push({ id: fields[1], version: fields[2], kind: fields[3] });
+    else if (fields[0] === "service" && fields.length === 3) services.push(line);
     else if (fields[0] === "file") {
       const [, path, mode, label, hash, size] = fields;
       if (fields.length !== 6 || !path || path.length > device.limits.max_path ||
@@ -130,7 +132,8 @@ export async function readInstalledModsFrom(
     return { ...entry, label };
   };
   const indexedPaths = [...(flatFiles?.files ?? files).keys()];
-  const list = [...files].map(([path, file]) => `${path} ${file.hash}\n`).join("");
+  // the id covers which staged programs run as services too (plan.ts); other records are not in it
+  const list = [...files].map(([path, file]) => `${path} ${file.hash}\n`).join("") + services.map((line) => `${line}\n`).join("");
   if (!flat && (await sha256Hex(new TextEncoder().encode(list))).slice(0, 8) !== id)
     throw new Error("installed index identity mismatch");
   const mods: InstalledMod[] = [];

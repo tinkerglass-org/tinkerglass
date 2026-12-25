@@ -2,9 +2,11 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Bundle, BundleMod } from "../src/bundle.ts";
 import { authorNames, isAlpha, isExperimental, modMaturity, supportsFirmware, validateManifest } from "../src/mod/manifest.ts";
-import { defaultSelection, resolveSelection } from "../src/plan.ts";
-import { firmwareInfo } from "../src/contract.ts";
+import { defaultSelection, makePlan, resolveSelection } from "../src/plan.ts";
+import { device, firmwareInfo } from "../src/contract.ts";
 import { install } from "../src/install.ts";
+import { readInstalledModsFrom } from "../src/mod/installed.ts";
+import type { TgdStatus } from "../src/tgd.ts";
 
 const mod = (id: string, extra: Record<string, unknown> = {}): BundleMod => ({
   manifest: validateManifest({
@@ -154,4 +156,69 @@ test("schema 2 retains legacy versions, authors, defaults and array conflicts", 
   assert.deepEqual(defaultSelection(b), ["alpha", "beta"]);
   assert.deepEqual(resolveSelection(b, ["alpha"], null).mods.map(({ manifest }) => manifest.id), ["alpha", "beta"]);
   assert.throws(() => resolveSelection(b, ["alpha", "gamma"], null), /alpha conflicts with gamma/);
+});
+
+/** A bundle with the runtime files a plan needs, and these mods. */
+function serviceBundle(mods: BundleMod[]): Bundle {
+  const tgdBytes = new TextEncoder().encode("tgd"), rcBytes = new TextEncoder().encode("rc");
+  const runtime = {
+    files: [
+      { path: "bin/tgd", sha256: "a".repeat(64), size: tgdBytes.length, mode: "0755" as const, label: "exec" as const },
+      { path: "boot.rc", sha256: "b".repeat(64), size: rcBytes.length, mode: "0644" as const, label: "file" as const },
+    ],
+  };
+  return {
+    meta: { schema: 2, name: "tinkerglass", version: "0.4.0", sdk: "1.1.0", runtime, mods },
+    files: new Map([["bin/tgd", tgdBytes], ["boot.rc", rcBytes]]),
+    source: "local",
+  };
+}
+
+const serviceCore = (run: string, bins: string[] = [run]): BundleMod => ({
+  manifest: validateManifest({
+    schema: 2, id: "core.example", name: "Example", version: "1.0.0", summary: "example",
+    build: { bins: Object.fromEntries(bins.map((b) => [b, { src: ["example.c"] }])) },
+    service: { run },
+  }),
+  files: [],
+});
+
+test("core and mod service declarations validate build.bins and emit service lines in index", async () => {
+  assert.throws(
+    () => mod("bad_svc", { build: { bins: { helper: { src: ["a.c"] } } }, service: { run: "missing" } }),
+    /service runs unknown binary/,
+  );
+  const svcMod = mod("demo_svc", { build: { bins: { demo_svc: { src: ["main.c"] } } }, service: { run: "demo_svc" } });
+  const plan = await makePlan(serviceBundle([serviceCore("tinkerglass_example"), svcMod]), { mods: ["demo_svc"], bootStart: false }, "01.00.1600");
+  assert.match(plan.index, /^service core\.example core\/bin\/tinkerglass_example$/m);
+  assert.match(plan.index, /^service demo_svc mods\/demo_svc\/bin\/demo_svc$/m);
+});
+
+test("a selection with more services than the goggles supervise is refused before anything is installed", async () => {
+  const mods = Array.from({ length: device.limits.max_services + 1 }, (_, i) =>
+    mod(`svc${i}`, { build: { bins: { [`svc${i}`]: { src: ["main.c"] } } }, service: { run: `svc${i}` } }));
+  await assert.rejects(makePlan(serviceBundle(mods), { mods: mods.map((m) => m.manifest.id), bootStart: false }, "01.00.1600"),
+    /supervise \d+ at most/);
+});
+
+test("changing which staged program a service runs changes the install id", async () => {
+  const one = await makePlan(serviceBundle([serviceCore("first", ["first", "second"])]), { mods: [], bootStart: false }, "01.00.1600");
+  const two = await makePlan(serviceBundle([serviceCore("second", ["first", "second"])]), { mods: [], bootStart: false }, "01.00.1600");
+  assert.notEqual(one.dir, two.dir);
+  // without services the id is what it always was: the staged files only
+  const plain = await makePlan(serviceBundle([]), { mods: [], bootStart: false }, "01.00.1600");
+  assert.match(plain.index, /^id [0-9a-f]{8}$/m);
+  assert.doesNotMatch(plain.index, /^service /m);
+});
+
+test("the host reads back an installed index that has service lines", async () => {
+  const plan = await makePlan(serviceBundle([serviceCore("tinkerglass_example")]), { mods: [], bootStart: false }, "01.00.1600");
+  assert.match(plan.index, /^service /m);
+  const mods = plan.mods.map((m) => ({ id: m.manifest.id, version: m.manifest.version, kind: "core" as const }));
+  const status = { ok: true, installed: true, dir: plan.dir, version: plan.version, mods } as unknown as TgdStatus;
+  const installed = await readInstalledModsFrom(async () => status, async (path) => {
+    assert.equal(path, `${device.paths.vendor_root}/${plan.dir}/${device.files.index}`);
+    return plan.index;
+  });
+  assert.equal(installed?.dir, plan.dir);
 });

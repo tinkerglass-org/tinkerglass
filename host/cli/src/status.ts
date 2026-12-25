@@ -30,6 +30,7 @@ export function statusText(s: TgdStatus | null, fw: FirmwareInfo, style: StatusS
   const tag = (tone: Tone, text: string) => `${dot(tone)} ${text}`;
 
   const lines: string[] = [];
+  const unit = fw.headless ? "Unit" : "Goggles";
   const section = (title: string) => {
     const head = `── ${title} `;
     lines.push("", dim(head + "─".repeat(Math.max(0, width - head.length))));
@@ -44,7 +45,7 @@ export function statusText(s: TgdStatus | null, fw: FirmwareInfo, style: StatusS
 
   if (!s?.installed) {
     lines.push(`${bold("tinkerglass")}  ${tag("off", "not installed")}`);
-    section("Goggles");
+    section(unit);
     row("model", fw.platform);
     row("firmware", firmware);
     if (s) row("/vendor", vendor(s.vendor_ro));
@@ -66,7 +67,7 @@ export function statusText(s: TgdStatus | null, fw: FirmwareInfo, style: StatusS
   const gap = width - `tinkerglass ${s.version ?? "?"}`.length - `● ${state[1]}`.length;
   lines.push(head + " ".repeat(Math.max(2, gap)) + badge);
 
-  section("Goggles");
+  section(unit);
   row("model", fw.platform);
   row("firmware", firmware);
   if (s.battery) row("battery", `${s.battery.soc} %${s.battery.charging ? "  charging" : ""}  ${(s.battery.temp_c10 / 10).toFixed(1)} °C`);
@@ -78,7 +79,7 @@ export function statusText(s: TgdStatus | null, fw: FirmwareInfo, style: StatusS
   row("state", tag(state[0], s.session.running ? (healthy ? "running, healthy" : "running, not yet healthy") : "not running"));
   const health = s.session.health;
   if (s.session.running && health) row("modules", `${health.loaded}/${health.expected} loaded; ${health.frames} frames in ${health.seconds} s`);
-  row("stock UI", s.stock_ui || "?");
+  if (!fw.headless) row("stock UI", s.stock_ui || "?");   // a headless unit has none: always "?"
   if (s.disabled) row("boot start", tag("bad", "NEVER"), "the kill switch: no session starts, at power-on or by hand, until tg boot on or off");
   else if (!s.armed) row("boot start", s.boot_start_installed ? tag("off", "installed, not armed") : tag("off", "off"));
   else {

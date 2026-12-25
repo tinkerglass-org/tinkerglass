@@ -11,6 +11,54 @@ Newest first.
 - Home's cards and rows can be selected: OK flips the mod's first switch or, without one,
   starts its first visible menu entry. Mods declare nothing new; one without an entry stays read-only.
 
+### O4 Air Unit (experimental)
+
+- Experimental DJI O4 Air Unit (`za530`, firmware `01.00.0400`) support, built only with
+  `tg dev build --platform=za530` and never part of a release. The air unit
+  has no screen: `tgd` runs a **headless session** that supervises the core processes and declared
+  services only and is healthy while every one of them runs. Its host control server
+  (`tinkerglass_link --socket`) and its `tgd` commands work in the `dji_services` **domain** while
+  SELinux stays enforcing, rather than switching the system permissive; the enforce byte at the
+  unit's `selinux_state` address is flipped only when a domain transition is refused. The `tgd`
+  commands that write `/vendor` (commit, a RAM install's included, settle, revert, rollback,
+  uninstall) run in the server's own `su` domain over ADB instead, since `dji_services` may not
+  remount `/vendor` there, and `tgd` remounts with the stock `mount` program where the bare syscall
+  is refused. Root ADB is
+  enabled over `dji_blackbox`: the host identifies the unit by its USB product name, or else by its
+  1 Hz DUML beacon, gates on read-only recon probes, and stages and runs an inert `boot-adb.sh`;
+  it first checks the path over the same channel and refuses when it already holds a foreign
+  script (another tool's), writing nothing (validated on hardware, 2026-12-24). The
+  values that differ for the air unit live in `contract/firmware.json` `platforms.za530` (headless,
+  bypass key, session access, the `/vendor` writers' domain and remount program, no tinkerglass USB
+  mode, no persistent install); the Goggles 3 and N3
+  behaviour is unchanged.
+  The new structure was validated on hardware on 2026-12-23 (01.00.0400, build 29696, charger
+  boot): the ADB unlock, core.link's own domain entry (once the connect check paces its probe after
+  the enforce flip), the RAM commit's `/vendor` writers in `su` with their one-time mount point and
+  the `mount` fallback, the headless session and its reload, `tgd` service supervision, the hosts'
+  refusal of every persistent operation and the USB mode, and a power cycle back to stock; on
+  2026-12-24 a RAM try on a normal (battery) boot, healthy, and `tg reboot` back to stock. Still not
+  validated: the beacon fallback and the no-address refusal
+  (see [docs/safety.md](docs/safety.md)). Sessions run from RAM only: a persistent `/vendor` install
+  and boot start on the air unit are not part of this support: `tg` and the app refuse them, rollback
+  and uninstall there before anything reaches the unit, and the device build plants no boot trigger,
+  refuses `tgd arm` and starts no session from `tgd boot`.
+- The check for other mods before an install skips the stock `/vendor/etc/init` files of the
+  connected platform (contract `stock_vendor_init`, the O4's three; none on the Goggles), so it no
+  longer refuses every install on a stock O4. Any other file there still blocks.
+- Mods and `tgd` can declare a long-running **service** (`service { run }` in `mod.json`): `tgd`
+  starts it after the core processes, gives it the mod's run/data/config paths and stops it with the
+  session; the goggles supervise a bounded number (`device.json` `limits.max_services`).
+- `tgd status` skips index records it does not know, so it reports an install a later version
+  wrote; commit, start and a rollback to such an install still refuse them.
+- On the O4, `tg reboot`, `tg shutdown`, the app's power box, status card, progress card and
+  lost-link messages, and `tgd`'s power, USB and RAM-try lines say "the unit" instead of "the
+  goggles" and name no menu, from the contract's `headless` value; so do the persistent install,
+  rollback and uninstall messages, which the O4 does not reach yet. On the O4 the install's health
+  wait counts from the session's start, `tg status` heads its device section "Unit" without a stock
+  UI row (`--json` unchanged), and the uninstall and the boot start refusal during a RAM try name
+  no stock UI or goggles. The Goggles 3 and N3 text is unchanged.
+
 ### SDK 1.9.0
 
 - The RC Motion 3 drives every app built on `tg_ui`: Back, joystick, wheel and trigger. Its input
@@ -33,6 +81,8 @@ Newest first.
 
 ### Tooling
 
+- `tg dev build` leaves out a mod whose `platforms` do not list the target, so a full
+  `--platform=za530` (or `zv300`) build carries only the mods that can run there.
 - `tg dev check`: static N3 (and G3) compatibility checker for mods — manifest platform/SDK
   ranges, N3 source rules (hard-coded paths, SELinux/kernel-memory access, `/vendor` writes,
   data-tree exec, USB mode, G3 symbols) and built ELF artifacts (architecture, dependencies,

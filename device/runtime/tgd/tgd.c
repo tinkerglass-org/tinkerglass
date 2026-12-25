@@ -76,7 +76,7 @@ static void status_text(const tinkerglass_control_v1_TgdStatus *st) {
     printf("disabled: %s\n", yesno(st->disabled));
     printf("attempts: %u of %u\n", (unsigned)st->attempts, (unsigned)st->attempts_max);
     printf("usb: %s at boot start, %s now%s\n", st->usb.enabled ? "on" : "off", st->usb.active ? "active" : "not active",
-           st->usb.restart ? " (restart the goggles once: an older boot.rc is loaded)" : "");
+           st->usb.restart ? " (restart " TGD_UNIT " once: an older boot.rc is loaded)" : "");
     printf("build: %s\n", dash(st->build.current));
     printf("build_installed: %s\n", dash(st->build.installed));
     printf("last_boot: %s\n", dash(st->last_boot));
@@ -192,6 +192,16 @@ static int cmd_config(int argc, char **argv) {
     return 0;
 }
 
+int tgd_no_boot_start(char *err, size_t n) {
+#ifdef TG_NO_PERSISTENT_INSTALL
+    snprintf(err, n, "boot start is not available on this platform: it has no persistent install, sessions run from RAM only");
+    return -1;
+#else
+    (void)err; (void)n;
+    return 0;
+#endif
+}
+
 int tgd_arm(int on, char *err, size_t n) {
     char p[TGC_PATH_MAX];
     PJ(p, TG_PATH_STATE, TG_FILE_ARMED);
@@ -206,6 +216,8 @@ int tgd_arm(int on, char *err, size_t n) {
         tgc_log('I', "tgd", "boot start disarmed");
         return 0;
     }
+    /* only arming is refused: disarm, safe on|off and never keep working on every platform */
+    if (tgd_no_boot_start(err, n) < 0) return -1;
     if (tgd_is_ram()) { snprintf(err, n, "boot start needs a real install, not a RAM one"); return -1; }
     char rc[TGC_PATH_MAX];
     P(rc, TG_PATH_BOOT_RC);
@@ -275,6 +287,9 @@ static int stock_wait_ms(void) {
  * within a few seconds */
 int tgd_stop_to_stock(void) {
     if (tgd_session_stop(TGD_STOP_WAIT_MS) < 0) return -1;
+#ifdef TG_HEADLESS
+    return 0;   /* no stock UI to wait for */
+#endif
     char st[32];
     plat_service_state(TG_INIT_UI_SERVICE, st, sizeof st);
     if (strcmp(st, "running")) plat_service(TG_INIT_UI_SERVICE, 1);
@@ -298,7 +313,7 @@ static int cmd_stop(void) {
 /* Both only ask, 0 when taken; init's shutdown does the rest. init refuses sys.powerctl to the ADB
  * shell's domain, not to the session's. */
 int tgd_power_reboot(void) {
-    tgc_log('I', "tgd", "rebooting the goggles");
+    tgc_log('I', "tgd", "rebooting " TGD_UNIT);
 #ifdef TG_HOST
     return 0;
 #else
@@ -312,7 +327,7 @@ int tgd_power_reboot(void) {
  * Never a kernel power-off: the MCU is not told and ignores the button until a 30 s press
  * (measured 2026-12-01). */
 int tgd_power_off(void) {
-    tgc_log('I', "tgd", "powering the goggles off");
+    tgc_log('I', "tgd", "powering " TGD_UNIT " off");
 #ifdef TG_HOST
     return 0;
 #else
@@ -332,9 +347,13 @@ int tgd_power_off(void) {
 static int cmd_power(const char *what) {
     if (!what || (strcmp(what, "reboot") && strcmp(what, "off"))) return tgd_fail("usage: tgd power reboot|off");
     int off = !strcmp(what, "off");
+#ifdef TG_HEADLESS
+    if (tgc_power_request(off) == 0) return ok(off ? "the unit switches off" : "the unit reboots");
+#else
     if (tgc_power_request(off) == 0) return ok(off ? "the goggles switch off" : "the goggles reboot");
+#endif
     if (errno == ESRCH)
-        return tgd_fail("no session runs: the session %s the goggles (init refuses sys.powerctl to this "
+        return tgd_fail("no session runs: the session %s " TGD_UNIT " (init refuses sys.powerctl to this "
                         "shell), so the mods have to be running",
                         off ? "switches off" : "reboots");
     return tgd_fail("cannot ask the session: %s", strerror(errno));

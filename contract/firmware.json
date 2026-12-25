@@ -74,6 +74,67 @@
           "boot_start_note": "the stock upgrade_test saved-command hook in /cache/upgrade_test sets ctl.loadrc /vendor/tg_boot.rc and dji.tinkerglass.boot=1; init starts /system/bin/dji_glasses with /vendor/tg_bootstrap.so preloaded in dji_services, which becomes `/vendor/tg_tgd boot`. It starts the mods only while start at power-on is on, which it is not after an install."
         }
       }
+    },
+    "za530": {
+      "name": "DJI O4 Air Unit",
+      "$comment_headless": "An air unit: no screen, no menu, no dji_glasses. headless: tgd runs the session's core processes and services only (TG_HEADLESS in its contract header); core mods list the platforms they run on. bypass_key_code: the key held at power-on for a stock boot, the gpio-keys modempair_key (BIND), read on 01.00.0400.",
+      "headless": true,
+      "bypass_key_code": 200,
+      "$comment_usb_mode": "usb_mode false: the tinkerglass USB mode (link interfaces, streams) is not validated on this unit, so hosts refuse it.",
+      "usb_mode": false,
+      "$comment_stock_vendor_init": "The /vendor/etc/init files the stock firmware ships (the Goggles have none). The hosts' check for other mods flags every file there except these, matched by name only: openO4 appends its boot stanza inside init.e3t.usb.rc, so content is not compared. Read on 01.00.0400 from a unit with the factory vendor image restored (2026-12-23); the install refusal they caused without this list was seen on hardware, the fix is host-tested only (docs/safety.md).",
+      "stock_vendor_init": ["android.hardware.configstore@1.1-service.rc", "init.e3t.rc", "init.e3t.usb.rc"],
+    "$comment_persistent_install": "persistent_install false: a persistent /vendor install from dji_services is not established on this unit and it has no recovery floor, so hosts refuse install, boot start, rollback and uninstall; sessions run from RAM only (tg dev push). The device build (TG_NO_PERSISTENT_INSTALL) refuses to arm too and its tgd boot starts no session; disarm and the kill switch keep working.",
+    "persistent_install": false,
+      "$comment_session_access": "domain: clearing the enforce byte is no lasting permissive switch here; it changes getenforce, the AVC keeps enforcing elsewhere and the kernel sets the byte again. A boot still clears it once, as the earlier procedure did. The host's server (TG_SESSION_DOMAIN_ACCESS) runs its tgd commands in init.session_domain (the /vendor writers excepted, see install_domain), clearing the byte (selinux_state below) and retrying when the domain cannot be entered yet, and refuses with enforcing when it never can. The SELinux behaviour and the runcon procedure were measured on 01.00.0400 (build 29696); core.link's in-process entry that replaces runcon is validated on hardware (2026-12-23, build 29696, charger boot), once the connect check paces its domain probes after the enforce flip (docs/safety.md).",
+      "session_access": "domain",
+      "$comment_install_domain": "server: the tgd commands that write /vendor (commit, a RAM commit too since it remounts /vendor once to create its mount point, settle, revert, rollback, uninstall) run in the host's server's own domain, the root ADB shell's su, and only over ADB (TG_INSTALL_DOMAIN_SERVER). The /vendor remount is allowed to su and denied to dji_services on 01.00.0400 (measured on the earlier structure, where the install commit ran in su); the RAM commit in su with its one-time mount point is validated on hardware on this structure (2026-12-23), the persistent writers (commit proper, settle, revert, rollback, uninstall) are refused host-side here and stay host-tested only (docs/safety.md). Every other command still runs in init.session_domain.",
+      "install_domain": "server",
+      "$comment_remount_command": "The bare MS_REMOUNT syscall is refused on this unit's seclabel /vendor (EACCES, measured on 01.00.0400 on the earlier structure, where the stock program remounted it); tgd falls back to the stock mount program with -o remount (TG_REMOUNT_COMMAND) and checks that the read-only flag changed. The fallback is validated on hardware for the RAM commit (2026-12-23: the syscall refused with Permission denied, the stock mount program remounted rw, then the syscall remounted ro); on the persistent writers it is build-checked only, as no host test runs it (docs/safety.md).",
+      "remount_command": "/system/bin/mount",
+      "selinux_state": ["0x11c5998"],
+      "$comment_adb": "No WMS ADB command and no engpc handshake. Session ADB goes through dji_blackbox (0x1d) 19/31, which runs \"busybox df | grep <string>\" via system() as uid 0; only sender 0x0a is answered. adb_unlock: the unit is recognised by its USB product name or its 1 Hz DUML beacon, read-only probes must answer before anything is written, then one script in /data/dji retoggles sys.usb.config with adb. It is never hooked into boot; a power cycle restores the stock USB composition. Verified on 01.00.0400 (build 29696) with the same frames and commands.",
+      "adb_cmd_id": null,
+      "scan_cmd_ids": [],
+      "blackbox": {
+        "sender": 10,
+        "target": 29,
+        "cmd_set": 25,
+        "cmd_id": 49,
+        "cmd_type": 64,
+        "seq": 10001,
+        "payload_prefix": [1, 2, 0],
+        "command_prefix": "foo;",
+        "max_client_bytes": 249,
+        "adb_command": "sh /data/dji/boot-adb.sh",
+        "allowed_commands": ["sh /data/dji/boot-adb.sh"]
+      },
+      "adb_unlock": {
+        "usb_product": "^O4(\\b|-)",
+        "beacon": { "sender": 72, "cmd_set": 0, "cmd_id": 129, "prefix": "ZA530", "wait_ms": 3500 },
+        "probes": [
+          { "label": "uid 0", "command": "test $(id -u) -eq 0", "required": true },
+          { "label": "Android build.prop", "command": "test -f /system/build.prop", "required": false },
+          { "label": "adbd present", "command": "test -x /system/bin/adbd", "required": true },
+          { "label": "setprop present", "command": "test -x /system/bin/setprop", "required": true },
+          { "label": "ro.debuggable=1", "command": "test \"$(getprop ro.debuggable)\" = 1", "required": false },
+          { "label": "configfs gadget", "command": "test -d /sys/kernel/config/usb_gadget", "required": false }
+        ],
+        "script_path": "/data/dji/boot-adb.sh",
+        "script": "setprop service.adb.root 1;setprop sys.usb.config none;sleep 2;setprop sys.usb.config rndis,mass_storage,bulk,acm,adb",
+        "reply_ms": 2500,
+        "run_ms": 1000,
+        "busy_ms": 10000,
+        "busy_pace_ms": 700
+      },
+      "firmware": {
+        "01.00.0400": {
+          "status": "supported",
+          "build": "10.00.17.07",
+          "boot_start": false,
+          "boot_start_note": "boot start on the O4 Air Unit (01.00.0400) is not validated on hardware"
+        }
+      }
     }
   }
 }

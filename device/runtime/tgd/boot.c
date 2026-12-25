@@ -116,6 +116,17 @@ int boot_mode_skip(char *why, size_t n) {
 
 /* ---- the trigger files ---------------------------------------------------- */
 
+/* A platform without a persistent install (TG_NO_PERSISTENT_INSTALL, the O4 Air Unit on this branch)
+ * has no boot start: sessions run from RAM only. There is no /cache trigger to plant, keep or
+ * remove, and a leftover armed flag from earlier state must never make a RAM start plant one. So the
+ * trigger files are never touched: plant/ensure/remove do nothing and present() is always false.
+ * The armed flag itself is left for an explicit disarm (session.c logs that it is ignored). */
+#ifdef TG_NO_PERSISTENT_INSTALL
+#define NO_BOOT_PERSIST 1
+#else
+#define NO_BOOT_PERSIST 0
+#endif
+
 static int payload_ok(void) {
     const char *s = TG_BOOT_PAYLOAD;
     size_t len = strlen(s);
@@ -204,6 +215,7 @@ static int foreign_pending(const char *tp, const char *bp) {
 }
 
 int boot_trigger_present(void) {
+    if (NO_BOOT_PERSIST) return 0;
     if (!payload_ok()) return 0;
     char bp[TGC_PATH_MAX], tp[TGC_PATH_MAX], *buf;
     block_path(bp, sizeof bp);
@@ -216,6 +228,7 @@ int boot_trigger_present(void) {
 }
 
 int boot_trigger_readable(void) {
+    if (NO_BOOT_PERSIST) return 1;
     char bp[TGC_PATH_MAX], tp[TGC_PATH_MAX];
     block_path(bp, sizeof bp);
     tag_path(tp, sizeof tp);
@@ -223,10 +236,12 @@ int boot_trigger_readable(void) {
 }
 
 int boot_trigger_ensure(void) {
+    if (NO_BOOT_PERSIST) return 0;
     return boot_trigger_present() ? 0 : boot_trigger_plant();
 }
 
 int boot_trigger_remove(void) {
+    if (NO_BOOT_PERSIST) return 0;
     char tp[TGC_PATH_MAX], bp[TGC_PATH_MAX], dir[TGC_PATH_MAX];
     tag_path(tp, sizeof tp);
     block_path(bp, sizeof bp);
@@ -254,6 +269,7 @@ int boot_trigger_remove(void) {
 }
 
 int boot_trigger_plant(void) {
+    if (NO_BOOT_PERSIST) return 0;
     if (!payload_ok()) {
         tgc_log('E', "tgd", "boot payload is invalid (length, newline or marker)");
         return -1;

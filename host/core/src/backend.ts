@@ -35,6 +35,8 @@ export interface BackendParts {
   readonly usbMode: boolean;
   /** the version before, to swap back to */
   readonly rollback: boolean;
+  /** a persistent install (`target: "vendor"`), with its start at power-on and its uninstall */
+  readonly persistent: boolean;
 }
 
 export interface Backend extends BackendParts {
@@ -56,18 +58,42 @@ const versionedBackend: Backend = {
     const index = new TextEncoder().encode(plan.index).length;
     return { vendor: plan.files.reduce((sum, f) => sum + f.data.length, index), data: 0 };
   },
-  ram: true, usbMode: true, rollback: true,
+  ram: true, usbMode: true, rollback: true, persistent: true,
   install, uninstall,
   start: startSession,
   reload: (g, o) => reloadSession(g, o),
   setBootMode: (g, mode, o) => setBootMode(g, mode, o.detail),
 };
 
-/** The backend for this firmware; the versioned one while the firmware is not known. */
-export const backendOf = (fw: FirmwareInfo | null | undefined): Backend =>
-  fw?.installLayout === "vendor_flat" ? flatBackend(fw) : versionedBackend;
+/** The backend for this firmware; the versioned one while the firmware is not known. A versioned
+ *  platform's own values (contract usb_mode, headless, persistent_install) adjust its parts and its
+ *  reload. */
+export function backendOf(fw: FirmwareInfo | null | undefined): Backend {
+  if (fw?.installLayout === "vendor_flat") return flatBackend(fw);
+  if (!fw || (fw.usbMode && !fw.headless && fw.persistentInstall)) return versionedBackend;
+  const headless = fw.headless;
+  const b: Backend = {
+    ...versionedBackend, usbMode: fw.usbMode, reload: (g, o) => reloadSession(g, o, startSession, headless),
+    setBootMode: (g, mode, o) => setBootMode(g, mode, o.detail, fw),
+  };
+  return fw.persistentInstall ? b : ramOnly(b, fw.platform);
+}
+
+/** RAM sessions only (O4 Air Unit: no recovery floor, persistence not established there). The
+ *  persistent operations refuse before they reach the goggles, whichever host calls them. */
+function ramOnly(b: Backend, platform: string): Backend {
+  const refuse = (what: string) => Promise.reject(unavailable(platform, what));
+  return {
+    ...b, rollback: false, persistent: false,
+    install: (g, bundle, sel, opts) => opts.target === "ram" ? b.install(g, bundle, sel, opts) : refuse("a persistent install"),
+    uninstall: () => refuse("an uninstall"),
+    setBootMode: () => refuse("start at power-on"),
+  };
+}
+
+const unavailable = (platform: string, what: string) => new Error(`${what} is not available on the ${platformName(platform)}`);
 
 /** Throws, naming the goggles, when they do not have what a command is about. */
 export function requirePart(fw: FirmwareInfo | null | undefined, part: keyof BackendParts, what: string): void {
-  if (!backendOf(fw)[part]) throw new Error(`${what} is not available on the ${platformName(fw?.platform ?? "")}`);
+  if (!backendOf(fw)[part]) throw unavailable(fw?.platform ?? "", what);
 }

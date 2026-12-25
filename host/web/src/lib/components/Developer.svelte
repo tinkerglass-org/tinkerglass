@@ -2,6 +2,7 @@
   import { onDestroy } from "svelte";
   import { resolve } from "$app/paths";
   import { app } from "#web/app.svelte.ts";
+  import { powerDialog } from "#web/device-text.ts";
   import { INTERACTIVE_SHELL } from "#core/contract.ts";
   import type { ShellSession } from "#core/link.ts";
   import Icon from "./Icon.svelte";
@@ -18,6 +19,7 @@
   let path = $state("/data/tinkerglass/state/last_crash");
   /** the power action waiting for its confirmation */
   let confirm = $state<"reboot" | "off" | null>(null);
+  const power = $derived(powerDialog(app.fw));
   let scan = $state((() => { try { return localStorage.getItem("tg.scan") === "1"; } catch { return false; } })());
 
   /** the terminal's code is being loaded: a second click must not open a second one */
@@ -108,8 +110,8 @@
     <div class="power">
       <div class="row between">
         <div class="stack tight">
-          <strong class="small">Goggles power</strong>
-          <span class="small muted">As with the power button: the mods stop on the way.</span>
+          <strong class="small">{power.heading}</strong>
+          <span class="small muted">{power.note}</span>
         </div>
         <div class="row">
           <button onclick={() => (confirm = "reboot")} disabled={!!app.busy}><Icon name="reboot" size={18} /> Reboot</button>
@@ -119,10 +121,8 @@
       {#if confirm}
         <div class="note warn">
           <Icon name={confirm === "off" ? "power" : "reboot"} />
-          <strong>{confirm === "off" ? "Switch the goggles off?" : "Reboot the goggles?"}</strong>
-          <span>{confirm === "off"
-            ? "They switch off as with the power button. The connection drops; the power button turns them on again, with the mods as they are."
-            : "They restart with the mods as they are now (about a minute). The connection drops in the meantime; this page picks them up again by itself."}</span>
+          <strong>{power.title[confirm]}</strong>
+          <span>{power.text[confirm]}</span>
           <div class="row">
             <button class="primary" disabled={!!app.busy}
               onclick={() => { const c = confirm; confirm = null; if (c === "off") app.powerOff(); else app.reboot(); }}>

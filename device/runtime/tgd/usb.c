@@ -150,7 +150,7 @@ static int ensure_rc(void) {
     return s;
 }
 
-#define OLD_RC "an older boot.rc is loaded; restart the goggles once"
+#define OLD_RC "an older boot.rc is loaded; restart " TGD_UNIT " once"
 
 static void enter(void) {
     char was[PROP_MAX] = "";
@@ -240,7 +240,7 @@ static int cmd_usb_switch(void) {
         tgc_sleep_ms(100);
         plat_service_state(SWITCH_SERVICE, st, sizeof st);
     }
-    if (!st[0]) return tgd_fail("init has no " SWITCH_SERVICE " service: an older boot.rc is loaded; restart the goggles once");
+    if (!st[0]) return tgd_fail("init has no " SWITCH_SERVICE " service: " OLD_RC);
     printf("switching to the tinkerglass USB mode in about 3 s: ADB drops for a few seconds\n");
     return 0;
 }
@@ -264,7 +264,7 @@ int cmd_usb(const char *arg) {
     plat_prop_get("sys.usb.config", cfg, sizeof cfg);
     printf("USB mode %s at boot start, %s now (sys.usb.config %s)%s\n", usb_mode_enabled() ? "on" : "off",
            usb_mode_active() ? "active" : "not active", cfg,
-           usb_old_rc_loaded() ? "; restart the goggles once: an older boot.rc is loaded" : "");
+           usb_old_rc_loaded() ? "; restart " TGD_UNIT " once: an older boot.rc is loaded" : "");
     return 0;
 }
 #endif

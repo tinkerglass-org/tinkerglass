@@ -677,7 +677,7 @@ export async function collectDiagnostics(
 
   // 2. Check tinkerglass & other mods early
   report({ step: "mods", detail: "Checking tinkerglass and other mods" });
-  const otherMods = await detectOtherMods(dev);
+  const otherMods = await detectOtherMods(dev, detectedPlatform);
 
   const tgRes = await dev.sh([
     'R="${TG_ROOT:-}"',

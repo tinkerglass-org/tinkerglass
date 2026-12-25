@@ -17,6 +17,10 @@ export interface MenuEntry {
   page_label?: string;   // the label of its row on the mod's page in the console (default: label)
 }
 
+export interface ServiceDecl {
+  run: string;            // name of one of build.bins, started and supervised by tgd
+}
+
 export interface ConfigField {
   type: "bool" | "string" | "enum" | "int";
   label: string;
@@ -134,6 +138,7 @@ interface ManifestFields {
   assets?: string[];      // globs relative to the mod directory
   images?: string[];      // screenshot paths relative to the mod directory, shown in order
   menu?: MenuEntry[];
+  service?: ServiceDecl;
   config?: Record<string, ConfigField>;
   data?: Record<string, DataSlot>;
   home?: HomeDecl;
@@ -142,7 +147,7 @@ interface ManifestFields {
 }
 
 export type Manifest = ManifestFields & (
-  | { schema: 2; authors?: string[]; experimental?: boolean; firmware?: string[]; requires?: string[]; conflicts?: string[] }
+  | { schema: 2; authors?: string[]; experimental?: boolean; firmware?: string[]; platforms?: string[] | unknown; requires?: string[]; conflicts?: string[] }
   | { schema: 3; authors?: (ModAuthor | string)[]; maturity?: ModMaturity;
       sdk: string; platforms: ModPlatforms;
       requires?: Record<string, string>; conflicts?: Record<string, string> }
@@ -214,6 +219,8 @@ export function validateManifest(m: unknown, where = "mod.json"): Manifest {
     if ((e.kind === "toggle") !== (e.state !== undefined)) fail(`menu entry ${e.label}: a toggle needs state, and only a toggle has one`);
     if (e.page_label !== undefined && e.kind === "hidden") fail(`menu entry ${e.label}: a hidden entry has no row for page_label`);
   }
+  if (x.service && !bins.includes(x.service.run))
+    fail(`service runs unknown binary ${x.service.run}`);
   // the console's page holds settings_fields settings; its strings sit pinned at the foot, where
   // settings_strings rows always fit (device/lib/ui/draw.c, the pinned block: at most half the pane)
   const fields = Object.values(x.config ?? {});
@@ -282,7 +289,7 @@ function firmwareSemver(version: string): string {
   return version.split(".").map((part) => part.replace(/^0+(?=\d)/, "")).join(".");
 }
 export const supportsPlatform = (manifest: Manifest, platform: string): boolean =>
-  manifest.schema === 3 ? Object.hasOwn(manifest.platforms, platform) : true;
+  manifest.schema === 3 ? Object.hasOwn(manifest.platforms, platform) : !Array.isArray(manifest.platforms) || manifest.platforms.includes(platform);
 export const supportsFirmware = (manifest: Manifest, platform: string, version: string): boolean =>
   manifest.schema === 3
     ? supportsPlatform(manifest, platform) && satisfies(firmwareSemver(version), manifest.platforms[platform])

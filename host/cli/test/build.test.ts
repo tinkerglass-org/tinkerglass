@@ -79,6 +79,18 @@ test("a carried mod brings what it requires, experimental or not named by --only
   assert.deepEqual(ids(modsForBuild(all)), ["core.menu", "background"]);
 });
 
+test("a schema-3 mod is built only for the platforms it lists; schema-2 cores stay", () => {
+  const s3 = (id: string, platforms: Record<string, string>) => ({ dir: id, manifest: { schema: 3, id, platforms } as unknown as Manifest });
+  const all = [
+    { dir: "core.link", manifest: { schema: 2, id: "core.link", platforms: ["zv902", "zv300", "za530"] } as unknown as Manifest },
+    { dir: "core.menu", manifest: { schema: 2, id: "core.menu", platforms: ["zv902", "zv300"] } as unknown as Manifest },
+    s3("background", { zv902: "1.0.1600", zv300: "1.0.900" }), s3("sounds", { zv902: "1.0.1600" }),
+  ];
+  assert.deepEqual(ids(modsForBuild(all, { platform: "zv902" })), ["core.link", "core.menu", "background", "sounds"]);
+  assert.deepEqual(ids(modsForBuild(all, { platform: "zv300" })), ["core.link", "core.menu", "background"]);
+  assert.deepEqual(ids(modsForBuild(all, { platform: "za530" })), ["core.link", "core.menu"]);
+});
+
 const hasGit = spawnSync("git", ["--version"]).status === 0;
 
 test("a build is <version>-dev-<commit> unless TG_VERSION_SUFFIX says otherwise", { skip: !hasGit && "no git" }, (t) => {

@@ -23,11 +23,48 @@ export interface FlatInstallConfig {
   data_current: string;
 }
 
+/** How a platform's session ADB is switched on through dji_blackbox when it has no WMS command and
+ *  no engpc handshake (the O4 Air Unit): read-only probes gate one script that toggles the USB
+ *  composition (usb.ts, airadb.ts). */
+export interface AdbUnlockConfig {
+  /** a regular expression for the USB product name that names the platform before any DUML */
+  usb_product?: string;
+  /** the unit's DUML identity beacon: sender, cmd_set/cmd_id and the ASCII prefix of its payload */
+  beacon: { sender: number; cmd_set: number; cmd_id: number; prefix: string; wait_ms: number };
+  probes: { label: string; command: string; required: boolean }[];
+  script_path: string;
+  script: string;
+  /** waits: a reply, the run step (the gadget drops), the exporter's busy budget and pace */
+  reply_ms: number;
+  run_ms: number;
+  busy_ms: number;
+  busy_pace_ms: number;
+}
+
+/** How a host's server gets to run tgd in the session's domain: "permissive" switches SELinux to
+ *  permissive (Goggles 3); "domain" enters init.session_domain for every tgd command instead,
+ *  SELinux staying enforcing (O4 Air Unit). The flat layout needs neither (its backend). */
+export type SessionAccess = "permissive" | "domain";
+
 interface PlatformFirmware {
   name?: string;
-  latest: string | null;
+  /** omitted where the pinned entries alone say what is supported (O4 Air Unit) */
+  latest?: string | null;
   install?: string;
   install_flat?: FlatInstallConfig;
+  /** no screen and no stock UI: the session runs core processes and services only */
+  headless?: boolean;
+  /** false: no tinkerglass USB mode on this platform (default true) */
+  usb_mode?: boolean;
+  /** false: no persistent install on this platform, so no boot start, rollback or uninstall either;
+   *  RAM sessions only (default true) */
+  persistent_install?: boolean;
+  /** file names in /vendor/etc/init that the platform's stock firmware ships (names only) */
+  stock_vendor_init?: string[];
+  /** evdev code of the key held at power-on for a stock boot, when not device.json's bypass_key */
+  bypass_key_code?: number;
+  session_access?: SessionAccess;
+  adb_unlock?: AdbUnlockConfig;
   selinux_state?: string[];
   adb_cmd_id: number | null;
   scan_cmd_ids?: number[];
@@ -88,7 +125,7 @@ export interface FirmwareInfo {
   platform: string;              // DJI internal platform id, e.g. "zv902", "zv300"
   version: string | null;        // formal version from the DUML handshake, e.g. "01.00.1600"
   status: FirmwareStatus;
-  latest: string | null;         // latest supported formal version on this platform (null when none yet)
+  latest: string | null;         // newest supported formal version on this platform (null when none yet)
   adbCmdId: number | null;
   scanCmdIds: number[];
   /** dji_blackbox ADB command config when the platform has one (zv300), else null */
@@ -101,6 +138,24 @@ export interface FirmwareInfo {
   /** whether init on this firmware reads our .rc (boot start possible) */
   bootStart: boolean;
   bootStartNote?: string;
+  /** no screen and no stock UI (an air unit): the session runs core processes and services only */
+  headless: boolean;
+  /** whether the platform has the tinkerglass USB mode (contract usb_mode, default true) */
+  usbMode: boolean;
+  /** whether the platform takes a persistent install (contract persistent_install, default true) */
+  persistentInstall: boolean;
+  sessionAccess: SessionAccess;
+  /** the dji_blackbox ADB unlock of a platform without a handshake (O4 Air Unit), else null */
+  adbUnlock: AdbUnlockConfig | null;
+}
+
+/** The contract's latest, else the newest pinned entry marked supported: a platform without a
+ *  latest key is decided by its pinned entries alone. */
+function newestSupported(p: PlatformFirmware | undefined): string | null {
+  if (!p) return null;
+  if (p.latest !== undefined) return p.latest;
+  const supported = Object.keys(p.firmware).filter((v) => p.firmware[v].status === "supported");
+  return supported.sort((a, b) => a.localeCompare(b, "en", { numeric: true })).at(-1) ?? null;
 }
 
 export function firmwareInfo(version: string | null, platform: string = targetPlatform()): FirmwareInfo {
@@ -110,7 +165,7 @@ export function firmwareInfo(version: string | null, platform: string = targetPl
     platform,
     version,
     status: e ? (e.status === "supported" ? "supported" : "untested") : "unknown",
-    latest: p?.latest ?? null,
+    latest: newestSupported(p),
     adbCmdId: p?.adb_cmd_id ?? null,
     scanCmdIds: p?.scan_cmd_ids ?? [],
     blackbox: p?.blackbox ?? null,
@@ -120,6 +175,11 @@ export function firmwareInfo(version: string | null, platform: string = targetPl
     flat: p?.install_flat ?? null,
     bootStart: e?.boot_start === true,
     bootStartNote: e ? e.boot_start_note : "untested firmware",
+    headless: p?.headless === true,
+    usbMode: p?.usb_mode !== false,
+    persistentInstall: p?.persistent_install !== false,
+    sessionAccess: p?.session_access ?? "permissive",
+    adbUnlock: p?.adb_unlock ?? null,
   };
 }
 
@@ -166,7 +226,30 @@ export function firmwareFromIncremental(incremental: string, platform: string = 
   return null;
 }
 
+/** The /vendor/etc/init file names a platform ships in stock (contract stock_vendor_init); none for
+ *  an unknown platform. */
+export const stockVendorInit = (platform: string | null): readonly string[] =>
+  (platform && platforms[platform]?.stock_vendor_init) || [];
+
 /** The dji_blackbox ADB command config of a platform, or null when it has none. */
 export function blackboxConfig(platform: string): BlackboxConfig | null {
   return platforms[platform]?.blackbox ?? null;
 }
+
+/** The platform whose adb_unlock names this USB product name (before any DUML), or null. */
+export function platformFromUsbProduct(productName: string | null | undefined): string | null {
+  const name = productName?.trim();
+  if (!name) return null;
+  for (const id of KNOWN_PLATFORMS) {
+    const re = platforms[id].adb_unlock?.usb_product;
+    if (re && new RegExp(re, "i").test(name)) return id;
+  }
+  return null;
+}
+
+/** The platforms that announce themselves with a DUML beacon instead of answering the handshake. */
+export const beaconPlatforms = (): { platform: string; beacon: AdbUnlockConfig["beacon"] }[] =>
+  KNOWN_PLATFORMS.flatMap((platform) => {
+    const beacon = platforms[platform].adb_unlock?.beacon;
+    return beacon ? [{ platform, beacon }] : [];
+  });

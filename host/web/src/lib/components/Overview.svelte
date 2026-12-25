@@ -5,6 +5,7 @@
   import { goto } from "$app/navigation";
   import { resolve } from "$app/paths";
   import { app } from "#web/app.svelte.ts";
+  import { phaseText, workingText } from "#web/device-text.ts";
   import BootStart from "./BootStart.svelte";
   import Developer from "./Developer.svelte";
   import Icon from "./Icon.svelte";
@@ -89,7 +90,7 @@
     return () => { live = false; };
   });
   const sd = $derived(info ? sdCard(info.disks) : null);
-  const titles = { running: "Mods are running", starting: "Mods are starting", paused: "Mods are paused", stopped: "Mods are stopped", lost: "Lost the goggles" };
+  const words = $derived(phaseText(app.fw, !!s?.ram, app.bootState === "on"));
 </script>
 
 <div class="stack">
@@ -98,15 +99,13 @@
       <div class="lead">
         <span class="state"><span class="dot" class:live={phase === "running"}></span></span>
         <div class="stack tight">
-          <h2>{titles[phase]}</h2>
+          <h2>{words.titles[phase]}</h2>
           <p class="muted">
-            {#if phase === "lost"}The page lost its connection to the goggles (the cable, the USB port,
-            or another program took them over). This page picks them up again by itself once
-            they are back. If the goggles were switched off and on, click Reconnect.
-            {:else if phase === "running"}Find them in the goggles' menu{s?.ram ? " until the goggles restart (this is a try)" : app.bootState === "on" ? ", now and after every power-on" : " until you switch the goggles off"}.
-            {:else if phase === "starting"}The goggles' menu is restarting with the mods.
+            {#if phase === "lost"}{words.lost}
+            {:else if phase === "running"}{words.running}
+            {:else if phase === "starting"}{words.starting}
             {:else if phase === "paused"}Start at power-on is set to never (<code>tg boot never</code>): no mods start, here or at power-on.
-            {:else}The goggles show their normal menu. Start the mods to use them.{/if}
+            {:else}{words.stopped}{/if}
           </p>
         </div>
       </div>
@@ -134,7 +133,7 @@
       <span class="chip" class:warn={!fwOk}><Icon name={fwOk ? "check" : "alert"} size={15} /> Firmware {app.fw?.version ?? "unknown"}{fwOk ? "" : " · untested"}</span>
       <span class="chip"><Icon name="chip" size={15} /> tinkerglass {s?.version ?? ""}{s?.ram ? " · try" : ""}{#if s?.ram}
           <button class="link" onclick={app.endTry} disabled={!!app.busy}
-            title="Ends the temporary install now, as a restart would: the stock UI comes back and the installed version on the goggles is current again.">End try</button>{/if}</span>
+            title={workingText(app.fw).endTry}>End try</button>{/if}</span>
       {#if s?.battery}
         {@const b = s.battery}
         {@const temp = (b.temp_c10 / 10).toFixed(1)}
@@ -158,7 +157,7 @@
         <span class="chip warn" title="This update changed the USB layout; the goggles still run the previous USB rules until they restart."><Icon name="alert" size={15} /> Restart the goggles once to use the new USB mode</span>
       {/if}
     </div>
-    <BootStart />
+    {#if app.backend.persistent}<BootStart />{/if}
   </div>
 
   {#if app.progress && app.op && (app.op.kind === "restart" || app.op.kind === "save")}<Working compact />{/if}
@@ -200,12 +199,12 @@
       {#if installedMods.length}{:else if IS_DEV}
         <span>Try runs this version until the goggles restart; the installed version comes back afterwards. A persistent update replaces the installed version{app.bootState === "on" ? " and keeps start at power-on" : ""}.</span>
         <div class="row">
-          <button class="primary" onclick={() => update(false)} disabled={!!app.busy}><Icon name="download" size={18} /> Update permanently</button>
+          {#if app.backend.persistent}<button class="primary" onclick={() => update(false)} disabled={!!app.busy}><Icon name="download" size={18} /> Update permanently</button>{/if}
           {#if app.backend.ram}<button onclick={() => update(true)} disabled={!!app.busy}><Icon name="play" size={18} /> Try until restart</button>{/if}
         </div>
       {:else}
         <span>Everything is installed anew, as one piece. Your settings{app.bootState === "on" ? " and start at power-on" : ""} stay as they are.</span>
-        <div><button class="primary" onclick={() => update(false)} disabled={!!app.busy}><Icon name="download" size={18} /> Update</button></div>
+        {#if app.backend.persistent}<div><button class="primary" onclick={() => update(false)} disabled={!!app.busy}><Icon name="download" size={18} /> Update</button></div>{/if}
       {/if}
     </div>
   {/if}
@@ -227,7 +226,7 @@
           <button class="danger" onclick={() => downgrade(false)} disabled={!!app.busy}><Icon name="download" size={18} /> Review downgrade</button>
         {:else}
           {#if app.backend.ram}<button onclick={() => downgrade(true)} disabled={!!app.busy}><Icon name="play" size={18} /> Try until restart</button>{/if}
-          <button class="danger" onclick={() => downgrade(false)} disabled={!!app.busy}><Icon name="download" size={18} /> Downgrade permanently</button>
+          {#if app.backend.persistent}<button class="danger" onclick={() => downgrade(false)} disabled={!!app.busy}><Icon name="download" size={18} /> Downgrade permanently</button>{/if}
         {/if}
       </div>
     </div>
@@ -297,7 +296,7 @@
       </div>
       {#if app.devMode}<Developer />{/if}
       <SystemStats {info} />
-      <div class="card danger-zone">
+      {#if app.backend.persistent}<div class="card danger-zone">
         <h3>Uninstall</h3>
         <p class="muted small">Removes tinkerglass from the goggles and brings back their normal menu. Settings and pictures stay unless you remove them too.</p>
         {#if !confirmRemove}
@@ -309,7 +308,7 @@
             <button class="ghost" onclick={() => (confirmRemove = false)}>Cancel</button>
           </div>
         {/if}
-      </div>
+      </div>{/if}
     </div>
   {/if}
 </div>

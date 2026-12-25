@@ -114,7 +114,7 @@ power-on differ, so the host has a backend for each layout: the versioned one is
 [install.ts](../host/core/src/install.ts), the flat one
 [flatbackend.ts](../host/core/src/flatbackend.ts). [backend.ts](../host/core/src/backend.ts) picks one
 from the firmware contract and says which parts the goggles have (a RAM try, the USB mode, a
-rollback): `tg` and the web app ask that and never look at the layout, so a change for one model
+rollback, a persistent install; the O4 Air Unit has RAM sessions only): `tg` and the web app ask that and never look at the layout, so a change for one model
 stays out of the other's code.
 
 Sessions, boot start, the kill switch, status, log and settings are `tgd`'s on both. For the flat layout
@@ -152,7 +152,7 @@ started it. Which domain a part runs in depends on who started `tgd`:
 |---|---|---|---|---|
 | boot trigger (the fixed command line) | `sh -c` under DJI's `upgrade_test` | `start_dji_system.sh` → `product_config.sh` → `start_upgrade_test.sh -r` → `upgrade_test load_cmd` → `system()` | `start_dji_system` | — |
 | `tgd boot` / `tgd start` (launcher, supervisor) | `tgd` | init (`tinkerglass_boot` in `boot.rc`, after the trigger's `ctl.loadrc`) / the ADB shell through `runcon` (`tg start`, install, temporary install, the app) | `dji_services` (exec label `dji_services_exec`) | `dji_services` too |
-| `tgd status`, `commit`, `arm`, … | short-lived `tgd` | core.link, for a request (or the ADB shell by hand) | — | the server's domain: `dji_services` in a session, `su` for the host's own server |
+| `tgd status`, `commit`, `arm`, … | short-lived `tgd` | core.link, for a request (or the ADB shell by hand) | — | the server's domain: `dji_services` in a session, `su` for the host's own server (on the O4 Air Unit that server enters `dji_services` for each command but the `/vendor` writers) |
 | modded UI | `dji_glasses` (DJI's binary), child of `tgd` | `tgd` (fork, exec with `LD_PRELOAD`) | `dji_services` | `dji_services` |
 | loader, `core.display`, `core.menu`, mod libraries (`background`, `sounds`) | inside that `dji_glasses` | `LD_PRELOAD` (loader first) | same as the UI | same as the UI |
 | apps: `core.settings` (`tinkerglass_settings`), PC Display (`pcdisplay_bridge`) | their own processes, children of `dji_glasses` | `core.menu` (fork/exec, own session, no `LD_PRELOAD`) | `dji_services` | `dji_services` |
@@ -398,7 +398,11 @@ later version keeps three things compatible:
 - the bundle format: a newer host reads bundles of every version from that one on (`bundle.json`
   only gains fields, and the schema check accepts the older values);
 - state files (`state/`, `config/`, `run/`, the index): they only gain fields or lines, and none
-  changes its meaning, so an older version reads what a newer one left.
+  changes its meaning, so an older version reads what a newer one left. The index gains only new
+  record types, never fields of a known one: `tgd status` (so the host's server) skips a type it
+  does not know, while everything that acts on the index refuses it: commit, a session's start or
+  switch, reload and a rollback to that install (reinstall that version with `tg install` instead).
+  A new record stays out of the install id, which covers the `file` and `service` lines.
 
 An in-place switch restarts the UI and mods, not the session's `tgd`. Its old executable, like
 `tg-usbd` or a mod library still mapped by a child, must stay linked: ext4 refuses to remount

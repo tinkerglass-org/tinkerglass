@@ -8,7 +8,7 @@ import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { BUNDLE_SCHEMA, bundleFileName, readBundle, sha256Hex, writeBundle, type BundleMeta, type BundleMod, type FileEntry, type Label } from "../../core/src/bundle.ts";
 import { firmwareInfo, KNOWN_PLATFORMS, targetPlatform, type FlatInstallConfig } from "../../core/src/contract.ts";
 import { composeLocalMods, type LocalModRelease } from "../../core/src/mod/compose.ts";
-import { dirName, isAlpha, isCore, modRoot, preloadPath, requiredIds, validateManifest, type BuildUnit, type Manifest } from "../../core/src/mod/manifest.ts";
+import { dirName, isAlpha, isCore, modRoot, preloadPath, requiredIds, supportsPlatform, validateManifest, type BuildUnit, type Manifest } from "../../core/src/mod/manifest.ts";
 import { modReleaseAsset, platformManifests, readModRelease, writeModRelease, type ModReleaseMeta, type PanelFile } from "../../core/src/mod/release.ts";
 import { ALLOWED_NEEDED } from "../../core/src/mod/elf.ts";
 import device from "../../../contract/device.json" with { type: "json" };
@@ -150,13 +150,17 @@ export function discoverMods(root: string): { dir: string; manifest: Manifest }[
 
 /** The mods a bundle carries: alpha ones only when asked for (--experimental, or
  * --only naming the mod), and --only leaves out every optional mod it does not name. What a
- * carried mod requires comes with it, or the bundle could not be installed. */
+ * carried mod requires comes with it, or the bundle could not be installed. A schema-3 mod
+ * whose platforms leave out the target is not built: its contract has no values for it. */
 export function modsForBuild<T extends { manifest: Manifest }>(
   mods: T[],
-  opts: { only?: string[]; experimental?: boolean; localIds?: string[] } = {},
+  opts: { only?: string[]; experimental?: boolean; localIds?: string[]; platform?: string } = {},
 ): T[] {
-  const byId = new Map(mods.map((m) => [m.manifest.id, m.manifest]));
-  const carried = new Set( mods.filter(({ manifest }) =>
+  const platform = opts.platform ?? targetPlatform();
+  const fits = (manifest: Manifest) => manifest.schema !== 3 || !manifest.platforms || supportsPlatform(manifest, platform);
+  const candidates = mods.filter(({ manifest }) => fits(manifest));
+  const byId = new Map(candidates.map((m) => [m.manifest.id, m.manifest]));
+  const carried = new Set( candidates.filter(({ manifest }) =>
     (isCore(manifest.id) || !isAlpha(manifest) || !!opts.experimental ||
       !!opts.only?.includes(manifest.id) || !!opts.localIds?.includes(manifest.id)) &&
     (!opts.only || isCore(manifest.id) || opts.only.includes(manifest.id))).map((m) => m.manifest.id));
@@ -165,7 +169,7 @@ export function modsForBuild<T extends { manifest: Manifest }>(
     for (const r of m ? requiredIds(m) : []) if (!carried.has(r)) { carried.add(r); add(r); }
   };
   for (const id of [...carried]) add(id);
-  return mods.filter((m) => carried.has(m.manifest.id));
+  return candidates.filter((m) => carried.has(m.manifest.id));
 }
 
 function modDirsAt(paths: string[], allowEmpty = false): string[] {
@@ -195,7 +199,7 @@ export function trackedBuildModDirs(root: string): string[] {
 }
 
 export function selectBuildMods(
-  root: string, opts: { only?: string[]; experimental?: boolean; externalMod?: string; coreOnly?: boolean },
+  root: string, opts: { only?: string[]; experimental?: boolean; externalMod?: string; coreOnly?: boolean; platform?: string },
 ): { dir: string; manifest: Manifest }[] {
   if (opts.coreOnly && (opts.only || opts.externalMod))
     throw new Error("--core-only cannot be combined with --only or an explicit mod");
@@ -215,7 +219,7 @@ export function selectBuildMods(
   const local = readMods(opts.externalMod ? modDirsAt([opts.externalMod]) : localBuildModDirs(root), "local");
   const overrides = new Set(local.map(({ manifest }) => manifest.id));
   const mods = [...tracked.filter(({ manifest }) => !overrides.has(manifest.id)), ...local];
-  return modsForBuild([...discovered, ...mods], { ...opts, localIds: local.map(({ manifest }) => manifest.id) });
+  return modsForBuild([...discovered, ...mods], { ...opts, platform: opts.platform ?? targetPlatform(), localIds: local.map(({ manifest }) => manifest.id) });
 }
 
 /** The version a build gets: package.json's plus a suffix, so no build shares a version with a
