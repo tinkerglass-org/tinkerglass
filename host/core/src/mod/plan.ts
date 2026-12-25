@@ -57,6 +57,7 @@ async function resolveRequestedMods(
   sources: MarketplaceRequest[],
   readLatest: (source: ModSource, selection?: MarketplaceRequestSelection) => Promise<GitHubRelease | null>,
   trustedReleases?: WeakSet<GitHubRelease>,
+  allowPrerelease: (release: GitHubRelease) => boolean = () => false,
 ): Promise<Map<string, GitHubRelease>> {
   const keys = new Set<string>();
   const normalized = sources.map((request) => {
@@ -95,7 +96,7 @@ async function resolveRequestedMods(
       throw new Error(`${selection.id}: selected marketplace variant changed`);
     trustedReleases?.delete(release);
     const id = verified.mod.meta.manifest.id;
-    if (prerelease(verified.mod.meta.manifest.version)) throw new Error(`${id}: latest release is a prerelease`);
+    if (prerelease(verified.mod.meta.manifest.version) && !allowPrerelease(verified)) throw new Error(`${id}: latest release is a prerelease`);
     const other = requested.get(id);
     if (other) throw new Error(`mod id ${id} is provided by both ${other.source.url} and ${source.url}`);
     requested.set(id, verified);
@@ -296,6 +297,7 @@ export async function planMarketplaceUpdates(
     .map((mod) => [mod.id, mod]));
   const sources = [...expected.values()].map((mod) => ({ source: modSource(sourceOf(mod)!), id: mod.id }));
   const trustedReleases = new WeakSet<GitHubRelease>();
+  const retainedPins = new WeakSet<GitHubRelease>();
   const readUpdate = async (source: ModSource, selection?: Pick<MarketplaceModSelection, "id">) => {
     const mod = selection && expected.get(selection.id);
     if (!mod) throw new Error("missing installed update selection");
@@ -303,6 +305,7 @@ export async function planMarketplaceUpdates(
     const retain = async () => {
       if (!installed) throw new Error("installed snapshot unavailable");
       const [retained] = await fetchInstalledMods({ ...installed, mods: [mod] }, readExact);
+      retainedPins.add(retained);
       trustedReleases.add(retained);
       return retained;
     };
@@ -328,12 +331,13 @@ export async function planMarketplaceUpdates(
     }
     if (verified.tag === previous.tag && verified.digest !== previous.sha256)
       throw new Error(`${mod.id}: installed variant is unavailable; select a variant explicitly`);
-    if (lt(verified.mod.meta.manifest.version, mod.version)) return retain();
+    if (lt(verified.mod.meta.manifest.version, mod.version) ||
+        (verified.tag === previous.tag && prerelease(mod.version))) return retain();
     trustedReleases.add(verified);
     return verified;
   };
   const selection = validateMarketplaceInput(platform, installed, remove);
-  const requested = await resolveRequestedMods(sources, readUpdate, trustedReleases);
+  const requested = await resolveRequestedMods(sources, readUpdate, trustedReleases, release => retainedPins.has(release));
   return planMarketplaceResolved(platform, installed, requested, selection, firmware, readExact, [], readLocal, devicePlatform);
 }
 
@@ -445,8 +449,11 @@ export async function planMarketplace(
   local: LocalModRelease[] = [],
   readLocal?: (mod: InstalledMod) => Promise<LocalModRelease>,
   devicePlatform: string = targetPlatform(),
+  // Opting in requires an exact reader that can restore prerelease pins. The stable-only
+  // proxy cannot do this, so its clients must leave this off.
+  options: { allowPrerelease?: boolean } = {},
 ): Promise<MarketplacePlan> {
   const selection = validateMarketplaceInput(platform, installed, remove);
-  const requested = await resolveRequestedMods(sources, readLatest);
+  const requested = await resolveRequestedMods(sources, readLatest, undefined, () => options.allowPrerelease === true);
   return planMarketplaceResolved(platform, installed, requested, selection, firmware, readExact, local, readLocal, devicePlatform);
 }
