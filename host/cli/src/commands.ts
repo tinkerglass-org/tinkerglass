@@ -10,6 +10,7 @@ import { shq, sleep, type Device } from "../../core/src/device.ts";
 import { fromLink, isHealthy, suspect, type TgdStatus } from "../../core/src/tgd.ts";
 import { connectAdb, serverOf, type Server } from "../../core/src/adblink.ts";
 import { TimelineWindow, type TimelineRow } from "./timeline.ts";
+import { checkHardware } from "../../core/src/hardware.ts";
 import { LinkGoggles, LogJoin } from "../../core/src/goggles.ts";
 import { Code, Role, Topic, UsbAction } from "../../core/src/link.ts";
 import { bootStartText } from "../../core/src/bootstart.ts";
@@ -919,6 +920,8 @@ readingOptions(program.command("doctor").description("read-only check of this ma
       const { g, firmware: fwOf } = conn;
       try {
         add("goggles", true, g.via === "usb" ? "USB link" : "ADB control link");
+        const hardware = await checkHardware(g.device());
+        add("kernel log", hardware.state === "quiet", hardware.detail);
         const t = await g.link.status().then((r) => fromLink(r.tgdStatus!), (e: Error) => { add("control protocol", false, e.message); return null; });
         const s = t && (t.installed || t.index_error) ? t : t ? null : undefined;
         const fw = fwOf(t);
