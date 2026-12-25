@@ -11,6 +11,26 @@ Newest first.
 - Home's cards and rows can be selected: OK flips the mod's first switch or, without one,
   starts its first visible menu entry. Mods declare nothing new; one without an entry stays read-only.
 
+### SDK 1.9.0
+
+- The RC Motion 3 drives every app built on `tg_ui`: Back, joystick, wheel and trigger. Its input
+  is read once the controller's `wheel_keys` device exists and grabbed while such an app is open,
+  so DJI's UI does not get it (under SELinux enforcing the grab is refused and `core.display`
+  filters it from DJI's UI instead, untested). An app that reads the controller itself turns
+  this off with `tg_ui_motion(ui, 0)`.
+- `tg_ui_pointer` and `tg_ui_hit` in [tg_ui.h](device/lib/ui/tg_ui.h): the pointer as
+  `TG_UI_POINT` and `TG_UI_CLICK` with the `tg_ui_pane` target under it.
+
+### core.settings 1.9.0
+
+- Point at a category or row with the RC Motion 3 and click it with the trigger. A click on a
+  slider's bar sets that value; a click beside the console closes it.
+
+### core.display 1.2.0
+
+- The RC Motion 3's joystick pushed left on the home screen opens the console, like the goggles'.
+- Behind a popup or a hidden GUI, the RC Motion 3's buttons and trigger are kept from DJI's UI.
+
 ### Tooling
 
 - `tg dev check`: static N3 (and G3) compatibility checker for mods — manifest platform/SDK
@@ -20,6 +40,8 @@ Newest first.
   `COMPAT_RULES` API ([docs/mods.md](docs/mods.md)).
 - `tg dev push <mod...>` builds only the mods it names and what they require, so its size warning is
   about what it installs.
+- `tg dev snap` saves the display's own output in the 1080p mode, so it shows exactly what the panel
+  shows; in the 720p camera mode it still blends the layers itself, and says so.
 
 ### Goggles N3
 
@@ -88,6 +110,7 @@ Newest first.
   trusted publishing and provenance.
 - `tg dev build` refuses a preloaded mod library that does not export `tg_mod_init` or `TG_MOD`'s
   symbols; the loader would skip it on the goggles.
+- Web app: the browser asks for confirmation before the tab is closed or left while an operation runs on the goggles.
 
 ### Changed
 
@@ -109,6 +132,8 @@ Newest first.
   `tg_ui_detail` returns 1 for OK where it returned 0, so a mod can tell closing from exiting.
 - The `./tg` and `tg.cmd` launchers are gone: `pnpm tg …` in a checkout, `tg` when installed. An installed `tg`
   stops with "needs a checkout" for what builds from source (`tg web --build`, `tg dev build`, …).
+- Web app: marketplace mods with maturity alpha are listed only in Developer mode; one that is
+  installed as alpha stays listed and keeps getting alpha updates.
 
 ### Fixed
 
@@ -119,6 +144,30 @@ Newest first.
   row is selected on the Goggles N3 main sidebar.
 - `tg_ui_open`, `tg_ui_open_popup` and `tg_ui_open_popup_at` load the shared palette when they open,
   so the OSD of the analog and Doom mods follows the theme, not only the console.
+
+### SDK 1.8.0
+
+- `tg_ui_open_popup_drawn` in [tg_ui.h](device/lib/ui/tg_ui.h): opens a popup with a first frame the
+  app draws, so it comes up with its content instead of an empty card. `tg_ui_open_popup` is unchanged.
+- `tg_ui_hide`: takes the popup off the screen before `tg_ui_close`, for an app that writes files when it closes.
+- `tg_popup_write_areas` in [tg_popup.h](device/sdk/tg_popup.h): publishes a card whose writer knows what can differ.
+- `tg_ui_pane` draws, and a popup publishes, only the parts that changed, with the same pixels. An app
+  that takes `tg_ui_pixels` still gets whole panes and frames.
+- A popup's frames are in RAM (`/tmp`) and no longer on the flash, where a write could stall for 0.3 s.
+- Fixed in `tg_ui`, for a mod once it is built with this SDK: a popup could come up full screen after a
+  second, or not at all, when core.display checked its lock file while the app was taking it. Popups also
+  draw with less CPU, are gone as soon as they are closed (before the buttons are given back), and give
+  all buttons back at once: a press right after closing reaches DJI's UI and the mods.
+
+### SDK 1.7.0
+
+- `TG_ITEM_METER` in [tg_ui.h](device/lib/ui/tg_ui.h): a read-only reading tile (icon, label, value,
+  detail) with an optional usage bar (`pos` within `min..max`, filled in `dot`); two in a row stand side by side. Icons
+  `TG_ICON_INFO`, `TG_ICON_CLOCK`, `TG_ICON_STORAGE`, `TG_ICON_TAG`, `TG_ICON_CPU` and
+  `TG_ICON_MEMORY`, `TG_ICON_THERMOMETER`, `TG_ICON_BATTERY` and `TG_ICON_FAN`.
+- `tg_ui_screen.scroll` and `tg_ui_pane_more`: read-only content that scrolls instead of selecting
+  (`sel` is how many rows are above, no row is highlighted, the hint says UP DOWN scroll; the rail offers
+  OK while rows are hidden), and how many rows the last pane hid below.
 
 ### SDK 1.6.0
 
@@ -182,6 +231,41 @@ Newest first.
   any installed mod: a client shows settings, help, secrets and conditions, and any later field, from
   it. The install writes each mod's to `manifests/<id>.json`; a `mod.json` may be at most
   12 KiB as compact JSON (`limits.mod_manifest_max`).
+
+### tgd
+
+- The battery is found in DJI's log also when other lines fill its last 64 KiB, and a report still
+  being written is skipped.
+
+### core.display 1.1.2
+
+- A popup slides in faster (160 ms) and smoothly, 60 pictures per second instead of about 15, and a busy UI makes the slide longer instead of making it jump.
+- The console key works again right after the console was opened with the joystick held to the left; the
+  next press was ignored before.
+- The console, popups and DJI's own UI no longer vanish over an app's picture (analog, PC Display with the UI
+  over it) once PC Display has run: the UI's layer was asked onto the place another layer had taken meanwhile,
+  and the display dropped it. The place is looked up now, and again while the picture shows.
+- The console key and a new popup frame wake the worker instead of waiting for its next look (up to 20 ms).
+- While a popup shows, DJI's views that its opaque pixels hide completely are not painted: the status
+  icons and notices under the console cost up to 100 ms per repaint.
+
+### core.menu 1.1.2
+
+- A launch request is picked up at once (up to 100 ms before).
+
+### core.settings 1.8.1
+
+- Opens with its content instead of an empty card, and redraws with less CPU.
+
+### core.settings 1.8.0
+
+- A fifth category, Info, at the foot of the rail, on one screen: the version (release, development or
+  pull request build; the SDK in the header), uptime, CPU load (busy share between refreshes, load
+  average) and free RAM; the temperatures of the CPU (the median of the SoC monitor's channels, with
+  their range), the radio and the battery (with its charge), and the fan's speed; the free space of the
+  data and vendor partitions. Home's header no longer shows version, uptime and storage. Only the
+  partitions are read while another category shows.
+- The remembered category and rows use layout 2 (five tabs); layout 1 is still read.
 
 ### core.settings 1.6.0
 

@@ -126,9 +126,11 @@ The reusable workflow signs build provenance before publication; failure blocks 
 Its calling job must grant `contents: write`, `id-token: write` and `attestations: write`.
 Pin the reusable workflow to a platform commit SHA: it checks out that same commit for the
 toolchain and pins its actions. GitHub Enterprise Server does not provide the required reusable
-workflow identity context. Define supported SDK/app versions before publishing: archive readers require
-an exact SDK match, so an SDK bump can make existing mod releases incompatible with newer apps and
-new mod releases incompatible with older apps.
+workflow identity context.
+
+Before publishing, check [version compatibility](#version-compatibility). The app can read
+an archive built with its own SDK version or an earlier version in the same major series.
+
 For example, add `.github/workflows/ci.yml` to the mod repository:
 
 ```yaml
@@ -555,7 +557,9 @@ not a substitute for trying the mod on an N3: declare `zv300` only after verifyi
   back to the build target (`TG_PLATFORM`, default `contract/device.json`'s `platform`).
   Schema 2 retains its optional `firmware` array and warning-only behavior.
 - `maturity` is `stable` (default), `alpha`, `beta` or `eol`. Beta mods are included and shown
-  by default, with a warning label; the experimental opt-in controls alpha mods only. End-of-life
+  by default, with a warning label; Developer mode controls alpha mods only: the web app
+  lists and offers them (marketplace and bundled mods) only with it on, except
+  installed ones and, for a mod installed as alpha, the other alpha releases of its repository. End-of-life
   mods are not selected by default and trigger a warning.
   Schema 3 rejects `experimental`; replace `true` with `maturity: "alpha"` and `false` with
   `maturity: "stable"`. Schema 2 retains `experimental`.
@@ -600,9 +604,16 @@ not a substitute for trying the mod on an N3: declare `zv300` only after verifyi
   `tg_mod_init` so changes made during startup are not missed; a mod that writes its own config or
   data folder during `tg_mod_init` therefore receives one `tg_mod_changed` call right after start.
 - A program with `"use": ["ui"]` gets the UI toolkit (`device/lib/ui/tg_ui.h`): it owns the
-  screen and the buttons while open, draws into a canvas, and gets keys by name. Preview its
+  screen and the buttons while open, draws into a canvas, and gets keys by name. The RC Motion 3
+  works without code: Back, joystick and wheel are the same keys, and the wheel click and trigger
+  are OK. Its input devices are taken once the controller's `wheel_keys` exists and grabbed, so
+  DJI's UI does not get them (under SELinux enforcing the grab is refused and `core.display`
+  filters them instead, untested). A program that reads the
+  controller itself calls `tg_ui_motion(ui, 0)`. `tg_ui_pointer(ui, 1)` reports the pointer as
+  `TG_UI_POINT`/`TG_UI_CLICK` with `tg_ui_hit()` naming the `tg_ui_pane` target under it (the
+  console does; the toolkit's dialogs and lists take the pointer in every program). Preview its
   screens on the PC: build it with `-DTG_HOST` (see `device/core/settings/test`), run it with
-  `TG_UI_KEYS=OK,DOWN,…` and `TG_UI_DUMP=/tmp/f-%02d.ppm`. `tg_ui_set_palette()` swaps the
+  `TG_UI_KEYS=OK,DOWN,CLICK@900:375,…` and `TG_UI_DUMP=/tmp/f-%02d.ppm`. `tg_ui_set_palette()` swaps the
   16-role `tg_palette` (`device/sdk/tg_palette.h`), and `tg_ui_load_palette()` syncs it live from
   `<run>/ui/palette` (`tg_palette_file`) so the console and other `tg_ui` apps follow a theme mod.
   `tg_ui_open_canvas()` gives only the fonts and the canvas, no screen and no buttons: for a
