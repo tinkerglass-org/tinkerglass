@@ -205,7 +205,10 @@ const png = (w: number, h: number, rgba: Uint8Array) => Buffer.from(encodePng(w,
 readingOptions(program.command("status").description("what is installed and running on the goggles"))
   .action(act<DeviceOpts & BundleOpts>(reading(async (r) => withGoggles(r, async ({ g, firmware: fw }) => {
     const s = await g.status();
-    r.out(statusText(s, fw(s), terminalStyle()), { ok: true, installed: !!s, status: s, suspect: suspect(s) });
+    // only the mark needs the installed metadata: status works without it
+    const snapshot = s?.installed ? await readInstalledMods(g).catch(() => null) : null;
+    const local = new Set(snapshot?.mods.filter((m) => m.local).map((m) => m.id));
+    r.out(statusText(s, fw(s), terminalStyle(), local), { ok: true, installed: !!s, status: s, suspect: suspect(s) });
     return 0;
   }, { forceAdb: !!(r.opts.pr || r.opts.bundle) }))));
 

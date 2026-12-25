@@ -22,7 +22,8 @@ export const terminalStyle = (): StatusStyle => ({
 
 type Tone = "ok" | "warn" | "bad" | "off";
 
-export function statusText(s: TgdStatus | null, fw: FirmwareInfo, style: StatusStyle = {}): string {
+/** `local`: IDs of the mods installed from a local build, marked with an asterisk. */
+export function statusText(s: TgdStatus | null, fw: FirmwareInfo, style: StatusStyle = {}, local: ReadonlySet<string> = new Set()): string {
   const width = Math.min(Math.max(style.width ?? 100, 60), 120);
   const paint = (code: string, text: string) => (style.color ? `\x1b[${code}m${text}\x1b[0m` : text);
   const bold = (t: string) => paint("1", t), dim = (t: string) => paint("2", t);
@@ -99,13 +100,14 @@ export function statusText(s: TgdStatus | null, fw: FirmwareInfo, style: StatusS
   if (s.other_versions.length) row("other", s.other_versions.join(", "));
 
   const mods = s.mods ?? [];
+  const name = (id: string) => (local.has(id) ? `${id}*` : id);
   const grid = (items: { id: string; version: string }[]) => {
     if (!items.length) return [" ".repeat(INDENT) + dim("none")];
-    const idW = Math.max(...items.map((m) => m.id.length)), verW = Math.max(...items.map((m) => m.version.length));
+    const idW = Math.max(...items.map((m) => name(m.id).length)), verW = Math.max(...items.map((m) => m.version.length));
     const cols = Math.max(1, Math.floor((width - INDENT + 2) / (idW + 1 + verW + 2)));
     const out: string[] = [];
     for (let i = 0; i < items.length; i += cols) {
-      const cells = items.slice(i, i + cols).map((m, j, a) => `${m.id.padEnd(idW)} ${dim(j === a.length - 1 ? m.version : m.version.padEnd(verW))}`);
+      const cells = items.slice(i, i + cols).map((m, j, a) => `${name(m.id).padEnd(idW)} ${dim(j === a.length - 1 ? m.version : m.version.padEnd(verW))}`);
       out.push(" ".repeat(INDENT) + cells.join("  "));
     }
     return out;
