@@ -53,7 +53,7 @@ watchTiming.pollMs = 1;
 /** An N3 as files. `cutAfter`: the cable is pulled after that many changes to the files; `starts`:
  *  whether tgd brings the installed version up healthy. tgd is a stand-in here (the real one:
  *  flat-tgd.test.ts). */
-function fakeDevice(opts: { starts?: (version: string) => boolean } = {}) {
+function fakeDevice(opts: { full?: string; starts?: (version: string) => boolean } = {}) {
   const files = new Map<string, Entry>([[STOCK, { data: enc("stock-lib"), mode: "0644" }]]);
   const commands: string[] = [];
   let rw = false, changes = 0;
@@ -146,7 +146,9 @@ function fakeDevice(opts: { starts?: (version: string) => boolean } = {}) {
   const channel = { opened: 0, closed: 0 };
   const service = async () => { channel.opened++; return { run: svc, close: async () => { channel.closed++; } }; };
   // the host's server on them: what it answers itself, and the root shell (`dev`) over its link
-  const g = { via: "adb", status: async () => status(), log: async () => "", device: () => dev, link: {
+  const g = { systemInfo: async () => ({ disks: ["/data", "/vendor"].map(mount => ({
+    mount, freeKb: opts.full === mount ? 0 : 100000,
+  })) }), via: "adb", status: async () => status(), log: async () => "", device: () => dev, link: {
     lost: null,
     async status() { return { nowMs: 2000, tgdStatus: tgdStatus() }; },
     async readFile() { return { exists: false }; },
@@ -400,4 +402,30 @@ test("an install is refused before opening dji_services when another mod or shim
   );
   assert.equal(g.channel.opened, 0, "service channel must not be opened");
   assert.equal(g.changes(), 0, "no files changed");
+});
+
+test("insufficient space leaves the running N3 installation untouched", async () => {
+  for (const full of ["/vendor", "/data"]) {
+    const opts = { full: "" };
+    const g = goggles(opts);
+    assert.ok((await install(g, "0.1.0", [])).ok);
+    opts.full = full;
+    const before = g.changes();
+    await assert.rejects(install(g, "0.2.0", ["analog"]), new RegExp("insufficient space on " + full));
+    assert.equal(g.changes(), before);
+    assert.ok(g.state.running);
+  }
+});
+
+test("update credits the old flat.index size removed before writing the replacement", async () => {
+  const g = goggles();
+  assert.ok((await install(g, "0.1.0", [])).ok);
+  const index = g.dev.files.get(`${FW.flat!.data_current}/flat.index`)?.data.length ?? 0;
+  assert.ok(index > 0);
+  const orig = g.g.systemInfo;
+  g.g.systemInfo = async () => ({ disks: ["/vendor", "/data"].map((mount) => ({
+    mount, freeKb: mount === "/data" ? Math.ceil(device.limits.log_bytes / 1024) : 100000,
+  })) }) as Awaited<ReturnType<typeof orig>>;
+  assert.ok((await install(g, "0.1.0", [])).ok);
+  g.g.systemInfo = orig;
 });
