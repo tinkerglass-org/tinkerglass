@@ -119,6 +119,12 @@
   </div>
 
   {#if res && summary}
+    {#if app.cleanupNotice}
+      <div class="note warn" role="status">
+        <Icon name="alert" />
+        <span>{app.cleanupNotice} In this app, run Uninstall again from Overview or Diagnostics.</span>
+      </div>
+    {/if}
     {#if summary.otherMods.blocking.length > 0}
       <div class="note bad" role="alert">
         <Icon name="alert" />

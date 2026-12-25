@@ -16,6 +16,7 @@ import { bootStartText } from "../../core/src/bootstart.ts";
 import { launchApp } from "../../core/src/apps.ts";
 import { backendOf, requirePart, type ServiceChannel } from "../../core/src/backend.ts";
 import { installsEnforcing } from "../../core/src/selinux.ts";
+import { uninstallNotice } from "../../core/src/uninstall-notice.ts";
 import { BOOT_MODES, enterUsbMode, maybeEnterUsbMode, type BootMode, type Reconnect, type SessionOpts } from "../../core/src/install.ts";
 import { isKey, KEYS, pressKeys, type KeyName } from "../../core/src/input.ts";
 import type { ModReleaseIdentity } from "../../core/src/mod/identity.ts";
@@ -638,7 +639,7 @@ deviceOptions(program.command("uninstall").description("remove tinkerglass from 
       const fw = firmware(await g.status());
       return backendOf(fw).uninstall(g, !!r.opts.purge, { ...o(r.out), service: serviceChannel(r, fw) });
     });
-    r.out(left ? `removed; ${left} old version(s) were still in use and stay on /vendor. To delete now: restart the goggles, then run tg uninstall again.` : "removed", { ok: true, left });
+    r.out(uninstallNotice(left) ?? "removed", { ok: true, left });
     return 0;
   }));
 

@@ -9,6 +9,7 @@
 // when tgd changed), health, finish (settle, or revert to the previous version).
 //
 // This is the versioned layout (Goggles 3); hosts come here through backend.ts.
+import { uninstallNotice } from "./uninstall-notice.ts";
 import type { Bundle } from "./bundle.ts";
 import { failedStarts } from "./bootstart.ts";
 import type { FirmwareInfo } from "./contract.ts";
@@ -420,7 +421,8 @@ export async function uninstall(g: LinkGoggles, purge: boolean, o: SessionOpts):
   }
   log(`${r.message}; the stock UI is running`);
   const left = r.uninstalled?.left ?? null;
-  if (left) log(`${left} old version(s) were still in use and stay on /vendor. They no longer run and are never started again; the next install deletes them.`);
+  const notice = uninstallNotice(left);
+  if (notice) log(notice);
   return { left, status: await c.status().catch(() => null) };
 }
 

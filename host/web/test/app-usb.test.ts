@@ -421,4 +421,49 @@ test("the web app uses one transport at a time, and only the goggles it is conne
     assert.equal(app.deviceQuestion, null);
     app.appOpen = false;
   });
+  await t.test("cleanup advice follows its goggles through disconnects and cancelled installs", async () => {
+    const page = app as unknown as { askFirmware: () => Promise<boolean> };
+    const ask = page.askFirmware;
+    let left: number | null = 2;
+    Object.defineProperty(app, "backend", { configurable: true, value: {
+      uninstall: async () => ({ left, status: null }),
+    } });
+    try {
+      grant(a);
+      app.disconnected = false;
+      await app.reconnect();
+      assert.equal(app.usb, a);
+      await app.remove(false);
+      assert.match(app.cleanupNotice ?? "", /2 old versions/);
+      await app.disconnect();
+      assert.equal(app.cleanupNotice, null);
+      grant(b);
+      app.disconnected = false;
+      await app.reconnect();
+      assert.equal(app.usb, b);
+      assert.equal(app.cleanupNotice, null);
+      await app.disconnect();
+      grant(new Usb("a"));
+      app.disconnected = false;
+      await app.reconnect();
+      assert.match(app.cleanupNotice ?? "", /2 old versions/);
+      let asked = false;
+      page.askFirmware = async () => { asked = true; return false; };
+      app.fw = null;
+      await app.install([], { ram: false });
+      assert.ok(asked);
+      assert.equal(app.error, null);
+      assert.match(app.cleanupNotice ?? "", /2 old versions/);
+      left = null;
+      await app.remove(false);
+      assert.match(app.cleanupNotice ?? "", /2 old versions/);
+      left = 0;
+      await app.remove(false);
+      assert.equal(app.cleanupNotice, null);
+    } finally {
+      page.askFirmware = ask;
+      Reflect.deleteProperty(app, "backend");
+      await app.disconnect();
+    }
+  });
 });

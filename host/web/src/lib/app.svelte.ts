@@ -19,6 +19,7 @@ import { sleep } from "#core/device.ts";
 import type { GitHubRelease } from "#core/github-mod.ts";
 import { isHealthy, suspect, type TgdStatus } from "#core/tgd.ts";
 import { backendOf, type HostOpts, type ServiceChannel } from "#core/backend.ts";
+import { uninstallNotice } from "#core/uninstall-notice.ts";
 import { canSwitch, enterUsbMode, maybeEnterUsbMode, type SessionOpts, type SessionResult } from "#core/install.ts";
 import { StaysEnforcing } from "#core/selinux.ts";
 import { connectAdb, serverOf } from "#core/adblink.ts";
@@ -78,6 +79,22 @@ function storedNumber(key: string): number | null {
 const HEALTH_MS = 5000;
 
 class App {
+  // Keep the advice across USB re-enumeration without writing device identifiers to browser storage.
+  private pendingCleanup = $state.raw<{ usb: USBDevice; notice: string }[]>([]);
+
+  get cleanupNotice(): string | null {
+    const usb = this.usb;
+    return usb ? this.pendingCleanup.find(item => sameUsbDevice(item.usb, usb))?.notice ?? null : null;
+  }
+
+  private recordCleanup(usb: USBDevice | null, left: number | null) {
+    if (!usb || left === null) return;
+    const pending = this.pendingCleanup.filter(item => !sameUsbDevice(item.usb, usb));
+    const notice = uninstallNotice(left);
+    if (notice) pending.push({ usb, notice });
+    this.pendingCleanup = pending;
+  }
+
   screen = $state<Screen>("start");
   /** the user disconnected this page (the start screen says what that did and didn't do) */
   disconnected = $state(false);
@@ -1325,7 +1342,10 @@ class App {
   }));
 
   remove = (purge: boolean) => this.guard("Uninstalling", () => this.changing(true, async (g) => {
-    this.status = (await this.backend.uninstall(g, purge, this.session())).status;
+    const usb = this.usb;
+    const { left, status } = await this.backend.uninstall(g, purge, this.session());
+    this.status = status;
+    this.recordCleanup(usb, left);
     this.screen = "install";
   }));
 

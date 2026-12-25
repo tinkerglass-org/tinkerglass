@@ -12,6 +12,7 @@ import { device, firmwareInfo } from "../src/contract.ts";
 import { connectAdb } from "../src/adblink.ts";
 import { LinkGoggles } from "../src/goggles.ts";
 import { Code, Role, Topic, type LinkEvent } from "../src/link.ts";
+import { uninstallNotice } from "../src/uninstall-notice.ts";
 import { install, reloadSession, setBootMode, startSession, uninstall, type InstallOpts, type Step } from "../src/install.ts";
 import { OtherModInstalledError } from "../src/other-mods.ts";
 import { isRunning, sessionView, watchTiming } from "../src/session.ts";
@@ -522,7 +523,7 @@ test("uninstall keeps a version in use; after a restart, uninstall runs a copy o
   try {
     assert.equal((await uninstall(f.g, false, { log: (s) => lines.push(s) })).left, 1);
   } finally { closeSync(fd); }
-  assert.match(lines.join("\n"), /1 old version\(s\) were still in use .* never started again; the next install deletes them/);
+  assert.match(lines.join("\n"), /One old version was still in use.*tg uninstall again/);
   assert.deepEqual(readdirSync(vendor), [dir]);
   assert.equal(await status(f), null);
   assert.equal((await uninstall(f.g, false, { log: quiet })).left, 0);
@@ -550,7 +551,7 @@ test("a leftover's older tgd: never run from /vendor; dirs it leaves count as st
   leftover(true);
   const lines: string[] = [];
   assert.equal((await uninstall(f.g, true, { log: (s) => lines.push(s) })).left, 1);
-  assert.match(lines.join("\n"), /1 old version\(s\) were still in use/);
+  assert.match(lines.join("\n"), /One old version was still in use.*tg uninstall again/);
   leftover(false);
   assert.equal((await uninstall(f.g, true, { log: quiet })).left, 0);
   assert.ok(!existsSync(join(f.root, "vendor/tinkerglass")));
@@ -778,6 +779,12 @@ test("install refuses when another mod or leftover shim is present", async () =>
       e.findings.some((x) => x.mod === "wtfosG3 / ThirdParty" && x.path === "/vendor/default.prop"),
   );
   assert.ok(!existsSync(join(f.root, "vendor/tinkerglass")), "nothing installed on /vendor");
+});
+
+test("only known leftovers prompt a second uninstall", () => {
+  assert.equal(uninstallNotice(null), null);
+  assert.equal(uninstallNotice(0), null);
+  assert.match(uninstallNotice(2)!, /2 old versions were still in use.*tg uninstall again/);
 });
 
 linuxC.describe("install", { concurrency: 8 }, () => {
