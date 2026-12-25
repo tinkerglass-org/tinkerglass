@@ -9,7 +9,7 @@ import { checkFlatSpace } from "./flatspace.ts";
 import { unchangedVendorFiles, installFlat, readFlatSnapshot, rollbackFlat, sweepFlat, uninstallFlat } from "./flatinstall.ts";
 import { domainTgd, endOldLauncher } from "./flatsession.ts";
 import { bootUnconfirmed, Conn, reloadSession, setBootMode, type BootMode, type SessionOpts, type SessionResult } from "./install.ts";
-import { makeFlatPlan } from "./flat.ts";
+import { FLAT_INDEX, makeFlatPlan } from "./flat.ts";
 import { makePlan } from "./plan.ts";
 import { assertNoOtherMods } from "./other-mods.ts";
 import { waitHealthy } from "./session.ts";
@@ -113,7 +113,10 @@ export const flatBackend = (fw: FirmwareInfo): Backend => {
         const flat = await makeFlatPlan(plan, fw);
         const same = await unchangedVendorFiles(dev(c), flat.files);
         const disks = await c.g.systemInfo().then(info => info.disks, () => []);
-        checkFlatSpace(flat.files, previous?.files ?? [], disks, device.limits.log_bytes, log, same);
+        const previousFiles = previous
+          ? [...previous.files, { dest: `${fw.flat!.data_current}/${FLAT_INDEX}`, data: previous.index }]
+          : [];
+        checkFlatSpace(flat.files, previousFiles, disks, device.limits.log_bytes, log, same);
         let written = false, wasArmed = false;
         const failed = async (error: string, more: object = {}) => ({ ok: false, plan, status: await c.status().catch(() => null), rolledBack: false, error, ...more });
         try {

@@ -416,3 +416,16 @@ test("insufficient space leaves the running N3 installation untouched", async ()
     assert.ok(g.state.running);
   }
 });
+
+test("update credits the old flat.index size removed before writing the replacement", async () => {
+  const g = goggles();
+  assert.ok((await install(g, "0.1.0", [])).ok);
+  const index = g.dev.files.get(`${FW.flat!.data_current}/flat.index`)?.data.length ?? 0;
+  assert.ok(index > 0);
+  const orig = g.g.systemInfo;
+  g.g.systemInfo = async () => ({ disks: ["/vendor", "/data"].map((mount) => ({
+    mount, freeKb: mount === "/data" ? Math.ceil(device.limits.log_bytes / 1024) : 100000,
+  })) }) as Awaited<ReturnType<typeof orig>>;
+  assert.ok((await install(g, "0.1.0", [])).ok);
+  g.g.systemInfo = orig;
+});

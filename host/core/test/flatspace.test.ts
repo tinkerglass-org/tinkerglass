@@ -32,3 +32,10 @@ test("missing mounts warn without borrowing capacity from a child mount", () => 
   assert.equal(warnings.length, 2);
   assert.match(warnings.join(" "), /vendor.*data/);
 });
+
+test("replacing flat.index credits the old index removed before writes", () => {
+  const files = [file("flat.index", 2048, "data")];
+  const old = [file("flat.index", 2048, "data", "old")];
+  checkFlatSpace(files, old, [disk("/data", 1)], 1024, quiet, new Set());
+  assert.throws(() => checkFlatSpace(files, [], [disk("/data", 1)], 1024, quiet, new Set()), /data.*3 KB/);
+});
