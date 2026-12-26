@@ -70,6 +70,8 @@ export const WRITE_WINDOW = 8;
 export const TIMEOUTS = {
   read: 8_000, write: 10_000, start: 30_000, stop: 40_000, boot: 20_000,
   settle: 60_000, revert: 90_000, uninstall: 120_000, usb: 20_000,
+  // core.hub's program gives up after 20 s
+  clock: 25_000,
   // far beyond any measured commit: past it the result is unknown, not failed
   commit: 600_000,
 } as const;
@@ -751,6 +753,12 @@ export class ControlLink {
   }
 
   /** A line in the goggles' log from this host (installs, who did what). */
+  /** Set the goggles' clock (`tgd clock`): `utcMs` is taken as right when the server receives it.
+   *  Throws with tgd's line when it is not set. */
+  async setClock(utcMs: number, zoneMin: number, onProgress?: OnProgress): Promise<string> {
+    return (await this.ok({ $case: "setClock", value: { utcMs: Math.round(utcMs), zoneMin } }, "setting the clock", TIMEOUTS.clock, onProgress)).message;
+  }
+
   async journal(text: string): Promise<void> {
     await this.ok({ $case: "journal", value: { text: utf8Prefix(text.replace(/[\r\n]/g, " "), FIELD_MAX["journal.text"] - 1) } }, "journal");
   }
