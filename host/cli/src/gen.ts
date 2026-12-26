@@ -46,7 +46,7 @@ export function genHeader(platform: string = targetPlatform()): string {
   ];
   for (const [k, v] of Object.entries(devicePaths)) L.push(`#define TG_PATH_${up(k)} ${str(v)}`);
   // where a program of ours can be run from differs between the layouts
-  L.push(`#define TG_PATH_HUB_PROGRAM ${str((flat && flatBinName(device.files.hub, flat)) ?? `${device.paths.current}/${device.files.hub}`)}`);
+  L.push(`#define TG_PATH_HUB_PROGRAM ${str((flat && flatBinName(device.files.hub, flat)) ?? `${devicePaths.current}/${device.files.hub}`)}`);
   L.push("");
   for (const [k, v] of Object.entries(files)) if (!k.startsWith("$")) L.push(`#define TG_FILE_${up(k)} ${str(v)}`);
   L.push("");

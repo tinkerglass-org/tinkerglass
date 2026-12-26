@@ -8,7 +8,8 @@
  *
  * Only DJI's "set date" message reaches the clock that keeps the time while the goggles are off
  * (contract "clock"). It goes out through DJI's own tool as test/diag, which worked on the N3
- * (fw 01.00.0900). Untested on the Goggles 3, and while the IMU helper holds that same address.
+ * (fw 01.00.0900); on a Goggles 3 only DJI's tool by itself was tried (docs/safety.md). Untested
+ * while the IMU helper holds that same address.
  */
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE
