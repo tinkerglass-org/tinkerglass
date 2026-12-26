@@ -11,7 +11,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { createServer as createViteServer, resolveConfig } from "vite";
 import { BUNDLE_SCHEMA, writeBundle } from "../../core/src/bundle.ts";
-import { device } from "../../core/src/contract.ts";
+import { device, targetPlatform } from "../../core/src/contract.ts";
 import { validateManifest } from "../../core/src/mod/manifest.ts";
 import { readModImages, selectBuildMods } from "../src/build.ts";
 import { watchLocalMods } from "../src/local-watch.ts";
@@ -237,7 +237,7 @@ test("local mods are read for the platform tg web builds, not the default one", 
     const requires = (platform?: string) => selectedLocalMods(project, platform).map(({ manifest }) => manifest.requires);
     assert.deepEqual(requires("zv300"), [undefined]);
     assert.deepEqual(requires("zv902"), [{ missing: "^1.0.0" }]);
-    assert.deepEqual(requires(), requires(device.platform));
+    assert.deepEqual(requires(), requires(targetPlatform()));
   } finally { rmSync(project, { recursive: true, force: true }); }
 });
 
