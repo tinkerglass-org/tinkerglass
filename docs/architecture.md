@@ -126,6 +126,10 @@ serves with SELinux enforcing, as `su`: it may not execute the programs in `/ven
 (`boot_trigger` is absent from the status). A start and everything that writes `/cache` goes to
 `/vendor/tg_tgd` through `dji_services` ([flatsession.ts](../host/core/src/flatsession.ts)).
 
+The media data channels Screen Cast reads (`liveview`, `liveview_clean` in `contract/device.json`) are the
+Goggles 3's. A platform in `contract/firmware.json` may give its own values for them in blocks of the same
+names. The N3 has one: it registers the encoded channel with another `buffer_size`.
+
 There is one set of files on the N3, replaced in place ([flatinstall.ts](../host/core/src/flatinstall.ts)).
 `flat.index` is removed first and written last: without it `tgd` leaves the stock menu alone and
 nothing counts as installed, so an install cut short never runs a mix. The host reads the old version
