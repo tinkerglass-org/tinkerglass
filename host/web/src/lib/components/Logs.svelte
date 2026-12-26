@@ -5,7 +5,7 @@
   import { devPath } from "#core/contract.ts";
   import ReportButtons from "./ReportButtons.svelte";
   import {
-    countLogLevels, createLogLoader, extractLogComponents, filterLogLines, isNearBottom, levelCode, parseLogText,
+    countLogLevels, createLogLoader, createScrollPinTracker, extractLogComponents, filterLogLines, levelCode, parseLogText,
     type LogLevelFilter, type LogSource,
   } from "#web/log-view.ts";
 
@@ -18,13 +18,14 @@
   let pinned = $state(true);
   let viewport = $state<HTMLDivElement | null>(null);
   const loader = createLogLoader((next) => { text = next; });
+  const scrollPin = createScrollPinTracker();
 
   function load(gen = loader.gen) {
     const src = source;
     return loader.run(() => {
       if (src === "pc") return untrack(() => app.lines).join("\n");
       const g = app.g;
-      if (!g) return "";
+      if (!g) throw new Error("not connected");
       return src === "bridge"
         ? g.tail(devPath("run", "pcdisplay/bridge.log"), 400)
         : app.deviceLog(600);
@@ -67,10 +68,20 @@
   const counts = $derived(countLogLevels(shown));
   const hasFilter = $derived((source === "tinkerglass" && comp !== "all") || level !== "all" || query.trim() !== "");
 
+  $effect.pre(() => {
+    void shown;
+    if (viewport) scrollPin.beforeUpdate(viewport);
+  });
+
   $effect(() => {
-    void shown.length;
-    void shown.at(-1)?.raw;
-    if (follow && pinned && viewport) viewport.scrollTop = viewport.scrollHeight;
+    void shown;
+    if (!viewport) return;
+    if (follow && pinned) {
+      scrollPin.reset();
+      viewport.scrollTop = viewport.scrollHeight;
+    } else {
+      scrollPin.afterUpdate(viewport);
+    }
   });
 
   function clearFilters() {
@@ -80,13 +91,14 @@
   }
 
   function jumpToBottom() {
+    scrollPin.reset();
     pinned = true;
     if (viewport) viewport.scrollTop = viewport.scrollHeight;
   }
 
   function onScroll() {
     if (!viewport) return;
-    pinned = isNearBottom(viewport.scrollTop, viewport.clientHeight, viewport.scrollHeight);
+    pinned = scrollPin.onScroll(viewport, pinned);
   }
 </script>
 

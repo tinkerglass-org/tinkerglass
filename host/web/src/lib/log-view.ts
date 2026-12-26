@@ -87,6 +87,66 @@ export function isNearBottom(scrollTop: number, clientHeight: number, scrollHeig
   return scrollHeight - (scrollTop + clientHeight) <= threshold;
 }
 
+export interface ScrollMetrics {
+  scrollTop: number;
+  clientHeight: number;
+  scrollHeight: number;
+}
+
+export interface ScrollPinTracker {
+  /** Record viewport geometry before reactive content updates (e.g. $effect.pre). */
+  beforeUpdate(metrics: ScrollMetrics): void;
+  /** Detect browser scrollTop clamping right after the DOM updates (e.g. $effect). */
+  afterUpdate(metrics: ScrollMetrics): void;
+  /** Compute the next pinned state for a scroll event, ignoring content-driven clamps. */
+  onScroll(metrics: ScrollMetrics, pinned: boolean): boolean;
+  /** Clear any pending clamp suppression (e.g. explicit Jump to bottom or auto-scroll). */
+  reset(): void;
+}
+
+export function createScrollPinTracker(threshold = 24): ScrollPinTracker {
+  let updating = false;
+  let preScrollTop: number | null = null;
+  let preScrollHeight: number | null = null;
+  let clampedTop: number | null = null;
+
+  return {
+    beforeUpdate(metrics: ScrollMetrics) {
+      updating = true;
+      preScrollTop = metrics.scrollTop;
+      preScrollHeight = metrics.scrollHeight;
+    },
+    afterUpdate(metrics: ScrollMetrics) {
+      if (
+        preScrollTop !== null &&
+        preScrollHeight !== null &&
+        metrics.scrollHeight < preScrollHeight &&
+        metrics.scrollTop < preScrollTop
+      ) {
+        clampedTop = metrics.scrollTop;
+      }
+      updating = false;
+      preScrollTop = null;
+      preScrollHeight = null;
+    },
+    onScroll(metrics: ScrollMetrics, pinned: boolean): boolean {
+      if (updating) return pinned;
+      if (clampedTop !== null) {
+        const wasClamp = Math.abs(metrics.scrollTop - clampedTop) <= 1;
+        clampedTop = null;
+        if (wasClamp) return pinned;
+      }
+      return isNearBottom(metrics.scrollTop, metrics.clientHeight, metrics.scrollHeight, threshold);
+    },
+    reset() {
+      updating = false;
+      preScrollTop = null;
+      preScrollHeight = null;
+      clampedTop = null;
+    },
+  };
+}
+
 export function levelCode(level: LogLevel): "D" | "I" | "W" | "E" {
   return CODE_MAP[level];
 }

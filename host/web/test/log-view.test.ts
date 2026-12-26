@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-  countLogLevels, createLogLoader, extractLogComponents, filterLogLines, isNearBottom, levelCode, parseLogLine, parseLogText,
+  countLogLevels, createLogLoader, createScrollPinTracker, extractLogComponents, filterLogLines, isNearBottom, levelCode, parseLogLine, parseLogText,
 } from "../src/lib/log-view.ts";
 
 test("parseLogLine parses tgc structured lines and classifies unstructured lines", () => {
@@ -227,4 +227,74 @@ test("createLogLoader applies synchronous reads immediately and clears when leav
     /timeout/,
   );
   assert.equal(text, "");
+});
+
+test("createLogLoader keeps last good text on synchronous throw after disconnect", async () => {
+  let text = "";
+  const loader = createLogLoader((next) => { text = next; });
+
+  const gen1 = loader.syncSource("tinkerglass");
+  assert.equal(await loader.run(() => Promise.resolve("tinkerglass v1"), gen1), true);
+  assert.equal(text, "tinkerglass v1");
+
+  const gen2 = loader.syncSource("tinkerglass");
+  assert.equal(text, "tinkerglass v1");
+  await assert.rejects(
+    loader.run(() => { throw new Error("not connected"); }, gen2),
+    /not connected/,
+  );
+  assert.equal(text, "tinkerglass v1");
+
+  const bridgeGen = loader.syncSource("bridge");
+  assert.equal(text, "");
+  await assert.rejects(
+    loader.run(() => { throw new Error("not connected"); }, bridgeGen),
+    /not connected/,
+  );
+  assert.equal(text, "");
+});
+
+test("createScrollPinTracker preserves paused state across content-driven scroll clamps", () => {
+  const tracker = createScrollPinTracker();
+  let pinned = false;
+
+  // Narrowing a filter shrinks scrollHeight and clamps scrollTop to 0 (which is near bottom).
+  tracker.beforeUpdate({ scrollTop: 300, clientHeight: 400, scrollHeight: 1000 });
+  tracker.afterUpdate({ scrollTop: 0, clientHeight: 400, scrollHeight: 200 });
+  pinned = tracker.onScroll({ scrollTop: 0, clientHeight: 400, scrollHeight: 200 }, pinned);
+  assert.equal(pinned, false);
+
+  // Clearing the filter restores scrollHeight without resuming auto-scroll.
+  tracker.beforeUpdate({ scrollTop: 0, clientHeight: 400, scrollHeight: 200 });
+  tracker.afterUpdate({ scrollTop: 0, clientHeight: 400, scrollHeight: 1000 });
+  assert.equal(pinned, false);
+
+  // A synchronous scroll event fired between beforeUpdate and afterUpdate stays paused.
+  tracker.beforeUpdate({ scrollTop: 250, clientHeight: 400, scrollHeight: 1000 });
+  pinned = tracker.onScroll({ scrollTop: 0, clientHeight: 400, scrollHeight: 200 }, pinned);
+  assert.equal(pinned, false);
+  tracker.afterUpdate({ scrollTop: 0, clientHeight: 400, scrollHeight: 200 });
+  pinned = tracker.onScroll({ scrollTop: 0, clientHeight: 400, scrollHeight: 200 }, pinned);
+  assert.equal(pinned, false);
+
+  // A user scroll away and back to bottom resumes auto-scroll.
+  pinned = tracker.onScroll({ scrollTop: 200, clientHeight: 400, scrollHeight: 1000 }, pinned);
+  assert.equal(pinned, false);
+  pinned = tracker.onScroll({ scrollTop: 590, clientHeight: 400, scrollHeight: 1000 }, pinned);
+  assert.equal(pinned, true);
+
+  // Non-clamped content shrink (scrollTop did not decrease) does not suppress a user scroll to bottom.
+  pinned = false;
+  tracker.beforeUpdate({ scrollTop: 100, clientHeight: 400, scrollHeight: 1000 });
+  tracker.afterUpdate({ scrollTop: 100, clientHeight: 400, scrollHeight: 600 });
+  pinned = tracker.onScroll({ scrollTop: 200, clientHeight: 400, scrollHeight: 600 }, pinned);
+  assert.equal(pinned, true);
+
+  // reset() clears pending clamp suppression so subsequent user scrolls apply immediately.
+  pinned = false;
+  tracker.beforeUpdate({ scrollTop: 300, clientHeight: 400, scrollHeight: 1000 });
+  tracker.afterUpdate({ scrollTop: 0, clientHeight: 400, scrollHeight: 200 });
+  tracker.reset();
+  pinned = tracker.onScroll({ scrollTop: 0, clientHeight: 400, scrollHeight: 200 }, pinned);
+  assert.equal(pinned, true);
 });
