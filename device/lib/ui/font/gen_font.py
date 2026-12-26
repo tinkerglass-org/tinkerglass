@@ -23,7 +23,7 @@ FACES = {"regular": ("AtkinsonHyperlegible-Regular.ttf", None), "bold": ("Atkins
 FONTS = {"body": ("regular", 34), "strong": ("bold", 34), "small": ("regular", 26), "title": ("bold", 52),
          "mono": ("mono", 26)}
 EXTRA = "·…–—‹›°×"
-CHARS = [chr(c) for c in range(32, 127)] + list(EXTRA)
+CHARS = sorted(set([chr(c) for c in range(32, 127)] + list(EXTRA)), key=ord)
 
 
 def build(face: str, px: int) -> bytes:
