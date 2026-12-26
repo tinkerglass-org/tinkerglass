@@ -8,6 +8,7 @@ import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { device } from "../../../../host/core/src/contract.ts";
+import firmware from "../../../../contract/firmware.json" with { type: "json" };
 import { linuxC } from "../../../../host/testing.ts";
 import { tmpDir } from "../../../../host/leftovers.ts";
 import { buildHostHub, buildHostTgd, fakeClockTool } from "../../../runtime/tgd/test/hostbuild.ts";
@@ -66,9 +67,9 @@ describe("hub: --set-clock", () => {
       assert.equal(g.hub(String(Date.now()), "0")[0], 0);
       return g.clock()[0] * 1000 - Number(readFileSync(join(g.env.TG_ROOT, "started"), "utf8"));
     });
-    // a busy machine only makes it later
+    // a busy machine only makes it later; more than the default shows it is the platform's own lead
     const best = Math.max(...leads);
-    assert.ok(best > 0 && best <= device.clock.send_lead_ms, `${leads} ms`);
+    assert.ok(best > device.clock.send_lead_ms && best <= firmware.platforms.zv902.clock.send_lead_ms, `${leads} ms`);
   });
 
   test("a refusal, silence, a clock that does not follow and a missing tool are told apart", () => {

@@ -19,11 +19,13 @@ const str = (s: string | number) => JSON.stringify(s);
 interface PlatformContract {
   selinux_state?: string[];
   limits?: Record<string, number>;
+  clock?: Record<string, number>;
   install_flat?: { vendor_prefix: string; loader: string; boot_rc: string; data_current: string };
 }
 
-/** The platform contract as C defines. A platform with the flat layout has its own paths and limits
- *  (firmware.json) in place of device.json's, and TG_FLAT, which picks tgd's flat variant. */
+/** The platform contract as C defines. A platform's own limits and clock values
+ *  (firmware.json) replace device.json's; one with the flat layout also has its own paths, and
+ *  TG_FLAT, which picks tgd's flat variant. */
 export function genHeader(platform: string = targetPlatform()): string {
   const own = (firmware.platforms as Record<string, PlatformContract>)[platform], flat = own?.install_flat;
   const devicePaths = flat ? { ...device.paths, current: flat.data_current, boot_rc: flat.boot_rc } : device.paths;
@@ -127,7 +129,7 @@ export function genHeader(platform: string = targetPlatform()): string {
     }
   }
   L.push("");
-  for (const [prefix, block] of [["TG_CAST_NET", device.screencast_net], ["TG_NETWORK", device.network], ["TG_CLOCK", device.clock]] as const) {
+  for (const [prefix, block] of [["TG_CAST_NET", device.screencast_net], ["TG_NETWORK", device.network], ["TG_CLOCK", { ...device.clock, ...own?.clock }]] as const) {
     for (const [k, v] of Object.entries(block)) {
       if (!k.startsWith("$")) L.push(`#define ${prefix}_${up(k)} ${typeof v === "number" ? v : str(v)}`);
     }
