@@ -1263,7 +1263,7 @@ class App {
   /** Set the goggles' clock to this device's time and time zone. */
   syncClock = () => this.guard("Setting the clock", async () => {
     this.clock = null;
-    this.clock = await setClock(this.g!, this.fw, { service: this.serviceChannel });
+    this.clock = await setClock(this.g!, this.fw, this.session());
   });
 
   /** Enter the tinkerglass USB mode now (no power-on start needed; it lasts until the goggles

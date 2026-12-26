@@ -130,8 +130,10 @@ export const flatBackend = (fw: FirmwareInfo): Backend => {
     // counts on.
     async setClock(g, time, o) {
       needInstall(await g.status());
+      const c = new Conn(g, { log: () => {}, ...o });
       return withService(o, "setting the clock", async (run) => {
-        const d = g.device(), { at, hostMs } = await bootAnchor(d), now = Date.now(), t = time();
+        // opening the channel can take long enough to lose the link
+        const d = (await c.live()).device(), { at, hostMs } = await bootAnchor(d), now = Date.now(), t = time();
         return domainTgd(d, fw.flat!, run, `clock ${Math.round(t.utcMs - (now - hostMs))} ${t.zoneMin} ${at}`);
       });
     },

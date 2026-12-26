@@ -164,6 +164,11 @@ test("the clock: tgd clock in dji_services, as the server may not send DJI's mes
     assert.ok(Math.abs(utc * 1000 - (wanted + Date.now() - start)) <= 2500, new Date(utc * 1000).toISOString());
     assert.equal(zone, 60);
     assert.match(dev.served.at(-1)!, /tg_tgd clock \d+ 60 \d+/);
+    // the link goes while the channel opens: the clock is set and read back over the new one
+    const lost = { ...g, link: { ...g.link, lost: null as Error | null, close: async () => {} }, status: g.status.bind(g), device: () => { assert.ok(!lost.link.lost, "the lost link was used"); return g.device(); } } as unknown as typeof g & { link: { lost: Error | null } };
+    let relinks = 0;
+    await setClock(lost, dev.firmware, { ...o, zoneMin: 0, service: async () => { lost.link.lost = new Error("gone"); return o.service!(); }, reconnect: async () => { relinks++; return g; } });
+    assert.equal(relinks, 1);
     await assert.rejects(setClock(g, dev.firmware, { zoneMin: 60 }), /needs the goggles' dji_services channel/);
   } finally { delete process.env.TG_TEST_HUB; }
 });

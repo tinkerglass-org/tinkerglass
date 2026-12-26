@@ -126,27 +126,21 @@ const buildFirmware = (build: string): FirmwareInfo => {
 /** Opens the goggles' dji_services channel over USB, for the backend that works through it. */
 const serviceChannel = (r: DevRun, fw: FirmwareInfo) => async (): Promise<ServiceChannel> => {
   if (!fw.blackbox) throw new Error(`${fw.platform} has no dji_services channel`);
+  let usbMod: UsbModule;
+  try { usbMod = (await import("usb")) as unknown as UsbModule; }
+  catch { throw new Error("the 'usb' package is not installed (pnpm install; it needs libusb on Linux)"); }
+  const { openBlackboxLink } = await import("../../core/src/usb.ts");
   const { makeBlackboxServiceRunner } = await import("../../core/src/blackbox.ts");
-  const h = await dumlLink(r, "the dji_services channel");
+  const usb = new usbMod.WebUSB({ allowAllDevices: true });
+  const d = pickGoggles(await usb.getDevices(), await usbSerialFor(r.opts.serial, adbGoggles_, "the dji_services channel"));
+  if (!d) throw new Error("the dji_services channel needs the goggles on USB");
+  const h = await openBlackboxLink(usb, { pick: async () => d, log: progress(r) });
   return { run: makeBlackboxServiceRunner(fw.blackbox, h.link), close: h.close };
 };
 
 /** The goggles this command reached over ADB: a USB interface opened next to it must be theirs. One
  *  command runs per process. */
 let adbGoggles_: AdbDevice | null = null;
-
-/** Opens the goggles' DUML interface over USB, next to the link or ADB: on the goggles ADB reached,
- *  never on others that are the only ones left on USB after those went away. */
-async function dumlLink(r: DevRun, what: string) {
-  let usbMod: UsbModule;
-  try { usbMod = (await import("usb")) as unknown as UsbModule; }
-  catch { throw new Error("the 'usb' package is not installed (pnpm install; it needs libusb on Linux)"); }
-  const { openBlackboxLink } = await import("../../core/src/usb.ts");
-  const usb = new usbMod.WebUSB({ allowAllDevices: true });
-  const d = pickGoggles(await usb.getDevices(), await usbSerialFor(r.opts.serial, adbGoggles_, what));
-  if (!d) throw new Error(`${what} needs the goggles on USB`);
-  return openBlackboxLink(usb, { pick: async () => d, log: progress(r) });
-}
 
 /** Every device command: a USB link interface first (the lowest free one), falling back to ADB
  *  with the host's own server (same rule as the web app). `--adb`, `--serial=S` or
@@ -760,10 +754,10 @@ deviceOptions(program.command("clock").description("the goggles' clock next to t
     const wanted = what === "set" ? parseWall(rest.join(" ")) : null;
     if (what === "set" && wanted === null) throw new Error(`not a date and time: ${rest.join(" ")} (usage: ${CLOCK_USAGE})`);
     const start = Date.now();
-    return withGoggles(r, async ({ g, dev, firmware }) => {
+    return withGoggles(r, async ({ g, dev, firmware, o }) => {
       const fw = what ? firmware(await g.status()) : null;
       const c = !fw ? await readClock(dev) : await setClock(g, fw, {
-        service: serviceChannel(r, fw),
+        ...o(r.out), service: serviceChannel(r, fw),
         ...(wanted === null ? {} : { time: () => wanted + Date.now() - start, zoneMin: zoneAtWall(wanted) }),
       });
       r.out(clockText(c), clockJson(c));

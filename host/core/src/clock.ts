@@ -9,6 +9,7 @@ import { backendOf, type HostOpts } from "./backend.ts";
 import { device, type FirmwareInfo } from "./contract.ts";
 import type { Device } from "./device.ts";
 import type { LinkGoggles } from "./goggles.ts";
+import type { SessionOpts } from "./install.ts";
 import { Code, LinkError } from "./link.ts";
 
 const C = device.clock;
@@ -22,7 +23,7 @@ export interface ClockReading {
   hostWall: number;
 }
 
-export interface SetClockOpts extends HostOpts {
+export interface SetClockOpts extends HostOpts, Pick<SessionOpts, "reconnect" | "reconnected"> {
   /** the wall time to set, asked right before it goes; the host's by default */
   time?: () => number;
   /** its time zone, minutes east of UTC; the host's by default */
@@ -106,9 +107,10 @@ export async function readClock(dev: Device, now: () => number = Date.now): Prom
 export async function setClock(g: LinkGoggles, fw: FirmwareInfo | null | undefined, o: SetClockOpts = {}): Promise<ClockReading> {
   const now = o.now ?? Date.now, zone = wholeHours(o.zoneMin ?? hostZoneMin(now())) + 0;
   const wall = o.time ?? (() => hostWall(now()));
+  let live = g;
   checkYear(wall());   // say so before anything is sent
   try {
-    await backendOf(fw).setClock(g, () => ({ utcMs: wall() - zone * 60_000, zoneMin: zone }), o);
+    await backendOf(fw).setClock(g, () => ({ utcMs: wall() - zone * 60_000, zoneMin: zone }), { ...o, reconnected: (n) => { live = n; o.reconnected?.(n); } });
   } catch (e) {
     const said = e instanceof Error ? e.message : String(e);
     if ((e instanceof LinkError && e.code === Code.NOT_INSTALLED) || said === "tinkerglass is not installed") throw new Error("setting the clock needs tinkerglass on the goggles: install it first");
@@ -121,5 +123,5 @@ export async function setClock(g: LinkGoggles, fw: FirmwareInfo | null | undefin
     if (said.startsWith("clock not set: ")) throw new Error(`the clock was not set: ${said.slice(15)}`);
     throw new Error(`setting the clock failed, it may be set all the same: ${said}`);   // e.g. no answer
   }
-  return readClock(g.device(), now);
+  return readClock(live.device(), now);
 }
