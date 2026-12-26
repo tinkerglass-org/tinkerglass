@@ -41,7 +41,7 @@ Newest first.
 - `requires` in a mod's source may name platforms (`"network": { "zv902": "^0.3.0" }`): the others do not
   need that mod. The build resolves it; bundles and archives keep plain ranges ([docs/mods.md](docs/mods.md)).
 - A platform in `contract/firmware.json` may give its own `liveview` and `liveview_clean` values: the
-  Goggles N3 register the encoded channel with another buffer size (from their log, no receiver tried yet).
+  Goggles N3 register the encoded channel with another buffer size (from their log; a receiver using it gets the stream).
 - `tg dev push <mod...>` builds only the mods it names and what they require, so its size warning is
   about what it installs.
 - `tg dev snap` saves the display's own output in the 1080p mode, so it shows exactly what the panel
