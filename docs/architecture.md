@@ -106,7 +106,14 @@ libraries, programs, boot rc and boot starter are flat `/vendor/tg_*` files: `su
 puts each file on `/data`, `dji_services` copies it over, and `su` reads it back
 ([vendorpush.ts](../host/core/src/vendorpush.ts)). The commands reach `dji_services` through DJI's
 `dji_blackbox` DUML handler ([blackbox.ts](../host/core/src/blackbox.ts); the contract's `blackbox`). The
-rest is in `/data/tinkerglass/current` with `flat.index` as its index.
+rest is in `/data/tinkerglass/current` with `flat.index` as its index. On firmware `01.00.1000` and
+later that handler's path-character whitelist rejects these commands with status `0xd6`. The host then uses the
+stock root path instead: DCS tar import (DUML `duss_event_shell` + `0x50/0x10`) writes a tiny
+`/data/dji/tg-adb-dcs.sh` and `/blackbox/system/sys_perf` hook filenames, the stock sys_perf monitor
+runs the script as `dji_services` to switch USB to root ADB and removes the hooks, and with root ADB
+the same stock sys_perf monitor starts a temporary `nc` shell as `dji_services` (`sysperf.ts`) for
+the flat backend's writes and `tgd` commands; that service is a short file-driven loop under
+`/data/tinkerglass/tmp` spoken to over root ADB, with no network listener.
 
 Both are reached through the control protocol (below): status, settings, files, logs, stop, reload,
 the kill switch and the reboot are the same requests on both. Install, uninstall, start and start at

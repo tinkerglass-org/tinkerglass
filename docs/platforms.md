@@ -7,7 +7,7 @@ what this build supports. The O4 column describes [proposed support](https://git
 
 | Feature | Goggles 3 (`zv902`) | Goggles N3 (`zv300`) | O4 Air Unit (`za530`, proposed) |
 |---|---|---|---|
-| Firmware | `01.00.1600` supported | `01.00.0900` supported | `01.00.0400` proposed, absent from this build |
+| Firmware | `01.00.1600` supported | `01.00.0112`–`01.00.1300` supported | `01.00.0400` proposed, absent from this build |
 | Mod interface | Goggles menu and web app | Goggles menu and web app | Headless services, no goggles menu |
 | Wi-Fi and Bluetooth | Both present | Neither available to mods on the tested unit | Unverified |
 | Display | 1920 × 1080 per eye, up to 100 Hz | Single 1920 × 1080 LCD, up to 60 Hz | No local display |
@@ -19,6 +19,13 @@ what this build supports. The O4 column describes [proposed support](https://git
 | Try until restart | Available | Unavailable | RAM sessions proposed |
 | Start at power-on | Optional | Optional, off after installation | Unavailable |
 | tinkerglass USB mode | Available | Unavailable | Unverified |
+
+On the N3, `01.00.0112` through `01.00.0900` use `dji_blackbox` to enable ADB and reach
+`dji_services`. `01.00.1000`, `01.00.1100` and `01.00.1300` carry the path-whitelist that rejects
+`dji_blackbox` commands (`status 0xd6`); on those firmware versions the host enables root ADB
+through the stock DCS/sys_perf root path and runs the `dji_services` channel through a stock
+`/blackbox/system/sys_perf`-started file-driven service loop under `/data/tinkerglass/tmp` over root
+ADB (no network listener).
 
 ## Porting a mod
 

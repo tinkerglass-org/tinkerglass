@@ -166,15 +166,17 @@ export const flatBackend = (fw: FirmwareInfo): Backend => {
 
     async uninstall(g, purge, o) {
       const { log } = o, c = new Conn(g, o);
-      return withService(o, "uninstalling", async (run) => {
+      // Close the service channel before purging: its stop marker and loop live under data_root.
+      const status = await withService(o, "uninstalling", async (run) => {
         log(`${purge ? "removing tinkerglass, its settings and data" : "removing tinkerglass (settings and data are kept)"}: this writes /vendor, do not switch the goggles off until it ends…`);
         await endOldLauncher(dev(c), log);
         await stopRunning(c, log);
         const r = await uninstallFlat(dev(c), fw, run, { log });
-        if (purge) await shOk(dev(c), `rm -rf ${shq(device.paths.data_root)}`);
         log(`removed ${r.removed.length} flat file(s); the stock UI is running`);
-        return { left: null, status: await c.status().catch(() => null) };
+        return c.status().catch(() => null);
       });
+      if (purge) await shOk(dev(c), `rm -rf ${shq(device.paths.data_root)}`);
+      return { left: null, status };
     },
   };
 };

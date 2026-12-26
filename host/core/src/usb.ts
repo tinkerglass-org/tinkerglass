@@ -5,8 +5,9 @@
 // only; the 0x60–0x6F scan of unknown commands needs allowScan (Developer mode).
 import { detectPlatform, device as contract, firmwareInfo, targetPlatform, type FirmwareInfo, type BlackboxConfig } from "./contract.ts";
 import { DUML_PORTS, enablePlan, parseHandshake, type DumlPort } from "./duml.ts";
-import { makeUsbBlackboxLink, makeBlackboxServiceRunner, blackboxStatusExchange, type BlackboxLink } from "./blackbox.ts";
+import { makeUsbBlackboxLink, makeBlackboxServiceRunner, blackboxStatusExchange, BlackboxRejected, type BlackboxLink } from "./blackbox.ts";
 import { provisionBootAdb } from "./bootadb.ts";
+import { DcsSession, dcsAdbTar, makeUsbDcsLink } from "./dcs.ts";
 import { sleep } from "./device.ts";
 
 export interface EnableResult {
@@ -36,6 +37,10 @@ export interface EnableOpts {
   allowScan?: boolean;
   /** how long the N3 gets to leave USB after its command gave no reply (tests) */
   switchMs?: number;
+  /** how long the DCS/sys_perf root hook may take to switch USB (tests) */
+  dcsSwitchMs?: number;
+  /** how long a WMS command (Goggles 3) may take to switch USB (tests) */
+  wmsSwitchMs?: number;
 }
 
 export class UsbClaimError extends Error {
@@ -161,6 +166,35 @@ async function sendUntilGone(usb: USB, d: USBDevice, pipe: Pipe, pkts: Uint8Arra
   }
 }
 
+interface UsbSwitchWatch {
+  wait(switchMs: number): Promise<boolean>;
+  close(): void;
+}
+
+/** Start watching for a USB switch before sending the command that switches. */
+async function beginUsbSwitchWatch(usb: USB, d: USBDevice): Promise<UsbSwitchWatch> {
+  const before = await usb.getDevices().catch((): USBDevice[] => []), listed = before.includes(d);
+  const had = new Set(before.filter(adbInterfacePresent));   // other goggles already in ADB mode
+  let gone = false;
+  const onDisc = (e: USBConnectionEvent) => { if (e.device === d) gone = true; };
+  usb.addEventListener("disconnect", onDisc);
+  return {
+    async wait(switchMs: number) {
+      // The switch usually cuts the reply off, and a status only says that the script ended. The
+      // event can trail the failed read, and goggles that just started switch seconds later
+      // (fw 0900: not within 2 s), so look for ADB too.
+      const switched = async () => {
+        const now = await usb.getDevices().catch(() => null);
+        // the `usb` package sends no event for a device that a list already missed
+        return gone || (now !== null && ((listed && !now.includes(d)) || now.some((x) => x !== d && !had.has(x) && x.vendorId === contract.usb.vid && adbInterfacePresent(x))));
+      };
+      for (const end = Date.now() + switchMs; !gone && Date.now() < end;) { if (await switched()) gone = true; else await sleep(100); }
+      return gone || await switched();
+    },
+    close() { usb.removeEventListener("disconnect", onDisc); },
+  };
+}
+
 /** Run the N3's allowed ADB command over dji_blackbox; returns its cmd_id once it ran. */
 async function enableOverBlackbox(usb: USB, d: USBDevice, pipe: Pipe, cfg: BlackboxConfig, log: (s: string) => void, switchMs = 15000): Promise<number> {
   const link = makeUsbBlackboxLink(d as unknown as Parameters<typeof makeUsbBlackboxLink>[0], pipe.epOut, pipe.epIn);
@@ -169,11 +203,7 @@ async function enableOverBlackbox(usb: USB, d: USBDevice, pipe: Pipe, cfg: Black
   await provisionBootAdb(makeBlackboxServiceRunner(cfg, link, opts), (cmd) => blackboxStatusExchange(cfg, link, cmd, opts), log);
 
   log(`enabling ADB (dji_blackbox 0x${cfg.cmd_set.toString(16)}/0x${cfg.cmd_id.toString(16)})…`);
-  const before = await usb.getDevices().catch((): USBDevice[] => []), listed = before.includes(d);
-  const had = new Set(before.filter(adbInterfacePresent));   // other goggles already in ADB mode
-  let gone = false;
-  const onDisc = (e: USBConnectionEvent) => { if (e.device === d) gone = true; };
-  usb.addEventListener("disconnect", onDisc);
+  const watch = await beginUsbSwitchWatch(usb, d);
   try {
     // One shot, no resend: each execution re-runs the USB switch, and two overlapping runs
     // can leave the gadget half-reconfigured.
@@ -184,19 +214,12 @@ async function enableOverBlackbox(usb: USB, d: USBDevice, pipe: Pipe, cfg: Black
       throw new Error(`could not send the N3 ADB command over USB: ${e instanceof Error ? e.message : String(e)}`);
     }
     if (st === null || st === 0x00 || st === 0xe8) {
-      // The switch usually cuts the reply off, and a status only says that the script ended. The
-      // event can trail the failed read, and goggles that just started switch seconds later
-      // (fw 0900: not within 2 s), so look for ADB too.
-      const switched = async () => {
-        const now = await usb.getDevices().catch(() => null);
-        // the `usb` package sends no event for a device that a list already missed
-        return gone || (now !== null && ((listed && !now.includes(d)) || now.some((x) => x !== d && !had.has(x) && x.vendorId === contract.usb.vid && adbInterfacePresent(x))));
-      };
-      for (const end = Date.now() + switchMs; !gone && Date.now() < end;) { if (await switched()) gone = true; else await sleep(100); }
-      if (!gone) throw new Error(st === null
+      if (!(await watch.wait(switchMs))) throw new Error(st === null
         ? "the goggles did not switch to ADB: no reply from the command and no USB disconnect; try again"
         : `the goggles ran the ADB script (status 0x${st.toString(16)}) but stayed in their normal USB mode; turn them off and on, then connect again`);
       log("the goggles left USB to switch to ADB");
+    } else if (st === 0xd6) {
+      throw new BlackboxRejected();
     } else if (st === 0xd7) {
       throw new Error("the dji_blackbox exporter was busy; wait a few seconds and try again");
     } else {
@@ -204,7 +227,28 @@ async function enableOverBlackbox(usb: USB, d: USBDevice, pipe: Pipe, cfg: Black
     }
     return cfg.cmd_id;
   } finally {
-    usb.removeEventListener("disconnect", onDisc);
+    watch.close();
+  }
+}
+
+/** Enable root ADB on N3 fw 01.00.1000+ where dji_blackbox rejects: DCS tar import + stock sys_perf hook. */
+async function enableOverDcs(usb: USB, d: USBDevice, pipe: Pipe, fw: FirmwareInfo, log: (s: string) => void, switchMs = 120000): Promise<void> {
+  if (!fw.dcs || !fw.sysPerf) throw new Error(`firmware ${fw.version ?? "unknown"} has no DCS/sys_perf root path`);
+  const name = `tgroot-${Date.now().toString(16)}-${Math.floor(Math.random() * 0xffff).toString(16).padStart(4, "0")}.tar`;
+  const tar = dcsAdbTar(fw.dcs, fw.sysPerf, name);
+  log("dji_blackbox is whitelisted on this firmware; enabling ADB through the N3 DCS/sys_perf root path (up to a minute)…");
+  const link = makeUsbDcsLink(d as unknown as Parameters<typeof makeUsbDcsLink>[0], pipe.epOut, pipe.epIn);
+  const session = new DcsSession(link);
+  const watch = await beginUsbSwitchWatch(usb, d);
+  try {
+    await session.uploadAndImport(fw.dcs.export_dir, name, tar, (done, total) => {
+      if (done === total) log(`DCS/sys_perf root tar uploaded (${total} block${total === 1 ? "" : "s"}); waiting for the stock sys_perf monitor…`);
+    });
+    if (!(await watch.wait(switchMs)))
+      throw new Error(`the DCS/sys_perf root hook did not switch the goggles to ADB within ${Math.round(switchMs / 1000)} s; wait a few seconds or power-cycle, then try again`);
+    log("the goggles left USB to switch to ADB");
+  } finally {
+    watch.close();
   }
 }
 
@@ -267,14 +311,26 @@ export async function enableAdb(usb: USB, opts: EnableOpts): Promise<EnableResul
     throw new Error("stopped before enabling ADB");
   }
 
-  // goggles without a WMS cmd_id get ADB over dji_blackbox, where the contract has it (Goggles N3)
-  let cmdId: number | null;
+  // goggles without a WMS cmd_id get ADB over dji_blackbox, where the contract has it (Goggles N3);
+  // on 01.00.1000+ dji_blackbox rejects (0xd6), so fall back to the stock DCS/sys_perf root path.
+  let cmdId: number | undefined;
+  let viaDcs = false;
   if (fw.blackbox) {
     try {
       cmdId = await enableOverBlackbox(usb, d, live, fw.blackbox, log, opts.switchMs);
     } catch (e) {
-      try { await d.close(); } catch { /* ignore */ }
-      throw e;
+      if (e instanceof BlackboxRejected && fw.dcs && fw.sysPerf) {
+        try {
+          await enableOverDcs(usb, d, live, fw, log, opts.dcsSwitchMs);
+          viaDcs = true;
+        } catch (e2) {
+          try { await d.close(); } catch { /* ignore */ }
+          throw e2;
+        }
+      } else {
+        try { await d.close(); } catch { /* ignore */ }
+        throw e;
+      }
     }
   } else {
     if (fw.adbCmdId === null) {
@@ -283,16 +339,23 @@ export async function enableAdb(usb: USB, opts: EnableOpts): Promise<EnableResul
     }
     const plan = enablePlan(fw.adbCmdId, opts.allowScan ? fw.scanCmdIds : []);
     log(`enabling ADB (cmd_id 0x${fw.adbCmdId.toString(16)})…`);
-    cmdId = await sendUntilGone(usb, d, live, [plan.enable], 5000);
-    if (cmdId === null && opts.allowScan && plan.candidates.length) {
+    let found = await sendUntilGone(usb, d, live, [plan.enable], opts.wmsSwitchMs ?? 5000);
+    if (found === null && opts.allowScan && plan.candidates.length) {
       log("no switch; scanning other cmd_ids (Developer mode)…");
-      cmdId = await sendUntilGone(usb, d, live, plan.candidates, 0);
+      found = await sendUntilGone(usb, d, live, plan.candidates, 0);
     }
+    if (found === null) {
+      try { await d.close(); } catch { /* ignore */ }
+      throw new Error("the goggles did not switch to ADB");
+    }
+    cmdId = found;
   }
   try { await d.close(); } catch { /* re-enumerating */ }
-  if (cmdId === null) throw new Error("the goggles did not switch to ADB");
-  log(`ADB enabled (cmd_id 0x${cmdId.toString(16)}); the goggles reconnect in about 5 s`);
-  return { alreadyEnabled: false, firmware: fw, deviceName: d.productName, cmdId };
+  if (!viaDcs && cmdId === undefined) throw new Error("the goggles did not switch to ADB");
+  log(viaDcs
+    ? "ADB enabled through the DCS/sys_perf root path; the goggles reconnect in about 5 s"
+    : `ADB enabled (cmd_id 0x${cmdId!.toString(16)}); the goggles reconnect in about 5 s`);
+  return { alreadyEnabled: false, firmware: fw, deviceName: d.productName, ...(viaDcs ? {} : { cmdId }) };
 }
 
 export interface DumlLinkHandle {

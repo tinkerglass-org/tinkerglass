@@ -12,7 +12,27 @@ interface FirmwareEntry {
   incremental?: string;
   boot_start?: boolean;
   boot_start_note?: string;
+  service_channel?: "blackbox" | "sys_perf";
 }
+
+/** N3 root-ADB dji_services service through the stock sys_perf_monitor hook filenames. */
+export interface SysPerfConfig {
+  hook_dir: string;
+  hook_dirs: string[];
+  hook_indices: string[];
+  hook_prefix: string;
+  hook_suffix: string;
+  max_filename_bytes: number;
+}
+
+/** Stock N3 DCS tar import used to enable ADB when dji_blackbox rejects commands. */
+export interface DcsConfig {
+  export_dir: string;
+  exist_dir: string;
+  adb_script: string;
+}
+
+export type ServiceChannelKind = "blackbox" | "sys_perf";
 
 export interface FlatInstallConfig {
   vendor_prefix: string;
@@ -44,6 +64,8 @@ interface PlatformFirmware {
     adb_command: string;
     allowed_commands: string[];
   };
+  sys_perf?: SysPerfConfig;
+  dcs?: DcsConfig;
   firmware: Record<string, FirmwareEntry>;
 }
 
@@ -88,11 +110,17 @@ export interface FirmwareInfo {
   platform: string;              // DJI internal platform id, e.g. "zv902", "zv300"
   version: string | null;        // formal version from the DUML handshake, e.g. "01.00.1600"
   status: FirmwareStatus;
-  latest: string | null;         // latest supported formal version on this platform (null when none yet)
+  latest: string | null;         // recommended/latest supported formal version on this platform (null when none yet)
+  /** Every formal version with status "supported" in the contract, oldest first. */
+  supported: string[];
   adbCmdId: number | null;
   scanCmdIds: number[];
   /** dji_blackbox ADB command config when the platform has one (zv300), else null */
   blackbox: BlackboxConfig | null;
+  /** the host's dji_services channel for this firmware: blackbox (N3 through 0900) or sys_perf (1000+) */
+  serviceChannel: ServiceChannelKind | null;
+  sysPerf: SysPerfConfig | null;
+  dcs: DcsConfig | null;
   selinuxState: string[];
   selinuxEnforceOffset: number;
   /** "versioned" = tgd swaps /vendor/tinkerglass/v<version>-<id> (zv902); "vendor_flat" = flat /vendor files on enforcing goggles (zv300) */
@@ -103,6 +131,10 @@ export interface FirmwareInfo {
   bootStartNote?: string;
 }
 
+/** "01.00.0900 and 01.00.1300" for a list of firmware versions. */
+export const firmwareListText = (versions: readonly string[]): string =>
+  versions.length <= 1 ? (versions[0] ?? "") : `${versions.slice(0, -1).join(", ")} and ${versions.at(-1)}`;
+
 export function firmwareInfo(version: string | null, platform: string = targetPlatform()): FirmwareInfo {
   const p = platforms[platform];
   const e = version ? p?.firmware[version] : undefined;
@@ -111,9 +143,13 @@ export function firmwareInfo(version: string | null, platform: string = targetPl
     version,
     status: e ? (e.status === "supported" ? "supported" : "untested") : "unknown",
     latest: p?.latest ?? null,
+    supported: p ? Object.entries(p.firmware).filter(([, f]) => f.status === "supported").map(([v]) => v).sort() : [],
     adbCmdId: p?.adb_cmd_id ?? null,
     scanCmdIds: p?.scan_cmd_ids ?? [],
     blackbox: p?.blackbox ?? null,
+    serviceChannel: e?.service_channel ?? (p?.blackbox ? "blackbox" : null),
+    sysPerf: p?.sys_perf ?? null,
+    dcs: p?.dcs ?? null,
     selinuxState: p?.selinux_state ?? [],
     selinuxEnforceOffset: firmware.selinux_enforce_offset,
     installLayout: p?.install === "vendor_flat" ? "vendor_flat" : "versioned",
@@ -140,6 +176,24 @@ export const flatLayoutAt = (dir: string | undefined): FlatInstallConfig | null 
  * production units ("[sec_debug_state:206] secure debug value 0x0") and waits for a debug
  * password; ENV=/dev/null gives the shell an empty rc instead, and PS1 a prompt. */
 export const INTERACTIVE_SHELL = `ENV=/dev/null PS1='tg:$PWD # ' exec ${device.paths.shell} -i`;
+
+/** Formal versions that are the same firmware build as `version` (0112 and 0200 share build
+ *  10.00.37.48 and incremental 16868; ADB cannot tell them apart). Used by mod compatibility so
+ *  choosing either entry as the canonical one never excludes the other. */
+export function firmwareAliases(version: string, platform: string = targetPlatform()): string[] {
+  const fw = platforms[platform]?.firmware;
+  const entry = fw?.[version];
+  if (!fw || !entry) return [version];
+  const out = new Set<string>([version]);
+  for (const [v, e] of Object.entries(fw)) {
+    if (v === version) continue;
+    const same = entry.build && e.build
+      ? entry.build === e.build
+      : !!entry.incremental && entry.incremental === e.incremental;
+    if (same) out.add(v);
+  }
+  return [...out];
+}
 
 /** Formal version from the module build (ro.dji.build.version; the control link reports it joined with
  *  ro.build.display.id as "a|b", so only the part before "|" counts), when ADB is

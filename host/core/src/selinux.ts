@@ -3,7 +3,7 @@
 // I8); it refuses to serve when that does not take. The Goggles N3 stay enforcing, and their server
 // serves that way. Here: the firmware a connection records, and the refusal hosts show (once,
 // without retrying: a retry cannot change it).
-import { detectPlatform, firmwareFromBuild, firmwareFromIncremental, firmwareInfo, platformName, targetPlatform, type FirmwareInfo } from "./contract.ts";
+import { detectPlatform, firmwareFromBuild, firmwareFromIncremental, firmwareInfo, firmwareListText, platformName, targetPlatform, type FirmwareInfo } from "./contract.ts";
 import type { Device } from "./device.ts";
 
 /** Why goggles that stayed enforcing are refused: everything of ours needs permissive (the
@@ -12,7 +12,7 @@ export const stayedEnforcing = (fw: FirmwareInfo | undefined) =>
   `SELinux stays enforcing: ${fw && fw.platform !== targetPlatform() ? `${platformName(fw.platform)} ` : ""}firmware ${fw?.version ?? "unknown"} has no known selinux_state address, ` +
   "so tinkerglass cannot switch it to permissive and does not work with these goggles. " +
   (fw?.status === "supported" ? "Restart the goggles and connect again."
-    : `It is tested on firmware ${fw?.latest ?? "?"}: update the goggles to it with DJI Fly, or wait for a tinkerglass that knows this firmware.`);
+    : `It is tested on firmware ${fw?.supported.length ? firmwareListText(fw.supported) : fw?.latest ?? "?"}: update the goggles to it with DJI Fly, or wait for a tinkerglass that knows this firmware.`);
 
 /** The host's server refused to serve: SELinux stayed enforcing (it said `enforcing`, exit 3). */
 export class StaysEnforcing extends Error {

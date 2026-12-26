@@ -219,7 +219,13 @@ class App {
 
   /** Opens the goggles' dji_services channel, for the backend that works through it. */
   private serviceChannel = async (): Promise<ServiceChannel> => {
-    if (!this.fw?.blackbox) throw new Error(`${this.fw?.platform ?? "this platform"} has no dji_services channel`);
+    if (this.fw?.serviceChannel === "sys_perf") {
+      if (!this.dev) throw new Error("the sys_perf dji_services channel needs root ADB");
+      const { openSysPerfService } = await import("#core/sysperf.ts");
+      return openSysPerfService(this.dev, this.fw, { log: this.log });
+    }
+    if (this.fw?.serviceChannel !== "blackbox" || !this.fw.blackbox)
+      throw new Error(`${this.fw?.platform ?? "this platform"} has no dji_services channel`);
     const usb = this.dev?.usb ?? this.usb;
     if (!usb) throw new Error("the dji_services channel needs the goggles on USB");
     const h = await blackboxLinkOn(usb, this.log);

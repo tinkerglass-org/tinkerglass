@@ -173,8 +173,15 @@ export async function uninstallFlat(dev: Device, fw: FirmwareInfo, runService: S
   await removeVendorFiles(dev, fw, removed, runService, log);
   await shOk(dev, `rm -rf ${shq(cfg.data_current)}`);
   // the UI's own files: this shell may not remove its sockets, the UI's domain may
-  await runService(`rm -rf ${shq(device.paths.run)}`);
+  let runCleanupError: Error | undefined;
+  try { await runService(`rm -rf ${shq(device.paths.run)}`); }
+  catch (e) {
+    const msg = e instanceof Error ? e.message : String(e);
+    log(`warning: could not remove ${device.paths.run}: ${msg}`);
+    runCleanupError = new Error(`could not remove ${device.paths.run}: ${msg}`, { cause: e });
+  }
   await shOk(dev, `rm -rf ${shq(device.paths.state)}`);
   await dev.sh(`rm -f ${shq(domainTgdFallback)}`);   // tgd's answer, where it went without our run folder
+  if (runCleanupError) throw runCleanupError;
   return { removed };
 }

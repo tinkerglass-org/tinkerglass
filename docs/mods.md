@@ -445,7 +445,7 @@ device-native mod code runs with device privileges.
 
 ## Checking N3 compatibility
 
-Goggles N3 (`zv300`, firmware `01.00.0900`) keeps SELinux enforcing and uses the flat `/vendor`
+Goggles N3 (`zv300`, firmware `01.00.0112`–`01.00.1300`) keeps SELinux enforcing and uses the flat `/vendor`
 layout: preload libraries and executables live as flat `/vendor/tg_*` files, data lives under
 `/data/tinkerglass/current`, `/vendor` cannot gain directories, and RAM tries and the tinkerglass
 USB mode are unavailable. A schema 3 mod installs there only when `platforms` lists `zv300` with a
