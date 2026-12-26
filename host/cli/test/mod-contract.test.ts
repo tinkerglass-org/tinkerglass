@@ -100,6 +100,8 @@ test("a platform's own liveview values replace device.json's in its header only"
   const stock = genHeader("zv902");
   assert.equal(channel(genHeader("zv300")), channel(stock), "no own value: the shared one");
   assert.deepEqual([size(stock), size(genHeader("zv300"))], ["816", "456"]);
+  assert.match(genHeader("zv300"), /#define TG_LIVEVIEW_CLEAN_CHANNEL "zv900_liveview_pigeon_chn"\n/);
+  assert.match(genHeader("zv300"), /#define TG_LIVEVIEW_CLEAN_CHANNEL_ID 1\b/);
   const own = n3.liveview;
   try {
     n3.liveview = { $comment: "test", channel: "own_chn" };
