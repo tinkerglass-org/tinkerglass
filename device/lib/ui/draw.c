@@ -82,7 +82,6 @@ static int corner(tg_ui *ui, int r) {
 
 static const char *const FONT_FILES[TG_FONT_COUNT] = { "body.tgf", "strong.tgf", "small.tgf", "title.tgf", "mono.tgf" };
 #define FONT_MAX_BYTES (4u << 20)
-#define FONT_CHECK_MS 1000
 
 static uint32_t u32le(const uint8_t *p) {
     return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24;
@@ -98,17 +97,24 @@ static long long file_stamp(const struct stat *st) {
     return s ? s : 1;
 }
 
+/* Return 0 on success, -1 on a permanently invalid file (wrong type, size or TGF1 format),
+ * or -2 on a transient I/O or allocation failure that may succeed on a later retry. */
 static int load_font(ui_font *f, const char *path) {
     int fd = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
-    if (fd < 0) return -1;
+    if (fd < 0)
+        return (errno == EISDIR || errno == ELOOP || errno == ENOTDIR) ? -1 : -2;
     struct stat st;
-    if (fstat(fd, &st) < 0 || !S_ISREG(st.st_mode) || st.st_size < 16 || (uint64_t)st.st_size > FONT_MAX_BYTES) {
+    if (fstat(fd, &st) < 0) {
+        close(fd);
+        return -2;
+    }
+    if (!S_ISREG(st.st_mode) || st.st_size < 16 || (uint64_t)st.st_size > FONT_MAX_BYTES) {
         close(fd);
         return -1;
     }
     size_t n = (size_t)st.st_size;
     uint8_t *b = malloc(n);
-    if (!b) { close(fd); return -1; }
+    if (!b) { close(fd); return -2; }
     size_t got = 0;
     while (got < n) {
         ssize_t r = read(fd, b + got, n - got);
@@ -116,7 +122,7 @@ static int load_font(ui_font *f, const char *path) {
             if (r < 0 && errno == EINTR) continue;
             close(fd);
             free(b);
-            return -1;
+            return -2;
         }
         got += (size_t)r;
     }
@@ -163,7 +169,7 @@ static const ui_font *active_font(const tg_ui *ui, int slot) {
 int ui_fonts_sync(tg_ui *ui, int force) {
     if (ui->in_pane && !force) return 0;
     int64_t now = tgc_mono_ms();
-    if (!force && ui->font_checked_ms && now - ui->font_checked_ms < FONT_CHECK_MS) return 0;
+    if (!force && ui->font_checked_ms && now - ui->font_checked_ms < TG_LIMIT_UI_FONTS_POLL_MS) return 0;
     ui->font_checked_ms = now;
     char dir[TGC_PATH_MAX];
     tgc_join(dir, sizeof dir, TG_PATH_RUN, TG_FILE_UI_FONTS_OVERRIDE);
@@ -185,9 +191,9 @@ int ui_fonts_sync(tg_ui *ui, int force) {
         }
         long long stamp = file_stamp(&st);
         if (stamp == ui->font_stamp[i]) continue;
-        ui->font_stamp[i] = stamp;
         ui_font next = { 0 };
-        if (!S_ISREG(st.st_mode) || load_font(&next, p) < 0) {
+        int rc = S_ISREG(st.st_mode) ? load_font(&next, p) : -1;
+        if (rc < 0) {
             if (!ui->font_warned[i]) {
                 ui_log(ui, 'W', "font override %s invalid; using bundled font", p);
                 ui->font_warned[i] = 1;
@@ -195,10 +201,13 @@ int ui_fonts_sync(tg_ui *ui, int force) {
             if (ui->font_ovr[i]) {
                 free_font(&ui->ovr_font[i]);
                 ui->font_ovr[i] = 0;
+                ui->font_stamp[i] = 0;
                 changed = 1;
             }
+            if (rc == -1) ui->font_stamp[i] = stamp;
             continue;
         }
+        ui->font_stamp[i] = stamp;
         free_font(&ui->ovr_font[i]);
         ui->ovr_font[i] = next;
         ui->font_ovr[i] = 1;
@@ -338,9 +347,20 @@ static int is_no_line_end(uint32_t cp) {
 }
 
 /* Pure Latin/ASCII text breaks only at ASCII spaces; CJK boundaries break between code points
- * while keeping closing/trailing punctuation off line starts and opening marks off line ends. */
-static int can_break(uint32_t prev, uint32_t next) {
-    if (next == ' ') return prev != ' ';
+ * while keeping closing/trailing punctuation off line starts and opening marks off line ends.
+ * Breaking at a space run drops those spaces, so CJK kinsoku checks `prev` against the first
+ * non-space code point after the run while leaving pure Latin space wrapping unchanged. */
+static int can_break(uint32_t prev, uint32_t next, const char *after_p, const char *end) {
+    if (next == ' ') {
+        if (prev == ' ') return 0;
+        while (after_p < end && *after_p == ' ') after_p++;
+        if (after_p >= end) return 1;
+        const char *q = after_p;
+        uint32_t after = utf8_next_n(&q, end);
+        if (is_cjk(prev) || is_cjk(after))
+            return !is_no_line_end(prev) && !is_no_line_start(after);
+        return 1;
+    }
     if (prev == ' ') return 0;
     if (!is_cjk(prev) && !is_cjk(next)) return 0;
     return !is_no_line_end(prev) && !is_no_line_start(next);
@@ -354,7 +374,7 @@ static int wrap_line_len(const ui_font *f, const char *s, int avail, int max_byt
         const char *next = p;
         uint32_t cp = utf8_next_n(&next, end);
         int pos = (int)(p - s), npos = (int)(next - s);
-        if (have_prev && can_break(prev, cp)) last_break = pos;
+        if (have_prev && can_break(prev, cp, next, end)) last_break = pos;
         glyph_t g;
         int adv = glyph(f, cp, &g) == 0 ? g.adv : 0;
         if (npos > max_bytes || (w + adv > max_w && pos > 0))
@@ -1782,15 +1802,29 @@ static void detail_text(const char *title, const char *text, const int *start, c
 }
 #endif
 
+/* Keep line height, visible count and wrapped slices on the same ui->font_gen even when a
+ * throttle window expires between calls or during the previous frame's drawing. */
+static void detail_layout(tg_ui *ui, const char *text, int max_w, int avail_h,
+                          uint32_t *font_gen, int *lh, int *vis, int *start, int *len, int *n, int *first) {
+    ui_fonts_sync(ui, 0);
+    while (*font_gen != ui->font_gen) {
+        *font_gen = ui->font_gen;
+        *lh = tg_ui_line_height(ui, TG_FONT_MONO);
+        *vis = *lh > 0 ? avail_h / *lh : 1;
+        if (*vis < 1) *vis = 1;
+        *n = wrap_all(ui, TG_FONT_MONO, text, max_w, start, len);
+        if (*first > *n - *vis) *first = *n > *vis ? *n - *vis : 0;
+    }
+}
+
 int tg_ui_detail(tg_ui *ui, const char *title, const char *text, int level) {
     pb c = cbox(ui);
     int w = 1040, h = 640, x = c.x + (c.w - w) / 2, y = c.y + (c.h - h) / 2;
     int pad = 40, top = y + 110, hint_y = y + h - 40 - 37;
-    int lh = tg_ui_line_height(ui, TG_FONT_MONO);
-    int vis = (hint_y - 16 - top) / lh;
-    if (vis < 1) vis = 1;
     int start[DETAIL_LINES], len[DETAIL_LINES];
-    int n = wrap_all(ui, TG_FONT_MONO, text, w - 2 * pad, start, len);
+    int lh = 0, vis = 1, n = 0, first = 0;
+    uint32_t font_gen = ui->font_gen - 1;
+    detail_layout(ui, text, w - 2 * pad, hint_y - 16 - top, &font_gen, &lh, &vis, start, len, &n, &first);
 #ifdef TG_HOST
     detail_text(title, text, start, len, n);
 #endif
@@ -1801,16 +1835,9 @@ int tg_ui_detail(tg_ui *ui, const char *title, const char *text, int level) {
     for (int r = 0; r < h; r++)
         memcpy(base + (size_t)r * w, ui->px + (size_t)(y + r) * TG_UI_W + x, (size_t)w * 4);
     uint32_t tc = level == 2 ? C_DANGER : level == 1 ? TG_UI_DOT_AMBER : C_TEXT;
-    int first = 0;
     int pointer = modal_begin(ui), inside = 0;
     for (;;) {
-        if (ui_fonts_sync(ui, 0)) {
-            lh = tg_ui_line_height(ui, TG_FONT_MONO);
-            vis = (hint_y - 16 - top) / lh;
-            if (vis < 1) vis = 1;
-            n = wrap_all(ui, TG_FONT_MONO, text, w - 2 * pad, start, len);
-            if (first > n - vis) first = n > vis ? n - vis : 0;
-        }
+        detail_layout(ui, text, w - 2 * pad, hint_y - 16 - top, &font_gen, &lh, &vis, start, len, &n, &first);
         restore(ui, base, box);
         ui->nhits = 0;
         ui_hit_add(ui, x, y, w, h, TG_UI_ITEM, 0);   /* a click on the card is OK */

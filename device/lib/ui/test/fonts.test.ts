@@ -65,7 +65,7 @@ function writeAtomic(path: string, data: Buffer | string) {
 }
 
 /** Synthetic sorted atlas with ASCII (advance 10) + selected CJK & punctuation (advance 20). */
-function buildMixedAtlas(extraText: string, cjkAdv = 20, asciiAdv = 10, cov = 210): Buffer {
+function buildMixedAtlas(extraText: string, cjkAdv = 20, asciiAdv = 10, cov = 210, lineH = 42): Buffer {
   const map = new Map<number, SyntheticGlyph>();
   for (let cp = 32; cp < 127; cp++) map.set(cp, { cp, adv: asciiAdv, cov });
   for (const ch of "·…–—‹›°×‘’“”（）《》「」『』【】〔〕〈〉、。，．：；？！") {
@@ -77,7 +77,7 @@ function buildMixedAtlas(extraText: string, cjkAdv = 20, asciiAdv = 10, cov = 21
     if (!map.has(cp)) map.set(cp, { cp, adv: cp >= 0x2e80 ? cjkAdv : asciiAdv, cov });
   }
   const sorted = [...map.values()].sort((a, b) => a.cp - b.cp);
-  return buildTgf(sorted, 42, 32);
+  return buildTgf(sorted, lineH, 32);
 }
 
 function runDriver(root: string, cmds: string[], fontDir = STOCK_FONTS): string[] {
@@ -321,10 +321,121 @@ test("live pane redraws in place when <run>/ui/fonts appears, changes, breaks, a
   }
 });
 
+test("transient I/O failure retries after throttle while permanently invalid files are stamped once", async () => {
+  const root = join(TMP, "transient-io");
+  const ovrBody = join(root, "data/tinkerglass/run/ui/fonts/body.tgf");
+  mkdirSync(root, { recursive: true });
+  const atlasA = buildMixedAtlas("中文测试", 24, 12, 180);
+  const atlasB = buildMixedAtlas("中文测试", 30, 15, 240);
+
+  const p = spawn(BIN, [STOCK_FONTS], { env: { ...process.env, TG_ROOT: root } });
+  const lines = createInterface({ input: p.stdout })[Symbol.asyncIterator]();
+  const cmd = async (c: string) => {
+    p.stdin.write(`${c}\n`);
+    const next = await lines.next();
+    assert.equal(next.done, false, `driver exited early on ${c}`);
+    return next.value;
+  };
+  const readCount = async () => Number(/reads=(\d+)/.exec(await cmd("reads"))![1]);
+
+  try {
+    // Wait for driver startup (ui_fonts_load) before populating <run>/ui/fonts
+    assert.match(await cmd("info 0"), /ovr=0$/);
+
+    // Direct load_font distinguishes transient I/O (-2) from permanent invalid (-1)
+    writeAtomic(ovrBody, atlasA);
+    await cmd("fail_io 1");
+    assert.match(await cmd(`load_one ${ovrBody}`), /^load_one=-2 /);
+
+    // 1. First load hits transient -2: falls back to bundled, warns once, does NOT stamp the file
+    await cmd("fail_io 1");
+    await cmd("clock 2100");
+    assert.equal(await cmd("sync 0"), "sync=0 ovr=00000 gen=0 warns=1");
+
+    // Without touching the file, the next poll window retries and loads atlasA cleanly
+    await cmd("clock 3200");
+    assert.equal(await cmd("sync 0"), "sync=1 ovr=10000 gen=1 warns=1");
+    assert.equal(await cmd("width 0 中文"), "width=48");
+
+    // 2. Replacing a loaded override with a new file that hits transient -2 falls back cleanly
+    //    and retries automatically on the next poll window
+    writeAtomic(ovrBody, atlasB);
+    await cmd("fail_io 1");
+    await cmd("clock 4300");
+    assert.equal(await cmd("sync 0"), "sync=1 ovr=00000 gen=2 warns=2");
+
+    await cmd("clock 5400");
+    assert.equal(await cmd("sync 0"), "sync=1 ovr=10000 gen=3 warns=2");
+    assert.equal(await cmd("width 0 中文"), "width=60");
+
+    // 3. Permanently invalid file (-1) stamps the file so later polls neither re-read nor re-warn
+    writeAtomic(ovrBody, Buffer.from("not-a-valid-tgf-payload"));
+    await cmd("clock 6500");
+    assert.equal(await cmd("sync 0"), "sync=1 ovr=00000 gen=4 warns=3");
+    const readsAfterBad = await readCount();
+
+    await cmd("clock 7600");
+    assert.equal(await cmd("sync 0"), "sync=0 ovr=00000 gen=4 warns=3");
+    assert.equal(await readCount(), readsAfterBad, "permanent invalid file must not be re-read");
+  } finally {
+    const exited = new Promise((done) => p.once("exit", done));
+    p.stdin.end();
+    if (p.exitCode === null && p.signalCode === null) await exited;
+  }
+});
+
+test("tg_ui_detail recomputes line height, wrapping and scroll clamp on font_gen change", () => {
+  const root = join(TMP, "detail-gen");
+  const ovrDir = join(root, "data/tinkerglass/run/ui/fonts");
+  const ovrMono = join(ovrDir, "mono.tgf");
+  const stagedSmall = join(root, "mono-small.tgf");
+  const stagedMid = join(root, "mono-mid.tgf");
+  mkdirSync(ovrDir, { recursive: true });
+
+  // 16 words of 20 ASCII chars separated by spaces:
+  // - adv=40, lineH=40 -> 1 word/line = 16 lines, vis = floor(437/40) = 10
+  // - adv=15, lineH=70 -> 3 words/line = 6 lines, vis = floor(437/70) = 6 (clamps scroll to 0)
+  // - adv=20, lineH=80 -> 2 words/line = 8 lines, vis = floor(437/80) = 5 (clamps scroll to 3)
+  const words = Array.from({ length: 16 }, (_, i) => `w${String(i).padStart(19, "0")}`).join(" ");
+  writeAtomic(ovrMono, buildMixedAtlas("", 40, 40, 200, 40));
+  writeAtomic(stagedSmall, buildMixedAtlas("", 20, 15, 210, 70));
+  writeAtomic(stagedMid, buildMixedAtlas("", 20, 20, 220, 80));
+
+  // Case A: swap triggers via loop-top ui_fonts_sync -> 16 lines (first=5) clamps to 6 lines (first=0)
+  const outA = runDriver(root, [
+    "detail_clear",
+    "detail_step DOWN 0 0",
+    "detail_step DOWN 0 0",
+    "detail_step DOWN 0 0",
+    "detail_step DOWN 0 0",
+    "detail_step DOWN 0 0",
+    `detail_step NONE 1100 0 ${stagedSmall} ${ovrMono}`,
+    "detail_step OK 0 0",
+    `detail ${words}`,
+  ]);
+  assert.equal(outA[outA.length - 1], "detail=1 frames=0:16:40,1:16:40,2:16:40,3:16:40,4:16:40,5:16:40,0:6:70 gen=2");
+
+  // Case B: font_gen already incremented before loop-top ui_fonts_sync (presync=1, so loop-top
+  // ui_fonts_sync returns 0 while throttled): detail still recomputes and clamps first 5 -> 3.
+  writeAtomic(ovrMono, buildMixedAtlas("", 40, 40, 200, 40));
+  const outB = runDriver(root, [
+    "detail_clear",
+    "detail_step DOWN 0 0",
+    "detail_step DOWN 0 0",
+    "detail_step DOWN 0 0",
+    "detail_step DOWN 0 0",
+    "detail_step DOWN 0 0",
+    `detail_step NONE 1100 1 ${stagedMid} ${ovrMono}`,
+    "detail_step OK 0 0",
+    `detail ${words}`,
+  ]);
+  assert.equal(outB[outB.length - 1], "detail=1 frames=0:16:40,1:16:40,2:16:40,3:16:40,4:16:40,5:16:40,3:8:80 gen=2");
+});
+
 test("line wrapping: pure English unchanged, CJK natural wrap, mixed ASCII+CJK, and kinsoku rules", () => {
   const root = join(TMP, "wrap");
   const ovrDir = join(root, "data/tinkerglass/run/ui/fonts");
-  const sample = "请点击确认是否立即重启眼镜系统。真的吗？！正在保存……请稍候「」按钮（取消）在频段自动扫描模拟图传信号当前固件版本运行正常继续测试";
+  const sample = "甲乙请点击确认是否立即重启眼镜系统。真的吗？！正在保存……请稍候「」按钮（取消）在频段自动扫描模拟图传信号当前固件版本运行正常继续测试";
   const atlas = buildMixedAtlas(sample, 20, 10);
   writeAtomic(join(ovrDir, "body.tgf"), atlas);
   writeAtomic(join(ovrDir, "mono.tgf"), atlas);
@@ -337,7 +448,8 @@ test("line wrapping: pure English unchanged, CJK natural wrap, mixed ASCII+CJK, 
     "wrap_lines 0 80 hello world again",
     // Long unbreakable English word -> hard-breaks cleanly at max_w
     "wrap_all 4 50 abcdefghijkl",
-    // Explicit newlines and blank paragraphs preserved
+    // Explicit newlines and blank paragraphs preserved in both wrap_lines and wrap_all
+    "wrap_lines 0 200 first\\n\\nsecond",
     "wrap_all 4 200 first\\n\\nsecond",
 
     // 2. Pure Chinese (cjkAdv = 20): 6 chars = 120 px, max_w=80 fits 4 chars per line
@@ -373,22 +485,47 @@ test("line wrapping: pure English unchanged, CJK natural wrap, mixed ASCII+CJK, 
     "wrap_all 4 80 请点击「确认」",
     // "点击（取消）" at max_w=60: "点击（" = 60 fits, "取" overflows -> breaks before "（"
     "wrap_lines 0 60 点击（取消）",
+
+    // 8. CJK kinsoku across ASCII spaces (and pure English space wrapping unchanged)
+    "wrap_lines 0 50 甲（ 乙",
+    "wrap_all 4 50 甲（ 乙",
+    "wrap_all 4 60 甲（  乙",
+    "wrap_lines 0 50 测试 ！继续",
+    "wrap_all 4 50 测试 ！继续",
+    "wrap_lines 0 50 测试 ! 继续",
+    "wrap_all 4 50 测试 ! 继续",
+    "wrap_lines 0 80 status ( active )",
+    "wrap_all 4 80 status ( active )",
+    "wrap_lines 0 50 wait ! now",
+    "wrap_all 4 50 wait ! now",
   ]);
 
   assert.equal(out[0], "wrap_lines=2|hello world|again");
   assert.equal(out[1], "wrap_all=2|hello world|again");
   assert.equal(out[2], "wrap_lines=3|hello|world|again");
   assert.equal(out[3], "wrap_all=3|abcde|fghij|kl");
-  assert.equal(out[4], "wrap_all=3|first||second");
-  assert.equal(out[5], "wrap_lines=2|模拟图传|频段扫描");
-  assert.equal(out[6], "wrap_all=2|模拟图传|频段扫描");
-  assert.equal(out[7], "wrap_all=2|在 5800 MHz 频段自|动扫描");
-  assert.equal(out[8], "wrap_all=2|在 5800|MHz 频段");
-  assert.equal(out[9], "wrap_all=3|版本|01.00.0900|正常");
-  assert.equal(out[10], "wrap_lines=2|重启系|统。");
-  assert.equal(out[11], "wrap_all=2|重启系|统。");
-  assert.equal(out[12], "wrap_all=3|真的|吗？！继|续");
-  assert.equal(out[13], "wrap_all=2|正在保|存……请");
-  assert.equal(out[14], "wrap_all=2|请点击|「确认」");
-  assert.equal(out[15], "wrap_lines=3|点击|（取|消）");
+  assert.equal(out[4], "wrap_lines=3|first||second");
+  assert.equal(out[5], "wrap_all=3|first||second");
+  assert.equal(out[6], "wrap_lines=2|模拟图传|频段扫描");
+  assert.equal(out[7], "wrap_all=2|模拟图传|频段扫描");
+  assert.equal(out[8], "wrap_all=2|在 5800 MHz 频段自|动扫描");
+  assert.equal(out[9], "wrap_all=2|在 5800|MHz 频段");
+  assert.equal(out[10], "wrap_all=3|版本|01.00.0900|正常");
+  assert.equal(out[11], "wrap_lines=2|重启系|统。");
+  assert.equal(out[12], "wrap_all=2|重启系|统。");
+  assert.equal(out[13], "wrap_all=3|真的|吗？！继|续");
+  assert.equal(out[14], "wrap_all=2|正在保|存……请");
+  assert.equal(out[15], "wrap_all=2|请点击|「确认」");
+  assert.equal(out[16], "wrap_lines=3|点击|（取|消）");
+  assert.equal(out[17], "wrap_lines=2|甲|（ 乙");
+  assert.equal(out[18], "wrap_all=2|甲|（ 乙");
+  assert.equal(out[19], "wrap_all=2|甲|（  乙");
+  assert.equal(out[20], "wrap_lines=3|测|试 ！|继续");
+  assert.equal(out[21], "wrap_all=3|测|试 ！|继续");
+  assert.equal(out[22], "wrap_lines=3|测|试 !|继续");
+  assert.equal(out[23], "wrap_all=3|测|试 !|继续");
+  assert.equal(out[24], "wrap_lines=2|status (|active )");
+  assert.equal(out[25], "wrap_all=2|status (|active )");
+  assert.equal(out[26], "wrap_lines=2|wait|! now");
+  assert.equal(out[27], "wrap_all=2|wait|! now");
 });

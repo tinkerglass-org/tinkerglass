@@ -146,6 +146,7 @@
     "log_bytes": 262144,
     "log_line": 512,
     "ui_state_req_s": 120,
+    "ui_fonts_poll_ms": 1000,
     "ui_sound_batch": 32,
     "health_reports_s": [
       10,
