@@ -619,6 +619,17 @@ not a substitute for trying the mod on an N3: declare `zv300` only after verifyi
   `tg_ui_open_canvas()` gives only the fonts and the canvas, no screen and no buttons: for a
   picture the program publishes itself, such as the overlay card (`tg_popup.h` frames in
   `$TG_RUN_ROOT/display/overlay`, shown while it holds `display/overlay.lock`).
+  A language or font mod can override any of the five font slots (`body.tgf`, `strong.tgf`,
+  `small.tgf`, `title.tgf`, `mono.tgf`) by writing valid `TGF1` atlases atomically into
+  `<run>/ui/fonts/` (`TG_FILE_UI_FONTS_OVERRIDE`). Every `tg_ui` program checks that directory
+  at most once a second at frame boundaries, switches live and redraws on change, and falls back
+  to the bundled fonts when a file is removed or fails validation (`TGF1` header, `<= 4 MiB`,
+  in-bounds glyph bitmaps). Atlases whose glyph table is sorted in strictly ascending code-point
+  order (`device/lib/ui/font/gen_font.py` emits them sorted) automatically use `O(log N)` binary
+  search; older unsorted atlases keep linear lookup. Dialog and detail wrapping breaks CJK and
+  mixed CJK/Latin text on CJK boundaries with kinsoku rules (keeping closing/trailing punctuation
+  off line starts and opening brackets/quotes off line ends) while keeping pure Latin wrapping
+  unchanged.
   A theme can change shapes too: `tg_ui_set_style()` takes a `tg_style` (corner radii, bevelled
   edges, a band behind headings, check boxes, trackbars, a color for dialogs over a translucent
   card), and a version 2 palette file (`tg_style_file`) carries one after the palette. Colors have

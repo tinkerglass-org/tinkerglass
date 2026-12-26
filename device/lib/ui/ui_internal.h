@@ -16,7 +16,7 @@
 typedef struct {
     uint8_t *blob;
     size_t size;
-    int line_h, count;
+    int line_h, count, sorted;
     const uint8_t *table, *data;
 } ui_font;
 
@@ -61,6 +61,12 @@ struct tg_ui {
     int pal_loaded, style_loaded, pal_warned;   /* loaded: that part came from the palette file */
     long long pal_stamp;
     ui_font font[TG_FONT_COUNT];
+    ui_font ovr_font[TG_FONT_COUNT];
+    int font_ovr[TG_FONT_COUNT];
+    int font_warned[TG_FONT_COUNT];
+    long long font_stamp[TG_FONT_COUNT];
+    int64_t font_checked_ms;
+    uint32_t font_gen;
     /* buttons */
     int key_fd[2];
     int64_t opened_ms, back_down_ms[2];  /* the goggles' Back, the controller's */
@@ -124,6 +130,7 @@ void ui_state_flush(tg_ui *ui);
 void ui_state_poll(tg_ui *ui);
 void ui_damage(tg_ui *ui, ui_box b);
 int ui_fonts_load(tg_ui *ui, const char *dir);
+int ui_fonts_sync(tg_ui *ui, int force);
 void ui_fonts_free(tg_ui *ui);
 
 #endif

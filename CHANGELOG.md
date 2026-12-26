@@ -99,6 +99,12 @@ Newest first.
 
 ### Added
 
+- UI fonts & CJK wrapping: a language or font mod can write optional per-slot `.tgf` overrides
+  (`body.tgf`, `strong.tgf`, `small.tgf`, `title.tgf`, `mono.tgf`) into `<run>/ui/fonts`
+  (`TG_FILE_UI_FONTS_OVERRIDE`), loaded live by every `tg_ui` program with automatic fallback to
+  the bundled fonts when absent or invalid (0 bytes added to the default install). Sorted `TGF1`
+  atlases use binary search automatically, and `tg_ui` line wrapping now breaks CJK and mixed
+  CJK/Latin text cleanly with kinsoku punctuation rules while leaving Latin wrapping unchanged.
 - Mod proxy: `discordWebhookUrl` (or `TG_PROXY_DISCORD_WEBHOOK_URL`) posts new mods, new versions and mods that became trusted to a Discord channel ([docs/mod-proxy.md](docs/mod-proxy.md)).
 - CLI: `tg mod review` checks a mod release against the marketplace's rules (topic, release, archives, size, contents, build provenance) for mod reviews.
 - Trust: an `owner/repo` entry in `trusted_maintainers` lets that repository's `mod-attest.yml` workflow on `main` vouch for mods (`tg mod attest` in GitHub Actions); `tinkerglass-org/tinkerglass-mods` is listed for its `/attest` comment.
