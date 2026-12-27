@@ -44,3 +44,14 @@ test("status: not installed, and many mods fill columns within the width", () =>
   assert.ok(grid.length > 1 && grid.length < 12);
   assert.ok(lines.every((l) => l.length <= 80), "fits the width");
 });
+
+test("status: the Goggles keep their heading and stock UI row; the O4 is the unit, without one", () => {
+  for (const s of [status(), null]) assert.match(statusText(s, fw), /^── Goggles ─+$/m);
+  assert.match(statusText(status(), fw), /^ {2}stock UI {4}stopped$/m);
+  const o4 = firmwareInfo("01.00.0400", "za530");
+  for (const s of [status({ stock_ui: "" }), null]) {
+    const text = statusText(s, o4);
+    assert.match(text, /^── Unit ─+$/m);
+    assert.doesNotMatch(text, /Goggles|stock UI/);
+  }
+});

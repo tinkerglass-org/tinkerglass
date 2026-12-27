@@ -40,6 +40,7 @@
 
 #include "tgd.h"
 #include "boot.h"
+#include "plat.h"
 
 /* The whole payload, built from the contract at compile time. `: upgrade_test`
  * is the marker the stock code looks for (a no-op shell builtin). No pause
@@ -115,6 +116,97 @@ int boot_mode_skip(char *why, size_t n) {
 }
 
 /* ---- the trigger files ---------------------------------------------------- */
+
+/* A platform without a persistent install (TG_NO_PERSISTENT_INSTALL) has no boot start at all:
+ * sessions run from RAM only. There is no /cache trigger to plant, keep or remove, and a leftover
+ * armed flag from earlier state must never make a RAM start plant one. So the trigger files are
+ * never touched: plant/ensure/remove do nothing and present() is always false. The armed flag
+ * itself is left for an explicit disarm (session.c logs that it is ignored); tgd arm refuses and a
+ * boot starts nothing. The two guards answer different questions: the stanza guard below says HOW
+ * boot start is triggered on a platform, this one WHETHER it can be at all; no contract today sets
+ * both, but a platform without a persistent install never gets boot start from either. */
+#ifdef TG_NO_PERSISTENT_INSTALL
+#define NO_BOOT_PERSIST 1
+#else
+#define NO_BOOT_PERSIST 0
+#endif
+
+/* A platform whose boot start is a permanent /vendor init stanza (TG_BOOT_TRIGGER_STANZA, the O4
+ * Air Unit) has no trigger to plant or remove: the stanza runs `tgd boot` at every boot and the
+ * armed flag decides. Removing the stanza would be a /vendor rewrite, never a disarm. Its file
+ * (TG_BOOT_STANZA) is a stock one that openO4 appends to, so the trigger is present only when a
+ * line of it that is not a comment runs our tgd (TG_BOOT_STANZA_MARKER). A plant does nothing:
+ * tgd_arm refuses without the stanza, and a lost one never blocks a disarm or the kill switch
+ * (docs/safety.md). */
+#ifdef TG_BOOT_TRIGGER_STANZA
+#define STANZA 1
+#define STANZA_PATH TG_BOOT_STANZA
+#define STANZA_MARKER TG_BOOT_STANZA_MARKER
+#define STANZA_BYTES TG_LIMIT_BOOT_STANZA_BYTES
+#else
+#define STANZA 0
+#define STANZA_PATH ""
+#define STANZA_MARKER ""
+#define STANZA_BYTES 1
+#endif
+
+enum { STANZA_OK, STANZA_MISSING, STANZA_NO_MARKER, STANZA_UNREADABLE };
+
+/* A line, not a comment, with the marker followed by its end or a blank: `tgd boot`, not
+ * `tgd bootx`. Cuts buf into lines. */
+static int has_marker(char *buf) {
+    size_t ml = strlen(STANZA_MARKER);
+    for (char *line = buf; line && *line;) {
+        char *eol = strchr(line, '\n');
+        if (eol) *eol = 0;
+        const char *t = line + strspn(line, " \t");
+        if (*t != '#')
+            for (const char *m = strstr(t, STANZA_MARKER); m; m = strstr(m + 1, STANZA_MARKER))
+                if (strchr(" \t\r", m[ml]) || !m[ml]) return 1;
+        line = eol ? eol + 1 : NULL;
+    }
+    return 0;
+}
+
+/* A plain read: the session domain, where tgd arms, may not exec a shell. errno is kept for
+ * STANZA_UNREADABLE (EACCES when SELinux denies the domain the file). */
+static int stanza_check(void) {
+    char p[TGC_PATH_MAX], *buf = malloc(STANZA_BYTES + 1);
+    if (!buf) return STANZA_UNREADABLE;
+    tgc_path(p, sizeof p, STANZA_PATH);
+    if (tgc_read(p, buf, STANZA_BYTES + 1) < 0) {
+        int e = errno;
+        free(buf);
+        errno = e;
+        return e == ENOENT || e == ENOTDIR ? STANZA_MISSING : STANZA_UNREADABLE;
+    }
+    int found = has_marker(buf);
+    free(buf);
+    return found ? STANZA_OK : STANZA_NO_MARKER;
+}
+
+int boot_stanza_problem(char *err, size_t n) {
+    if (!STANZA) return 0;
+    char ctx[128];
+    switch (stanza_check()) {
+    case STANZA_OK: return 0;
+    case STANZA_MISSING:
+        snprintf(err, n, "boot start needs %s, the init stanza that runs tgd boot at every boot; "
+                         "it comes from openO4, tinkerglass does not plant it", STANZA_PATH);
+        break;
+    case STANZA_NO_MARKER:
+        snprintf(err, n, "%s has no stanza that runs %s (first %d bytes read); openO4's tgd boot "
+                         "variant appends it, tinkerglass does not plant it", STANZA_PATH, STANZA_MARKER, STANZA_BYTES);
+        break;
+    default:
+        snprintf(err, n, "cannot read %s (%s), so its boot stanza cannot be checked", STANZA_PATH, strerror(errno));
+        plat_self_context(ctx, sizeof ctx);
+        tgc_log('W', "tgd", "boot stanza unreadable in %s: %s", ctx[0] ? ctx : "this domain", err);
+        return -1;
+    }
+    tgc_log('W', "tgd", "boot stanza absent: %s", err);
+    return -1;
+}
 
 static int payload_ok(void) {
     const char *s = TG_BOOT_PAYLOAD;
@@ -204,6 +296,8 @@ static int foreign_pending(const char *tp, const char *bp) {
 }
 
 int boot_trigger_present(void) {
+    if (STANZA) return stanza_check() == STANZA_OK;
+    if (NO_BOOT_PERSIST) return 0;
     if (!payload_ok()) return 0;
     char bp[TGC_PATH_MAX], tp[TGC_PATH_MAX], *buf;
     block_path(bp, sizeof bp);
@@ -216,6 +310,8 @@ int boot_trigger_present(void) {
 }
 
 int boot_trigger_readable(void) {
+    if (STANZA) return stanza_check() != STANZA_UNREADABLE;
+    if (NO_BOOT_PERSIST) return 1;
     char bp[TGC_PATH_MAX], tp[TGC_PATH_MAX];
     block_path(bp, sizeof bp);
     tag_path(tp, sizeof tp);
@@ -223,10 +319,14 @@ int boot_trigger_readable(void) {
 }
 
 int boot_trigger_ensure(void) {
+    if (STANZA) return 0;
+    if (NO_BOOT_PERSIST) return 0;
     return boot_trigger_present() ? 0 : boot_trigger_plant();
 }
 
 int boot_trigger_remove(void) {
+    if (STANZA) return 0;
+    if (NO_BOOT_PERSIST) return 0;
     char tp[TGC_PATH_MAX], bp[TGC_PATH_MAX], dir[TGC_PATH_MAX];
     tag_path(tp, sizeof tp);
     block_path(bp, sizeof bp);
@@ -254,6 +354,8 @@ int boot_trigger_remove(void) {
 }
 
 int boot_trigger_plant(void) {
+    if (STANZA) return 0;
+    if (NO_BOOT_PERSIST) return 0;
     if (!payload_ok()) {
         tgc_log('E', "tgd", "boot payload is invalid (length, newline or marker)");
         return -1;

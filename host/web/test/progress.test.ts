@@ -5,7 +5,7 @@ import { test } from "node:test";
 import { device, firmwareFromBuild, firmwareInfo } from "../../core/src/contract.ts";
 import type { SessionProgress } from "../../core/src/session.ts";
 import { firmwareWarning } from "../src/lib/firmware.ts";
-import { SLOW_S, TYPICAL, bytes, estimate, formatRemaining, timeline, uploadRate } from "../src/lib/progress.ts";
+import { SLOW_S, STEPS, TYPICAL, bytes, estimate, formatRemaining, stepsFor, timeline, uploadRate } from "../src/lib/progress.ts";
 
 const ALL = ["check", "prepare", "upload", "commit", "start", "health"] as const;
 const H = device.limits.health_check_s, SETTLE = device.limits.ui_settle_s;
@@ -70,6 +70,20 @@ test("health: from the modded UI's age to health_check_s; the early report says 
   assert.equal(r.runningEarly, true);
   assert.match(r.detail!, new RegExp(`final check in ${H - 12 + 1} s`));
   assert.ok(r.fraction > e.fraction);
+});
+
+test("the steps and session details: the Goggles' words, the unit's on a headless platform", () => {
+  assert.equal(stepsFor(false), STEPS);
+  assert.deepEqual(STEPS.map((x) => x.label), ["Check the goggles", "Prepare", "Upload the mods", "Install", "Start the mods", "Check the mods stay up"]);
+  assert.equal(stepsFor(true)[0].label, "Check the unit");
+  for (const headless of [false, true]) {
+    const t = timeline(["start", "health"], 0, headless ? { headless } : {});
+    t.step = "health"; t.stepAt = 1000;
+    t.session = sess({ phase: "starting", uiAgeMs: 5000 }); t.sessionAt = 6000;
+    assert.equal(estimate(t, 6000).detail, headless ? "the unit's session is starting with the mods" : "the goggles' menu is starting with the mods");
+    t.session = sess({ phase: "stopping", settleLeftMs: 9000 });
+    assert.match(estimate(t, 7000).detail!, headless ? /^the unit's session just restarted: \d+ s to settle$/ : /^the goggles' menu just restarted: \d+ s to settle$/);
+  }
 });
 
 test("formatting", () => {

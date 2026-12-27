@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import http from "node:http";
-import { mkdtempSync, mkdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -254,6 +254,18 @@ test("external mods can be a checkout or contain immediate child checkouts", () 
       .filter(({ manifest }) => manifest.schema === 3).map(({ manifest }) => manifest.id), ["parent"]);
     assert.deepEqual(selectedLocalMods(project).map(({ manifest, directory }) => [manifest.id, directory]), [["parent", ""]]);
   } finally { rmSync(tmp, { recursive: true, force: true }); }
+});
+
+test("local mod discovery filters by the platform the web server builds for", () => {
+  const project = makeProjectRoot();
+  try {
+    const dir = join(project, "mods-external", "air");
+    writeMod(dir, "air");
+    const manifest = JSON.parse(readFileSync(join(dir, "mod.json"), "utf8"));
+    writeFileSync(join(dir, "mod.json"), JSON.stringify({ ...manifest, platforms: { za530: "1.0.400" } }));
+    assert.deepEqual(selectedLocalMods(project, "za530").map(({ manifest }) => manifest.id), ["air"]);
+    assert.deepEqual(selectedLocalMods(project, "zv902"), []);
+  } finally { rmSync(project, { recursive: true, force: true }); }
 });
 
 test("external checkouts override tracked mods only in development builds", () => {

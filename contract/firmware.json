@@ -74,6 +74,90 @@
           "boot_start_note": "the stock upgrade_test saved-command hook in /cache/upgrade_test sets ctl.loadrc /vendor/tg_boot.rc and dji.tinkerglass.boot=1; init starts /system/bin/dji_glasses with /vendor/tg_bootstrap.so preloaded in dji_services, which becomes `/vendor/tg_tgd boot`. It starts the mods only while start at power-on is on, which it is not after an install."
         }
       }
+    },
+    "za530": {
+      "name": "DJI O4 Air Unit",
+      "$comment_headless": "An air unit: no screen, no menu, no dji_glasses. headless: tgd runs the session's core processes and services only (TG_HEADLESS in its contract header); core mods list the platforms they run on. bypass_key_code: the key for a stock boot, the gpio-keys modempair_key (BIND, the unit's only input device), read on 01.00.0400.",
+      "headless": true,
+      "bypass_key_code": 200,
+      "$comment_bypass_key_read": "bypass_key_read true (the default): tgd boot reads BIND by its key events during its bypass window (device.json bypass_poll_ms) under enforcing; the held state (EVIOCGKEY) is refused to dji_services on this node, so holding the button through the window is not seen (a release inside it would count by the code, not tried on hardware). Validated on 01.00.0400, build 29696 (2026-12-24, one trial, normal battery boot): BIND tapped repeatedly through boot skipped boot start for that boot, and the next boot started the session (docs/safety.md).",
+      "bypass_key_read": true,
+      "$comment_bypass_key_tap": "How hosts word the bypass: label names the key, from_s and to_s bracket when to tap it after power-on. The window opens when tgd boot reaches its key check (on the tested unit, one boot: measured at about 12.2 to 15.2 s after power-on); the bracket adds a margin for boot-time spread and is a hint, not a tested edge. Without it hosts word the Goggles' BACK bypass.",
+      "bypass_key_tap": { "label": "BIND", "from_s": 10, "to_s": 20 },
+      "$comment_usb_mode": "usb_mode false: the tinkerglass USB mode (link interfaces, streams) is not validated on this unit, so hosts refuse it.",
+      "usb_mode": false,
+      "$comment_stock_vendor_init": "The /vendor/etc/init files the stock firmware ships (the Goggles have none). The hosts' check for other mods flags every file there except these, matched by name only: openO4 appends its boot stanza inside init.e3t.usb.rc, so content is not compared. Read on 01.00.0400 from a unit with the factory vendor image restored (2026-12-23); the install refusal they caused without this list was seen on hardware, the fix is host-tested only (docs/safety.md).",
+      "stock_vendor_init": ["android.hardware.configstore@1.1-service.rc", "init.e3t.rc", "init.e3t.usb.rc"],
+      "$comment_limits": "The recovery ladder of a unit with no recovery floor: from boot_attempts_safe failed boot starts in a row the next boot runs safe mode (core processes, the rescue core included, but no mod services); from boot_attempts_max boot start pauses. device.json's boot_attempts_safe equals its max: no safe band elsewhere. Validated on 01.00.0400 on this structure (2026-12-23: charger boots not counted, safe mode at 3, pause at 5, re-arm, reset on a healthy boot; docs/safety.md). boot_stanza_bytes: the most of boot_stanza tgd reads for its marker (the stock file is under 10 KiB on 01.00.0400).",
+      "limits": { "boot_attempts_safe": 3, "boot_attempts_max": 5, "boot_stanza_bytes": 65536 },
+      "$comment_boot_trigger": "vendor_init_stanza: boot start is a permanent init stanza on /vendor that runs the installed tgd boot in init.session_domain at every boot (TG_BOOT_TRIGGER_STANZA). tinkerglass does not plant it; it is a prerequisite of start at power-on (docs/safety.md). The armed flag alone gates what that boot does, so arm and disarm write no trigger, and a disarmed or uninstalled unit boots stock. For the same reason a persistent commit disarms before it writes: an install never inherits an armed flag, and only its own settle with arm or tg boot on arms again.",
+      "boot_trigger": "vendor_init_stanza",
+      "$comment_boot_stanza": "The init file whose stanza runs tgd boot at every boot (TG_BOOT_STANZA). It is a stock file (it starts adbd); openO4 appends the stanza, tinkerglass plants nothing. boot_stanza_marker (TG_BOOT_STANZA_MARKER) is what the stanza execs: tgd counts the trigger as present only when a line of the file that is not a comment contains it, reading at most limits.boot_stanza_bytes. tgd and the hosts refuse to arm boot start while the file is missing, lacks the marker or cannot be read from the session domain; tgd status reports the first two as no trigger and the third as not readable. Disarm never needs it. The marker is openO4's tgd boot variant (payload init-stanza-tgd.rc); on 01.00.0400 the file carries it and dji_services reads it under enforcing (2026-12-23, docs/safety.md).",
+      "boot_stanza": "/vendor/etc/init/init.e3t.usb.rc",
+      "boot_stanza_marker": "/vendor/tinkerglass/current/bin/tgd boot",
+      "$comment_rescue": "core.rescue, run in every session band (safe mode too): the root ADB of a unit whose boot start is armed, the way back in when nothing else is. It sets service.adb.root, keeps ADB on USB only (no TCP port), and only when adbd is not running switches sys.usb.config to usb_config_adb (back to usb_config_plain when ADB does not come up within bringup_s). Validated on 01.00.0400 on this structure (2026-12-23: root ADB over USB on an armed boot, no TCP listener of ours; docs/safety.md); properties go through the stock programs, run without a shell (the session domain may not exec one).",
+      "rescue": {
+        "setprop": "/system/bin/setprop",
+        "getprop": "/system/bin/getprop",
+        "adb": "/system/bin/adb",
+        "usb_config_adb": "rndis,mass_storage,bulk,acm,adb",
+        "usb_config_plain": "rndis,mass_storage,bulk,acm",
+        "settle_s": 10,
+        "unbind_s": 2,
+        "bringup_s": 25,
+        "monitor_s": 15
+      },
+      "$comment_persistent_install": "persistent_install true, as an opt-in: the /vendor writers run as install_domain says, and start at power-on stays off after an install (boot_start false below) until `tg boot on` arms it on a unit with the boot stanza in place. limits and the rescue core are its recovery ladder, and BIND tapped during tgd boot's bypass window skips one boot (bypass_key_read, bypass_key_tap); uninstall and `tg boot off|never` stay available. Validated on 01.00.0400 on this structure (2026-12-23, normal boots); a failed install's revert and rollback are host-tested only (docs/safety.md).",
+      "persistent_install": true,
+      "$comment_session_access": "domain: clearing the enforce byte is no lasting permissive switch here; it changes getenforce, the AVC keeps enforcing elsewhere and the kernel sets the byte again. A boot still clears it once, as the earlier procedure did. The host's server (TG_SESSION_DOMAIN_ACCESS) runs its tgd commands in init.session_domain (the /vendor writers excepted, see install_domain), clearing the byte (selinux_state below) and retrying when the domain cannot be entered yet, and refuses with enforcing when it never can. The SELinux behaviour and the runcon procedure were measured on 01.00.0400 (build 29696); core.link's in-process entry that replaces runcon is validated on hardware (2026-12-23, build 29696, charger boot), once the connect check paces its domain probes after the enforce flip (docs/safety.md).",
+      "session_access": "domain",
+      "$comment_install_domain": "server: the tgd commands that write /vendor (commit, a RAM commit too since it remounts /vendor once to create its mount point, settle, revert, rollback, uninstall) run in the host's server's own domain, the root ADB shell's su, and only over ADB (TG_INSTALL_DOMAIN_SERVER). The /vendor remount is allowed to su and denied to dji_services on 01.00.0400 (measured on the earlier structure, where the install commit ran in su); the RAM commit with its one-time mount point and the persistent commit, settle and uninstall in su are validated on hardware on this structure (2026-12-23); revert and rollback are host-tested only (docs/safety.md). Every other command still runs in init.session_domain.",
+      "install_domain": "server",
+      "$comment_remount_command": "The bare MS_REMOUNT syscall on this unit's seclabel /vendor has both succeeded and been refused with EACCES on normal boots of 01.00.0400; tgd falls back to the stock mount program with -o remount (TG_REMOUNT_COMMAND) and checks that the read-only flag changed. Both paths are validated on hardware (2026-12-23: the RAM commit and the persistent commit, settle and uninstall; the fallback covered the refusals); no host test runs the fallback (docs/safety.md).",
+      "remount_command": "/system/bin/mount",
+      "selinux_state": ["0x11c5998"],
+      "$comment_adb": "No WMS ADB command and no engpc handshake. Session ADB goes through dji_blackbox (0x1d) 19/31, which runs \"busybox df | grep <string>\" via system() as uid 0; only sender 0x0a is answered. adb_unlock: the unit is recognised by its USB product name or its 1 Hz DUML beacon, read-only probes must answer before anything is written, then one script in /data/dji retoggles sys.usb.config with adb. It is never hooked into boot; a power cycle restores the stock USB composition. Verified on 01.00.0400 (build 29696) with the same frames and commands.",
+      "adb_cmd_id": null,
+      "scan_cmd_ids": [],
+      "blackbox": {
+        "sender": 10,
+        "target": 29,
+        "cmd_set": 25,
+        "cmd_id": 49,
+        "cmd_type": 64,
+        "seq": 10001,
+        "payload_prefix": [1, 2, 0],
+        "command_prefix": "foo;",
+        "max_client_bytes": 249,
+        "adb_command": "sh /data/dji/boot-adb.sh",
+        "allowed_commands": ["sh /data/dji/boot-adb.sh"]
+      },
+      "adb_unlock": {
+        "usb_product": "^O4(\\b|-)",
+        "beacon": { "sender": 72, "cmd_set": 0, "cmd_id": 129, "prefix": "ZA530", "wait_ms": 3500 },
+        "probes": [
+          { "label": "uid 0", "command": "test $(id -u) -eq 0", "required": true },
+          { "label": "Android build.prop", "command": "test -f /system/build.prop", "required": false },
+          { "label": "adbd present", "command": "test -x /system/bin/adbd", "required": true },
+          { "label": "setprop present", "command": "test -x /system/bin/setprop", "required": true },
+          { "label": "ro.debuggable=1", "command": "test \"$(getprop ro.debuggable)\" = 1", "required": false },
+          { "label": "configfs gadget", "command": "test -d /sys/kernel/config/usb_gadget", "required": false }
+        ],
+        "script_path": "/data/dji/boot-adb.sh",
+        "script": "setprop service.adb.root 1;setprop sys.usb.config none;sleep 2;setprop sys.usb.config rndis,mass_storage,bulk,acm,adb",
+        "reply_ms": 2500,
+        "run_ms": 1000,
+        "busy_ms": 10000,
+        "busy_pace_ms": 700
+      },
+      "firmware": {
+        "01.00.0400": {
+          "status": "supported",
+          "build": "10.00.17.07",
+          "boot_start": false,
+          "boot_start_note": "opt-in only: an install never arms it; `tg boot on` does, on a unit whose /vendor init stanza runs tgd boot (planted outside tinkerglass). The stanza boot, the recovery ladder (safe mode at 3, pause at 5) and the rescue core are validated on one O4 Air Unit (01.00.0400, 2026-12-23), BIND tapped during tgd boot's key window as the one-boot bypass on 2026-12-24 (docs/safety.md)."
+        }
+      }
     }
   }
 }

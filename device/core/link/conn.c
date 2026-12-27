@@ -288,7 +288,7 @@ static int refuse(iface *f, const tinkerglass_control_v1_Hello *h, const server_
     snprintf(cl.body.event.body.closing.reason, sizeof cl.body.event.body.closing.reason,
              "this tinkerglass (%s) speaks control protocol %d, \"%s\" speaks %u: update %s", TG_BUILD_VERSION, PROTOCOL,
              h->client, (unsigned)h->protocol, h->protocol < PROTOCOL ? (h->client[0] ? h->client : "the client")
-                                                                      : "tinkerglass on the goggles");
+                                                                      : "tinkerglass on " TGD_UNIT);
     lg('W', "%s: %s", f->name, cl.body.event.body.closing.reason);
     int n1 = encode_frame(out, sizeof out, welcome, f->name);
     if (n1 < 0) return 0;

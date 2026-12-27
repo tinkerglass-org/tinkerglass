@@ -11,14 +11,14 @@ menu.
 
 | # | Invariant | Enforced by |
 |---|---|---|
-| I1 | We write only `/vendor/tinkerglass/**` (including the fixed `boot.rc`), `/vendor/tg_*` flat files on the N3, `/data/tinkerglass/**` (and the removal of `/data/vendor/tinkerglass/**`, where versions up to 0.3.0 kept it), and exactly the two boot-trigger files in `/cache/upgrade_test/`. No stock file is changed, so there is nothing to back up or restore. One bounded exception: the network mod creates `/data/misc/wifi/wifi_board_config.ini`, the file the Wi-Fi driver reads at load, only when it is missing (DJI's `dji_network` has not created it yet), as a copy of the stock `/vendor/firmware/wifi_board_ww.ini` (what `dji_network` copies there itself); an existing file is never replaced or changed. | `tgd commit` writes only below the version dir plus `boot.rc`; the flat install writes only `/vendor/tg_*` and `/data/tinkerglass/current`; index paths are validated; `boot.c` writes only the trigger pair; `mods/network` `board_ini()` (create-if-missing with `link()`, never over an existing file, never the directory); tests |
+| I1 | We write only `/vendor/tinkerglass/**` (including the fixed `boot.rc`), `/vendor/tg_*` flat files on the N3, `/data/tinkerglass/**` (and the removal of `/data/vendor/tinkerglass/**`, where versions up to 0.3.0 kept it), and exactly the two boot-trigger files in `/cache/upgrade_test/`. No stock file is changed, so there is nothing to back up or restore. One bounded exception: the network mod creates `/data/misc/wifi/wifi_board_config.ini`, the file the Wi-Fi driver reads at load, only when it is missing (DJI's `dji_network` has not created it yet), as a copy of the stock `/vendor/firmware/wifi_board_ww.ini` (what `dji_network` copies there itself); an existing file is never replaced or changed. A second exception, on the O4 Air Unit only: the ADB unlock writes `/data/dji/boot-adb.sh`, the script the unlock has DJI's `dji_blackbox` handler run, before any install. It first checks the path over the same channel and refuses, writing nothing, when the file is present with other contents (another tool's script): it writes only when the path is absent or already holds our own identical script, and in neither case is the file restored afterwards. | `tgd commit` writes only below the version dir plus `boot.rc`; the flat install writes only `/vendor/tg_*` and `/data/tinkerglass/current`; index paths are validated; `boot.c` writes only the trigger pair; `mods/network` `board_ini()` (create-if-missing with `link()`, never over an existing file, never the directory); `host/core/src/airadb.ts` (the O4 unlock's one script, and the check before it: validated on hardware, 2026-12-24); tests |
 | I2 | No code of ours runs in `init`, `dji_sys`, `dji_network`, `adbd`, `dji_upgrade`. | the loader does nothing outside `dji_glasses`; only `tgd` and the N3 boot rc set `LD_PRELOAD`, only for `dji_glasses` (the N3 rc preloads `/vendor/tg_bootstrap.so` only into our own service, whose constructor unsets it and becomes `/vendor/tg_tgd boot`); apps get none; `core.display`'s `read`/`ioctl` interposers are inactive in any process where it was not initialised (`dji_glasses`' children may inherit `LD_PRELOAD`); the boot trigger is one fixed command line that runs in `start_dji_system`'s domain and only calls `setprop` |
 | I3 | Every failure of our code ends with the stock `dji_glasses` running. | `tgd` supervisor; tests |
 | I4 | Missing or unreadable state means "not armed" / "paused". | `tgd boot`; tests |
-| I5 | Only commit, cleanup (`finalize`/`settle`), rollback (`rollback`/`revert`) and uninstall remount `/vendor` read-write. They check the read-only remount on exit. core.link runs these `tgd` commands for a host and writes neither `/vendor` nor the boot trigger itself; its progress events mark the write (`writing`), and `tg` and the app say not to switch the goggles off until it ends. The Goggles N3 is the exception: its tgd writes no `/vendor`; the host remounts it read-write, writes its files flat through dji_services, reads each one back and compares it, and remounts read-only, also after a failure. A failed read-only remount after verified writes is only a warning (the files are complete, and the next power-on mounts `/vendor` read-only again). | `vendor_ro()`; core.link's `changes.c` (`run_tgd`); the N3's `vendorpush.ts`; tests |
+| I5 | Only commit, cleanup (`finalize`/`settle`), rollback (`rollback`/`revert`) and uninstall remount `/vendor` read-write. They check the read-only remount on exit. core.link runs these `tgd` commands for a host (on the O4 Air Unit in its own server's domain, `su`, over ADB only: contract `install_domain`) and writes neither `/vendor` nor the boot trigger itself; its progress events mark the write (`writing`), and `tg` and the app say not to switch the goggles off until it ends. The Goggles N3 is the exception: its tgd writes no `/vendor`; the host remounts it read-write, writes its files flat through dji_services, reads each one back and compares it, and remounts read-only, also after a failure. A failed read-only remount after verified writes is only a warning (the files are complete, and the next power-on mounts `/vendor` read-only again). | `vendor_ro()`; core.link's `changes.c` (`run_tgd`); the N3's `vendorpush.ts`; tests |
 | I6 | State files are written atomically (tmp, fsync, rename, fsync dir). | `tgc_write_atomic` |
 | I7 | Bounded flash writes: ring log of 2 × 256 KiB, rate-limited; no per-frame files. | `tgc_log` |
-| I8 | The only kernel-memory write clears the enforce byte of `selinux_state` through `/dev/mem`, only at a firmware-matrix address whose word has the expected signature. `tgd boot` does it once per boot, only after every boot gate has passed (kill switch, boot mode, firmware build unchanged since install, BACK bypass, attempt ladder); a bypassed or skipped boot writes nothing. A failed switch (no address matches, `/dev/mem` not openable or mappable) starts no session, keeps the stock UI and counts as a failed start, so the attempt ladder pauses boot start after repeated failures (`last_boot`: "skipped: SELinux switch failed"). A host's own control server (`tinkerglass_link --socket`) writes the same byte at every start over ADB that finds SELinux not permissive, independent of those gates (a BACK-bypassed unit is switched when a host connects; once permissive, later starts write nothing until a reboot resets it). The Goggles N3's build has no such switch and serves under enforcing. Where no address matches it writes nothing, prints `enforcing` and exits before it listens, and the host refuses the goggles with why, with no retry (host-tested only). Such goggles then have no host kill switch (`tg boot never`, status and logs are refused too), and need none: `tgd boot` switches with the same addresses, so its switch fails the same way and starts no session, and the attempt ladder pauses boot start after repeated failures; BACK bypasses a boot as on any goggles. | `tgd` `selinux.c`, called once in `session.c` after the gates and by `core.link` at `--socket`; addresses from `contract/firmware.json`; tests |
+| I8 | The only kernel-memory write clears the enforce byte of `selinux_state` through `/dev/mem`, only at a firmware-matrix address whose word has the expected signature. `tgd boot` does it once per boot, only after every boot gate has passed (kill switch, boot mode, firmware build unchanged since install, BACK bypass, attempt ladder); a bypassed or skipped boot writes nothing. A failed switch (no address matches, `/dev/mem` not openable or mappable) starts no session, keeps the stock UI and counts as a failed start, so the attempt ladder pauses boot start after repeated failures (`last_boot`: "skipped: SELinux switch failed"). A host's own control server (`tinkerglass_link --socket`) writes the same byte at every start over ADB that finds SELinux not permissive, independent of those gates (a BACK-bypassed unit is switched when a host connects; once permissive, later starts write nothing until a reboot resets it). On a platform whose server works in the session's own domain instead (the O4 Air Unit, `session_access` "domain"), SELinux stays enforcing: the server enters `dji_services` for its `tgd` commands (the `/vendor` writers run in its own domain, see I5) and writes the same byte at the same matrix address only when a domain transition is refused, retrying up to a fixed count. The Goggles N3's build has no such switch and serves under enforcing. Where no address matches it writes nothing, prints `enforcing` and exits before it listens, and the host refuses the goggles with why, with no retry (host-tested only). Such goggles then have no host kill switch (`tg boot never`, status and logs are refused too), and need none: `tgd boot` switches with the same addresses, so its switch fails the same way and starts no session, and the attempt ladder pauses boot start after repeated failures; BACK bypasses a boot as on any goggles. | `tgd` `selinux.c`, called once in `session.c` after the gates and by `core.link` at `--socket`; addresses from `contract/firmware.json`; tests |
 | I9 | Every directory has the mode and label the contract gives it (`contract/device.json` `tree`), however it was created first. tgd creates and repairs them at commit and at every start, with umask 022; host code creates no directory (core.link makes the upload stage in the temp folder). Symlinks in the tree are refused, never followed. | `device/runtime/tgd/tree.c`; tests |
 | I11 | The USB mode changes the gadget only through init (`boot.rc` actions on `dji.tinkerglass.usb` and `sys.usb.config`), only in a boot session after every boot gate (BACK bypass included), and only once `tg-usbd`'s endpoints exist; if it does not bind, the previous mode comes back. DJI's functions are linked unchanged and never opened (no `ep0` of theirs, no `bulk4` access), and interfaces 0–4 keep DJI's stock numbers and endpoints; our extra `none` action removes our links (f9–f11), so DJI's own modes come back clean. Until a restart init keeps the rc it parsed: after an update across a layout change `tgd` refuses the switch (the rc's `dji.tinkerglass.usb_layout` differs) and asks for a restart; after a revert across one the older `tgd` cannot tell, so power-cycle once. | `tgd` `usb.c`, `boot.rc`, `tg dev build`'s check of `boot.rc` against the contract; the switch through init validated on hardware with the previous layout (`tinkerglass`); `tinkerglass,rndis,mass_storage` entered by a boot start validated on hardware too (see the USB layout row below) |
 | I10 | The MCU head-attitude stream is switched only by the hub's IMU helper and stopper, with only the two fixed payloads, and every way the stream ends sends the stop (a forgotten stop writes a router error per packet into `/blackbox`: unbounded flash writes). | `core.hub` (`mcu.h` has no other command; the helper stops on unsubscribe, hub exit and hub death; the hub's stopper after a helper death; the `run/hub/imu_on` marker checked at every hub start and by `tgd` at the end of a session); tests |
@@ -41,6 +41,18 @@ grants. `Hello.role` is informational only (the log); nothing depends on it.
 | 3 | 2 boots in a row that never became healthy: not healthy, a crash loop, a hang, or anything that ends the boot within the 35 s before the health check (a power cut, a switch-off, a kernel panic); a stop, reboot, power-off or update from a host never counts | nothing | boot start pauses until re-armed |
 | 4 | tap BACK repeatedly from power-on until about 25 s in (the stock menu shows from ~10 s, `tgd boot` looks for BACK at ~17–20 s, on the N3 at ~10–17 s; under enforcing it sees key events, not a held key, since the policy blocks `EVIOCGKEY` and the keys have no autorepeat) | the goggles | stock menu for this boot |
 | 5 | the app: Stop, start at power-on off, Uninstall; `tg boot never` (the kill switch: no start at all, also refused from the host, until `tg boot on` or `off`) | PC/phone + USB | stock menu |
+
+On the O4 Air Unit (`za530`) the levels are the platform's own (`contract/firmware.json`
+`platforms.za530.limits`): from 3 boots in a row that never became healthy the next boots run
+**safe mode**, the core processes (`core.link`, `core.rescue`) without the mods' services, and from
+5 boot start pauses. A healthy boot, safe mode included, clears the count. `core.rescue` keeps root
+ADB up on USB only (it opens no TCP port) in every band, so a host can reach a unit whose mods keep it from becoming healthy. Level 4
+is the bind button (`bypass_key_code` 200): tap BIND repeatedly from about 10 to 20 s after
+power-on (contract `bypass_key_tap`). `tgd boot` looks for it for 3 s (`bypass_poll_ms`) from when
+it reaches its key check (about 12.2 to 15.2 s after power-on on the tested unit), before its SELinux switch;
+under enforcing `dji_services` may read the button's events but not its held state (`EVIOCGKEY` is
+refused), so holding BIND from power-on is not seen. The counter is a fixed-size record updated in place,
+so it advances on a full `/data` too (all platforms).
 
 **Health** = 35 s after start, the `dji_glasses` that `tgd` started is still running and the loader
 reports that every expected module initialised. Frames pushed by the UI are logged but not
@@ -152,10 +164,116 @@ On Goggles N3 (`zv300`), results are on fw `01.00.0900` (build 29024): the enfor
 backend, boot start and root ADB are validated there (rows below) on one unit. Testers installed and ran
 mods on a few more units with the same firmware; other N3 firmware is untested.
 
+On the DJI O4 Air Unit (`za530`, fw 01.00.0400, build 29696), the earlier project structure that
+this change ports from was validated on hardware: the ADB unlock over `dji_blackbox` (the same
+frames, probes and script), the SELinux behaviour (the enforce byte at its `selinux_state` address
+changes getenforce, the kernel sets it again), and the session-domain procedure as the host ran it
+(`runcon` into `dji_services`, a flip and retry when refused).
+
+On 2026-12-23 the new structure's RAM-session path was taken to the bench on the same unit
+(01.00.0400, build 29696, booted from the charger), before the opt-in persistence of this change.
+**Validated on hardware there:** the ADB unlock over `dji_blackbox` (twice); core.link's own entry
+into `u:r:dji_services:s0` in place of the host's `runcon`: `ps -Z` showed the ADB server the host
+starts (`tinkerglass_link --socket`) in `u:r:su:s0`, and `tgd` and the session's `tinkerglass_link`
+in `u:r:dji_services:s0`, once the connect check waits a moment between flipping the enforce byte
+and the next domain probe (a probe right after the flip is still refused; `domain_ready`'s
+pacing); the RAM commit with its `/vendor` writers in the server's own `su` domain, its one-time
+`/vendor/tinkerglass` mount point, and the stock-`mount` fallback it took when the bare syscall was refused (log:
+`remounted /vendor rw by /system/bin/mount (the syscall: Permission denied)`, then `ro by the
+syscall`); the headless session's health and a reload told apart by the session's start time; `tgd`
+service supervision (a killed service restarted after the 1000 ms backoff); the USB-mode refusal; and
+a power cycle returning the unit to the stock USB composition. That bench ran from charger mode; the
+opt-in persistence below was benched the same day from normal (battery) boots. **Still not validated
+on hardware:** the beacon fallback (the unit matched by USB product name, so that path was not
+exercised) and the `enforcing` refusal where no `selinux_state` address matches (I8).
+
+On 2026-12-24 the same unit (01.00.0400, build 29696) was back on the bench with a build that has
+the same unlock check. **Validated on hardware there:** the check `tg adb` runs over
+`dji_blackbox` before it writes `/data/dji/boot-adb.sh`. With another tool's script at that path,
+every recon probe passed, the check answered "shell ran, rc != 0", the unlock was refused, nothing
+was written and the file's md5 was unchanged. With no file there, the check passed, the script was
+written and verified, ADB came up and the file was byte-identical to the contract's script. With
+our own identical script there, the check passed and ADB came up, so toybox `grep` works in the
+handler's context. (A unit with openO4's ADB script at that path has ADB up even in charger mode;
+the unlock path was reached by re-enumerating USB without `adb`.) A RAM try on a **normal (battery)
+boot**: `tg dev push` created the one-time mount point, remounted `/vendor` by the stock `mount`
+when the syscall was refused (Permission denied), the session came up healthy with the same process
+domains as on the charger boot, and `tg reboot` ("the unit is rebooting"; `tgd`: "rebooting the
+unit") brought the unit back without a session, only the empty mount point left. The reload by
+start time and service supervision were not repeated on the battery boot.
+
+A persistent install and start at power-on are an **opt-in**: an install never arms boot start
+(`boot_start: false` on 01.00.0400), `tg boot on` from the CLI does, and only on a unit whose
+`/vendor` init stanza runs `tgd boot` at every boot. Nor does an install inherit an armed flag from
+before it: on a stanza platform `tgd`'s persistent commit disarms before it writes anything (a RAM
+commit leaves the flag of the install under it), so the next boot runs nothing until the install's
+own settle arms (which the hosts never ask for here) or `tg boot on` does; `tg install` on an armed
+unit says boot start will be off (host-tested, `device/runtime/tgd/test/tgd-stanza.test.ts`,
+`host/cli/test/mod-download.test.ts`). tinkerglass does not plant that stanza: it is a
+prerequisite (on the validated unit openO4 planted it). `tg`, the app and `tgd` (`arm`, and an
+install's settle) refuse to arm unless its file (contract `boot_stanza`,
+`/vendor/etc/init/init.e3t.usb.rc`) has a line, not a comment, that runs the installed `tgd boot`
+(contract `boot_stanza_marker`, `/vendor/tinkerglass/current/bin/tgd boot`). That file is a stock
+one (it starts `adbd`) that openO4 appends to, so its existence proves nothing. `tgd` reads it
+plainly in the session domain, at most `limits.boot_stanza_bytes`, and tells a missing file or
+stanza (`tgd status`: `boot_trigger: no`) from a file it may not read (`boot_trigger: not
+readable`, the error in the log, EACCES for a SELinux denial); `tg status`, `tg boot on` and the
+app say which. The marker is the exec line of openO4's `tgd` boot variant (its
+`init-stanza-tgd.rc`). The O4 never uses the Goggles 3 `/cache/upgrade_test` trigger: on a
+stanza platform `tgd` plants, keeps and removes none of it, so a leftover armed flag cannot revive it.
+Uninstall and `tg boot off` and `never` stay available; with tinkerglass uninstalled the stanza
+finds no `tgd` and the unit boots stock.
+
+On 2026-12-23 this opt-in persistence was taken to the bench on the same unit (01.00.0400, build
+29696, normal battery boots, openO4's ADB and `tgd` stanza variants both present in the stanza file).
+**Validated on hardware there:** the stanza file readable from `u:r:dji_services:s0` under enforcing,
+with the marker line present; a persistent install that wrote only
+`/vendor/tinkerglass`, its settle leaving boot start disarmed (no inherited arming); `tg boot on`
+accepted; an armed boot through the stanza coming up healthy, with `core.rescue` bringing root ADB up
+over USB; the recovery ladder — a charger-mode boot not counted, safe mode after 3 unhealthy starts,
+paused at 5, a re-arm clearing the pause, a healthy boot resetting the counter; no TCP listener on
+port 5555 (`service.adb.tcp.port=5555` on that unit is set by openO4's `usb_adb_boot.sh`, not by
+tinkerglass); `tg boot off`, `tg boot never` (the kill switch, which also stops the running session)
+and `tg uninstall --purge`; and a stock boot after the uninstall with openO4's stanza still in place.
+On these normal boots the bare `/vendor` remount syscall both succeeded and was refused (EACCES);
+the stock-`mount` fallback covered the refusals, so both paths are seen on hardware. The bypass key
+was validated on hardware on 2026-12-24 (same unit and firmware, normal battery boot, one trial): with
+boot start armed, BIND tapped repeatedly from about 8 to 25 s after power-on made `tgd boot` log
+"boot: bypass key (200) used, stock boot" 0.38 s after `tgd boot` started (its 3 s window was
+measured at about 12.2 to 15.2 s after power-on), `last_boot` "bypassed: button at power-on", no session, boot start still armed; the next
+boot without a tap started the session and became healthy. BIND is the gpio-keys `modempair_key` on
+`/dev/input/event0` (the unit's only input device); from `dji_services` under enforcing the node
+opens and its events read, but the state ioctls are refused, so a held BIND is not seen.
+**Still not validated on hardware:** the window's edges and the boot timing of other units (the
+10 to 20 s the hosts give is a bracket around one measured window, not a tested edge); a hold
+released inside the window (it would count by the code: any event of the key); a failed persistent
+install's revert; and rollback. The earlier structure's bench (2026-12-18) also cut power during
+boots and saw the counter advance across the power loss; that was not re-run on this structure.
+
+The hosts' check for other mods before an install (`host/core/src/other-mods.ts`) flags every file in
+`/vendor/etc/init`, which the Goggles have none of in stock. The O4 ships three there, so on
+2026-12-23 a RAM install (`tg dev push`) on the unit with its factory vendor image restored was
+refused, listing `android.hardware.configstore@1.1-service.rc`, `init.e3t.rc` and `init.e3t.usb.rc`:
+**seen on hardware**. The contract now names those files (`stock_vendor_init`, names only: openO4
+appends its stanza inside `init.e3t.usb.rc`), and the check skips them for the connected unit's
+detected platform; any other file there, and natartos' `persist_adb.rc`, still blocks. The fix is
+**validated on hardware** (smoke re-test, 2026-12-23: a RAM install on the same factory `/vendor`
+passed the check, and `tg doctor` reported nothing blocking) and host-tested
+(`host/core/test/other-mods.test.ts`, `host/core/test/install.test.ts`).
+
 | Item | Status |
 |---|---|
+| O4 Air Unit (`za530`): ADB unlock over `dji_blackbox` (identified by USB product name or beacon, recon probes, staged boot-adb script); SELinux enforce-byte behaviour; the session-domain procedure | the ADB unlock and the in-process domain entry **validated on hardware** (2026-12-23, new structure; the unlock twice); the check before the write **validated on hardware** (2026-12-24: refused over another tool's script with nothing written; passed with no file and with our identical script, ADB up), host-tested too (`host/core/test/airadb.test.ts`, `host/core/test/usb.test.ts`, `device/core/link/test/link-domain.test.ts`); the unit matched by USB product name, so the **beacon fallback** was not exercised and stays host-tested only |
+| O4 Air Unit (`za530`): the check for other mods skips the platform's stock `/vendor/etc/init` files (`stock_vendor_init`, by name) | the refusal without it **seen on hardware** (2026-12-23, factory vendor image: the three stock files listed); the fix **validated on hardware** (smoke re-test, 2026-12-23: a RAM install on the factory vendor image passed the check; `tg doctor`: nothing blocking) and host-tested (`host/core/test/other-mods.test.ts`, `host/core/test/install.test.ts`) |
+| O4 Air Unit (`za530`): persistent install as an opt-in: an install never arms boot start (`tg install --boot-start` refused) and never inherits an armed flag (`tgd`'s persistent commit disarms first), `tg boot on`/`off`/`never` and uninstall reach the unit; `persistent_install: false` (no platform today) still refuses them | **validated on hardware** (2026-12-23, normal boots): the install wrote only `/vendor/tinkerglass` and left boot start disarmed, `tg boot on`/`off`/`never` and `tg uninstall --purge` reached the unit, and it booted stock after the uninstall; host-tested too (`host/core/test/backend.test.ts`, `host/cli/test/mod-download.test.ts`, `device/runtime/tgd/test/tgd-stanza.test.ts`). A failed install's revert is **not validated on hardware** |
+| O4 Air Unit (`za530`): core.link runs commit (a RAM install's too), settle, revert, rollback and uninstall in its own domain (`su`, over ADB only; `install_domain: "server"`); `tgd` falls back to `/system/bin/mount -o remount` when the syscall is refused (`remount_command`) | **validated on hardware** (2026-12-23): the RAM commit with its one-time mount point (charger boot; again on a battery boot, 2026-12-24, through the stock-`mount` fallback), and the persistent commit, settle and uninstall (normal boots), in `su`; the bare remount syscall both succeeded and was refused (EACCES) on those boots, and the stock-`mount` fallback covered the refusals. Revert and rollback are **host-tested only** (`device/core/link/test/link-domain.test.ts`) |
+| O4 Air Unit (`za530`): boot start through a permanent `/vendor` init stanza: arm and disarm only set the flag, a disarmed or kill-switch boot runs nothing (`boot_trigger: "vendor_init_stanza"`); arming refused by `tgd` and the hosts unless the stanza's file (`boot_stanza`) has a line, not a comment, that runs `boot_stanza_marker`, an unreadable file reported apart from a missing stanza; no `/cache/upgrade_test` trigger is ever planted | **validated on hardware** (2026-12-23, normal boots, openO4's ADB and `tgd` stanza variants present): the file readable from `u:r:dji_services:s0` under enforcing with the marker line present, an armed boot through the stanza healthy, and a stock boot after uninstall with the stanza still there (the disarmed boot running nothing was seen on the earlier structure, 2026-12-18); host-tested (`device/runtime/tgd/test/tgd-stanza.test.ts`, `tgd-headless.test.ts`, `host/core/test/backend.test.ts`, `host/core/test/session.test.ts`) |
+| O4 Air Unit (`za530`): the recovery ladder: safe mode from 3 failed boots (core processes and `core.rescue`, no mod services), pause from 5, a healthy safe-mode boot clears the count; the fixed-size counter (all platforms) | **validated on hardware** (2026-12-23): a charger-mode boot not counted, safe mode after 3 unhealthy starts, paused at 5, a re-arm clearing the pause, a healthy boot resetting the counter; host-tested (`device/runtime/tgd/test/tgd-ladder.test.ts`, `tgd-boot.test.ts`, `host/core/test/session.test.ts`). Power cuts advancing the counter were seen on the earlier structure only. The bypass key (BIND) is **validated on hardware** by tapping (2026-12-24, one trial: a tapped boot stayed stock and stayed armed, the next boot started); a held BIND is not seen, as `EVIOCGKEY` is refused under enforcing, and the window's edges are not tested |
+| O4 Air Unit (`za530`): `core.rescue` keeps root ADB up on USB only (only switches the USB composition when adbd is not running; no TCP port); the USB mode stays off at boot unless `tgd usb on` set it | **validated on hardware** (2026-12-23): an armed boot's `core.rescue` brought root ADB up over USB, and no TCP 5555 listener ran (`service.adb.tcp.port=5555` there comes from openO4's `usb_adb_boot.sh`, not tinkerglass); host-tested (`tgd-ladder.test.ts`, `host/core/test/platform-za530.test.ts`, the USB default in `tgd-headless.test.ts`) |
+| O4 Air Unit (`za530`): core.link entering `dji_services` itself (`/proc/self/attr/exec`) for every `tgd` command but the `/vendor` writers (the ADB server the host starts stays in `su`) (the connect check pacing its domain probes after the enforce flip); the headless session and its reload by start time; `tgd` service supervision | **validated on hardware** (2026-12-23, charger boot): the in-process entry, headless health, reload by start time, a killed service restarted after the 1000 ms backoff, and a power cycle returning the stock USB composition; host-tested (`device/core/link/test/link-domain.test.ts`, `device/runtime/tgd/test/tgd-headless.test.ts`, `host/core/test/backend.test.ts`). On a **normal (battery) boot** (2026-12-24): the process domains, a healthy RAM session and `tg reboot` back to stock; the reload and supervision were not repeated there. Normal boots were also exercised by the persistence bench on 2026-12-23 (rows above) |
 | tgd install transaction, boot decisions, supervisor, fallback, RAM installs, directory tree | host tests (`device/runtime/tgd/test`, `host/core/test`) |
 | TS planner ↔ C index parser | host test |
+| An index with record types of a later version: `tgd status` (and with it the host's server) skips them; commit, start, reload and a rollback to that install refuse them (the rollback naming the record and suggesting `tg install`), and so does every reader for a known record with other fields; the host checks an index's id over its `file` and `service` lines, as the planner made it | host-tested (`device/runtime/tgd/test/tgd-commit.test.ts`, `device/core/link/test/link.test.ts`, `host/core/test/schema3-plan.test.ts`); the skipping of unknown records is **not validated on hardware**; the id over a `service` line was observed on hardware only with the O4's opt-in persistent install |
 | Schema 3 platform / firmware compatibility gate | host-tested, including rejection before device operations; uses the build's fixed platform target, not device detection; **not yet validated** on hardware |
 | Retaining declared screenshots from local mod ZIPs across installs | host-tested; **not yet validated** on hardware |
 | ADB enable over DUML (`tg adb`) | **validated on hardware** |

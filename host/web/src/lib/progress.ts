@@ -17,6 +17,10 @@ export const STEPS: { key: StepKey; label: string }[] = [
   { key: "health", label: "Check the mods stay up" },
 ];
 
+/** The steps as a headless unit's progress names them (the check is of the unit, not goggles). */
+export const stepsFor = (headless: boolean): typeof STEPS =>
+  headless ? STEPS.map((s) => s.key === "check" ? { ...s, label: "Check the unit" } : s) : STEPS;
+
 /** Seconds the short steps usually take (a few shell round trips each); `finish` comes after
  *  the health check (removing the old version, boot start). */
 export const TYPICAL = { check: 3, prepare: 1, commit: 3, start: 3, finish: 3 } as const;
@@ -46,6 +50,8 @@ export interface Timeline {
   /** tgd's last log line while it works, and when it came */
   detail: string | null;
   detailAt: number;
+  /** an air unit (contract headless): a session, no menu */
+  headless?: boolean;
 }
 
 export function timeline(steps: StepKey[], now: number, o: Partial<Timeline> = {}): Timeline {
@@ -146,7 +152,7 @@ export function estimate(t: Timeline, now: number): Estimate {
         // tgd's start: the stock UI's settle wait (logged, or due after a stop), then the swap
         const left = settle();
         add(left + (now_ ? Math.max(0.5, TYPICAL.start - inStep) : TYPICAL.start));
-        if (now_ && left > 1) detail = `the goggles' menu just restarted: ${Math.ceil(left)} s to settle`;
+        if (now_ && left > 1) detail = `${t.headless ? "the unit's session" : "the goggles' menu"} just restarted: ${Math.ceil(left)} s to settle`;
         break;
       }
       case "health": {
@@ -154,7 +160,7 @@ export function estimate(t: Timeline, now: number): Estimate {
         const h = toHealthy();
         add((h ?? HEALTH_S + POLL_S) + TYPICAL.finish);
         if (now_) detail = runningEarly && h !== null ? `the mods are running · final check in ${Math.ceil(h)} s`
-          : "the goggles' menu is starting with the mods";
+          : t.headless ? "the unit's session is starting with the mods" : "the goggles' menu is starting with the mods";
         break;
       }
     }
@@ -164,7 +170,7 @@ export function estimate(t: Timeline, now: number): Estimate {
   const fraction = remaining === null
     ? doneSteps / t.steps.length
     : Math.min(0.99, elapsed / Math.max(0.001, elapsed + (remaining as number)));
-  const label = STEPS.find((x) => x.key === cur)?.label;
+  const label = stepsFor(!!t.headless).find((x) => x.key === cur)?.label;
   const late = cur === "upload" ? inStep > 30 && rate !== null && rate < 20_000
     : cur === "health" ? (t.step === "finish" ? inStep > SLOW_S.finish : inStep > HEALTH_S + SETTLE_S + 30)
     : cur ? inStep > SLOW_S[cur] : false;

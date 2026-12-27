@@ -103,6 +103,13 @@ test("flat plan refuses a versioned-only firmware", async () => {
   await assert.rejects(() => makeFlatPlan(plan, firmwareInfo("01.00.1600", "zv902")), /does not use the flat \/vendor layout/);
 });
 
+test("flat plan refuses a mod with a service instead of dropping it", async () => {
+  const bundle = await fixture();
+  const plan = await makePlan(bundle, { mods: ["analog"], bootStart: false }, "01.00.0900", "zv300");
+  const served = { ...plan, mods: plan.mods.map((m) => m.manifest.id === "analog" ? { ...m, manifest: { ...m.manifest, service: { run: "analogd" } } } : m) };
+  await assert.rejects(() => makeFlatPlan(served, firmwareInfo("01.00.0900", "zv300")), /Analog runs a service, which the flat \/vendor layout does not support/);
+});
+
 test("flat plan maps the boot starter and rc to /vendor", async () => {
   const bundle = await fixture();
   const plan = await makePlan(bundle, { mods: [], bootStart: false }, "01.00.0900", "zv300");

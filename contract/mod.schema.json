@@ -64,6 +64,14 @@
       "items": { "$ref": "#/$defs/relativePath" }
     },
     "menu": { "type": "array", "items": { "$ref": "#/$defs/menuEntry" } },
+    "service": {
+      "description": "Background program started and supervised by tgd for the life of a session (for headless or daemon mods).",
+      "type": "object",
+      "required": ["run"],
+      "properties": {
+        "run": { "$ref": "#/$defs/key", "description": "Must name an existing build.bins entry; checked at runtime." }
+      }
+    },
     "config": {
       "type": "object",
       "propertyNames": { "$ref": "#/$defs/key" },
@@ -97,6 +105,13 @@
           "authors": { "$ref": "#/$defs/strings" },
           "experimental": { "type": "boolean" },
           "firmware": { "$ref": "#/$defs/strings" },
+          "platforms": {
+            "description": "As a list: the DJI internal platform IDs the module runs on (all when absent), e.g. a screen's core modules leave out a headless air unit. Any other value is ignored, as before.",
+            "anyOf": [
+              { "type": "array", "minItems": 1, "items": { "type": "string", "pattern": "^[a-z][a-z0-9_]*$" } },
+              { "not": { "type": "array" } }
+            ]
+          },
           "requires": { "type": "array", "items": { "$ref": "#/$defs/modId" } },
           "conflicts": { "type": "array", "items": { "$ref": "#/$defs/modId" } }
         }

@@ -23,7 +23,8 @@ export function resolveSelection(bundle: Bundle, wanted: string[], firmware: str
   if (valid(bundle.meta.sdk) !== bundle.meta.sdk) throw new Error(`invalid mod SDK version ${bundle.meta.sdk}`);
   const byId = new Map(bundle.meta.mods.map((m) => [m.manifest.id, m]));
   if (byId.size !== bundle.meta.mods.length) throw new Error("duplicate mod id in bundle");
-  const chosen = new Set<string>(bundle.meta.mods.filter((m) => isCore(m.manifest.id)).map((m) => m.manifest.id));
+  // the core modules this platform runs (a headless one has no display, menu or console)
+  const chosen = new Set<string>(bundle.meta.mods.filter((m) => isCore(m.manifest.id) && supportsPlatform(m.manifest, platform)).map((m) => m.manifest.id));
   const warnings: string[] = [];
   const add = (id: string, why: string) => {
     if (chosen.has(id)) return;
@@ -69,6 +70,8 @@ export function resolveSelection(bundle: Bundle, wanted: string[], firmware: str
         throw new Error(`${m.manifest.name} is not compatible with ${platform} firmware ${firmware}; supported: ${
           Object.entries(m.manifest.platforms).map(([p, range]) => `${p} ${range}`).join(", ")}`);
     } else {
+      if (!supportsPlatform(m.manifest, platform))
+        throw new Error(`${m.manifest.name} is not compatible with ${platform}; supported: ${(m.manifest.platforms as string[]).join(", ")}`);
       const fw = m.manifest.firmware;
       if (fw && firmware && !fw.includes(firmware))
         warnings.push(`${m.manifest.name} was tested on firmware ${fw.join(", ")}, not ${firmware}`);
@@ -218,9 +221,13 @@ export async function makePlan(bundle: Bundle, sel: Selection, firmware: string 
   }
   if (files.length > device.limits.max_files) throw new Error("install exceeds device file limit");
   if (files.some((f) => f.path.length > device.limits.max_path)) throw new Error("install path exceeds device limit");
+  const services = mods.filter((m) => m.manifest.service).map((m) => `service ${m.manifest.id} ${modRoot(m.manifest.id)}/bin/${m.manifest.service!.run}`);
+  if (services.length > device.limits.max_services)
+    throw new Error(`the selection has ${services.length} mods with a service; the goggles supervise ${device.limits.max_services} at most`);
   files.sort((a, b) => a.path.localeCompare(b.path));
 
-  const idHash = await sha256Hex(new TextEncoder().encode(files.map((f) => `${f.path} ${f.entry.sha256}\n`).join("")));
+  // a service names a program that is already staged: changing which one leaves every file the same
+  const idHash = await sha256Hex(new TextEncoder().encode(files.map((f) => `${f.path} ${f.entry.sha256}\n`).join("") + services.map((l) => `${l}\n`).join("")));
   const id = idHash.slice(0, 8);
   const order = (id: string) => (CORE_ORDER.includes(id) ? CORE_ORDER.indexOf(id) : 100);
   const preload = mods
@@ -235,6 +242,7 @@ export async function makePlan(bundle: Bundle, sel: Selection, firmware: string 
   }
   lines.push(`preload ${device.files.loader}`, ...preload.map((p) => `preload ${p}`));
   for (const m of mods) lines.push(`mod ${m.manifest.id} ${m.manifest.version} ${isCore(m.manifest.id) ? "core" : "mod"}`);
+  lines.push(...services);
   for (const m of mods) lines.push(`dir ${dirName(m.manifest.id)}`);
   lines.push(`boot_rc ${bootRc}`);
 

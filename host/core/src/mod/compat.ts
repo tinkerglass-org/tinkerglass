@@ -14,7 +14,10 @@ import { inspectElf, ALLOWED_NEEDED, EM_AARCH64, ET_DYN, type ElfInfo } from "./
 import { preloadPath, modRoot, supportsFirmware, validateManifest, type Manifest } from "./manifest.ts";
 import { readModRelease } from "./release.ts";
 
-export type CompatTarget = "n3" | "g3";
+export type CompatTarget = "n3" | "g3" | "o4";
+
+/** Every profile, for listings and option choices. */
+export const COMPAT_TARGETS: readonly CompatTarget[] = ["n3", "g3", "o4"];
 
 export interface CompatProfile {
   target: CompatTarget;
@@ -39,7 +42,7 @@ export interface CompatProfile {
 }
 
 interface PlatformFirmwareContract {
-  latest: string | null;
+  latest?: string | null;
   install?: string;
   install_flat?: FlatInstallConfig;
   firmware: Record<string, unknown>;
@@ -56,7 +59,8 @@ const N3_FLAT: FlatInstallConfig = n3Flat;
 function platformFirmware(platform: string): string {
   const p = platforms[platform];
   if (!p) throw new Error(`unknown platform ${JSON.stringify(platform)}`);
-  if (p.latest) return p.latest;
+  const newest = firmwareInfo(null, platform).latest;
+  if (newest) return newest;
   const versions = Object.keys(p.firmware);
   if (!versions.length) throw new Error(`contract/firmware.json has no firmware for ${platform}`);
   return versions[versions.length - 1];
@@ -92,7 +96,22 @@ export function getCompatProfile(target: CompatTarget = "n3", firmwareVersion?: 
       vendorRoot: device.paths.vendor_root, dataRoot: device.paths.data_root,
     };
   }
-  throw new Error(`unknown compatibility target ${JSON.stringify(target)} (expected n3 or g3)`);
+  if (target === "o4") {
+    // the headless platform that enters the session domain (O4 Air Unit), as the contract has it
+    const platform = Object.keys(platforms).find((id) => firmwareInfo(null, id).headless);
+    if (!platform) throw new Error("contract/firmware.json has no headless platform (O4 Air Unit)");
+    const fw = firmwareVersion ?? platformFirmware(platform);
+    if (!Object.hasOwn(platforms[platform].firmware, fw))
+      throw new Error(`firmware ${fw} is not ${platform} (${platformName(platform)})`);
+    const info = firmwareInfo(fw, platform);
+    return {
+      target, name: platformName(info.platform), platform: info.platform, firmware: fw, sdk: device.sdk,
+      enforcing: info.sessionAccess === "domain", flatVendor: false, ram: true,
+      usbMode: info.usbMode, bootStart: info.bootStart,
+      vendorRoot: device.paths.vendor_root, dataRoot: device.paths.data_root,
+    };
+  }
+  throw new Error(`unknown compatibility target ${JSON.stringify(target)} (expected ${COMPAT_TARGETS.join(", ")})`);
 }
 
 export type CompatSeverity = "error" | "warning" | "info";

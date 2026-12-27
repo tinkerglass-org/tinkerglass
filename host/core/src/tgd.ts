@@ -14,7 +14,8 @@ export interface TgdStatus {
   other_versions: string[];
   boot_start_installed: boolean;
   /** the /cache trigger is planted for the next boot; null: not readable for the server (goggles
-   *  that stay enforcing) */
+   *  that stay enforcing). On a stanza platform (the O4): the init stanza runs tgd boot; false
+   *  when its file is missing or lacks it, null when the session domain cannot read the file */
   boot_trigger: boolean | null;
   armed: boolean;
   disabled: boolean;

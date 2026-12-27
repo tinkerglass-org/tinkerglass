@@ -22,6 +22,79 @@ static int installed_tgd(char *out, size_t n) {
     return access(out, X_OK) == 0 ? 0 : -1;
 }
 
+/* run_tgd's domain: 0 the server's own (the session domain where TG_SESSION_DOMAIN_ACCESS makes it
+ * the default), or one of these */
+#define DOMAIN_SESSION 1     /* exec tgd into the session's domain (runcon tgd) */
+#define DOMAIN_VIA_SHELL 2   /* enter it through the shell, which then runs tgd */
+#define DOMAIN_SERVER 3      /* stay in the server's own domain, also where 0 means the session's */
+
+/* A platform whose session domain may not remount /vendor (TG_INSTALL_DOMAIN_SERVER, the O4: allowed
+ * to the root ADB shell's su, denied to dji_services) runs the tgd commands that write /vendor in
+ * this server's own domain, as the hardware-validated install ran its commit: no domain entry, and
+ * only when the server was started over ADB. */
+#ifdef TG_INSTALL_DOMAIN_SERVER
+#define VENDOR_WRITER DOMAIN_SERVER
+#else
+#define VENDOR_WRITER 0
+#endif
+
+/* On a platform whose host path works in the session's domain (TG_SESSION_DOMAIN_ACCESS, an air
+ * unit), every other tgd command runs there, entered as the hardware-validated procedure did: a start
+ * and the USB switch exec the installed tgd into it (`runcon <domain> tgd`), everything else goes
+ * through the shell (`runcon <domain> /system/bin/sh -c`). Entry is proven before each by a probe
+ * through the shell; a refusal flips the enforce byte once (selinux.c) and retries, so a dirty
+ * cache-line writeback that re-armed it is corrected too. */
+#ifdef TG_SESSION_DOMAIN_ACCESS
+#ifdef TG_HOST
+#define DOMAIN_SHELL "/bin/sh"
+#else
+#define DOMAIN_SHELL TG_PATH_SHELL
+#endif
+#ifdef TG_HOST
+/* The shell's domain cannot enter the session's while the kernel enforces; a test denies it until
+ * the enforce byte reads 0 (selinux_permissive flipped the fake /dev/mem). TG_TEST_SELINUX_SETTLE_MS
+ * keeps it denied for that many ms after the byte first reads 0, standing in for the O4, where the
+ * flip takes effect only a moment later and a probe right after it is still refused. */
+static int domain_enter(void) {
+    if (getenv("TG_TEST_SELINUX_DENIED") && selinux_enforcing() != 0) return -1;
+    const char *settle = getenv("TG_TEST_SELINUX_SETTLE_MS");
+    if (settle && *settle) {
+        static int64_t cleared_at = 0;
+        int64_t now = tgc_mono_ms();
+        if (!cleared_at) cleared_at = now;
+        if (now - cleared_at < atoll(settle)) return -1;
+    }
+    return 0;
+}
+#else
+static int domain_enter(void) {
+    pid_t pid = fork();
+    if (pid < 0) return -1;
+    if (pid == 0) {
+        int fd = open("/proc/self/attr/exec", O_WRONLY | O_CLOEXEC);
+        if (fd < 0 || write(fd, TG_INIT_SESSION_DOMAIN, strlen(TG_INIT_SESSION_DOMAIN)) < 0) _exit(1);
+        close(fd);
+        execl(DOMAIN_SHELL, "sh", "-c", "exit 0", (char *)NULL);
+        _exit(1);
+    }
+    int st = 0;
+    while (waitpid(pid, &st, 0) < 0 && errno == EINTR) {}
+    return (WIFEXITED(st) && WEXITSTATUS(st) == 0) ? 0 : -1;
+}
+#endif
+
+/* 0 once the session's domain is enterable, -1 after `tries` flips did not get there; pace_ms
+ * between a flip and the next probe (the connect check probes at once, a command waits 1 s). */
+int domain_ready(int tries, int pace_ms, const char *who) {
+    for (int i = 0; ; i++) {
+        if (domain_enter() == 0) return 0;
+        if (i >= tries) return -1;
+        if (selinux_permissive("link", who) < 0) return -1;   /* no known address: retrying is futile */
+        if (pace_ms) tgc_sleep_ms(pace_ms);
+    }
+}
+#endif
+
 /* The child's side of running tgd: its own session (an ADB connection that ends, the USB link
  * that dies with a stopping session, must not take a commit with them: no SIGHUP, and a broken
  * pipe is an error to it, not a signal), signals as a fresh program has them, and the stock UI's
@@ -33,8 +106,11 @@ static void child_exec(char *const argv[], int domain) {
     sigprocmask(SIG_SETMASK, &none, NULL);
     signal(SIGPIPE, SIG_IGN);
     setsid();
-#ifndef TG_HOST
-    if (domain) {
+#ifdef TG_HOST
+    /* what the device build would do, for the tests' fake tgd */
+    setenv("TG_TEST_ENTRY", domain == DOMAIN_VIA_SHELL ? "shell" : domain == DOMAIN_SERVER ? "server" : domain ? "direct" : "none", 1);
+#else
+    if (domain == DOMAIN_SESSION || domain == DOMAIN_VIA_SHELL) {
         int fd = open("/proc/self/attr/exec", O_WRONLY | O_CLOEXEC);
         if (fd < 0 || write(fd, TG_INIT_SESSION_DOMAIN, strlen(TG_INIT_SESSION_DOMAIN)) < 0) {
             dprintf(1, "cannot enter %s: %s\n", TG_INIT_SESSION_DOMAIN, strerror(errno));
@@ -42,8 +118,18 @@ static void child_exec(char *const argv[], int domain) {
         }
         close(fd);
     }
-#else
-    (void)domain;
+#endif
+#ifdef TG_SESSION_DOMAIN_ACCESS
+    if (domain == DOMAIN_VIA_SHELL) {
+        /* the shell is the domain's entrypoint; it then runs tgd with argv unchanged */
+        char *sv[16] = { "sh", "-c", "exec \"$0\" \"$@\"" };
+        int n = 3;
+        for (int i = 0; argv[i] && n < 15; i++) sv[n++] = argv[i];
+        sv[n] = NULL;
+        execv(DOMAIN_SHELL, sv);
+        dprintf(1, "cannot run %s: %s\n", DOMAIN_SHELL, strerror(errno));
+        _exit(127);
+    }
 #endif
     execv(argv[0], argv);
     dprintf(1, "cannot run %s: %s\n", argv[0], strerror(errno));
@@ -55,6 +141,19 @@ static void child_exec(char *const argv[], int domain) {
  * what runs and whether it writes /vendor or the boot trigger. Returns tgd's exit code, -1 when it
  * could not run or was killed. */
 static int run_tgd(const ctx *c, response *r, char *const argv[], int domain, int writing) {
+#ifdef TG_INSTALL_DOMAIN_SERVER
+    if (domain == DOMAIN_SERVER && !g_adb) {
+        set_msg(r, tinkerglass_control_v1_Code_CODE_FAILED, "%s writes /vendor: only over ADB on this unit", argv[1]);
+        return -1;
+    }
+#endif
+#ifdef TG_SESSION_DOMAIN_ACCESS
+    if (!domain) domain = DOMAIN_VIA_SHELL;   /* every other command runs in the session's domain here */
+    if (domain != DOMAIN_SERVER && domain_ready(3, 1000, "cmd") != 0) {
+        set_msg(r, tinkerglass_control_v1_Code_CODE_FAILED, "SELinux enforcing: cannot enter %s", TG_INIT_SESSION_DOMAIN);
+        return -1;
+    }
+#endif
     char what[160] = "tgd";
     for (int i = 1; argv[i] && strlen(what) + strlen(argv[i]) + 2 < sizeof what; i++) { strcat(what, " "); strcat(what, argv[i]); }
     progress(c, what, writing);
@@ -129,6 +228,13 @@ static void after_answer(const ctx *c, response *r, const char *bin, const char 
         return;
     }
     lg('I', "%s: %s %s", f->name, strrchr(bin, '/') + 1, arg);
+#ifdef TG_SESSION_DOMAIN_ACCESS
+    if (domain_ready(3, 1000, "cmd") != 0) {
+        close(gate[0]); close(gate[1]);
+        set_msg(r, tinkerglass_control_v1_Code_CODE_FAILED, "SELinux enforcing: cannot enter %s", TG_INIT_SESSION_DOMAIN);
+        return;
+    }
+#endif
     pid_t pid = fork();
     if (pid == 0) {
         close(gate[1]);
@@ -140,7 +246,11 @@ static void after_answer(const ctx *c, response *r, const char *bin, const char 
         int nul = open("/dev/null", O_RDWR);
         if (nul >= 0) { dup2(nul, 0); dup2(nul, 1); dup2(nul, 2); }
         char *argv[] = { (char *)bin, (char *)arg, NULL };
+#ifdef TG_SESSION_DOMAIN_ACCESS
+        child_exec(argv, DOMAIN_VIA_SHELL);
+#else
         child_exec(argv, 0);
+#endif
     }
     if (pid < 0) {
         int e = errno;
@@ -186,7 +296,7 @@ void do_start(const ctx *c, response *r) {
         return;
     }
     char *argv[] = { bin, "start", "--detach", NULL };
-    run_tgd(c, r, argv, 1, 0);
+    run_tgd(c, r, argv, DOMAIN_SESSION, 0);
 }
 
 void do_stop(const ctx *c, response *r) {
@@ -342,7 +452,7 @@ void do_commit(const ctx *c, const tinkerglass_control_v1_Commit *q, response *r
     int ai = 3;
     if (q->ram) argv[ai++] = "--ram";
     argv[ai++] = "--id"; argv[ai++] = want_id; argv[ai] = NULL;
-    int rc = run_tgd(c, r, argv, 0, 1);
+    int rc = run_tgd(c, r, argv, VENDOR_WRITER, 1);
     char now[256] = "";
     tgc_join(p, sizeof p, TG_PATH_STATE, TG_FILE_INSTALL_ID);   /* again: the data tree may have moved */
     tgc_read(p, now, sizeof now);
@@ -370,7 +480,7 @@ void do_settle(const ctx *c, const tinkerglass_control_v1_Settle *q, response *r
     if (!token_ok(q->dir) || !token_ok(q->install_id)) { set_msg(r, tinkerglass_control_v1_Code_CODE_INVALID, "Settle needs a dir and an install ID"); return; }
     if (need_tgd(r, bin, sizeof bin) < 0) return;
     char *argv[] = { bin, "settle", (char *)q->dir, (char *)q->install_id, q->arm ? "arm" : "disarm", NULL };
-    run_tgd(c, r, argv, 0, 1);
+    run_tgd(c, r, argv, VENDOR_WRITER, 1);
 }
 
 /* swapped: by this command (exit 0, or 3: swapped, a later step failed), not by a concurrent
@@ -397,14 +507,15 @@ void do_revert(const ctx *c, const tinkerglass_control_v1_Revert *q, response *r
     }
     tgd_current_dir(cur, sizeof cur);
     char *argv[] = { bin, "revert", (char *)q->dir, (char *)q->install_id, (char *)q->previous, NULL };
-    rolled(r, cur, run_tgd(c, r, argv, 0, 1));
+    rolled(r, cur, run_tgd(c, r, argv, VENDOR_WRITER, 1));
 }
 
 void do_rollback(const ctx *c, response *r) {
     char bin[TGC_PATH_MAX], cur[128] = "";
     if (need_tgd(r, bin, sizeof bin) < 0) return;
     tgd_current_dir(cur, sizeof cur);
-    rolled(r, cur, tgd1(c, r, bin, "rollback", NULL, 1));
+    char *argv[] = { bin, "rollback", NULL };
+    rolled(r, cur, run_tgd(c, r, argv, VENDOR_WRITER, 1));
 }
 
 /* Version dirs left on /vendor (busy ones an uninstall kept); with `tgd`, the first that has one. */
@@ -466,7 +577,8 @@ void do_uninstall(const ctx *c, const tinkerglass_control_v1_Uninstall *q, respo
         snprintf(bin, sizeof bin, "%s", copy);
     }
     int ram = tgd_is_ram();
-    tgd1(c, r, bin, "uninstall", flag, 1);
+    char *argv[] = { bin, "uninstall", (char *)flag, NULL };
+    run_tgd(c, r, argv, VENDOR_WRITER, 1);
     if (copy[0]) unlink(copy);
     remove_local_tmp();
     if (r->code != tinkerglass_control_v1_Code_CODE_OK) return;
@@ -509,7 +621,7 @@ void do_usb(const ctx *c, const tinkerglass_control_v1_Usb *q, response *r) {
     if (a) {
         if (need_tgd(r, bin, sizeof bin) < 0) return;
         char *argv[] = { bin, "usb", (char *)a, NULL };
-        if (run_tgd(c, r, argv, !strcmp(a, "switch"), 0) != 0) return;
+        if (run_tgd(c, r, argv, !strcmp(a, "switch") ? DOMAIN_SESSION : 0, 0) != 0) return;
     }
     r->which_body = tinkerglass_control_v1_Response_usb_tag;
     tinkerglass_control_v1_UsbState *u = &r->body.usb;

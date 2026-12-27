@@ -3,10 +3,11 @@
 // WebUSB client). Works with navigator.usb in the browser and with the `usb`
 // package's WebUSB implementation in Node. Sends the firmware's known cmd_id
 // only; the 0x60–0x6F scan of unknown commands needs allowScan (Developer mode).
-import { detectPlatform, device as contract, firmwareInfo, targetPlatform, type FirmwareInfo, type BlackboxConfig } from "./contract.ts";
+import { blackboxConfig, detectPlatform, device as contract, firmwareInfo, platformFromUsbProduct, platformName, targetPlatform, type FirmwareInfo, type BlackboxConfig } from "./contract.ts";
 import { DUML_PORTS, enablePlan, parseHandshake, type DumlPort } from "./duml.ts";
 import { makeUsbBlackboxLink, makeBlackboxServiceRunner, blackboxStatusExchange, type BlackboxLink } from "./blackbox.ts";
 import { provisionBootAdb } from "./bootadb.ts";
+import { airBeacon, airUnlock } from "./airadb.ts";
 import { sleep } from "./device.ts";
 
 export interface EnableResult {
@@ -208,6 +209,34 @@ async function enableOverBlackbox(usb: USB, d: USBDevice, pipe: Pipe, cfg: Black
   }
 }
 
+/** Session ADB on an air unit (airadb.ts) over the DUML pipes; closes the device. No firmware
+ *  prompt: the beacon carries no version, and the read-only recon probes are this path's gate (a
+ *  build they do not match is left untouched). */
+async function unlockAir(d: USBDevice, platform: string, log: (s: string) => void): Promise<EnableResult> {
+  const fw = firmwareInfo(null, platform);
+  const u = fw.adbUnlock, bb = blackboxConfig(platform);
+  let air: { device: string } | null = null;
+  let claimed = 0;
+  let claimErr: string | undefined;
+  try {
+    if (!u || !bb) throw new Error(`the contract has no dji_blackbox ADB unlock for the ${platformName(platform)}`);
+    for (const pipe of resolvePipes(d, enablePlan(0, []).ports)) {
+      try { await d.claimInterface(pipe.iface); } catch (e) {
+        claimErr ??= e instanceof Error ? e.message : String(e);
+        continue;
+      }
+      claimed++;
+      try { air = await airUnlock(d as unknown as Parameters<typeof airUnlock>[0], pipe.epOut, pipe.epIn, bb, u, log); }
+      finally { try { await d.releaseInterface(pipe.iface); } catch { /* ignore */ } }
+      if (air) break;
+    }
+    if (claimed === 0) throw new UsbClaimError(claimErr);
+    if (!air) throw new Error(`the ${platformName(platform)} did not emit its ${u.beacon.prefix} DUML beacon on interface 4`);
+  } finally { try { await d.close(); } catch { /* re-enumerating */ } }
+  log("ADB enabled; the air unit reconnects in a few seconds");
+  return { alreadyEnabled: false, firmware: fw, deviceName: air.device };
+}
+
 export async function enableAdb(usb: USB, opts: EnableOpts): Promise<EnableResult> {
   const { log } = opts;
   const d = opts.pick ? await opts.pick() : await requestDevice(usb);
@@ -225,6 +254,15 @@ export async function enableAdb(usb: USB, opts: EnableOpts): Promise<EnableResul
     throw new Error("stopped before enabling ADB");
   }
 
+  // An air unit (the O4) does not answer the goggles' handshake: its USB product name identifies it
+  // before any DUML (or, in the handshake below, its beacon does), and it is unlocked over
+  // dji_blackbox (airadb.ts), not the WMS/blackbox cmd_id path below.
+  const airPlatform = platformFromUsbProduct(d.productName);
+  if (airPlatform) {
+    log(`${d.productName} identified as ${platformName(airPlatform)}`);
+    return unlockAir(d, airPlatform, log);
+  }
+
   const probe = enablePlan(0, []);
   let live: Pipe | undefined;
   let fwVersion: string | undefined;
@@ -238,7 +276,15 @@ export async function enableAdb(usb: USB, opts: EnableOpts): Promise<EnableResul
     }
     claimed++;
     log("handshake…");
-    const hs = parseHandshake(await handshake(d, pipe, probe.handshake, probe.initCount));
+    const raw = await handshake(d, pipe, probe.handshake, probe.initCount);
+    const air = airBeacon(raw);
+    if (air) {
+      // an air unit whose USB product name gave no hint: it answered with its beacon instead
+      try { await d.releaseInterface(pipe.iface); } catch { /* ignore */ }
+      log(`${air.device} identified as ${platformName(air.platform)} by its DUML beacon`);
+      return unlockAir(d, air.platform, log);
+    }
+    const hs = parseHandshake(raw);
     fwVersion ??= hs.firmware;
     hsDevice ??= hs.device;
     if (hs.ok) { live = pipe; break; }

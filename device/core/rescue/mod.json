@@ -1,0 +1,14 @@
+{
+  "schema": 2,
+  "id": "core.rescue",
+  "platforms": ["za530"],
+  "name": "Rescue",
+  "version": "1.0.0",
+  "summary": "Keeps root ADB up on an air unit in every session band, safe mode included: the way back in to a unit that starts tinkerglass at power-on.",
+  "license": "AGPL-3.0-or-later",
+  "build": {
+    "bins": {
+      "tinkerglass_rescue": { "src": ["rescue.c", "../../runtime/common/tgc.c"] }
+    }
+  }
+}

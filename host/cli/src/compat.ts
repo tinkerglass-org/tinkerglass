@@ -6,7 +6,7 @@ import { readFileSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
 import {
   COMPAT_RULES, checkModDir, checkRelease, discoverModDirs, getCompatProfile,
-  relativeModPath, type CompatReport, type CompatTarget,
+  relativeModPath, COMPAT_TARGETS, type CompatReport, type CompatTarget,
 } from "../../core/src/mod/compat.ts";
 import { Option } from "commander";
 import { act, dev, requireCheckout, ROOT } from "./registry.ts";
@@ -48,7 +48,7 @@ dev.command("check").description("check mods for N3 (or G3) compatibility: manif
   .argument("[mod...]", "mods of this tree to check (default: all optional mods)")
   .addOption(new Option("--dir <checkout>", "check this mod checkout").conflicts("release"))
   .addOption(new Option("--release <zip>", "check this tinkerglass-mod.zip archive").conflicts("dir"))
-  .addOption(new Option("--target <target>", "compatibility profile").choices(["n3", "g3"]).default("n3"))
+  .addOption(new Option("--target <target>", "compatibility profile").choices([...COMPAT_TARGETS]).default("n3"))
   .option("--firmware <ver>", "firmware version of the profile, e.g. 01.00.0900")
   .option("--strict", "a warning fails too")
   .option("--list-rules", "list the compatibility rules and exit")
@@ -56,7 +56,7 @@ dev.command("check").description("check mods for N3 (or G3) compatibility: manif
     if (opts.listRules) {
       const rules = COMPAT_RULES.map((r) => ({
         id: r.id, title: r.title, description: r.description, severity: r.severity,
-        targets: r.targets ?? (["n3", "g3"] as CompatTarget[]),
+        targets: r.targets ?? [...COMPAT_TARGETS],
       }));
       out(rulesText(), { ok: true, rules });
       return 0;

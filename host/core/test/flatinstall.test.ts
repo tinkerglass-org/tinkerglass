@@ -401,3 +401,17 @@ test("an install is refused before opening dji_services when another mod or shim
   assert.equal(g.channel.opened, 0, "service channel must not be opened");
   assert.equal(g.changes(), 0, "no files changed");
 });
+
+test("a mod with a service is refused before the running session stops", async () => {
+  const g = goggles();
+  await install(g, "0.1.0", []);
+  const bundle = await fixture("0.2.0"), opened = g.channel.opened, changes = g.changes();
+  const analog = bundle.meta.mods.find((m) => m.manifest.id === "analog")!;
+  analog.manifest = { ...analog.manifest, service: { run: "analogd" } };
+  await assert.rejects(
+    N3.install(g.g, bundle, { mods: ["analog"], bootStart: false }, { ...quiet, firmware: FW, target: "vendor", service: g.service }),
+    /Analog runs a service, which the flat \/vendor layout does not support/);
+  assert.equal(g.state.running, true, "the running session stays up");
+  assert.equal(g.channel.opened, opened, "service channel must not be opened");
+  assert.equal(g.changes(), changes, "no files changed");
+});

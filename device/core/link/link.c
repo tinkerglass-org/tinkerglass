@@ -504,7 +504,7 @@ static void do_power(iface *f, const tinkerglass_control_v1_Power *q, response *
     }
     if (!tgc_session_running()) {
         set_msg(r, tinkerglass_control_v1_Code_CODE_NO_UI,
-                "no session runs: the session %s the goggles, so the mods have to be running",
+                "no session runs: the session %s " TGD_UNIT ", so the mods have to be running",
                 off ? "switches off" : "reboots");
         return;
     }
@@ -837,7 +837,18 @@ static int valid_name(const char *n) {
  * an interface. The listening socket closes at the first client: a second one is refused. */
 static int serve_socket(const char *name) {
     char tmp[TGC_PATH_MAX];
-#ifndef TG_FLAT   /* the flat layout works under enforcing: what needs the session's domain its hosts do elsewhere */
+#if defined(TG_SESSION_DOMAIN_ACCESS)
+    /* This platform's session runs in its own domain, not under a system-wide permissive switch:
+     * prove the domain is enterable before serving (flipping the enforce byte if a stock boot left
+     * it on), and refuse if it never is. Every tgd command then runs in-domain (changes.c). A flip
+     * takes effect only after a moment on the O4: probes right after it are still refused. */
+    if (domain_ready(5, 1000, "adb") != 0) {
+        lg('E', "adb: cannot enter %s; refusing to serve", TG_INIT_SESSION_DOMAIN);
+        printf("enforcing\n");
+        fflush(stdout);
+        return 3;
+    }
+#elif !defined(TG_FLAT)   /* the flat layout works under enforcing: what needs the session's domain its hosts do elsewhere */
     /* Anything but "permissive" needs the switch: under enforcing the goggles deny the read of
      * /sys/fs/selinux/enforce itself, so a stock boot answers "unknown", not "enforcing". */
     if (selinux_enforcing() != 0) {

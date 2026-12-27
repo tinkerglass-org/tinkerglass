@@ -104,6 +104,9 @@ export interface WatchOpts {
   running?: (s: TgdStatus) => void;
   /** a UI pid to ignore (the one before a reload) */
   notUi?: number | null;
+  /** a session start time to ignore (a headless reload has no UI pid to exclude: the stale
+   *  healthy record still carries the pre-reload `started`, so wait until the device rewrites it) */
+  notStarted?: number | null;
   dir?: string;
   /** a new link after this one went (the mods restarted under a USB link, a dropped ADB
    *  connection); without it a lost link ends the wait */
@@ -135,7 +138,8 @@ export async function waitHealthy(g: LinkGoggles, o: WatchOpts): Promise<TgdStat
       let s: TgdStatus | null = r.status;
       const v = sessionView(s);
       // a reload: the old UI's report still stands until tgd swapped it
-      if (s && ((o.notUi && v.ui === o.notUi) || (o.dir && s.session.info?.dir !== o.dir)))
+      if (s && ((o.notUi && v.ui === o.notUi) || (o.notStarted != null && v.started === o.notStarted) ||
+                (o.dir && s.session.info?.dir !== o.dir)))
         s = { ...s, session: { ...s.session, info: null, health: null } };
       last = s;
       const phase = sessionPhase(s);

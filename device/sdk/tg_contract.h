@@ -104,6 +104,7 @@
 #define TG_FILE_HUB_LOCK "hub/hub.lock"
 #define TG_FILE_HUB_IMU_ON "hub/imu_on"
 #define TG_FILE_LINK "core/bin/tinkerglass_link"
+#define TG_FILE_RESCUE "core/bin/tinkerglass_rescue"
 #define TG_FILE_LINK_LOCK "link/link.lock"
 #define TG_FILE_APP_READY "ready"
 #define TG_FILE_STREAM_SOCKET "stream.sock"
@@ -146,6 +147,7 @@
 #define TG_LIMIT_HEALTH_CHECK_S 35
 #define TG_LIMIT_UI_SETTLE_S 15
 #define TG_LIMIT_BOOT_ATTEMPTS_MAX 2
+#define TG_LIMIT_BOOT_ATTEMPTS_SAFE 2
 #define TG_LIMIT_BOOT_BLOCK_MAX 4096
 #define TG_LIMIT_BOOT_TAGS_MAX 256
 #define TG_LIMIT_CRASH_WINDOW_S 120
@@ -154,6 +156,7 @@
 #define TG_LIMIT_STOP_TIMEOUT_MS 5000
 #define TG_LIMIT_MAX_FILES 512
 #define TG_LIMIT_MAX_PATH 200
+#define TG_LIMIT_MAX_SERVICES 8
 #define TG_LIMIT_RAM_BYTES 33554432
 #define TG_LIMIT_SCREENCAP_SCALES_COUNT 3
 #define TG_LIMIT_SCREENCAP_SCALES { 1, 2, 4 }

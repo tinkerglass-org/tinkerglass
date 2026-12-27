@@ -10,6 +10,7 @@
  *   mod <id> <version> <kind>
  *   dir <name>                 run/<name> and data/<name> dirs to create
  *   boot_rc <relpath>          fixed rc init parses after ctl.loadrc (boot start)
+ *   service <id> <relpath>     a program tgd starts and supervises for the session (mod.json service)
  *
  * The flat layout (TG_FLAT) has absolute paths, as its files lie in /vendor and /data, no labels,
  * and tells the hosts more. Its records that differ (host/core/src/flat.ts writes them):
@@ -19,8 +20,11 @@
  *   preload <path> <path in the bundle>
  *   layout|data|boot_so <value>        not used here
  *
- * Unknown record types, duplicates, bad paths or missing references make the
- * whole index invalid. SPDX-License-Identifier: AGPL-3.0-or-later */
+ * Duplicates, bad paths, missing references, a known record with other fields or an unknown record
+ * type make the whole index invalid, except that status (idx_peek) skips unknown record types, so
+ * an older version reports what a newer one left: a later version adds information as new records,
+ * never as fields of these. Everything that acts on an index, a rollback to it included, refuses
+ * them. SPDX-License-Identifier: AGPL-3.0-or-later */
 #ifndef INDEX_H
 #define INDEX_H
 
@@ -29,6 +33,7 @@
 #define IDX_MAX_FILES TG_LIMIT_MAX_FILES
 #define IDX_MAX_PRELOAD 32
 #define IDX_MAX_MODS 64
+#define IDX_MAX_SERVICES TG_LIMIT_MAX_SERVICES
 #define IDX_TOKEN 64
 
 typedef struct {
@@ -46,6 +51,11 @@ typedef struct {
 } idx_mod;
 
 typedef struct {
+    char id[IDX_TOKEN];
+    char path[TG_LIMIT_MAX_PATH + 1];
+} idx_service;
+
+typedef struct {
     char version[IDX_TOKEN];
     char id[16];
     char sdk[IDX_TOKEN];
@@ -55,6 +65,8 @@ typedef struct {
     char preload[IDX_MAX_PRELOAD][TG_LIMIT_MAX_PATH + 1];
     int nmods;
     idx_mod mods[IDX_MAX_MODS];
+    int nservices;
+    idx_service services[IDX_MAX_SERVICES];
     int ndirs;
     char dirs[IDX_MAX_MODS][IDX_TOKEN];
     char rc[TG_LIMIT_MAX_PATH + 1];   /* empty: no boot start */
@@ -70,10 +82,12 @@ typedef struct {
 #define IDX_TGD TG_FILE_TGD
 #endif
 
-/* Parse; returns 0 or -1 with a message in err. */
+/* Parse an index this runtime acts on; returns 0 or -1 with a message in err. */
 int idx_load(idx_t *x, const char *path, char *err, int errlen);
-/* idx_load without the SDK check: for reading what an install of any version is (status). */
+/* idx_load without the SDK check: for an install of any version (a rollback target). */
 int idx_read(idx_t *x, const char *path, char *err, int errlen);
+/* idx_read skipping unknown record types: for reporting what is installed (status). */
+int idx_peek(idx_t *x, const char *path, char *err, int errlen);
 void idx_free(idx_t *x);
 const idx_file *idx_find(const idx_t *x, const char *relpath);
 /* The SELinux context for a label key, or NULL */

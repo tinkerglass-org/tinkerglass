@@ -350,6 +350,34 @@ describe("commit", () => {
     assert.equal(rb.current, v1);
   });
 
+  test("status skips a later version's records; start, rollback and a known record with other fields refuse", () => {
+    const r = makeRoot();
+    const v1 = tgd(r, "commit", stage(r, { version: "0.1.0" })).dir;
+    const v2 = tgd(r, "commit", stage(r, { version: "0.2.0" })).dir;
+    const edit = (dir: unknown, change: (text: string) => string) => {
+      const index = join(r.dir, "vendor/tinkerglass", String(dir), "index");
+      chmodSync(index, 0o644);
+      writeFileSync(index, change(readFileSync(index, "utf8")));
+    };
+    edit(v1, (t) => t + "later_wide 1 2 3 4 5 6 7 8 9\nlater_record a\n");
+    edit(v2, (t) => t + "later_record a\n");
+    const st = tgd(r, "status");
+    assert.equal(st.installed, true, String(st.index_error));
+    assert.equal(st.version, "0.2.0");
+    assert.match(tgd(r, "start").line, /unknown record 'later_record'/);
+    const refused = tgd(r, "rollback");
+    assert.equal(refused.ok, false);
+    assert.match(String(refused.error),
+      new RegExp(`rollback target ${v1} has an index record this version does not know \\(line \\d+: unknown record 'later_wide'\\): reinstall that version with tg install`));
+    assert.equal(tgd(r, "status").version, "0.2.0", "a refused rollback leaves the install");
+    edit(v2, (t) => t.replace("mod demo 1.0.0 hook", "mod demo 1.0.0 hook extra"));
+    assert.match(String(tgd(r, "status").index_error), /unknown record 'mod'/);
+    edit(v1, (t) => t.replace(/later_.*\n/g, ""));
+    const rb = tgd(r, "rollback");
+    assert.equal(rb.ok, true, rb.error);
+    assert.equal(rb.current, v1);
+  });
+
   test("a revert publishes the target's boot rc, or removes it and disarms when the target has none", () => {
     const r = makeRoot();
     const rc = join(r.dir, "vendor/tinkerglass/boot.rc");

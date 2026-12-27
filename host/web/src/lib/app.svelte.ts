@@ -16,9 +16,10 @@ import { bootStartState, type BootStartState } from "#core/bootstart.ts";
 import { requireBundleFor, readBundle, sha256Hex, type Bundle } from "#core/bundle.ts";
 import { platformName, detectPlatform, device, firmwareFromBuild, firmwareInfo, targetPlatform, type FirmwareInfo } from "#core/contract.ts";
 import { sleep } from "#core/device.ts";
+import { deviceWords, powerText } from "#core/words.ts";
 import type { GitHubRelease } from "#core/github-mod.ts";
 import { isHealthy, suspect, type TgdStatus } from "#core/tgd.ts";
-import { backendOf, type HostOpts, type ServiceChannel } from "#core/backend.ts";
+import { backendOf, requirePart, type HostOpts, type ServiceChannel } from "#core/backend.ts";
 import { canSwitch, enterUsbMode, maybeEnterUsbMode, type SessionOpts, type SessionResult } from "#core/install.ts";
 import { StaysEnforcing } from "#core/selinux.ts";
 import { connectAdb, serverOf } from "#core/adblink.ts";
@@ -201,7 +202,7 @@ class App {
     const u = this.status?.usb;
     return !!u?.restart && u.enabled && !u.active && !this.status?.ram && !!this.status?.installed;
   }
-  get bootState(): BootStartState { return bootStartState(this.status, !!this.fw?.bootStart); }
+  get bootState(): BootStartState { return bootStartState(this.status, !!this.fw?.bootStart, this.fw?.bootAttemptsSafe); }
 
   /** Developer tools (terminal, remote screen, file pull) run over the control link too, so
    *  toggling developer mode does not switch transports. */
@@ -230,6 +231,7 @@ class App {
   private session(): SessionOpts & HostOpts {
     return {
       log: this.log,
+      firmware: this.fw ?? undefined,
       service: this.serviceChannel,
       session: (p) => { if (this.progress) { this.progress.session = p; this.progress.sessionAt = Date.now(); } },
       running: (s) => { this.status = s; },
@@ -289,7 +291,7 @@ class App {
     this.op = { kind, title };
     // a restart of a running session reloads its UI (no stock UI, nothing to settle); a stopped
     // one starts, and tgd logs a settle wait if the stock UI is young (the view picks it up)
-    this.progress = timeline(["start", "health"], Date.now(), { step: "start" });
+    this.progress = timeline(["start", "health"], Date.now(), { step: "start", headless: !!this.fw?.headless });
     try {
       const r = await fn();
       this.status = r.status;
@@ -858,7 +860,8 @@ class App {
   private markLost() {
     this.lost = true;
     this.healthFails = 0;
-    this.log("the goggles stopped answering; waiting for them to come back");
+    const w = deviceWords(this.fw);
+    this.log(`${w.the} stopped answering; waiting for ${w.them} to come back`);
   }
 
   /** WebUSB's disconnect: the goggles were unplugged (or their port reset). Not while an
@@ -873,7 +876,8 @@ class App {
     this.lost = true;
     this.healthFails = 0;
     this.outdated = null;   // other goggles may come next; these say so again at their next hello
-    this.log("the goggles were unplugged");
+    const w = deviceWords(this.fw);
+    this.log(`${w.the} ${w.were} unplugged`);
   }
 
   /** The goggles are on the bus again (or the user asked): the link first, else ADB, which can
@@ -1073,6 +1077,15 @@ class App {
       throw new Error("local mods changed; preview the plan again");
   }
 
+  /** `fn` where `needed` is false or the goggles take a persistent install; else it refuses, naming
+   *  them, before anything reaches them (a persistent install ends a running try first). */
+  private persistentOnly(needed: boolean, what: string, fn: () => Promise<void>): () => Promise<void> {
+    return async () => {
+      if (needed) requirePart(this.fw, "persistent", what);
+      await fn();
+    };
+  }
+
   /** Install (or update) the mods and start them. Boot start stays as it is: an armed one
    *  stays armed; it is never switched on here (that is its own switch on the overview).
    *  `ram`: a try, gone after the goggles restart. */
@@ -1081,7 +1094,7 @@ class App {
     // over the USB link when the running session switches to the new version in place (its
     // supervisor hands over to a new tgd itself); else ADB with the page's server
     const overLink = canSwitch(this.status, opts.ram);
-    return this.guard(opts.ram ? "Trying" : opts.downgrade ? "Downgrading" : update ? "Updating" : "Installing", () => this.changing(overLink, async (g0) => {
+    return this.guard(opts.ram ? "Trying" : opts.downgrade ? "Downgrading" : update ? "Updating" : "Installing", this.persistentOnly(!opts.ram, "a persistent install", () => this.changing(overLink, async (g0) => {
       const fw = this.fw ?? firmwareInfo(null);
       if (fw.status !== "supported" && !this.fwAccepted && !(await this.askFirmware(fw, "install"))) return;
       let snapshot = await this.previewSnapshot(g0);
@@ -1115,7 +1128,7 @@ class App {
         title: opts.ram ? "Trying the mods" : opts.downgrade ? `Downgrading to ${bundle.meta.version}` : update ? `Updating to ${bundle.meta.version}` : "Installing tinkerglass",
       };
       this.progress = timeline(["check", "prepare", "upload", "commit", "start", "health"], Date.now(), {
-        totalHint: this.uploadBytes(bundle, mods), priorRate: storedNumber("tg.rate"),
+        totalHint: this.uploadBytes(bundle, mods), priorRate: storedNumber("tg.rate"), headless: !!this.fw?.headless,
       });
       this.finalCheck = false;
       this.bootOffRequested = false;
@@ -1176,7 +1189,7 @@ class App {
         if (!this.status) await this.refresh().catch(() => {});
         this.screen = this.status?.installed ? "overview" : "install";
       }
-    }));
+    })));
   };
 
   /** After the goggles reloaded their UI themselves (a setting that is not live): wait until a
@@ -1276,6 +1289,7 @@ class App {
   };
 
   private bootStartNow = (on: boolean) => this.guard(on ? "Turning on start at power-on" : "Turning off start at power-on", async () => {
+    requirePart(this.fw, "persistent", "start at power-on");
     // an install from before boot.rc was always installed: reinstall once, then arm
     if (on && !this.status?.boot_start_installed) {
       if (this.status?.mods?.some((mod) => mod.kind !== "core")) {
@@ -1294,14 +1308,16 @@ class App {
   /** The running session does it, asked through the control protocol. The page loses USB and
    *  picks the goggles up again once they are back. */
   reboot = () => this.guard("Rebooting", async () => {
+    const fw = this.fw;
     await this.g!.link.power(false);
-    this.log("the goggles are rebooting");
+    this.log(powerText(fw, false));
   });
 
   /** They stay off until the power button. */
   powerOff = () => this.guard("Switching off", async () => {
+    const fw = this.fw;
     await this.g!.link.power(true);
-    this.log("the goggles are switching off");
+    this.log(powerText(fw, true));
   });
 
   /** Start the mods (they are stopped: no link). */
@@ -1315,19 +1331,19 @@ class App {
 
   /** The kill switch: "never" stops a running session (over the USB link the link ends with
    *  it); off lifts it and starts the mods. */
-  safeMode = (on: boolean) => this.guard(on ? "Pausing mods" : "Resuming mods", () => this.changing(on, async (g) => {
+  safeMode = (on: boolean) => this.guard(on ? "Pausing mods" : "Resuming mods", this.persistentOnly(true, "the kill switch", () => this.changing(on, async (g) => {
     this.log(await this.backend.setBootMode(g, on ? "never" : this.status?.armed ? "on" : "off", this.session()));
     if (!on) await this.watched("restart", "Starting the mods", () => this.backend.start(g, this.session()));
     else {
       if (this.status?.session.running) this.ended = true;
       if (!g.link.lost) this.status = await g.status();
     }
-  }));
+  })));
 
-  remove = (purge: boolean) => this.guard("Uninstalling", () => this.changing(true, async (g) => {
+  remove = (purge: boolean) => this.guard("Uninstalling", this.persistentOnly(true, "an uninstall", () => this.changing(true, async (g) => {
     this.status = (await this.backend.uninstall(g, purge, this.session())).status;
     this.screen = "install";
-  }));
+  })));
 
   /** The support report as JSON: every log the goggles keep, whole (through the control
    *  protocol, either transport), this page's own log and the browser and OS. Without a way to

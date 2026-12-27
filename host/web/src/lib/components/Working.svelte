@@ -4,7 +4,8 @@
   // The estimate is lib/progress.ts: measured where it can be, "estimating" where it can't.
   import { onDestroy } from "svelte";
   import { app } from "#web/app.svelte.ts";
-  import { STEPS, estimate, formatRemaining } from "#web/progress.ts";
+  import { stepsFor, estimate, formatRemaining } from "#web/progress.ts";
+  import { workingText } from "#web/device-text.ts";
   import Icon from "./Icon.svelte";
   import ReportButtons from "./ReportButtons.svelte";
 
@@ -20,12 +21,12 @@
   // the ring never runs backwards when an estimate grows
   let shown = 0;
   const fraction = $derived.by(() => { const f = Math.max(shown, est?.fraction ?? 0); shown = f; return f; });
-  const steps = $derived(tl ? STEPS.filter((s) => tl.steps.includes(s.key)) : []);
+  const steps = $derived(tl ? stepsFor(!!tl.headless).filter((s) => tl.steps.includes(s.key)) : []);
   const left = $derived(formatRemaining(est?.remainingS ?? null));
   const R = 52, C = 2 * Math.PI * R;
   let showLog = $state(false);
   /** the write warning sits in the line that is always there: the card keeps its height */
-  const WRITE_WARN = "Do not unplug them or switch them off until this step ends.";
+  const words = $derived(workingText(app.fw));
   const verb = $derived(({ try: "Trying", update: "Updating", downgrade: "Downgrading", install: "Installing", restart: "Restarting", save: "Applying" } as const)[app.op?.kind ?? "install"]);
 
   // a press on a control this operation disabled (app.nudges): the progress and its time left
@@ -73,15 +74,15 @@
           <!-- the one dangerous write, in the line the caution always has: nothing appears to
                push the steps down (the compact card has no such line, so it gets a note) -->
           <p class="small caution" class:warn={est.writing} role={est.writing ? "status" : undefined}>
-            {#if est.writing}<strong>Writing to the goggles now.</strong> {WRITE_WARN}{:else}<span class="muted">Keep the goggles plugged in. Their screen goes dark for a moment while the menu restarts.</span>{/if}
+            {#if est.writing}<strong>{words.writing}</strong> {words.writeWarn}{:else}<span class="muted">{words.keep}</span>{/if}
           </p>
         {/if}
       </div>
       {#if est.writing && compact}
-        <p class="note warn small" role="status"><strong>Writing to the goggles now.</strong> {WRITE_WARN}</p>
+        <p class="note warn small" role="status"><strong>{words.writing}</strong> {words.writeWarn}</p>
       {/if}
       {#if est.slow}
-        <p class="note small" role="status">{est.slow}. It goes on by itself; the details below say what the goggles do.</p>
+        <p class="note small" role="status">{est.slow}. It goes on by itself; {words.slow}.</p>
       {/if}
       <ol class="steps">
         {#each steps as s (s.key)}
