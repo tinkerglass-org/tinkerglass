@@ -118,10 +118,10 @@
     {/if}
   </div>
 
-  {#if app.cleanupNotice}
+  {#if diagnostics.cleanupNotice}
     <div class="note warn" role="status">
       <Icon name="alert" />
-      <span>{app.cleanupNotice} In this app, run Uninstall again from Overview or Diagnostics.</span>
+      <span>{diagnostics.cleanupNotice} In this app, run Uninstall again from Overview or Diagnostics.</span>
     </div>
   {/if}
   {#if res && summary}

@@ -83,7 +83,10 @@ class App {
   private pendingCleanup = $state.raw<{ usb: USBDevice; notice: string }[]>([]);
 
   get cleanupNotice(): string | null {
-    const usb = this.usb;
+    return this.cleanupNoticeFor(this.usb);
+  }
+
+  cleanupNoticeFor(usb: USBDevice | null): string | null {
     return usb ? this.pendingCleanup.find(item => sameUsbDevice(item.usb, usb))?.notice ?? null : null;
   }
 

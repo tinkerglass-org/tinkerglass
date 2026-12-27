@@ -437,6 +437,8 @@ test("the web app uses one transport at a time, and only the goggles it is conne
       assert.match(app.cleanupNotice ?? "", /2 old versions/);
       await app.disconnect();
       assert.equal(app.cleanupNotice, null);
+      assert.match(app.cleanupNoticeFor(new Usb("a") as unknown as USBDevice) ?? "", /2 old versions/);
+      assert.equal(app.cleanupNoticeFor(b as unknown as USBDevice), null);
       grant(b);
       app.disconnected = false;
       await app.reconnect();
