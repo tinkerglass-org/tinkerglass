@@ -291,6 +291,7 @@ Newest first.
 
 ### Web app
 
+- Logs tab: keyword and error-only filtering, severity highlighting, match counts, and smart auto-scroll.
 - Repositories that share a mod ID share one mod card, with a repository dropdown above the version
   dropdown. Cards name the owner of mods outside tinkerglass-org, mark untrusted releases, warn when
   a release replaces an installed mod from another repository, and list untrusted mods last under
