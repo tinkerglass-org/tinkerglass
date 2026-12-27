@@ -403,6 +403,18 @@ test("the web app uses one transport at a time, and only the goggles it is conne
     assert.deepEqual([app.lost, chooser], [false, 1], "goggles that answer need no choice");
     await app.disconnect();
   });
+  await t.test("the install route can confirm hardware warnings independently", async () => {
+    const page = app as unknown as { askHardware(message: string): Promise<boolean> };
+    app.appOpen = false;
+    assert.equal(await page.askHardware("warning"), false);
+    app.installOpen = true;
+    const pending = page.askHardware("warning");
+    assert.equal(await page.askHardware("duplicate"), false);
+    app.hardwareQuestion?.answer(true);
+    assert.equal(await pending, true);
+    app.installOpen = false;
+  });
+
 
   await t.test("unplug cancels the hardware dialog even during a busy install", async () => {
     const page = app as unknown as { askHardware(message: string): Promise<boolean>; usbGone(d: unknown): void };

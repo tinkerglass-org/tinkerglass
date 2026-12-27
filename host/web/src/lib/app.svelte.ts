@@ -139,6 +139,7 @@ class App {
   fwQuestion = $state<{ fw: FirmwareInfo; when: "connect" | "install"; answer: (ok: boolean) => void } | null>(null);
   /** the /app page is open: the only page that shows the device question (Connect is only there) */
   appOpen = false;
+  installOpen = false;
   /** pending question about a device the handshake did not identify */
   hardwareQuestion = $state<{ message: string; answer: (ok: boolean) => void } | null>(null);
   deviceQuestion = $state<{ id: UnknownDevice; device: USBDevice; answer: (ok: boolean) => void } | null>(null);
@@ -1087,7 +1088,7 @@ class App {
    *  stays armed; it is never switched on here (that is its own switch on the overview).
    *  `ram`: a try, gone after the goggles restart. */
   private async askHardware(message: string): Promise<boolean> {
-    if (!this.appOpen || this.hardwareQuestion) return false;
+    if ((!this.appOpen && !this.installOpen) || this.hardwareQuestion) return false;
     return new Promise<boolean>((resolve) => {
       const answer = (ok: boolean) => {
         if (this.hardwareQuestion?.answer !== answer) return;
