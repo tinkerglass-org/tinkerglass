@@ -106,6 +106,13 @@ describe("hub: --set-clock", () => {
     assert.equal(missing.stdout, "5 could not be sent\n");
   });
 
+  test("the SDK header: a caller that ignores SIGCHLD still gets the result", () => {
+    for (const [tool, said] of [["ok", "0 set\n"], ["refuse", "3 the goggles refused the time\n"], ["none", "5 could not be sent\n"]] as const) {
+      const g = goggles(tool), r = spawnSync(CLIENT, [String(WANTED), "60"], { env: { ...g.env, TG_TEST_NOCHLD: "1" }, encoding: "utf8" });
+      assert.equal(r.stdout, said, tool);
+    }
+  });
+
   test("tgd clock: a host's time, right at the uptime it names; one line and tgd's exit codes", () => {
     const g = goggles(), up = () => Math.round(Number(readFileSync("/proc/uptime", "utf8").split(" ")[0]) * 1000);
     const tgd = (...args: string[]) => { const r = spawnSync(TGD, ["clock", ...args], { env: g.env, encoding: "utf8" }); return [r.status, r.stdout.trim()]; };

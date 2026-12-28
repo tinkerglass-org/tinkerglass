@@ -19,6 +19,7 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -56,6 +57,28 @@ static inline const char *tg_clock_strerror(int rc) {
     }
 }
 
+/* Runs the program and reports its result through `out`. The caller can't wait for that itself: one that
+ * ignores SIGCHLD, or reaps every child, never sees an exit code. */
+static inline void tg_clock_child_(const char *path, char **argv, char **env, int out) {
+    int nul = open("/dev/null", O_RDWR);
+    out = fcntl(out, F_DUPFD_CLOEXEC, 3);
+    if (nul >= 0) { dup2(nul, 0); dup2(nul, 1); dup2(nul, 2); }
+    signal(SIGCHLD, SIG_DFL);
+    pid_t pid = fork();
+    if (pid == 0) {
+        execve(path, argv, env);
+        _exit(TG_CLOCK_NOT_SENT);
+    }
+    int st = 0;
+    pid_t r;
+    do r = waitpid(pid, &st, 0); while (r < 0 && errno == EINTR);
+    unsigned char rc = TG_CLOCK_UNCONFIRMED;
+    if (pid < 0) rc = TG_CLOCK_NOT_SENT;
+    else if (r == pid && WIFEXITED(st)) rc = (unsigned char)WEXITSTATUS(st);
+    while (write(out, &rc, 1) < 0 && errno == EINTR) {}
+    _exit(0);
+}
+
 /* As tg_clock_set, with utc_ms right at at_ms on CLOCK_BOOTTIME (milliseconds), not at the call:
  * for a time that came from elsewhere a while ago (tgd clock, for a host's request). */
 static inline int tg_clock_set_at(int64_t utc_ms, int zone_min, int64_t at_ms) {
@@ -78,19 +101,20 @@ static inline int tg_clock_set_at(int64_t utc_ms, int zone_min, int64_t at_ms) {
     if (!env) return TG_CLOCK_NOT_SENT;
     for (size_t i = 0; i < n; i++)
         if (strncmp(environ[i], "LD_PRELOAD=", 11)) env[k++] = environ[i];
+    int fd[2];
+    if (pipe(fd) < 0) { free(env); return TG_CLOCK_NOT_SENT; }
+    for (int i = 0; i < 2; i++) fcntl(fd[i], F_SETFD, FD_CLOEXEC);
     pid_t pid = fork();
-    if (pid == 0) {
-        int nul = open("/dev/null", O_RDWR);
-        if (nul >= 0) { dup2(nul, 0); dup2(nul, 1); dup2(nul, 2); }
-        execve(path, argv, env);
-        _exit(TG_CLOCK_NOT_SENT);
-    }
+    if (pid == 0) tg_clock_child_(path, argv, env, fd[1]);
     free(env);
+    close(fd[1]);
+    unsigned char rc = TG_CLOCK_UNCONFIRMED;
+    ssize_t n_read;
+    do n_read = pid < 0 ? 0 : read(fd[0], &rc, 1); while (n_read < 0 && errno == EINTR);
+    close(fd[0]);
     if (pid < 0) return TG_CLOCK_NOT_SENT;
-    int st;
-    pid_t r;
-    do r = waitpid(pid, &st, 0); while (r < 0 && errno == EINTR);
-    return r == pid && WIFEXITED(st) ? WEXITSTATUS(st) : TG_CLOCK_UNCONFIRMED;
+    while (waitpid(pid, NULL, 0) < 0 && errno == EINTR) {}
+    return rc;
 }
 
 static inline int tg_clock_set(int64_t utc_ms, int zone_min) {
