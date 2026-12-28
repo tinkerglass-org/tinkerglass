@@ -68,6 +68,8 @@ Newest first.
 
 ### Web app and CLI
 
+- Back, or a link in the app, asks before it leaves a page where a mod's panel has a stream open (Screen
+  Cast, PC Display); the stream runs on while the question shows. A reload or closing the tab gets the browser's own box.
 - The banners at the top of the page can be closed; the browser remembers which ones.
 - The mods page without goggles chooses platform and version apart, filters by platform, shows
   G3/N3 badges and screenshots, and sorts by stars by default.

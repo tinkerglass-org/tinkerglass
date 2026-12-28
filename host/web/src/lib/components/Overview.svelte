@@ -4,6 +4,7 @@
   // same.
   import { beforeNavigate, goto } from "$app/navigation";
   import { resolve } from "$app/paths";
+  import { page } from "$app/state";
   import { app } from "#web/app.svelte.ts";
   import ApplyWithout from "./ApplyWithout.svelte";
   import BootStart from "./BootStart.svelte";
@@ -16,6 +17,7 @@
   import NetworkSettings from "./NetworkSettings.svelte";
   import { NETWORK_ID } from "#core/network-settings.ts";
   import ModCard from "./ModCard.svelte";
+  import { lost, streamAsks } from "./ExternalPanel.svelte";
   import Working from "./Working.svelte";
   import ErrorNote from "./ErrorNote.svelte";
   import type { Manifest } from "#core/mod/manifest.ts";
@@ -65,12 +67,14 @@
   $effect(() => { if (app.op?.kind === "restart") opBox?.scrollIntoView({ block: "nearest", behavior: "smooth" }); });
   const fwOk = $derived(app.fw?.status === "supported");
 
+  const unsaved = $derived(installedMods.filter((m) => dirtyMods[m.id]).map((m) => m.manifest?.name ?? m.id));
+  $effect(() => { lost.settings = unsaved; return () => { lost.settings = []; }; });
   // the page itself sets the screen: before that, leaving can still be cancelled
-  const openMods = (id?: string) => void goto(resolve("/app/install") + (id ? `#mod-${id}` : ""));
+  const openMods = (id?: string) => void goto(resolve("/app/install") + (id ? `#mod-${id}` : ""),
+    { replaceState: !!page.state.panelStream });   // in place of the entry an open panel stream holds Back with (ExternalPanel)
   beforeNavigate((nav) => {
     if (!nav.willUnload && nav.to?.route.id === "/app") return;
-    const unsaved = installedMods.filter((m) => dirtyMods[m.id]).map((m) => m.manifest?.name ?? m.id);
-    if (!unsaved.length) return;
+    if (!unsaved.length || streamAsks(nav.type)) return;
     // closing or reloading: the browser asks, in its own words
     if (nav.type === "leave" || !confirm(`Leave without saving? Your changes to the settings of ${unsaved.join(", ")} will be lost.`)) nav.cancel();
   });
