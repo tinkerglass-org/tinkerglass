@@ -24,11 +24,15 @@ typedef struct {
     int channel;                /* ap only: channel_5g when set, else channel */
     wifi_band_t band;
     char country[3];            /* a 5 GHz hotspot's regulatory country (hostapd country_code); "" when unset */
+    int internet;               /* join only: route every process's traffic through the link (setting "internet") */
 } net_cfg_t;
 
 typedef struct {
     char ifname[IFNAMSIZ];
     char ip[INET_ADDRSTRLEN];
+    char router[INET_ADDRSTRLEN];   /* join with internet: the DHCP router, "" without one */
+    char dns[96];                   /* join with internet: the DHCP DNS servers, space-separated, "" without */
+    int dns_owned;                  /* this link set netd's resolver from dns (iface_dns succeeded) */
 } net_addr_t;
 
 /* One kind of link. Each mode names the link that brings it up: ap and join are Wi-Fi; a USB
@@ -45,19 +49,20 @@ typedef struct {
     const char *name;
     /* 0 with the interface and its address, or a NET_FAIL_* with the reason in err and everything undone */
     int (*up)(const net_cfg_t *c, const volatile sig_atomic_t *stop, net_addr_t *a, char *err, size_t n);
-    void (*down)(void);
+    /* 0 when the link is down; -1 when its DNS could not be cleared (the state record must stay) */
+    int (*down)(void);
     /* 1 while the link holds for c; 0 with the reason why it no longer does */
     int (*alive)(const net_cfg_t *c, char *why, size_t n);
     /* the interface a holder that died without its teardown had configured (the state file's record): the
      * next down resets it like its own, with the same check for another owner (DJI's Wi-Fi) */
-    void (*adopt)(const char *ifname);
+    void (*adopt)(const char *ifname, int dns_owned);
 } net_link_t;
 
 const net_link_t *link_of(net_mode_t mode);
 /* the link of that name (the state file's link=), or NULL */
 const net_link_t *link_named(const char *name);
 /* every link down, also what an earlier run left; idempotent */
-void links_down(void);
+int links_down(void);
 const char *mode_name(net_mode_t mode);
 net_mode_t mode_parse(const char *s);
 
@@ -133,20 +138,37 @@ int iface_prefix(const char *ifname);
 int iface_flush(const char *ifname, char *err, size_t n);
 int iface_add(const char *ifname, const char *cidr, char *err, size_t n);
 int iface_up(const char *ifname, char *err, size_t n);
-void iface_reset(const char *ifname);
+int iface_reset(const char *ifname);
+/* a joined link as the goggles' internet (setting "internet"): the DHCP router as the default route at
+ * TG_WIFI_INTERNET_METRIC; 0 set, -1 without a usable router (the link still comes up) */
+int iface_internet(const char *ifname, const char *router);
+int iface_internet_off(const char *ifname);
+/* the lease's DNS servers for every program: netd's resolver has no resolv.conf to read (dns_netid) */
+int iface_dns(const char *dns);
+int iface_dns_off(void);
+/* whether this run set netd's resolver: down clears it only then (an internet-off join never did) */
+int iface_dns_owned(void);
+void iface_dns_own(int owned);
 
 /* wifi.c: refuses, touching nothing, while a hostapd or wpa_supplicant runs. alive: the daemon runs and a join
  * is associated (or reassociating for a bounded time) and still inside its band (the firmware roams without
  * asking wpa_supplicant). */
 int wifi_up(const net_cfg_t *c, const volatile sig_atomic_t *stop, net_addr_t *a, char *err, size_t n);
-void wifi_down(void);
+int wifi_down(void);
 int wifi_alive(const net_cfg_t *c, char *why, size_t n);
-void wifi_adopt(const char *ifname);
+void wifi_adopt(const char *ifname, int dns_owned);
 
 /* wifi_ap.c, wifi_join.c: a->ifname is set; they set a->ip */
 int ap_up(const net_cfg_t *c, net_addr_t *a, char *err, size_t n);
 int join_up(const net_cfg_t *c, net_addr_t *a, char *err, size_t n);
 int join_keep(void);
+int join_internet_want(const char *ifname, char *router, size_t rn, char *dns, size_t dn);
+int join_internet_dns(const char *dns, int *owned);
+int join_internet_route(const char *ifname, const char *router);
+int join_internet_readd(const char *ifname);
+/* the lease record's id: it changes whenever the script records one, the only time the address and with it
+ * the interface's routes may have been flushed. -1 without a record. */
+long long join_lease_id(void);
 /* wpa_supplicant reports wpa_state=COMPLETED */
 int join_associated(const char *ifname);
 /* the frequency (MHz) wpa_supplicant reports the join on, 0 when it reports none; lo and hi: the channel it
