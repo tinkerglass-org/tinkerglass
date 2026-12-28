@@ -829,7 +829,7 @@ if (rc != TG_CLOCK_OK) { /* tg_clock_strerror(rc); TG_CLOCK_UNCONFIRMED: it may 
 ```
 
 It runs `core.hub`'s program once (`tinkerglass_hub --set-clock`), which sends DJI's message and reads
-the clock back; the hub itself need not run, and on the Goggles N3 nothing starts it. The call blocks for a second or more, so not on a UI thread. While head tracking runs it returns `TG_CLOCK_BUSY` and sets nothing: both need the same address on DJI's message bus. The time jumps: not while recording or flying.
+the clock back; the hub itself need not run, and on the Goggles N3 nothing starts it. The call blocks for a second or more, so not on a UI thread. `TG_CLOCK_BUSY`: another program was setting it or had the needed address on DJI's message bus, and nothing was sent. The time jumps: not while recording or flying. On the Goggles 3 a time set while DJI's 2.4 GHz service is stopped, as it is with Analog on, is lost at the next power-off unless the service runs again before (docs/safety.md).
 
 ## Test
 

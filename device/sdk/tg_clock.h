@@ -6,8 +6,10 @@
  *   if (rc != TG_CLOCK_OK) { ... tg_clock_strerror(rc) ... }
  *
  * The time is taken as right at the moment of the call: waiting and sending do not make it late.
- * The goggles keep whole hours of the zone, and the time and zone while they are off. The time
- * jumps, so don't call it while recording or flying.
+ * The goggles keep whole hours of the zone, and the time and zone while they are off. The Goggles 3
+ * lose the time, not the zone, if DJI's 2.4 GHz service (dji_gfsk_agent) doesn't run between the set
+ * and the power-off; Analog stops it (docs/safety.md). The time jumps, so don't call it while
+ * recording or flying.
  *
  * It runs core.hub's program, which sends the message, reads the clock back and exits; the hub
  * need not be running. It blocks for about a second, at worst 20: never call it on a UI thread.

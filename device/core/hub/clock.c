@@ -8,9 +8,8 @@
  *
  * Only DJI's "set date" message reaches the clock that keeps the time while the goggles are off
  * (contract "clock"). It goes out through DJI's own tool as test/diag, which worked on the N3
- * (fw 01.00.0900); on a Goggles 3 only DJI's tool by itself was tried (docs/safety.md). The bus
- * takes one client per address, and the IMU helper has that one: a set while it runs is TG_CLOCK_BUSY
- * (seen in an emulator, docs/safety.md).
+ * (fw 01.00.0900). The bus takes one client per address and the IMU helper has that one, so on the
+ * Goggles 3 the tool is test/0 instead (contract "sender", measured there: docs/safety.md).
  */
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE
@@ -28,6 +27,7 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "duss.h"
 #include "hub.h"
 #include "tg_clock.h"
 
@@ -82,8 +82,23 @@ static int tool_reply(const char *text) {
     return (int)v;
 }
 
-/* Runs DJI's tool with the payload: TG_CLOCK_OK, or why not. */
-static int send_date(const char *payload) {
+/* The tool takes its address from a config, and DJI's has no service at ours. This is the least it
+ * accepts, also the empty "platform"; 1c1 is TG_CLOCK_TARGET. Replaced whole, so another set can read it. */
+static int write_bus_config(char *path, size_t n) {
+    char json[512];
+    snprintf(json, sizeof json,
+             "{\"platform\":{},\"test\":{\"mb_route_table\":{\"diag\":{\"host\":\"test\",\"index\":%d,"
+             "\"1c1\":{\"status\":1,\"target\":\"glass\",\"index\":1,\"channel\":\"local\",\"distance\":0,"
+             "\"protocol\":\"logic\",\"local\":{\"direct_host\":\"glass\",\"index\":1}}}}}}\n",
+             TG_CLOCK_SENDER & 0xff);
+    tgc_join(path, n, TG_PATH_RUN, TG_FILE_HUB_CLOCK_BUS);
+    if (tgc_write_str(path, json) == 0) return 0;
+    tgc_log('E', LOG, "%s: %s", path, strerror(errno));
+    return -1;
+}
+
+/* Runs DJI's tool with the payload, and with our config if `bus` is one: TG_CLOCK_OK, or why not. */
+static int send_date(const char *payload, char *bus) {
     char tool[TGC_PATH_MAX], type[8], index[8], set[8], id[8], out[16384];
     tgc_path(tool, sizeof tool, TG_CLOCK_TOOL);
     if (access(tool, X_OK) < 0) {
@@ -94,8 +109,10 @@ static int send_date(const char *payload) {
     snprintf(index, sizeof index, "%d", TG_CLOCK_TARGET >> 5);
     snprintf(set, sizeof set, "%x", TG_CLOCK_CMD_SET);
     snprintf(id, sizeof id, "%x", TG_CLOCK_CMD_ID);
-    char *argv[] = { tool, "-S", "test", "-R", "diag", "-g", type, "-t", index, "-s", set, "-c", id,
+    char *with_bus[] = { tool, "-J", bus, "-S", "test", "-R", "diag", "-g", type, "-t", index, "-s", set, "-c", id,
                      "-a", "40", (char *)payload, NULL };
+    char **argv = *bus ? with_bus : with_bus + 2;
+    argv[0] = tool;
     int fd[2];
     if (pipe2(fd, O_CLOEXEC) < 0) return TG_CLOCK_NOT_SENT;
     pid_t pid = fork();
@@ -160,19 +177,21 @@ static int take_turn(void) {
 
 /* utc_ms was right at at_ms (tgc_mono_ms): waiting, also for the lock, doesn't make it late. */
 static int set_clock(int64_t utc_ms, int64_t at_ms, int zone_min) {
-    char payload[19];
+    char payload[19], bus[TGC_PATH_MAX] = "";
     int64_t shown_s;
     int shown_zone;
     if (take_turn() < 0) return TG_CLOCK_BUSY;
     if (zone_min == TG_CLOCK_KEEP_ZONE && read_clock(&shown_s, &zone_min) < 0) return TG_CLOCK_NOT_SENT;
     zone_min = zone_min / 60 * 60;   /* the goggles drop the rest */
+    /* before the timing: a write to /data can stall for a second */
+    if (TG_CLOCK_SENDER != HOST_TEST_DIAG && write_bus_config(bus, sizeof bus) < 0) return TG_CLOCK_NOT_SENT;
     const int64_t ahead = utc_ms - at_ms;
     /* the message has whole seconds: it should arrive as one begins, so it leaves a little earlier */
     const int64_t send_ahead = ahead + TG_CLOCK_SEND_LEAD_MS;
     const int64_t next_s = floor_div(tgc_mono_ms() + send_ahead, 1000) + 1;
     if (make_payload(next_s, zone_min, payload) < 0) return TG_CLOCK_BAD_TIME;
     tgc_sleep_ms((int)(next_s * 1000 - (tgc_mono_ms() + send_ahead)));
-    const int rc = send_date(payload);
+    const int rc = send_date(payload, bus);
     if (rc != TG_CLOCK_OK) return rc;
     for (int i = 0; i < READ_TRIES; i++) {
         if (i) tgc_sleep_ms(READ_POLL_MS);

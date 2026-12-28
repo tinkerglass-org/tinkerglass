@@ -105,6 +105,7 @@
     "hub_lock": "hub/hub.lock",
     "hub_imu_on": "hub/imu_on",
     "hub_clock_lock": "hub/clock.lock",
+    "hub_clock_bus": "hub/clock_bus.json",
     "link": "core/bin/tinkerglass_link",
     "link_lock": "link/link.lock",
     "app_ready": "ready",
@@ -326,7 +327,7 @@
     "log_lines_per_min": 60
   },
   "clock": {
-    "$comment": "DJI's 'set date' DUML message (sent by core.hub's program, device/core/hub/clock.c): year (little endian, 2 bytes), month, day, hour, minute, second, in local time; then the time zone, minutes east of UTC (little endian, 2 bytes, signed), which the goggles keep in whole hours. Without the zone they read the time in the zone they have. One byte back: 0 = set. Measured on a Goggles N3 (fw 01.00.0900), where time and zone are kept while the goggles are off; on a Goggles 3 (fw 01.00.1600) DJI's tool set both too, and they survived a power-off (docs/safety.md). tolerance_s: a difference this small counts as the same time. tool: DJI's message tool, which sends it. send_lead_ms: how long before its second the tool is started, because the goggles take the time about this much later. It differs between platforms: firmware.json's `clock` has the measured ones, the value here is for a platform not measured yet.",
+    "$comment": "DJI's 'set date' DUML message (sent by core.hub's program, device/core/hub/clock.c): year (little endian, 2 bytes), month, day, hour, minute, second, in local time; then the time zone, minutes east of UTC (little endian, 2 bytes, signed), which the goggles keep in whole hours. Without the zone they read the time in the zone they have. One byte back: 0 = set. Measured on a Goggles N3 (fw 01.00.0900), where time and zone are kept while the goggles are off; on a Goggles 3 (fw 01.00.1600) DJI's tool set both too, and they survived a power-off (docs/safety.md). tolerance_s: a difference this small counts as the same time. tool: DJI's message tool, which sends it. sender: its address on the message bus, type << 8 | index. 7687 is test/diag from DJI's own config, which core.hub's IMU helper holds during head tracking; any other index of type test gets a config of ours (hub_clock_bus). send_lead_ms: how long before its second the tool is started, because the goggles take the time about this much later. firmware.json's `clock` has the values of the platforms where these two differ or were measured.",
     "tool": "/system/bin/dji_mb_ctrl",
     "zone_max_min": 840,
     "target": 60,
@@ -335,6 +336,7 @@
     "year_min": 2020,
     "year_max": 2099,
     "tolerance_s": 2,
+    "sender": 7687,
     "send_lead_ms": 200
   },
   "network": {

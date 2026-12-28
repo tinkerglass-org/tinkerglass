@@ -24,7 +24,7 @@ before(() => {
   const repo = resolve(fileURLToPath(import.meta.url), "../../../..");
   buildHostTgd(repo, TGD, "zv300");
   buildHostLink(repo, LINK, "zv300");
-  buildHostHub(repo, HUB);
+  buildHostHub(repo, HUB, "zv300");
 });
 after(async () => {
   await killAll(fakes.flatMap((f) => f.servers));

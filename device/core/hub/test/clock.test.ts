@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
-import { existsSync, mkdirSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { device } from "../../../../host/core/src/contract.ts";
@@ -17,10 +17,11 @@ const { before, describe, test } = linuxC;
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), "../../../..");
 const BIN = tmpDir("clock-bin-");
-const HUB = join(BIN, "tinkerglass_hub"), CLIENT = join(BIN, "client"), TGD = join(BIN, "tgd");
+const HUB = join(BIN, "tinkerglass_hub"), CLIENT = join(BIN, "client"), TGD = join(BIN, "tgd"), N3 = join(BIN, "tinkerglass_hub_n3");
 
 before(() => {
   buildHostHub(REPO, HUB);
+  buildHostHub(REPO, N3, "zv300");
   buildHostTgd(REPO, TGD);
   execFileSync("cc", ["-DTG_HOST", "-Wall", "-Wextra", "-Werror", "-std=gnu11", "-I", join(REPO, "device/sdk"),
     "-o", CLIENT, join(REPO, "device/core/hub/test/clock_client.c")], { stdio: "inherit" });
@@ -50,8 +51,26 @@ describe("hub: --set-clock", () => {
       const [utc, z] = g.clock();
       near(utc);
       assert.equal(z, kept);
-      assert.match(g.calls()[0], /^-S test -R diag -g 28 -t 1 -s 0 -c 4a -a 40 eb07[0-9a-f]{14} /);
+      assert.match(g.calls()[0], /^-J \S+ -S test -R diag -g 28 -t 1 -s 0 -c 4a -a 40 eb07[0-9a-f]{14} /);
     }
+  });
+
+  test("the sender: test/0 from our own config on the Goggles 3, DJI's test/diag on the N3", () => {
+    const g = goggles(), n3 = goggles();
+    assert.equal(g.hub(String(WANTED), "60")[0], 0);
+    const path = /^-J (\S+) /.exec(g.calls()[0])![1], { platform, test: { mb_route_table: { diag } } } = JSON.parse(readFileSync(path, "utf8"));
+    assert.equal(path, join(g.env.TG_ROOT, device.paths.run, device.files.hub_clock_bus));
+    assert.deepEqual([platform, diag.host, diag.index, diag["1c1"].target, diag["1c1"].index], [{}, "test", 0, "glass", 1]);
+    assert.equal(spawnSync(N3, ["--set-clock", String(WANTED), "60"], { env: n3.env }).status, 0);
+    assert.match(n3.calls()[0], /^-S test -R diag /);
+    assert.ok(!existsSync(join(n3.env.TG_ROOT, device.paths.run, device.files.hub_clock_bus)));
+  });
+
+  test("a config that cannot be written: nothing is sent", () => {
+    const g = goggles();
+    rmSync(join(g.env.TG_ROOT, device.paths.run, "hub"), { recursive: true });
+    assert.equal(g.hub(String(WANTED), "60")[0], 5);
+    assert.deepEqual(g.calls(), []);
   });
 
   test("keep: the zone the goggles have", () => {
@@ -99,6 +118,7 @@ describe("hub: --set-clock", () => {
     const t0 = Date.now(), codes = await Promise.all([run(), run()].map(async (p) => (await once(p, "exit"))[0]));
     assert.deepEqual(codes, [0, 0]);
     assert.equal(g.calls().length, 2);
+    assert.deepEqual(readdirSync(join(g.env.TG_ROOT, device.paths.run, "hub")).sort(), ["clock.lock", "clock_bus.json"]);
     assert.ok(g.calls().every((c) => c.endsWith("preload=")), g.calls().join("\n"));
     const late = g.clock()[0] * 1000 - WANTED;
     assert.ok(late >= 0 && late <= Date.now() - t0 + 1000, `${late} ms`);

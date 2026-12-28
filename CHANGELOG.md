@@ -193,9 +193,8 @@ Newest first.
 - Web app: the browser asks for confirmation before the tab is closed or left while an operation runs on the goggles.
 - The goggles' clock can be set: "Sync clock" in the app (More) and `tg clock sync` set it to the time and
   time zone of the computer or phone, `tg clock set` to any other, and `tg clock` shows how far off it is.
-  The time is kept while the goggles are off. Setting it needs tinkerglass installed: hosts ask with the
-  control protocol's `SetClock`, which runs `tgd clock` (on the Goggles N3 through `dji_services`). Not
-  tested on the Goggles 3 yet.
+  The time is kept while the goggles are off (on the Goggles 3, set it with Analog off). Setting it needs tinkerglass installed: hosts ask with the
+  control protocol's `SetClock`, which runs `tgd clock` (on the Goggles N3 through `dji_services`).
 
 ### Changed
 

@@ -49,13 +49,15 @@ printf 'Resp message, len 1\\n 00 \\n'
 `;
 
 /** The hub (core.hub) for the host: paths under $TG_ROOT, a fake MCU instead of DJI's bus
- *  ($TG_ROOT/mcu, mcu.log; behaviour from $TG_TEST_IMU, see device/core/hub/mcu_fake.c). */
-export function buildHostHub(repo: string, out: string): void {
+ *  ($TG_ROOT/mcu, mcu.log; behaviour from $TG_TEST_IMU, see device/core/hub/mcu_fake.c). `platform` as for buildHostTgd. */
+export function buildHostHub(repo: string, out: string, platform?: string): void {
   gen(repo, false);
+  const header = platform ? [`${out}.contract.h`] : [];
+  for (const h of header) writeFileSync(h, genHeader(platform));
   const hub = join(repo, "device/core/hub");
   execFileSync("cc", [
     "-DTG_HOST", '-DTG_BUILD_VERSION="test"', "-O1", "-g", "-Wall", "-Wextra", "-Wno-unused-parameter",
-    "-Wno-format-truncation", "-std=gnu11", "-I", join(repo, "device/sdk"), "-I", join(repo, "device/runtime/common"),
+    "-Wno-format-truncation", "-std=gnu11", ...header.flatMap((h) => ["-include", h]), "-I", join(repo, "device/sdk"), "-I", join(repo, "device/runtime/common"),
     "-o", out, ...["hub", "imu", "clock", "mcu_fake"].map((f) => join(hub, `${f}.c`)), join(repo, "device/runtime/common/tgc.c"),
     "-lm", "-lpthread",
   ], { stdio: "inherit" });

@@ -109,6 +109,7 @@
 #define TG_FILE_HUB_LOCK "hub/hub.lock"
 #define TG_FILE_HUB_IMU_ON "hub/imu_on"
 #define TG_FILE_HUB_CLOCK_LOCK "hub/clock.lock"
+#define TG_FILE_HUB_CLOCK_BUS "hub/clock_bus.json"
 #define TG_FILE_LINK "core/bin/tinkerglass_link"
 #define TG_FILE_LINK_LOCK "link/link.lock"
 #define TG_FILE_APP_READY "ready"
@@ -329,6 +330,7 @@
 #define TG_CLOCK_YEAR_MIN 2020
 #define TG_CLOCK_YEAR_MAX 2099
 #define TG_CLOCK_TOLERANCE_S 2
+#define TG_CLOCK_SENDER 7680
 #define TG_CLOCK_SEND_LEAD_MS 600
 
 #endif /* TG_CONTRACT_H */
