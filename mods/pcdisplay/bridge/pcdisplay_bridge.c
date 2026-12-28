@@ -39,8 +39,8 @@
 #include <sys/system_properties.h>
 #endif
 #include "bridge.h"
-#include "companion.h"
 #include "tg_contract.h"
+#include "companion.h"
 #include "tg_status.h"
 #include "tg_stream.h"
 #include "waiting_h264.h"
