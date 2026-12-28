@@ -617,7 +617,9 @@ not a substitute for trying the mod on an N3: declare `zv300` only after verifyi
 - A byte stream to a host client: `device/sdk/tg_stream.h`. The mod listens with
   `tg_stream_listen("<id>")` (on `run/<id>/stream.sock`) and takes each stream with
   `tg_stream_accept()`; a client opens it with `StreamOpen` on its connection (a panel with
-  `stream.open({ pid })`, the pid `launch()` answered, so only that instance answers). Read what arrives without delay: a mod that stops reading loses the stream.
+  `stream.open({ pid })`, the pid `launch()` answered, so only that instance answers). Read what arrives without delay: a mod that stops reading loses the stream. On the
+  Goggles N3 the mod connects instead, with the same calls: take each stream within 2 s there (poll the
+  descriptor beside your own work), as no accept queue holds it.
 - `data` slots appear as uploads in the app and land in `/data/tinkerglass/data/<id>/<file>`.
 - The More menu (on the Goggles N3, which has none, the main menu) shows only the core entries (tinkerglass, and entries a preload adds with the
   menu service). The console's Mods list has one row per mod with a page, in name order; a row only opens the page (a mod's

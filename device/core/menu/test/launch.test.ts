@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
+import { genHeader } from "../../../../host/cli/src/gen.ts";
 import { linuxC } from "../../../../host/testing.ts";
 import { tmpDir } from "../../../../host/leftovers.ts";
 import { fileURLToPath } from "node:url";
@@ -13,11 +14,12 @@ const { after, before, test } = linuxC;
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const TMP = tmpDir("menu-launch-");
-const BIN = join(TMP, "launch");
+const BIN = join(TMP, "launch"), FLAT = join(TMP, "launch-flat");
 before(() => {
-  execFileSync("cc", ["-O1", "-Wall", "-Wextra", "-Wno-unused-function", "-Wno-format-truncation", "-Werror", "-std=gnu11", "-U_FORTIFY_SOURCE",
+  writeFileSync(join(TMP, "zv300.h"), genHeader("zv300"));
+  for (const [bin, contract] of [[BIN, []], [FLAT, ["-include", join(TMP, "zv300.h")]]] as const) execFileSync("cc", [...contract, "-O1", "-Wall", "-Wextra", "-Wno-unused-function", "-Wno-format-truncation", "-Werror", "-std=gnu11", "-U_FORTIFY_SOURCE",
     "-DTG_HOST", "-I", resolve(HERE, "../../../sdk"), "-I", resolve(HERE, "../../../runtime/common"),
-    "-o", BIN, resolve(HERE, "launch_driver.c"), resolve(HERE, "../../../runtime/common/tgc.c"), "-ldl", "-lpthread"]);
+    "-o", bin, resolve(HERE, "launch_driver.c"), resolve(HERE, "../../../runtime/common/tgc.c"), "-ldl", "-lpthread"]);
 });
 after(() => rmSync(TMP, { recursive: true, force: true }));
 
@@ -108,4 +110,22 @@ test("an icon too large for the N3's sidebar is scaled to fit; a smaller one sta
       const want = ((pos + 0.5) * 104 / 64 - 0.5) * 2;
       assert.ok(Math.abs(parseInt(v.slice(at, at + 2), 16) - want) <= 1, `pixel ${i}: ${v}, want ${want}`);
     }
+});
+
+test("the flat layout: a program holds its entry's lock from its start to its end, and its children don't", async () => {
+  const dir = mkdtempSync(join(TMP, "flat-")), app = join(dir, "app"), out = join(dir, "pids");
+  writeFileSync(app, `#!/bin/sh\nsleep 20 &\necho "$$ $!" > "${out}.new"\nmv "${out}.new" "${out}"\nwait\n`);
+  chmodSync(app, 0o755);
+  const drive = (...cmds: string[]) => execFileSync(FLAT, [join(dir, "launch-"), app], { input: ["line demo.0|1|Demo|||mods/demo/bin/app|", ...cmds].join("\n") + "\n" })
+    .toString().trim().split("\n").slice(1);
+  assert.deepEqual(drive("running demo.0"), ["0"], "never started");
+  drive("put demo.0", "take");
+  await until(() => existsSync(out), "the program runs");
+  const [pid, child] = readFileSync(out, "utf8").trim().split(" ").map(Number);
+  try {
+    assert.deepEqual(drive("running demo.0", "running demo.1"), [String(pid), "0"]);
+    process.kill(pid, "SIGKILL");
+    await until(() => drive("running demo.0")[0] === "0", "the end of the lock, although the child has the file open");
+    process.kill(child, 0);
+  } finally { for (const p of [pid, child]) try { process.kill(p, "SIGKILL"); } catch { /* gone */ } }
 });

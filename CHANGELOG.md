@@ -85,6 +85,8 @@ Newest first.
   this off with `tg_ui_motion(ui, 0)`.
 - `tg_ui_pointer` and `tg_ui_hit` in [tg_ui.h](device/lib/ui/tg_ui.h): the pointer as
   `TG_UI_POINT` and `TG_UI_CLICK` with the `tg_ui_pane` target under it.
+- [tg_stream.h](device/sdk/tg_stream.h) works on the Goggles N3: built for them, a mod connects to
+  core.link instead of being connected to, with the same calls. A mod has to be built again for it.
 - `TG_ITEM_TILE` in [tg_ui.h](device/lib/ui/tg_ui.h): a squarish catalog card (label, `value`, `detail`, `tag`
   chip, `dot`); up to three share a row, and `keys` is its hint. `tg_ui_screen.pinned_top`: the first
   rows held at the pane's head while the rest scrolls, the counterpart of `pinned`.
@@ -147,6 +149,11 @@ Newest first.
 - Restarting the mods and settings that need a restart take effect on the Goggles N3: a running session
   reloads its UI.
 - Background runs on the Goggles N3.
+- Launching an app from the PC and its byte stream (`StreamOpen`) work on the Goggles N3 with SELinux left
+  enforcing, for mods built with this SDK. `core.menu` locks a file for each program it starts there, so that
+  the status and Launch know what runs. A mod that falls behind keeps its stream there for up to 0.5 s:
+  their socket buffers are too small for a large video frame. A client that comes back before the mod is
+  done with its last one is asked for again instead of failing at once (`openStream`).
 - The Goggles N3's menu no longer crashes within seconds of some starts, which left the stock menu without mods:
   the workaround for a fault in DJI's flight tutorial now covers the N3 too.
 - The tinkerglass icon in the Goggles N3's main menu is no longer cut off at the sides.

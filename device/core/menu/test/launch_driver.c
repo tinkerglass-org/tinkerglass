@@ -9,6 +9,7 @@
  *   shrink <w> <h> <maxw> <maxh> <RRGGBBAA>...   scales that icon: "<w> <h> <RRGGBBAA>..."
  *   take          one turn of the worker; "taken"
  *   wake <line>   that request, published 200 ms into a wait of 5 s: "woken" when it ends the wait, else "slept"
+ *   running <id>  built for the flat layout: the pid that the lock of the entry's program names
  *   stale         what the UI's start does: drop all there is, unread; "taken"
  * SPDX-License-Identifier: AGPL-3.0-or-later */
 #ifndef _GNU_SOURCE
@@ -77,6 +78,7 @@ int main(int argc, char **argv) {
     static const tg_host host = { .sdk = TG_SDK_VERSION, .mod_id = "core.menu", .log = fake_log, .path = fake_path };
     H = &host;
     snprintf(g_launch, sizeof g_launch, "%s", argv[1]);
+    snprintf(g_run_dir, sizeof g_run_dir, "%.*s", (int)(strrchr(argv[1], '/') - argv[1]), argv[1]);
     snprintf(g_app, sizeof g_app, "%s", argv[2]);
     build_app_env();
     static char line[128 * 1024];   /* a 104x104 icon is one line */
@@ -123,6 +125,13 @@ int main(int argc, char **argv) {
             take_requests();
             printf("%s\n", woken ? "woken" : "slept");
         }
+#ifdef TG_FLAT
+        else if (!strncmp(line, "running ", 8)) {
+            char lock[400];
+            snprintf(lock, sizeof lock, "%s/app-%s", g_run_dir, line + 8);
+            printf("%d\n", (int)tg_applock_find(lock, 1, 0));
+        }
+#endif
         else if (!strcmp(line, "take") || !strcmp(line, "stale")) {
             if (!strcmp(line, "take")) take_requests();
             else tg_request_drop(g_launch);

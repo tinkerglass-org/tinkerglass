@@ -49,6 +49,9 @@
 #include "tg.h"
 #include "tgc.h"
 #include "tg_request.h"
+#ifdef TG_FLAT
+#include "tg_applock.h"
+#endif
 #include "tg_sym.h"
 
 TG_MOD("core.menu");
@@ -98,6 +101,7 @@ static slot_t g_slots[MAX_SLOTS];
 static int g_nslots;
 static unsigned char g_icon_buf[256 * 256 * 4] __attribute__((aligned(8)));
 static char **g_app_env;
+static char g_run_dir[256];     /* this module's: <run>/menu */
 
 /* ---- registry ------------------------------------------------------------- */
 
@@ -244,6 +248,10 @@ static void launch(const slot_t *s, const char *by) {
     for (int i = 0; i < s->nargs; i++) argv[i + 1] = (char *)s->args[i];
     argv[s->nargs + 1] = NULL;
 
+#ifdef TG_FLAT
+    char lock[sizeof g_run_dir + sizeof s->id + 16];
+    snprintf(lock, sizeof lock, "%s/%s%s", g_run_dir, strchr(TG_FILE_APP_LOCK, '/') + 1, s->id);
+#endif
     TG_LOG(H, TG_INFO, "starting %s", s->run);
     pid_t pid = fork();
     if (pid == 0) {
@@ -252,6 +260,9 @@ static void launch(const slot_t *s, const char *by) {
         setsid();
         int nul = open("/dev/null", O_RDWR);
         if (nul >= 0) { dup2(nul, 0); dup2(nul, 1); dup2(nul, 2); }
+#ifdef TG_FLAT
+        if (*g_run_dir) tg_applock_take(lock);   /* how core.link knows it there */
+#endif
         execve(s->run, argv, envp);
         _exit(127);
     }
@@ -540,11 +551,10 @@ int tg_mod_init(const tg_host *host) {
     load_menu_file();
     H->service_register(TG_SERVICE_MENU, TG_MENU_VERSION, &g_api);
 
-    char run[256];
-    if (H->path(TG_PATH_KIND_RUN, NULL, run, sizeof run) >= 0) {
-        /* `run` is this module's run dir (run/menu/); the contract's name is relative to run/
+    if (H->path(TG_PATH_KIND_RUN, NULL, g_run_dir, sizeof g_run_dir) >= 0) {
+        /* g_run_dir is this module's run dir (run/menu/); the contract's name is relative to run/
          * and starts with "menu/" */
-        snprintf(g_launch, sizeof g_launch, "%s/%s", run, strchr(TG_FILE_LAUNCH, '/') + 1);
+        snprintf(g_launch, sizeof g_launch, "%s/%s", g_run_dir, strchr(TG_FILE_LAUNCH, '/') + 1);
         tg_request_drop(g_launch);   /* requests from before this UI */
         pthread_t t;
         pthread_attr_t a;

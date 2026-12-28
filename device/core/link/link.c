@@ -28,8 +28,8 @@
  * commit; its line is the answer's message, its log lines are Progress events while it runs.
  * Events: a subscriber hears when the session's state or a mod's settings changed, and gets the
  * log's new lines (an event thread per interface looks twice a second). Streams: a client's byte
- * streams to a mod that listens on run/<mod>/stream.sock (tg_stream.h), on channels 1-255 of its
- * connection.
+ * streams to a mod that listens on run/<mod>/stream.sock (tg_stream.h; on the Goggles N3 the mod
+ * connects), on channels 1-255 of its connection.
  *
  * Each interface (and the --socket client) is a connection of its own. Per connection: a reader
  * (opens the two endpoint files, ep1 host to goggles and ep2 goggles to host, tg-usbd holds ep0;
@@ -55,6 +55,9 @@
  * Host test builds (-DTG_HOST) put every device path under $TG_ROOT (tgc_path).
  */
 #include "link_internal.h"
+#ifdef TG_FLAT
+#include "tg_applock.h"
+#endif
 
 #define MAX_ENTRIES 32
 #define MAX_ARGS_TOTAL 12
@@ -131,7 +134,8 @@ static int load_entries(entry *e, int max) {
         char *dot = strrchr(x->mod, '.');          /* mod id: the entry id before its last '.' */
         if (dot) *dot = 0;
         snprintf(x->label, sizeof x->label, "%s", field[2]);
-        snprintf(x->run, sizeof x->run, "%s/%s", dir, field[5]);
+        if (field[5][0] == '/') tgc_path(x->run, sizeof x->run, field[5]);   /* flat /vendor exec (N3) */
+        else snprintf(x->run, sizeof x->run, "%s/%s", dir, field[5]);
     }
     fclose(f);
     return n;
@@ -217,6 +221,35 @@ static pid_t ready_pid(const char *mod) {
     return (pid_t)atoi(b);
 }
 
+/* A process core.menu started for this entry, from..to (0: no end), 0 if none: by its lock (tg_applock.h).
+ * Under enforcing (the N3) `runs` and find_pid see no program of the session, as `su` may not look at them. */
+static pid_t locked(const entry *x, pid_t from, pid_t to) {
+#ifdef TG_FLAT
+    char p[TGC_PATH_MAX], name[sizeof x->id + 32];
+    snprintf(name, sizeof name, "%s%s", TG_FILE_APP_LOCK, x->id);
+    tgc_join(p, sizeof p, TG_PATH_RUN, name);
+    return tg_applock_find(p, from, to);
+#else
+    (void)x; (void)from; (void)to;
+    return 0;
+#endif
+}
+
+/* Is pid, now, a process of this entry's program? */
+static int is_app(const entry *x, pid_t pid) {
+    return pid > 0 && (runs(pid, x->run) || locked(x, pid, pid) == pid);
+}
+
+/* `seen` (find_pid's answer) or, without one, a process that only its lock shows, other than `skip`: the one
+ * that says ready first. */
+static pid_t app_pid(const entry *x, pid_t seen, pid_t skip) {
+    if (seen) return seen;
+    pid_t rp = ready_pid(x->mod);
+    if (rp > 0 && rp != skip && locked(x, rp, rp) == rp) return rp;
+    pid_t p = skip > 1 ? locked(x, 1, skip - 1) : 0;
+    return p ? p : locked(x, skip + 1, 0);
+}
+
 /* ---- requests ------------------------------------------------------------------------------ */
 
 static int valid_arg(const char *a) {
@@ -265,7 +298,7 @@ static void do_launch(const tinkerglass_control_v1_Launch *l, response *r) {
         set_msg(r, tinkerglass_control_v1_Code_CODE_INVALID, "the arguments are too long");
         goto out;
     }
-    pid_t old = find_pid(x->run, 0);
+    pid_t old = app_pid(x, find_pid(x->run, 0), 0);
     if (old && !l->replace) {
         set_msg(r, tinkerglass_control_v1_Code_CODE_ALREADY_RUNNING, "%s is already running (pid %d)", x->id, (int)old);
         r->which_body = tinkerglass_control_v1_Response_launch_tag;
@@ -295,11 +328,11 @@ static void do_launch(const tinkerglass_control_v1_Launch *l, response *r) {
     int64_t deadline = tgc_mono_ms() + (wait ? wait : 3000);
     pid_t seen = 0;
     for (;;) {
-        pid_t skip = runs(old, x->run) ? old : 0;   /* the old one, while it is still taking its leave */
-        pid_t p = find_pid(x->run, skip);
+        pid_t skip = is_app(x, old) ? old : 0;   /* the old one, while it is still taking its leave */
+        pid_t p = app_pid(x, find_pid(x->run, skip), skip);
         if (p) seen = p;
         pid_t rp = ready_pid(x->mod);
-        if (rp > 0 && rp != old && runs(rp, x->run)) {
+        if (rp > 0 && rp != old && is_app(x, rp)) {
             r->which_body = tinkerglass_control_v1_Response_launch_tag;
             r->body.launch.pid = (uint32_t)rp;
             r->body.launch.ready = true;
@@ -311,7 +344,7 @@ static void do_launch(const tinkerglass_control_v1_Launch *l, response *r) {
             r->body.launch.pid = (uint32_t)p;
             goto out;
         }
-        if (seen && !p && !runs(seen, x->run)) {
+        if (seen && !p && !is_app(x, seen)) {
             set_msg(r, tinkerglass_control_v1_Code_CODE_FAILED, "%s exited during its start (its log is in run/%s/)",
                     x->id, x->mod);
             lg('W', "%s", r->message);
@@ -351,7 +384,7 @@ static void do_status(response *r) {
         tinkerglass_control_v1_App *a = &s->apps[s->apps_count++];
         snprintf(a->entry, sizeof a->entry, "%s", e[i].id);
         snprintf(a->label, sizeof a->label, "%s", e[i].label);
-        pid_t pid = pids[i];
+        pid_t pid = app_pid(&e[i], pids[i], 0);
         a->pid = (uint32_t)pid;
         a->ready = pid && ready_pid(e[i].mod) == pid;
     }

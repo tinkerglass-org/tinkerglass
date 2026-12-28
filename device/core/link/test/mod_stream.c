@@ -1,7 +1,8 @@
-/* A mod's side of a link stream through tg_stream.h, for link.test.ts (its own process: a mod
- * reads in its own time, not in the test's event loop).
+/* A mod's side of a link stream through tg_stream.h, for link.test.ts and link-flat.test.ts (its own
+ * process: a mod reads in its own time, not in the test's event loop).
  *   mod_stream <mod> timeout   accept with 200 ms to wait and nobody connecting: prints "timeout"
  *   mod_stream <mod> echo      one stream: sends back what arrives; prints "eof" at its end
+ *   mod_stream <mod> echoes    the same for every stream that comes, each in a thread of its own
  *   mod_stream <mod> flood     one stream: reads and drops what arrives, writes as fast as it can
  *   mod_stream <mod> full      its accept queue full (core.link's connect waits) until SIGUSR1; then
  *                              prints "closed" if core.link drops its connection within 2 s, else "open"
@@ -18,6 +19,27 @@ static void *drain(void *arg) {
     (void)arg;
     static char b[65536];
     while (read(g_c, b, sizeof b) > 0) {}
+    return NULL;
+}
+
+/* Sends back what arrives until the stream ends; -1 when it breaks off. */
+static int echo(int c) {
+    char b[65536];
+    ssize_t n;
+    while ((n = read(c, b, sizeof b)) > 0)
+        for (ssize_t off = 0; off < n;) {
+            ssize_t w = send(c, b + off, (size_t)(n - off), MSG_NOSIGNAL);
+            if (w <= 0) return -1;
+            off += w;
+        }
+    printf("eof\n");
+    return 0;
+}
+
+static void *echo_thread(void *arg) {
+    int c = (int)(intptr_t)arg;
+    echo(c);
+    close(c);
     return NULL;
 }
 
@@ -74,21 +96,17 @@ int main(int argc, char **argv) {
         printf(c < 0 && errno == ETIMEDOUT ? "timeout\n" : "connected\n");
         return 0;
     }
+    pthread_t t;
+    if (!strcmp(argv[2], "echoes"))
+        for (;;) {
+            int c = tg_stream_accept(ls, -1);
+            if (c < 0) { perror("tg_stream_accept"); return 1; }
+            if (pthread_create(&t, NULL, echo_thread, (void *)(intptr_t)c) == 0) pthread_detach(t);
+        }
     g_c = tg_stream_accept(ls, -1);
     if (g_c < 0) { perror("tg_stream_accept"); return 1; }
     static char b[65536];
-    if (!strcmp(argv[2], "echo")) {
-        ssize_t n;
-        while ((n = read(g_c, b, sizeof b)) > 0)
-            for (ssize_t off = 0; off < n;) {
-                ssize_t w = send(g_c, b + off, (size_t)(n - off), MSG_NOSIGNAL);
-                if (w <= 0) return 1;
-                off += w;
-            }
-        printf("eof\n");
-        return 0;
-    }
-    pthread_t t;
+    if (!strcmp(argv[2], "echo")) return echo(g_c) < 0;
     pthread_create(&t, NULL, drain, NULL);
     while (send(g_c, b, sizeof b, MSG_NOSIGNAL) > 0) {}
     return 0;

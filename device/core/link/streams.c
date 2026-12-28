@@ -2,6 +2,10 @@
 /* core.link: a client's byte streams to a mod (tg_stream.h), on channels 1-255 of its
  * connection. */
 #include "link_internal.h"
+#ifdef TG_FLAT
+#include <sys/random.h>
+#endif
+#include "tg_stream.h"
 
 /* ---- streams: a client's byte streams to a mod, on channels 1-255 of its connection --------- */
 
@@ -89,8 +93,27 @@ static void *pump(void *arg) {
     return NULL;
 }
 
-/* Host to mod (the reader's): never blocks. A mod that leaves its socket full (the buffer is
- * limits.link_stream_buffer) loses the stream, not the connection its client shares. */
+/* The mod's socket is full: 1 to try again (it may have read some of it), 0 to give the stream up. Only
+ * the N3 waits, limits.link_stream_stall_ms for a frame at most. Its kernel grants a quarter of
+ * limits.link_stream_buffer (net.core.wmem_max; the policy refuses `su` SO_SNDBUFFORCE), less than a
+ * large video frame, and ADB hands one over at once: a mod that does not run for a moment can lose its
+ * stream. This client's requests wait as long; another client has a connection of its own. */
+static int mod_reads_on(int fd, int64_t *since) {
+#ifdef TG_FLAT
+    int64_t now = tgc_mono_ms();
+    if (!*since) *since = now;
+    if (now - *since >= TG_LIMIT_LINK_STREAM_STALL_MS) return 0;
+    struct pollfd p = { .fd = fd, .events = POLLOUT };
+    poll(&p, 1, 5);                      /* writable means a quarter full at most: try again before that */
+    return 1;
+#else
+    (void)fd; (void)since;
+    return 0;
+#endif
+}
+
+/* Host to mod (the reader's): never blocks, but for mod_reads_on. A mod that leaves its socket full (the
+ * buffer is limits.link_stream_buffer) loses the stream, not the connection its client shares. */
 void stream_in(iface *f, int channel, const uint8_t *b, size_t n) {
     char why[96] = "";
     pthread_mutex_lock(&f->smu);
@@ -99,9 +122,11 @@ void stream_in(iface *f, int channel, const uint8_t *b, size_t n) {
         int fd = atomic_load(&s->fd);
         if (fd < 0 || s->channel != channel) continue;
         size_t done = 0;
+        int64_t full = 0;                /* since when */
         while (done < n) {
             ssize_t w = send(fd, b + done, n - done, MSG_DONTWAIT | MSG_NOSIGNAL);
             if (w < 0 && errno == EINTR) continue;
+            if (w < 0 && (errno == EAGAIN || errno == EWOULDBLOCK) && mod_reads_on(fd, &full)) continue;
             if (w <= 0) break;
             done += (size_t)w;
         }
@@ -129,8 +154,47 @@ static int free_channel(iface *f) {
     return 0;
 }
 
-/* Connects to the mod's socket; its pump starts once the answer is out (start_pump), so the
- * client knows the channel before its first frame. */
+#ifdef TG_FLAT
+/* The mod connects to this process: the one direction the policy of enforcing goggles leaves
+ * (tg_stream.h). A listening socket for this one stream, its name in the mod's pipe. The connection,
+ * or -1 with errno as from a connect(): ENOENT or ECONNREFUSED (nobody reads the pipe), ETIMEDOUT. */
+static int mod_connects(const char *path) {
+    int pipe = open(path, O_WRONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC);
+    if (pipe < 0) {
+        if (errno == ENXIO) errno = ECONNREFUSED;
+        return -1;
+    }
+    char name[TG_STREAM_NAME] = "";
+    uint64_t id;
+    struct sockaddr_un a;
+    int c = -1, e = 0, ls = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    if (ls < 0 || getrandom(&id, sizeof id, 0) != (ssize_t)sizeof id) e = errno;
+    else {
+        snprintf(name, sizeof name, "tg-stream-%016llx", (unsigned long long)id);
+        socklen_t al = tg_stream_address(name, &a);
+        if (bind(ls, (struct sockaddr *)&a, al) < 0 || listen(ls, 1) < 0) e = errno;
+        else if (write(pipe, name, sizeof name) != (ssize_t)sizeof name)
+            e = errno == EPIPE ? ECONNREFUSED : errno == EAGAIN ? ETIMEDOUT : errno;   /* full: it has not read for long */
+    }
+    /* a mod that does not get to its accept must not hold the connection's request worker */
+    for (int64_t end = tgc_mono_ms() + TG_LIMIT_LINK_STREAM_OPEN_MS; !e && c < 0;) {
+        int64_t left = end - tgc_mono_ms();
+        struct pollfd p[2] = { { .fd = ls, .events = POLLIN }, { .fd = pipe } };   /* the pipe's POLLERR: its reader is gone */
+        int r = left > 0 ? poll(p, 2, (int)left) : 0;
+        if (r < 0 && errno == EINTR) continue;
+        if (r <= 0) e = r ? errno : ETIMEDOUT;
+        else if (!p[0].revents && poll(p, 1, 0) <= 0) e = ECONNREFUSED;   /* asked again: it may connect, then close */
+        else if ((c = accept4(ls, NULL, NULL, SOCK_CLOEXEC)) < 0) e = errno;
+    }
+    if (ls >= 0) close(ls);
+    close(pipe);
+    errno = e;
+    return c;
+}
+#endif
+
+/* Connects to the mod's socket (TG_FLAT: has the mod connect); its pump starts once the answer is out
+ * (start_pump), so the client knows the channel before its first frame. */
 void do_stream_open(iface *f, const tinkerglass_control_v1_StreamOpen *q, response *r) {
     if (!tgc_valid_token(q->service, sizeof q->service - 1)) {
         set_msg(r, tinkerglass_control_v1_Code_CODE_INVALID, "StreamOpen needs a service (a mod id)");
@@ -159,8 +223,8 @@ void do_stream_open(iface *f, const tinkerglass_control_v1_StreamOpen *q, respon
     memset(&a, 0, sizeof a);
     a.sun_family = AF_UNIX;
     tgc_join(dir, sizeof dir, TG_PATH_RUN, q->service);
-    if (snprintf(a.sun_path, sizeof a.sun_path, "%s/%s", dir, TG_FILE_STREAM_SOCKET) >= (int)sizeof a.sun_path) {
-        set_msg(r, tinkerglass_control_v1_Code_CODE_IO, "the stream socket's path is too long: %s/%s", dir, TG_FILE_STREAM_SOCKET);
+    if (snprintf(a.sun_path, sizeof a.sun_path, "%s/%s", dir, TG_STREAM_FILE) >= (int)sizeof a.sun_path) {
+        set_msg(r, tinkerglass_control_v1_Code_CODE_IO, "the stream socket's path is too long: %s/%s", dir, TG_STREAM_FILE);
         return;
     }
     /* the instance the client launched is gone: whatever listens now is another one, and a mod
@@ -170,6 +234,10 @@ void do_stream_open(iface *f, const tinkerglass_control_v1_StreamOpen *q, respon
                 q->service, (unsigned)q->pid);
         return;
     }
+#ifdef TG_FLAT
+    int fd = mod_connects(a.sun_path);
+    int e = fd < 0 ? errno : 0;
+#else
     int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
     int e = fd < 0 ? errno : 0;
     if (fd >= 0) {
@@ -200,6 +268,7 @@ void do_stream_open(iface *f, const tinkerglass_control_v1_StreamOpen *q, respon
             if (fl >= 0) fcntl(fd, F_SETFL, fl & ~O_NONBLOCK);
         }
     }
+#endif
     if (fd < 0 || e != 0) {
         if (fd >= 0) close(fd);
         if (e == ENOENT || e == ECONNREFUSED)
@@ -211,8 +280,8 @@ void do_stream_open(iface *f, const tinkerglass_control_v1_StreamOpen *q, respon
         return;
     }
     if (q->pid) {
-        /* the listener's pid as of its listen(): a replaced instance that still listens is not
-         * the one the client launched */
+        /* the listener's pid as of its listen() (TG_FLAT: of the one that connected): a replaced
+         * instance that still listens is not the one the client launched */
         struct ucred cr = { 0 };
         socklen_t cl = sizeof cr;
         if (getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &cr, &cl) < 0 || cr.pid != (pid_t)q->pid) {

@@ -1436,7 +1436,9 @@ describe("core.link streams", { timeout: 120_000 }, () => {
     const mod = await fakeMod(r);
     const max = device.limits.link_streams_max;
     const open = await Promise.all(Array.from({ length: max }, () => l.openStream("demo")));
+    const t0 = Date.now();
     assert.equal(await code(l.openStream("demo")), Code.BUSY);
+    assert.ok(Date.now() - t0 < 150, "the limit is said at once: nothing to wait for");
     await open[0].close();
     const again = await l.openStream("demo");
     assert.ok(!open.some((s) => s.channel === again.channel), "a channel is not handed out again right away");

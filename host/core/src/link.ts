@@ -24,6 +24,8 @@ export const FRAME_HEADER = 8;
 export const PAYLOAD_MAX = contract.limits.link_payload_max;
 /** The most bytes of a stream in one frame. */
 export const STREAM_CHUNK = contract.limits.link_stream_chunk;
+/** How often openStream asks a busy mod again, and the pause before it. */
+const STREAM_RETRIES = 2, STREAM_RETRY_MS = 200;
 /** What a read of one transfer asks for: a whole stream frame, rounded up to bulk packets, and one more. */
 export const RECV_MAX = (Math.ceil((FRAME_HEADER + STREAM_CHUNK) / 512) + 1) * 512;
 /** The protocol this client speaks: the schema's highest. It talks only to a server of the same
@@ -469,10 +471,21 @@ export class ControlLink {
 
   /** A byte stream to `service` (a mod id) on this connection; the mod must be listening on its
    *  stream socket (tg_stream.h), so a bridge is launched first. `pid` (its Launch's): only that
-   *  instance may answer (Code.NOT_FOUND otherwise). */
+   *  instance may answer (Code.NOT_FOUND otherwise). A mod that is not at its accept yet (it still
+   *  ends an earlier client's stream) is asked again: on the Goggles N3 no accept queue holds the
+   *  stream for it, and each try waits limits.link_stream_open_ms there. */
   async openStream(service: string, pid = 0): Promise<LinkStream> {
     const what = `opening a stream to ${service}`;
-    const ch = reply(await this.ok({ $case: "streamOpen", value: { service, pid } }, what), "streamOpened")?.channel;
+    let r: Response;
+    for (let left = STREAM_RETRIES; ; left--) {
+      try { r = await this.ok({ $case: "streamOpen", value: { service, pid } }, what); break; }
+      catch (e) {
+        // this connection's own limit is BUSY, too, and waiting does not help there
+        if (!left || !(e instanceof LinkError) || e.code !== Code.BUSY || this.streams.size >= contract.limits.link_streams_max) throw e;
+      }
+      await new Promise((go) => setTimeout(go, STREAM_RETRY_MS));
+    }
+    const ch = reply(r, "streamOpened")?.channel;
     if (!ch) throw new LinkError(`${what}: no channel in the answer`);
     const s = this.streams.get(ch) ?? this.opening.find((x) => x.channel === ch);
     if (!s) throw new LinkError(`${what}: no channel in the answer`);

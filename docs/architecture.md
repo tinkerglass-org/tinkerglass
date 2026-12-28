@@ -121,6 +121,11 @@ serves with SELinux enforcing, as `su`: it may not execute the programs in `/ven
 `tgd` below `/data/tinkerglass/current`, and it can't read whether the `/cache` trigger is planted
 (`boot_trigger` is absent from the status). A start and everything that writes `/cache` goes to
 `/vendor/tg_tgd` through `dji_services` ([flatsession.ts](../host/core/src/flatsession.ts)).
+Nor may it look at a program of the session (`/proc/<pid>`). So core.menu locks one byte of
+`run/menu/app-<entry id>` for each program it starts there, at the offset of its pid
+([tg_applock.h](../device/runtime/common/tg_applock.h)): a record lock outlives the exec and ends with the
+process, so for a Launch and in the status a pid counts when it holds one, and an old `ready` or another
+entry's program doesn't. A program has to stay in the process it was started in. A mod's stream comes to it the other way round (below, "Streams").
 
 There is one set of files on the N3, replaced in place ([flatinstall.ts](../host/core/src/flatinstall.ts)).
 `flat.index` is removed first and written last: without it `tgd` leaves the stock menu alone and
@@ -172,7 +177,8 @@ GUI plane's blending, both of which only the UI process can do.
 The hub's socket: the policy lets `dji_domain` connect to its own Unix sockets and lets
 `dji_services` create socket files in `system_data_file` directories and execute its own
 binaries, so the hub can re-execute itself for its helper. The ADB shell's `su` may connect to
-`dji_services` only while permissive, which a session always is.
+`dji_services` only while permissive, which a session on the Goggles 3 always is. On the Goggles N3,
+which stay enforcing, only the other direction is open: `dji_services` may connect to `su`.
 
 ## Decisions
 
@@ -610,11 +616,21 @@ mod listens on `run/<mod>/stream.sock` ([tg_stream.h](../device/sdk/tg_stream.h)
 connects there (at most `limits.link_stream_open_ms`, 2 s, so a full accept queue cannot hold the
 worker) and answers `StreamOpened{channel}`. With a `pid` (the client's Launch answered it) it
 checks the listener's credentials (`SO_PEERCRED`) and refuses another process (`CODE_NOT_FOUND`):
-an older instance that still listens while the launched one starts never takes the stream. Bytes go both ways as they come, in frames of that
+an older instance that still listens while the launched one starts never takes the stream.
+On the Goggles N3 the policy refuses core.link that connection, so the mod makes it: it reads a named
+pipe, `run/<mod>/stream.pipe`, core.link listens on an abstract socket of its own, writes that name into
+the pipe and waits as long, and `tg_stream_accept` connects. The credentials are checked the same way.
+A pipe has no accept queue: a mod that is not at its accept within those 2 s gets no stream
+(`CODE_BUSY`; `openStream` in [link.ts](../host/core/src/link.ts) asks twice more, for a client that comes
+back before the mod is done with its last one), and one that has exited is noticed at once. Bytes go both ways as they come, in frames of that
 channel. A stream ends with `StreamClose`, when the mod closes its end, and with the
 connection; core.link never waits for a mod: it writes to the mod's socket without blocking
 (`limits.link_stream_buffer`, 1 MiB of socket buffer) and drops the stream when that is full
-(`StreamClosed` "the mod stopped reading"), so one stream can never hold up the requests. At most
+(`StreamClosed` "the mod stopped reading"), so one stream can never hold up the requests. The N3's kernel
+grants a quarter of that buffer (`net.core.wmem_max`), less than one large video frame, and over ADB a frame
+comes at once. So there core.link waits for a mod that has fallen behind, for at most `limits.link_stream_stall_ms`
+(500 ms) per frame, before it drops the stream. That client's requests wait as long; another client has a
+connection of its own. At most
 `limits.link_streams_max` (4) per connection; the client ends existing streams as soon as the
 reader sees its connection end. The goggles send stream frames first (video never waits behind
 answers or events; after `limits.link_streams_max` stream frames in a row a waiting control frame
