@@ -748,13 +748,13 @@ export class ControlLink {
     return { enabled: false, active: false, config: "", switching: false, ...reply(r, "usb"), message: r.message };
   }
 
-  /** A line in the goggles' log from this host (installs, who did what). */
   /** Set the goggles' clock (`tgd clock`): `utcMs` is taken as right when the server receives it.
    *  Throws with tgd's line when it is not set. */
   async setClock(utcMs: number, zoneMin: number, onProgress?: OnProgress): Promise<string> {
     return (await this.ok({ $case: "setClock", value: { utcMs: Math.round(utcMs), zoneMin } }, "setting the clock", TIMEOUTS.clock, onProgress)).message;
   }
 
+  /** A line in the goggles' log from this host (installs, who did what). */
   async journal(text: string): Promise<void> {
     await this.ok({ $case: "journal", value: { text: utf8Prefix(text.replace(/[\r\n]/g, " "), FIELD_MAX["journal.text"] - 1) } }, "journal");
   }
