@@ -54,6 +54,8 @@
  *    busy or a popup shows. Only the changed part of a frame is copied and redrawn.
  *  - DJI's double tap (doubletap.h): with the double_tap setting off, a tap
  *    no longer opens Real View; one that closes it still does.
+ *  - Loop DVR cleanup (dvrloop.h): with dvr_loop on, a dedicated thread keeps
+ *    at least dvr_loop_gb GB free on the SD card while recording.
  *
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
@@ -75,6 +77,7 @@
 #include <sys/eventfd.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
+#include <sys/statvfs.h>
 #include <sys/syscall.h>
 #include <sys/sysmacros.h>
 #include <time.h>
@@ -92,6 +95,7 @@
 #include "bgsupp.h"
 #include "badge.h"
 #include "doubletap.h"
+#include "dvrloop.h"
 #include "uisound.h"
 #include "cull.h"
 
@@ -901,6 +905,190 @@ static void badge_load(void) {
 
 /* ---- DJI's double tap (doubletap.h) ------------------------------------- */
 
+/* ---- Loop DVR cleanup (dvrloop.h) --------------------------------------- */
+
+static pthread_mutex_t g_dvr_mu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t g_dvr_cv;
+static int g_dvr_cv_ready;
+static int g_dvr_enabled;
+static int g_dvr_reserve_gb = 1;
+static unsigned g_dvr_cfg_seq;
+
+static void dvr_sync_init(void) {
+    pthread_condattr_t ca;
+    pthread_condattr_init(&ca);
+    pthread_condattr_setclock(&ca, CLOCK_MONOTONIC);
+    if (pthread_cond_init(&g_dvr_cv, &ca) == 0) g_dvr_cv_ready = 1;
+    pthread_condattr_destroy(&ca);
+}
+
+static void dvr_config_changed(void) {
+    char value[16];
+    int enabled = H->cfg_get(NULL, "dvr_loop", value, sizeof value) > 0 && dvr_parse_bool(value);
+    int gb = H->cfg_get(NULL, "dvr_loop_gb", value, sizeof value) > 0
+                 ? dvr_parse_gb(value, 1, 1, 16)
+                 : 1;
+    pthread_mutex_lock(&g_dvr_mu);
+    int changed = enabled != g_dvr_enabled || gb != g_dvr_reserve_gb;
+    if (changed) {
+        g_dvr_enabled = enabled;
+        g_dvr_reserve_gb = gb;
+        g_dvr_cfg_seq++;
+        TG_LOG(H, TG_INFO, "dvr loop: %s (reserve %d GB)", enabled ? "on" : "off", gb);
+        if (g_dvr_cv_ready) pthread_cond_signal(&g_dvr_cv);
+    }
+    pthread_mutex_unlock(&g_dvr_mu);
+}
+
+static void dvr_wait_ms(int64_t wait_ms, unsigned seen_seq) {
+    pthread_mutex_lock(&g_dvr_mu);
+    if (g_dvr_cfg_seq == seen_seq) {
+        if (!g_dvr_enabled) {
+            pthread_cond_wait(&g_dvr_cv, &g_dvr_mu);
+        } else if (wait_ms > 0) {
+            struct timespec ts;
+            clock_gettime(CLOCK_MONOTONIC, &ts);
+            ts.tv_sec += wait_ms / 1000;
+            ts.tv_nsec += (wait_ms % 1000) * 1000000L;
+            if (ts.tv_nsec >= 1000000000L) { ts.tv_sec++; ts.tv_nsec -= 1000000000L; }
+            pthread_cond_timedwait(&g_dvr_cv, &g_dvr_mu, &ts);
+        }
+    }
+    pthread_mutex_unlock(&g_dvr_mu);
+}
+
+static void *dvr_worker(void *arg) {
+    (void)arg;
+    if (!g_dvr_cv_ready) return NULL;
+    void **rm_inst = NULL;
+    int (*rm_state)(void *) = NULL;
+    int rm_resolved = 0;
+    unsigned last_seq = 0;
+    int was_rec_active = 0;
+    int64_t last_check_ms = 0;
+    uint64_t last_free_bytes = 0;
+    int have_last_free = 0;
+    int last_logged_result = -1;
+    const int64_t state_ms = TG_LIMIT_DVR_LOOP_STATE_MS;
+    const int64_t poll_ms = (int64_t)TG_LIMIT_DVR_LOOP_POLL_S * 1000;
+    const int64_t fallback_ms = (int64_t)TG_LIMIT_DVR_LOOP_FALLBACK_S * 1000;
+
+    for (;;) {
+        pthread_mutex_lock(&g_dvr_mu);
+        int enabled = g_dvr_enabled;
+        int gb = g_dvr_reserve_gb;
+        unsigned seq = g_dvr_cfg_seq;
+        pthread_mutex_unlock(&g_dvr_mu);
+
+        if (!enabled) {
+            last_seq = seq;
+            was_rec_active = 0;
+            have_last_free = 0;
+            last_logged_result = -1;
+            dvr_wait_ms(0, seq);
+            continue;
+        }
+
+        if (!rm_resolved) {
+            /* Resolve lazily without ever constructing RecordManager. */
+            rm_inst = (void **)dlsym(RTLD_DEFAULT, "_ZN13RecordManager9mInstanceE");
+            rm_state = (int (*)(void *))dlsym(RTLD_DEFAULT, "_ZN13RecordManager11getRecStateEv");
+            rm_resolved = 1;
+            if (!rm_inst || !rm_state)
+                TG_LOG(H, TG_WARN, "dvr loop: RecordManager symbols unavailable; using %ds fallback poll",
+                       TG_LIMIT_DVR_LOOP_FALLBACK_S);
+        }
+
+        int rec_known = rm_inst && rm_state;
+        int rec_active = 0;
+        if (rec_known && *rm_inst) {
+            int s = rm_state(*rm_inst);
+            rec_active = (s == 2 || s == 3);   /* STARTING or RECORDING */
+        }
+
+        int cfg_changed = seq != last_seq;
+        if (cfg_changed) {
+            last_seq = seq;
+            have_last_free = 0;
+            last_logged_result = -1;
+        }
+
+        int64_t now = mono_ms();
+        int64_t elapsed = last_check_ms > 0 ? now - last_check_ms : poll_ms;
+        uint64_t reserve_bytes = (uint64_t)gb * 1024ULL * 1024ULL * 1024ULL;
+        int free_dropped = 0;
+
+        if (!rec_known && !cfg_changed && elapsed >= fallback_ms) {
+            struct statvfs v;
+            uint64_t total = 0, freeb = 0;
+            if (dvr_is_mounted(TG_PATH_SDCARD_ROOT) &&
+                statvfs(TG_PATH_SDCARD_ROOT, &v) == 0 &&
+                dvr_space(&v, &total, &freeb) == 0) {
+                free_dropped = !have_last_free || (freeb < reserve_bytes && freeb < last_free_bytes);
+                last_free_bytes = freeb;
+                have_last_free = 1;
+            } else {
+                free_dropped = 1;   /* let dvr_loop_run report unmount/IO transition once */
+            }
+        }
+
+        dvr_sched_in sched = {
+            .enabled = enabled,
+            .rec_known = rec_known,
+            .rec_active = rec_active,
+            .was_rec_active = was_rec_active,
+            .config_changed = cfg_changed,
+            .elapsed_ms = elapsed,
+            .poll_ms = poll_ms,
+            .fallback_ms = fallback_ms,
+            .free_dropped = free_dropped,
+        };
+
+        if (dvr_should_check(&sched)) {
+            dvr_loop_cfg cfg = {
+                .sdcard_root = TG_PATH_SDCARD_ROOT,
+                .dcim_dir = TG_PATH_SDCARD_DCIM,
+                .reserve_bytes = reserve_bytes,
+                .min_age_s = TG_LIMIT_DVR_LOOP_MIN_AGE_S,
+                .max_delete = TG_LIMIT_DVR_LOOP_MAX_DELETE,
+                .require_mount = 1,
+                .now_wall = time(NULL),
+                .statvfs_fn = NULL,
+                .statvfs_ctx = NULL,
+            };
+            dvr_loop_report rep = dvr_loop_run(&cfg);
+            last_check_ms = now;
+            if (rep.result == DVR_OK_DELETED) {
+                last_free_bytes = rep.free_after;
+                have_last_free = 1;
+                last_logged_result = DVR_OK_DELETED;
+                TG_LOG(H, TG_INFO, "dvr loop: deleted %d video%s (%d sidecar%s), freed %llu MiB (free %llu -> %llu MiB), last %s",
+                       rep.deleted_videos, rep.deleted_videos == 1 ? "" : "s",
+                       rep.deleted_sidecars, rep.deleted_sidecars == 1 ? "" : "s",
+                       (unsigned long long)(rep.freed_bytes / (1024ULL * 1024ULL)),
+                       (unsigned long long)(rep.free_before / (1024ULL * 1024ULL)),
+                       (unsigned long long)(rep.free_after / (1024ULL * 1024ULL)),
+                       rep.last_path);
+            } else if (rep.result == DVR_OK_ENOUGH_SPACE) {
+                last_free_bytes = rep.free_after;
+                have_last_free = 1;
+                last_logged_result = DVR_OK_ENOUGH_SPACE;
+            } else if ((int)rep.result != last_logged_result) {
+                last_logged_result = (int)rep.result;
+                if (rep.err)
+                    TG_LOG(H, TG_WARN, "dvr loop: %s (%s)", dvr_result_name(rep.result), strerror(rep.err));
+                else
+                    TG_LOG(H, TG_WARN, "dvr loop: %s", dvr_result_name(rep.result));
+            }
+        }
+        was_rec_active = rec_active;
+        int64_t wait_ms = rec_known ? state_ms : fallback_ms;
+        if (rec_known && rec_active && poll_ms < wait_ms) wait_ms = poll_ms;
+        dvr_wait_ms(wait_ms, seq);
+    }
+    return NULL;
+}
+
 typedef long (*member_fn)(void *self);
 static member_fn g_real_vst_toggle, g_real_vlv_toggle;
 static void *(*g_vst_instance)(void);
@@ -945,6 +1133,7 @@ __attribute__((visibility("default"))) void tg_mod_changed(int what) {
     __atomic_store_n(&g_tap_allowed, allowed, __ATOMIC_RELAXED);
     int key = H->cfg_get(NULL, "console_key", value, sizeof value) > 0 && value[0] == '1';
     __atomic_store_n(&g_console_key, key, __ATOMIC_RELAXED);
+    dvr_config_changed();
     if (!g_nbsrc) return;
     badge_show mode = badge_show_of(H->cfg_get(NULL, "status_icons", value, sizeof value) >= 0 ? value : NULL);
     __atomic_store_n(&g_badge_mode, mode, __ATOMIC_RELAXED);
@@ -1591,6 +1780,7 @@ int tg_mod_init(const tg_host *host) {
     snprintf(g_ovl, sizeof g_ovl, "%s/%s", run, strchr(TG_FILE_OVERLAY, '/') + 1);
     snprintf(g_ovl_lock, sizeof g_ovl_lock, "%s/%s", run, strchr(TG_FILE_OVERLAY_LOCK, '/') + 1);
     badge_load();
+    dvr_sync_init();
     tg_mod_changed(TG_CHANGED_CONFIG);
     tap_hook();
 
@@ -1614,5 +1804,10 @@ int tg_mod_init(const tg_host *host) {
     int r = pthread_create(&t, &a, worker, NULL);
     pthread_attr_destroy(&a);
     if (r != 0) { TG_LOG(H, TG_ERROR, "no worker thread"); return -1; }
+    pthread_attr_init(&a);
+    pthread_attr_setdetachstate(&a, PTHREAD_CREATE_DETACHED);
+    int dr = pthread_create(&t, &a, dvr_worker, NULL);
+    pthread_attr_destroy(&a);
+    if (dr != 0) TG_LOG(H, TG_WARN, "dvr loop: no worker thread (%s)", strerror(dr));
     return 0;
 }
