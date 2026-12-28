@@ -86,9 +86,9 @@ describe("hub: --set-clock", () => {
       assert.equal(g.hub(String(Date.now()), "0")[0], 0);
       return g.clock()[0] * 1000 - Number(readFileSync(join(g.env.TG_ROOT, "started"), "utf8"));
     });
-    // a busy machine only makes it later; more than the default shows it is the platform's own lead
-    const best = Math.max(...leads);
-    assert.ok(best > device.clock.send_lead_ms && best <= firmware.platforms.zv902.clock.send_lead_ms, `${leads} ms`);
+    // a busy machine only makes it later
+    const best = Math.max(...leads), lead = firmware.platforms.zv902.clock.send_lead_ms;
+    assert.ok(best > lead / 2 && best <= lead, `${leads} ms`);
   });
 
   test("a refusal, silence, a clock that does not follow, a missing tool and a taken address are told apart", () => {

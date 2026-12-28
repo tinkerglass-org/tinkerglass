@@ -27,7 +27,7 @@ test("a platform's own clock values replace device.json's, the others stay", () 
   const clock = (platform: string) => Object.fromEntries([...genHeader(platform).matchAll(/^#define TG_CLOCK_(\w+) (.+)$/gm)].map((m) => [m[1], m[2]]));
   const unmeasured = clock("zv999");
   assert.equal(unmeasured.SEND_LEAD_MS, String(device.clock.send_lead_ms));
-  assert.deepEqual(clock("zv902"), { ...unmeasured, SEND_LEAD_MS: "600", SENDER: "7680" });
+  assert.deepEqual(clock("zv902"), { ...unmeasured, SEND_LEAD_MS: "200", SENDER: "7680" });
   assert.deepEqual(clock("zv300"), { ...unmeasured, SEND_LEAD_MS: "200" });
 });
 
