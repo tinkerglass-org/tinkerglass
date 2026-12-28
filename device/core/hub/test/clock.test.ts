@@ -72,8 +72,8 @@ describe("hub: --set-clock", () => {
     assert.ok(best > device.clock.send_lead_ms && best <= firmware.platforms.zv902.clock.send_lead_ms, `${leads} ms`);
   });
 
-  test("a refusal, silence, a clock that does not follow and a missing tool are told apart", () => {
-    for (const [tool, code] of [["refuse", 3], ["silent", 4], ["stuck", 4], ["none", 5]] as const) {
+  test("a refusal, silence, a clock that does not follow, a missing tool and a taken address are told apart", () => {
+    for (const [tool, code] of [["refuse", 3], ["silent", 4], ["stuck", 4], ["none", 5], ["taken", 6]] as const) {
       const g = goggles(tool), [status, said] = g.hub(String(WANTED), "60");
       assert.equal(status, code, tool);
       assert.match(String(said), /^clock: (?!set$)/);

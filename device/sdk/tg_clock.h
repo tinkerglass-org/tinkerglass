@@ -43,7 +43,7 @@ extern "C" {
 #define TG_CLOCK_REFUSED 3         /* the goggles answered no */
 #define TG_CLOCK_UNCONFIRMED 4     /* sent, but no answer or another time read back: may be set */
 #define TG_CLOCK_NOT_SENT 5        /* the program or DJI's tool could not be run */
-#define TG_CLOCK_BUSY 6            /* others were setting it all the while */
+#define TG_CLOCK_BUSY 6            /* others were setting it, or had the bus address: nothing was sent */
 
 static inline const char *tg_clock_strerror(int rc) {
     switch (rc) {
@@ -52,7 +52,7 @@ static inline const char *tg_clock_strerror(int rc) {
     case TG_CLOCK_REFUSED: return "the goggles refused the time";
     case TG_CLOCK_UNCONFIRMED: return "no confirmation; the time may be set";
     case TG_CLOCK_NOT_SENT: return "could not be sent";
-    case TG_CLOCK_BUSY: return "something else is setting the clock";
+    case TG_CLOCK_BUSY: return "the goggles are busy; nothing was sent";
     default: return "unknown result";
     }
 }

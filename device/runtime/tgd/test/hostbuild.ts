@@ -25,7 +25,7 @@ export function buildHostTgd(repo: string, out: string, platform?: string): void
 
 /** DJI's message tool as core.hub's clock program runs it, for fake goggles whose clock is
  *  $TG_ROOT/clock ("UTC_SECONDS ZONE_MIN", 1700000000 at UTC+2 to begin with); behaviour from
- *  $TG_TEST_TOOL: ok, silent, hang, refuse, stuck. */
+ *  $TG_TEST_TOOL: ok, silent, hang, refuse, stuck, taken (its bus address). */
 export function fakeClockTool(root: string, tool = true): void {
   const path = join(root, device.clock.tool);
   mkdirSync(dirname(path), { recursive: true });
@@ -40,6 +40,7 @@ b() { printf %d "0x$(echo "$p" | cut -c"$1")"; }
 [ "$TG_TEST_TOOL" = silent ] && exit 0
 [ "$TG_TEST_TOOL" = hang ] && exec sleep 30 >&- 2>&-
 [ "$TG_TEST_TOOL" = refuse ] && { printf 'Resp message, len 1\\n e0 \\n'; exit 0; }
+[ "$TG_TEST_TOOL" = taken ] && { printf 'duss_event_send_sync_v2() error: -1007\\noperation fail, error: -1007\\n'; exit 255; }
 year=$(printf %d "0x$(echo "$p" | cut -c3-4)$(echo "$p" | cut -c1-2)")
 zone=$(printf %d "0x$(echo "$p" | cut -c17-18)$(echo "$p" | cut -c15-16)"); [ "$zone" -gt 32767 ] && zone=$((zone - 65536))
 local=$(date -u -d "$year-$(b 5-6)-$(b 7-8) $(b 9-10):$(b 11-12):$(b 13-14)" +%s)
