@@ -1,0 +1,136 @@
+{
+  "schema": 3,
+  "sdk": "^1.6.0",
+  "id": "head_gestures",
+  "name": "Head Gestures",
+  "version": "0.1.1",
+  "summary": "Hands-free 100 Hz IMU head gestures for live Telemetry HUD, DVR recording, Quick Mute, Real View, and Console.",
+  "description": "Uses the DJI Goggles 3 built-in 6-axis IMU (100 Hz via core.hub) to trigger hands-free cockpit actions with deliberate head gestures — keeping both hands on the transmitter sticks. By default, a safe double-turn left opens a translucent theme-aware Telemetry HUD overlay (goggles battery & pack temp, CPU/RF thermals, fan RPM, microSD free space, armed/flight timer, and live yaw/pitch tape), and a double-turn right starts or stops goggles DVR recording. Also supports Quick Mute, Real View (disarmed digital only), and Open Console (disarmed only), with live-adjustable threshold angle, Hold/Single/Double modes, and HUD position. Note: shares the MCU attitude bus (test:3) with DJI's stock Head Tracking — toggle Head Gestures off from its menu page before flying Avata 2 native Head Tracking.",
+  "authors": [
+    { "name": "perico85", "github": "https://github.com/perico85" }
+  ],
+  "license": "AGPL-3.0-or-later",
+  "platforms": { "zv902": "1.0.1600" },
+  "requires": { "core.hub": "^1.0.0", "core.display": "^1.2.0" },
+  "default": false,
+  "maturity": "beta",
+  "capabilities": [
+    "subscribes to the goggles' 100 Hz head IMU through core.hub while active (releases it immediately when toggled off)",
+    "draws a temporary translucent Telemetry HUD and action toast through core.display's overlay card without stealing buttons",
+    "reads goggles battery, CPU/RF temperature, fan speed, microSD free space, and DJI OSD connected/armed/recording status",
+    "toggles goggles DVR recording (RecordManager), buzzer Quick Mute, Real View (disarmed digital only, VirtualLvManager + VstManager), or the tinkerglass console (disarmed only) on deliberate head gestures",
+    "runs its IMU detector and HUD renderer in a separate background process managed by a toggle switch on its mod page"
+  ],
+  "build": {
+    "preload": {
+      "src": ["head_gestures.c"],
+      "libs": ["dl"]
+    },
+    "bins": {
+      "head_gestures_daemon": {
+        "src": ["head_gestures_daemon.c"],
+        "use": ["ui"],
+        "libs": ["m"]
+      }
+    }
+  },
+  "menu": [
+    {
+      "label": "Head Gestures",
+      "subtitle": "100 Hz IMU hands-free actions (off for DJI Head Tracking)",
+      "run": "head_gestures_daemon",
+      "args": ["toggle"],
+      "priority": 240,
+      "kind": "toggle",
+      "state": "head_gestures/daemon.state"
+    }
+  ],
+  "config": {
+    "auto_start": {
+      "type": "bool",
+      "label": "Start on boot",
+      "default": true,
+      "live": true,
+      "help": "Start Head Gestures automatically when the goggles session starts. Turn off (or use the switch above) when using DJI's stock Head Tracking."
+    },
+    "left_action": {
+      "type": "enum",
+      "label": "Turn left action",
+      "default": "Telemetry HUD",
+      "options": ["Off", "Telemetry HUD", "Toggle Record", "Quick Mute", "Real View", "Open Console"],
+      "live": true,
+      "help": "Action triggered by a deliberate turn to the left. Real View and Open Console are automatically blocked while the aircraft is armed."
+    },
+    "right_action": {
+      "type": "enum",
+      "label": "Turn right action",
+      "default": "Toggle Record",
+      "options": ["Off", "Telemetry HUD", "Toggle Record", "Quick Mute", "Real View", "Open Console"],
+      "live": true,
+      "help": "Action triggered by a deliberate turn to the right. Toggle Record starts or stops the goggles' 1080p DVR."
+    },
+    "nod_action": {
+      "type": "enum",
+      "label": "Tilt up action",
+      "default": "Off",
+      "options": ["Off", "Telemetry HUD", "Toggle Record", "Quick Mute", "Real View", "Open Console"],
+      "live": true,
+      "help": "Optional action triggered by tilting the head upward past the threshold."
+    },
+    "trigger_mode": {
+      "type": "enum",
+      "label": "Trigger mode",
+      "default": "Double gesture",
+      "options": ["Double gesture", "Hold (0.6 s)", "Single flick"],
+      "live": true,
+      "help": "Double gesture (recommended): two deliberate turns within 1.5 s — prevents accidental triggers while flying. Hold: keep head turned for 0.6 s. Single flick: one quick glance and return."
+    },
+    "angle_deg": {
+      "type": "int",
+      "label": "Trigger angle",
+      "default": 35,
+      "min": 20,
+      "max": 55,
+      "step": 5,
+      "unit": "°",
+      "live": true,
+      "help": "Yaw angle (degrees from neutral center) needed to register a turn. Pitch tilt uses 80 % of this angle."
+    },
+    "hud_seconds": {
+      "type": "int",
+      "label": "HUD duration",
+      "default": 5,
+      "min": 2,
+      "max": 15,
+      "step": 1,
+      "unit": "s",
+      "live": true,
+      "help": "Seconds the Telemetry HUD stays visible before auto-hiding (triggering again hides it early)."
+    },
+    "hud_position": {
+      "type": "enum",
+      "label": "HUD position",
+      "default": "Top center",
+      "options": ["Top center", "Bottom center", "Top left", "Top right"],
+      "live": true,
+      "help": "Where the translucent Telemetry HUD card appears on screen."
+    },
+    "beep_feedback": {
+      "type": "bool",
+      "label": "Confirmation chime",
+      "default": true,
+      "live": true,
+      "help": "Play a subtle click through the goggles buzzer (using your active Sounds pack) whenever a gesture triggers."
+    }
+  },
+  "home": {
+    "order": 35,
+    "glyph": "settings",
+    "idle": "Off",
+    "hint": "100 Hz IMU hands-free actions",
+    "card": true,
+    "footer": "Gestures",
+    "pills": ["settings"]
+  },
+  "page": { "status": true }
+}
