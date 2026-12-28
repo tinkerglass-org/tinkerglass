@@ -144,6 +144,8 @@ Newest first.
   a crash points at (`tg status`, the app), and no longer writes the stock menu's output to flash without
   end. `tg logs --since=session` works there.
 - `tg reboot`, `tg shutdown` and the Settings app's reboot and switch-off work on the Goggles N3.
+- `tg status` and the app say when the Goggles N3 have lost their start at power-on (a power-on that was
+  cut short); until now they showed it as on. `tg boot on` or the app's switch brings it back.
 - Restarting the mods and settings that need a restart take effect on the Goggles N3: a running session
   reloads its UI.
 - Background runs on the Goggles N3.

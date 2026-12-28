@@ -17,7 +17,8 @@ int boot_mode_skip(char *why, size_t n);
 /* 1 when both trigger files are present, intact and carry our command. */
 int boot_trigger_present(void);
 /* 0 when this domain may not read the trigger files (the ADB shell where SELinux stays enforcing:
- * /cache is cache_file); boot_trigger_present() then says nothing. */
+ * /cache is cache_file); boot_trigger_present() then says nothing. A missing command shows even
+ * there, if it may search the folder: 1, and boot_trigger_present() is 0. */
 int boot_trigger_readable(void);
 /* Plant (merge) both files for the next boot and verify them by reading back.
  * 0 ok, -1 with a reason in the log, BOOT_TRIGGER_FOREIGN when a saved command

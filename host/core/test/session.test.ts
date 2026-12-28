@@ -92,6 +92,7 @@ test("boot start state: off, on, paused (ladder, firmware update, wiped hook), u
   assert.match(bootStartPause(st({ armed: true, attempts: 2 }))!, /two starts/);
   assert.equal(bootStartState(st({ armed: true, build: { current: "b2", installed: "b1" } }), true), "paused");
   assert.equal(bootStartState(st({ armed: true, boot_trigger: false }), true), "paused");
+  assert.equal(bootStartState(st({ armed: true, boot_trigger: null }), true), "on", "unknown: not readable");
   assert.equal(bootStartState(st({ armed: true, tree: "/data/tinkerglass/run has mode 755, not 775" }), true), "on");
 });
 

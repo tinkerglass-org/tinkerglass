@@ -36,6 +36,8 @@ test("status: a failed or killed boot start and a crash are said", () => {
   const text = statusText(status({ armed: true, attempts: 1, last_crash: "x; suspect=qol; y" }), fw);
   assert.match(text, /^ {2}boot start {2}● armed, 1\/2 failed starts$/m);
   assert.match(text, /^── Attention ─+\n {2}! the last crash points at qol$/m);
+  assert.match(statusText(status({ armed: true, boot_trigger: false }), fw), /^ {2}boot start {2}● armed, 0\/2 failed starts\n {14}NO TRIGGER planted: tg boot on$/m);
+  assert.doesNotMatch(statusText(status({ armed: true, boot_trigger: null }), fw), /TRIGGER/, "unknown: not readable");
 });
 
 test("status: not installed, and many mods fill columns within the width", () => {

@@ -219,7 +219,8 @@ int boot_trigger_readable(void) {
     char bp[TGC_PATH_MAX], tp[TGC_PATH_MAX];
     block_path(bp, sizeof bp);
     tag_path(tp, sizeof tp);
-    return !((access(bp, R_OK) < 0 && errno == EACCES) || (access(tp, R_OK) < 0 && errno == EACCES));
+    if (access(bp, R_OK) < 0) return errno != EACCES;   /* no command: no trigger, whatever the tag file says */
+    return !(access(tp, R_OK) < 0 && errno == EACCES);
 }
 
 int boot_trigger_ensure(void) {

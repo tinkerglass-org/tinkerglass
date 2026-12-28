@@ -118,9 +118,10 @@ it is built with `TG_FLAT` (the contract header of a platform with `install_flat
 without `install.c` and `selinux.c`, and `index.c` reads `flat.index`. The N3 has no tinkerglass USB mode,
 so hosts use the server they push over ADB (`tinkerglass_link --socket`, a build for this layout). It
 serves with SELinux enforcing, as `su`: it may not execute the programs in `/vendor`, so it runs a copy of
-`tgd` below `/data/tinkerglass/current`, and it can't read whether the `/cache` trigger is planted
-(`boot_trigger` is absent from the status). A start and everything that writes `/cache` goes to
-`/vendor/tg_tgd` through `dji_services` ([flatsession.ts](../host/core/src/flatsession.ts)).
+`tgd` below `/data/tinkerglass/current`, and it can't read the `/cache` trigger: it sees when there is
+none, but not whether one that is there is ours (`boot_trigger` is then absent from the status). A start
+and everything that writes `/cache` goes to `/vendor/tg_tgd` through `dji_services`
+([flatsession.ts](../host/core/src/flatsession.ts)).
 
 There is one set of files on the N3, replaced in place ([flatinstall.ts](../host/core/src/flatinstall.ts)).
 `flat.index` is removed first and written last: without it `tgd` leaves the stock menu alone and

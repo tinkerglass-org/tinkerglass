@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { device, firmwareInfo } from "../../../../host/core/src/contract.ts";
@@ -163,6 +163,24 @@ test("an index of another layout, SDK or with files elsewhere is refused", () =>
     assert.match(error((t) => t.replace("file vendor /vendor/tg_demo.so", `file vendor ${path}`)), /bad path/, path);
   assert.match(error((t) => t.replace("preload /vendor/tg_loader.so lib/loader.so\n", "")), /first preload must be the loader/);
   assert.match(error((t) => t.replace(/^file vendor \/vendor\/tg_demo\.so .*\n/m, "")), /not in files/);
+});
+
+test("the status without the right to read the trigger (the ADB shell of an enforcing N3): a lost one still shows", (t) => {
+  if (process.getuid?.() === 0) return t.skip("root reads files whatever their permissions");
+  const g = goggles(), trigger = () => g.tgd("status").boot_trigger, dir = join(g.dir, device.paths.cache_dir);
+  const [command, tag] = [device.files.cache_block, device.files.cache_tag].map((f) => join(dir, f));
+  g.tgd("arm");
+  assert.equal(trigger(), true);
+  for (const path of [command, tag]) chmodSync(path, 0);
+  assert.equal(trigger(), "not readable");
+  chmodSync(dir, 0);
+  const closed = trigger();
+  chmodSync(dir, 0o700);
+  assert.equal(closed, "not readable", "not even whether there is one");
+  rmSync(command);   // consumed; the stock reader leaves a tag file without our entry
+  assert.equal(trigger(), false);
+  rmSync(tag);
+  assert.equal(trigger(), false);
 });
 
 test("a crash names the mod of a flat library; boot start pauses after the limit", async () => {
