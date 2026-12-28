@@ -2,14 +2,15 @@
 /*
  * clock.c — `tinkerglass_hub --set-clock`: the one place on the goggles that sets their clock.
  *
- * Programs call it through device/sdk/tg_clock.h, hosts on the Goggles 3 through the control link's
- * shell (the N3's server may not run it; hosts send the message over USB there). It runs once and
- * exits, with or without a hub running: nothing starts the hub on the N3.
+ * Programs call it through device/sdk/tg_clock.h, hosts through `tgd clock`: the control link's
+ * SetClock on the Goggles 3, dji_services on the N3 (its server's domain may not send the message).
+ * It runs once and exits, with or without a hub running.
  *
  * Only DJI's "set date" message reaches the clock that keeps the time while the goggles are off
  * (contract "clock"). It goes out through DJI's own tool as test/diag, which worked on the N3
  * (fw 01.00.0900). The bus takes one client per address and the IMU helper has that one, so on the
- * Goggles 3 the tool is test/0 instead (contract "sender", measured there: docs/safety.md).
+ * Goggles 3 the tool is test/0 instead (contract "sender", measured there: docs/safety.md). The N3
+ * keeps test/diag, as test/0 was never tried on it: during head tracking a set is TG_CLOCK_BUSY.
  */
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE
