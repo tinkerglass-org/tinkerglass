@@ -17,6 +17,7 @@
 #endif
 #include <dlfcn.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <pthread.h>
 #include <signal.h>
 #include <stdarg.h>
@@ -307,7 +308,8 @@ __attribute__((constructor)) static void tg_loader_init(void) {
     tgc_join(g_crash_path, sizeof g_crash_path, TG_PATH_RUN, TG_FILE_CRASH);
     tgc_join(g_bc_path, sizeof g_bc_path, TG_PATH_RUN, TG_FILE_BREADCRUMB);
     const char *exp = getenv("TG_EXPECT");
-    if (exp) g_expected = atoi(exp);
+    long n;
+    if (exp && tgc_parse_long(exp, &n) && n >= 0 && n <= INT_MAX) g_expected = (int)n;
 
     const char *pl = getenv("LD_PRELOAD");
     char list[4096];

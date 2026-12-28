@@ -153,7 +153,7 @@ test("help: a command's page and the groups; the old top-level names are gone", 
 });
 
 test("options that exclude each other, and numbers outside their choices, are usage errors", () => {
-  for (const args of [["dev", "proto", "--ts-only", "--check-bump"], ["dev", "snap", "--scale=3"], ["screencast", "--scale", "x"]]) {
+  for (const args of [["dev", "proto", "--ts-only", "--check-bump"], ["dev", "snap", "--scale=3"], ["ui", "state", "--scale=3"], ["screencast", "--scale", "x"]]) {
     const r = tg(...args, "--json");
     assert.equal(r.status, 1, args.join(" "));
     assert.equal(JSON.parse(r.stdout).ok, false);

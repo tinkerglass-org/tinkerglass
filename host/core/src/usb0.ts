@@ -29,15 +29,24 @@ const POLL_MS = 500;
 const bytes = (data: BufferSource) => data instanceof ArrayBuffer ? new Uint8Array(data) : new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
 
 function usb0Device(ops: Usb0Ops, info: Usb0Info): USBDevice {
-  let opened = false, configuration: USBConfiguration | undefined = info.configurations[0];
+  let opened = false, closing: Promise<void> | null = null, configuration: USBConfiguration | undefined = info.configurations[0];
   const { path } = info;
   const device = {
     vendorId: info.vendorId, productId: info.productId, productName: info.productName, serialNumber: info.serialNumber,
     configurations: info.configurations,
     get opened() { return opened; },
     get configuration() { return configuration; },
-    async open() { if (!opened) { await ops.open(path); opened = true; } },
-    async close() { if (opened) { opened = false; await ops.close(path); } },
+    async open() {
+      if (closing) await closing;
+      if (!opened) { await ops.open(path); opened = true; }
+    },
+    async close() {
+      if (closing) return closing;
+      if (!opened) return;
+      closing = ops.close(path);
+      try { await closing; opened = false; }
+      finally { closing = null; }
+    },
     async selectConfiguration(value: number) {
       const next = info.configurations.find((c) => c.configurationValue === value);
       if (!next) throw new Error(`no USB configuration ${value}`);

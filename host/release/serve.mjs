@@ -18,7 +18,7 @@ if (!existsSync(root)) { console.error("no site folder next to serve.mjs: unzip 
 createServer((req, res) => {
   let p;
   try { p = normalize(join(root, decodeURIComponent((req.url ?? "/").split("?")[0]))); } catch { res.writeHead(400).end(); return; }
-  if (!p.startsWith(root.slice(0, -1))) { res.writeHead(403).end(); return; }
+  if (!p.startsWith(root)) { res.writeHead(403).end(); return; }
   if (existsSync(p) && statSync(p).isDirectory()) p = join(p, "index.html");
   if (!existsSync(p) && existsSync(`${p}.html`)) p = `${p}.html`;
   if (!existsSync(p)) { res.writeHead(404).end("not found"); return; }

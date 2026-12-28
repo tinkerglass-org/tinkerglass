@@ -121,7 +121,7 @@ static int read_receipt(const char *dir, const char *id, char previous[96]) {
         strlen(token) != 32 || strcmp(mode, "vendor") || strcmp(installed, dir) || (id && strcmp(id, token))) return 0;
     if (!strcmp(prev, "-")) prev[0] = 0;
     else if (prev[0] != 'v' || !tgc_valid_token(prev, 95)) return 0;
-    if (previous) strcpy(previous, prev);
+    if (previous) snprintf(previous, sizeof prev, "%s", prev);
     return 1;
 }
 
@@ -387,7 +387,7 @@ int cmd_commit(const char *stage_arg, const char *forced_id) {
      * target, else current; none for an identical retry of a settled one. Without a receipt for
      * current its target is unknown, so no other version is deleted. */
     int identical = !strcmp(old, dirname), known = !old[0] || read_receipt(old, NULL, prev);
-    if (!identical && (!prev[0] || !strcmp(prev, dirname))) strcpy(prev, old);
+    if (!identical && (!prev[0] || !strcmp(prev, dirname))) snprintf(prev, sizeof prev, "%s", old);
 
     tgc_log('I', "tgd", "commit %s (%d files, %lld KB)", dirname, x.nfiles, total / 1024);
     if (vendor_rw() < 0) { idx_free(&x); vendor_ro(); return tgd_fail("cannot remount /vendor read-write"); }
@@ -520,7 +520,11 @@ int cmd_rollback(const char *from, const char *id, const char *to) {
     if (x.rc[0]) snprintf(rcsrc, sizeof rcsrc, "%s/%s/%s", root, other, x.rc);
     idx_free(&x);
     if (strcmp(indexed, other)) return tgd_fail("index does not match rollback target %s", other);
-    if (from && tgd_stop_to_stock() < 0) return tgd_fail("session did not stop");
+    if (from) {
+        int stopped = tgd_stop_to_stock();
+        if (stopped == -1) { int e = errno; return tgd_fail("cannot request session stop: %s", strerror(e)); }
+        if (stopped == -2) return tgd_fail("session did not stop");
+    }
     if (vendor_rw() < 0) { vendor_ro(); return rollback_result(0, cur, "cannot remount /vendor read-write"); }
     /* the target's own boot rc, as its commit published it: the replaced version's may not fit it */
     int rc_ready = prepare_rc(rcsrc[0] ? rcsrc : NULL);
@@ -580,7 +584,9 @@ static int rm_vendor_tree(const char *root, int *left) {
 int cmd_uninstall(int purge) {
     if (lock_vendor() < 0) return tgd_fail("cannot lock /vendor: %s", strerror(errno));
     if (tgd_in_ram_try()) return tgd_fail(TGD_RAM_TRY);
-    if (tgd_stop_to_stock() < 0) return tgd_fail("session did not stop");
+    int stopped = tgd_stop_to_stock();
+    if (stopped == -1) { int e = errno; return tgd_fail("cannot request session stop: %s", strerror(e)); }
+    if (stopped == -2) return tgd_fail("session did not stop");
 
     char root[TGC_PATH_MAX];
 

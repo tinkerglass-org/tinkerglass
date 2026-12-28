@@ -153,8 +153,8 @@ static void answer_screencap(tg_ui *ui) {
     if (access(req, F_OK) != 0) return;
     long n = tgc_read(req, buf, sizeof buf);
     unlink(req);
-    int s = n > 0 ? atoi(buf) : 1;
-    if (s != 2 && s != 4) s = 1;
+    long scale;
+    int s = n > 0 && tgc_parse_long(buf, &scale) && (scale == 2 || scale == 4) ? (int)scale : 1;
     int w = TG_UI_W / s, h = TG_UI_H / s;
     uint32_t *o = malloc((size_t)w * h * 4);
     if (!o) return;
@@ -369,7 +369,7 @@ static int display_send(tg_ui *ui, unsigned char what) {
     char path[TGC_PATH_MAX];
     tgc_join(path, sizeof path, TG_PATH_RUN, TG_FILE_UI_SOUND_SOCKET);
     if (strlen(path) >= sizeof a.sun_path) { errno = ENAMETOOLONG; return 0; }
-    strcpy(a.sun_path, path);
+    snprintf(a.sun_path, sizeof a.sun_path, "%s", path);
     if (ui->sound_fd < 0) {
         ui->sound_fd = socket(AF_UNIX, SOCK_DGRAM, 0);
         if (ui->sound_fd >= 0 &&

@@ -592,7 +592,7 @@ export function createProxy(options: ProxyOptions = {}): Proxy {
         beforeUpstream();
         const upstream = await ref.forge.release(ref.path);
         try { checkTag(upstream.tag); } catch { throw new ProxyError(422, "release tag is not a stable SemVer version"); }
-        const rows = await resolve(ref, upstream.tag, true, beforeUpstream, upstream);
+        await resolve(ref, upstream.tag, true, beforeUpstream, upstream);
         return jsonResponse(200, { tag: upstream.tag, repo: await view(ref.key) });
       }
       if (tail.length === 2 && tail[0] === "releases") {

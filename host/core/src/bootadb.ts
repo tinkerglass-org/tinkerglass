@@ -9,6 +9,7 @@
 // Script per the OpenDJI/analog-n3 findings (TamairNV/analog-n3, findings/root-and-security):
 // free port 5037, root seclabel, then the USB composition through a `none` phase — a direct
 // switch to the adb composition does not rebind the gadget (verified on real hardware).
+import { shq } from "./device.ts";
 import type { ServiceRunner } from "./vendorpush.ts";
 
 export const BOOT_ADB_FILE = "/data/dji/tg-adb.sh";
@@ -22,10 +23,6 @@ export const BOOT_ADB_SCRIPT = [
   "sleep 1",
   "setprop sys.usb.config rndis,mass_storage,bulk,acm,adb",
 ];
-
-function shq(s: string): string {
-  return "'" + s.replace(/'/g, "'\\''") + "'";
-}
 
 /** The idempotent command that appends `line` to the file unless it is already there. */
 export function bootAdbLineCommand(file: string, line: string): string {

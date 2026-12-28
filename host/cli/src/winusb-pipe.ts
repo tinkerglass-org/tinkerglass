@@ -97,7 +97,11 @@ function wrapHandle(h: WinUsbHandle, epIn: number, epOut: number, packetSize: nu
       if (closed) return Promise.reject(new LinkError("USB write: closed"));
       inFlight++;
       // a write queued behind others may come after close(): it must not reach the handle then
-      const write = (b: Uint8Array) => closed ? Promise.reject(new LinkError("USB write: closed")) : h.write(epOut, b);
+      const write = async (b: Uint8Array) => {
+        if (closed) throw new LinkError("USB write: closed");
+        const n = await h.write(epOut, b);
+        if (n !== b.length) throw new LinkError(`USB write: short write (${n}/${b.length})`);
+      };
       const sent = writes.then(async () => {
         await write(data);
         if (data.length % packetSize === 0) await write(new Uint8Array(0));

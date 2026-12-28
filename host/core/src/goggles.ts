@@ -42,6 +42,7 @@ const LOG = `${contract.paths.log}/${contract.files.log}`;
 
 /** The last `lines` lines of text (a power cut can leave NUL bytes in a log: dropped). */
 function lastLines(text: string, lines: number): string {
+  if (lines <= 0) return "";
   const all = text.replace(/\0/g, "").split("\n");
   if (all.at(-1) === "") all.pop();
   return all.slice(-lines).join("\n");

@@ -381,7 +381,7 @@ static int lease_read(void) {
     if (fd >= 0) { ssize_t r = pread(fd, b, sizeof b - 1, 0); if (r > 0) b[r] = 0; close(fd); }
     int alpha = 0;
     const char *a = strstr(b, "alpha=");
-    if (a) { alpha = atoi(a + 6); if (alpha < 0) alpha = 0; if (alpha > 255) alpha = 255; }
+    if (a) { long v = strtol(a + 6, NULL, 10); alpha = v < 0 ? 0 : v > 255 ? 255 : (int)v; }
     unsigned claim[MAX_CLAIM];
     int n = 0;
     const char *k = strstr(b, "keys=");
@@ -1317,9 +1317,10 @@ static int read_scale(void) {
     char buf[16] = "";
     int fd = open(g_req, O_RDONLY | O_CLOEXEC);
     if (fd >= 0) { ssize_t r = read(fd, buf, sizeof buf - 1); if (r > 0) buf[r] = 0; close(fd); }
-    int s = atoi(buf);
+    long s;
+    if (!tgc_parse_long(buf, &s)) return 1;
     static const int ok[] = TG_LIMIT_SCREENCAP_SCALES;
-    for (int i = 0; i < TG_LIMIT_SCREENCAP_SCALES_COUNT; i++) if (s == ok[i]) return s;
+    for (int i = 0; i < TG_LIMIT_SCREENCAP_SCALES_COUNT; i++) if (s == ok[i]) return ok[i];
     return 1;
 }
 

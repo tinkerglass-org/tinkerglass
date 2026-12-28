@@ -248,13 +248,13 @@ static void read_version(reading_t *r) {
 /* minutes: the row changes once a minute, not at every refresh */
 static void read_uptime(reading_t *r) {
     char p[TGC_PATH_MAX], b[64];
-    if (tgc_read(tgc_path(p, sizeof p, "/proc/uptime"), b, sizeof b) < 0) { strcpy(r->value, "Unknown"); return; }
+    if (tgc_read(tgc_path(p, sizeof p, "/proc/uptime"), b, sizeof b) < 0) { snprintf(r->value, sizeof r->value, "Unknown"); return; }
     long t = (long)atof(b), d = t / 86400, h = (t % 86400) / 3600, m = (t % 3600) / 60;
     if (d) snprintf(r->value, sizeof r->value, "%ldd %ldh %ldm", d, h, m);
     else if (h) snprintf(r->value, sizeof r->value, "%ldh %ldm", h, m);
     else if (m) snprintf(r->value, sizeof r->value, "%ldm", m);
-    else strcpy(r->value, "Under a minute");
-    strcpy(r->detail, "Since the goggles started");
+    else snprintf(r->value, sizeof r->value, "Under a minute");
+    snprintf(r->detail, sizeof r->detail, "Since the goggles started");
 }
 
 /* the share of time all cores were busy (not idle, not waiting for I/O) since the last sample */
@@ -294,8 +294,8 @@ static void read_cpu(reading_t *r) {
     char p[TGC_PATH_MAX], b[128];
     double l1, l5, l15;
     cpu_sample_now();
-    if (!g_cpu.total) { strcpy(r->value, "Unknown"); return; }
-    if (g_cpu_pct < 0) strcpy(r->value, "Measuring…");
+    if (!g_cpu.total) { snprintf(r->value, sizeof r->value, "Unknown"); return; }
+    if (g_cpu_pct < 0) snprintf(r->value, sizeof r->value, "Measuring…");
     else {
         r->pct = g_cpu_pct;
         snprintf(r->value, sizeof r->value, "%d%% busy", g_cpu_pct);
@@ -319,10 +319,10 @@ static void read_ram(reading_t *r) {
         all = meminfo_kb(b, "MemTotal:");
         avail = meminfo_kb(b, "MemAvailable:");
     }
-    if (all <= 0 || avail < 0 || avail > all) { strcpy(r->value, "Unknown"); return; }
+    if (all <= 0 || avail < 0 || avail > all) { snprintf(r->value, sizeof r->value, "Unknown"); return; }
     r->pct = (int)((all - avail) * 100 / all);
-    size_text(r->value, sizeof r->value, (unsigned long long)avail * 1024);
-    strcat(r->value, " free");
+    size_text(used, sizeof used, (unsigned long long)avail * 1024);
+    snprintf(r->value, sizeof r->value, "%s free", used);
     size_text(used, sizeof used, (unsigned long long)(all - avail) * 1024);
     size_text(total, sizeof total, (unsigned long long)all * 1024);
     snprintf(r->detail, sizeof r->detail, "%s of %s used", used, total);
@@ -339,12 +339,12 @@ static void size_text(char *out, size_t n, unsigned long long bytes) {
 static void read_disk(reading_t *r, const char *mount) {
     char p[TGC_PATH_MAX], used[16], total[16];
     struct statvfs v;
-    if (statvfs(tgc_path(p, sizeof p, mount), &v) < 0 || !v.f_blocks) { strcpy(r->value, "Unknown"); return; }
+    if (statvfs(tgc_path(p, sizeof p, mount), &v) < 0 || !v.f_blocks) { snprintf(r->value, sizeof r->value, "Unknown"); return; }
     unsigned long long bs = v.f_frsize ? v.f_frsize : v.f_bsize, all = (unsigned long long)v.f_blocks * bs;
     unsigned long long u = (unsigned long long)(v.f_blocks - v.f_bfree) * bs;
     r->pct = (int)(u * 100 / all);
-    size_text(r->value, sizeof r->value, (unsigned long long)v.f_bavail * bs);
-    strcat(r->value, " free");
+    size_text(used, sizeof used, (unsigned long long)v.f_bavail * bs);
+    snprintf(r->value, sizeof r->value, "%s free", used);
     size_text(used, sizeof used, u);
     size_text(total, sizeof total, all);
     snprintf(r->detail, sizeof r->detail, "%s of %s used", used, total);
@@ -357,16 +357,17 @@ static int compare_int(const void *a, const void *b) { return (*(const int *)a >
 static void read_cpu_temp(reading_t *r) {
     char rel[TGC_PATH_MAX], p[TGC_PATH_MAX], b[32];
     int t[8], n = 0;
+    long on, v;
     tgc_join(rel, sizeof rel, TG_PATH_SOC_MONITOR, "start");
-    if (tgc_read(tgc_path(p, sizeof p, rel), b, sizeof b) < 0 || atoi(b) == 0) { strcpy(r->value, "Unknown"); return; }
+    if (tgc_read(tgc_path(p, sizeof p, rel), b, sizeof b) < 0 || !tgc_parse_long(b, &on) || on == 0) { snprintf(r->value, sizeof r->value, "Unknown"); return; }
     for (; n < 8; n++) {
         char f[8];
         snprintf(f, sizeof f, "temp%d", n);
         tgc_join(rel, sizeof rel, TG_PATH_SOC_MONITOR, f);
-        if (tgc_read(tgc_path(p, sizeof p, rel), b, sizeof b) <= 0) break;
-        t[n] = atoi(b);
+        if (tgc_read(tgc_path(p, sizeof p, rel), b, sizeof b) <= 0 || !tgc_parse_long(b, &v)) break;
+        t[n] = (int)v;
     }
-    if (!n) { strcpy(r->value, "Unknown"); return; }
+    if (!n) { snprintf(r->value, sizeof r->value, "Unknown"); return; }
     qsort(t, (size_t)n, sizeof t[0], compare_int);
     int median = n % 2 ? t[n / 2] : (t[n / 2 - 1] + t[n / 2]) / 2;
     snprintf(r->value, sizeof r->value, "%d °C", (median + 500) / 1000);
@@ -377,7 +378,7 @@ static void read_cpu_temp(reading_t *r) {
 static void read_battery_temp(reading_t *r) {
     int soc = 0, charging = 0, t = 0, found = tgc_battery(&soc, &charging, &t);
     if (found == 2) snprintf(r->value, sizeof r->value, "%d °C", (t + (t < 0 ? -5 : 5)) / 10);
-    else strcpy(r->value, "Unknown");
+    else snprintf(r->value, sizeof r->value, "Unknown");
     if (!found) return;
     snprintf(r->detail, sizeof r->detail, "%d%% charged%s", soc, charging ? "  ·  charging" : "");
 }
@@ -387,11 +388,11 @@ static void read_rf_temp(reading_t *r) {
     char l[128];
     int t = 0;
     if (!tgc_dji_report("rf_temperature_group", l, sizeof l) || sscanf(l, "rf_temperature_group, %*d<-> %d", &t) != 1 || !t) {
-        strcpy(r->value, "Unknown");
+        snprintf(r->value, sizeof r->value, "Unknown");
         return;
     }
     snprintf(r->value, sizeof r->value, "%d °C", (t + (t < 0 ? -5 : 5)) / 10);
-    strcpy(r->detail, "Radio");
+    snprintf(r->detail, sizeof r->detail, "Radio");
 }
 
 /* "fan capture cnt[0:7]: period[..], cycle[..], duty[50], target[60], rps[125], rpm[7500]": target is the
@@ -400,7 +401,7 @@ static void read_fan(reading_t *r) {
     char l[256];
     int rpm = 0, target = 0;
     const char *p = tgc_dji_report("fan capture cnt[", l, sizeof l) ? strstr(l, "rpm[") : NULL;
-    if (!p || sscanf(p, "rpm[%d]", &rpm) != 1) { strcpy(r->value, "Unknown"); return; }
+    if (!p || sscanf(p, "rpm[%d]", &rpm) != 1) { snprintf(r->value, sizeof r->value, "Unknown"); return; }
     snprintf(r->value, sizeof r->value, "%d rpm", rpm);
     p = strstr(l, "target[");
     if (!p || sscanf(p, "target[%d]", &target) != 1 || target < 0 || target > 100) return;
@@ -498,6 +499,15 @@ static int integer(const char *s) {
     return v < INT_MIN ? INT_MIN : v > INT_MAX ? INT_MAX : (int)v;
 }
 
+static int parse_integer(const char *s, int *out) {
+    char *end;
+    errno = 0;
+    long v = strtol(s, &end, 10);
+    if (errno == ERANGE || end == s || *end || v < INT_MIN || v > INT_MAX) return 0;
+    *out = (int)v;
+    return 1;
+}
+
 static void add_field(modset_t *m, char **t, int n) {
     if (m->nf == MAX_FIELDS) return;
     field_t f = { .key = t[2], .def = t[3], .label = t[4], .unit = "" };
@@ -512,8 +522,9 @@ static void add_field(modset_t *m, char **t, int n) {
         char *opts[4];
         int k = split(t[5], '|', opts, 4);
         if (k < 3) return;
+        if (!parse_integer(opts[0], &f.min) || !parse_integer(opts[1], &f.max) ||
+            !parse_integer(opts[2], &f.step)) return;
         f.kind = TG_ITEM_SLIDER;
-        f.min = integer(opts[0]); f.max = integer(opts[1]); f.step = integer(opts[2]);
         if (f.min >= f.max || f.step <= 0) return;
         if (k == 4) f.unit = opts[3];
     } else return;
@@ -654,7 +665,7 @@ static void load_values(modset_t *m) {
         field_t *f = &m->f[i];
         if (tgc_cfg_get(m->id, f->key, f->value, sizeof f->value) < 0)
             snprintf(f->value, sizeof f->value, "%s", f->def);
-        strcpy(f->orig, f->value);
+        snprintf(f->orig, sizeof f->orig, "%s", f->value);
     }
 }
 
@@ -666,14 +677,14 @@ static int save_mod(modset_t *m, int *reload) {
             k[n] = m->f[i].key; v[n++] = m->f[i].value;
         }
     if (!n || tgc_cfg_set(m->id, n, k, v, reload, NULL, 0) < 0) return n ? -1 : 0;
-    for (int i = 0; i < m->nf; i++) strcpy(m->f[i].orig, m->f[i].value);
+    for (int i = 0; i < m->nf; i++) snprintf(m->f[i].orig, sizeof m->f[i].orig, "%s", m->f[i].value);
     return 0;
 }
 
 static void change(field_t *f, int dir) {
     if (f->kind == TG_ITEM_ROW) return;
     if (f->kind == TG_ITEM_TOGGLE) {
-        strcpy(f->value, f->value[0] == '1' ? "0" : "1");
+        snprintf(f->value, sizeof f->value, "%s", f->value[0] == '1' ? "0" : "1");
     } else if (f->nopt) {
         int cur = 0;
         for (int i = 0; i < f->nopt; i++) if (!strcmp(f->opt[i], f->value)) cur = i;
@@ -1029,7 +1040,7 @@ static int refresh_source(int src) {
     for (char *p = s->tail; p < s->tail + s->len; p += strlen(p) + 1) {
         if (!*p) continue;
         log_line l = parse_line(src, p);
-        if (src == 0 && *l.comp && g_ncomp < MAX_COMPONENTS && !component_index(l.comp)) strcpy(g_comp[g_ncomp++], l.comp);
+        if (src == 0 && *l.comp && g_ncomp < MAX_COMPONENTS && !component_index(l.comp)) snprintf(g_comp[g_ncomp++], sizeof g_comp[0], "%s", l.comp);
         if (l.level != 2) continue;
         s->errors++;
         s->last = l;
@@ -1209,10 +1220,10 @@ static int save_live(modset_t *m, field_t *fd) {
     const char *key = fd->key, *value = fd->value;
     if (tgc_cfg_set(m->id, 1, &key, &value, NULL, NULL, 0) < 0) {
         tgc_log('E', "settings", "cannot save %s %s: %s", m->id, fd->key, strerror(errno));
-        strcpy(fd->value, fd->orig);
+        snprintf(fd->value, sizeof fd->value, "%s", fd->orig);
         return -1;
     }
-    strcpy(fd->orig, fd->value);
+    snprintf(fd->orig, sizeof fd->orig, "%s", fd->value);
     return 0;
 }
 
@@ -1429,7 +1440,7 @@ static int logs_key(tg_ui *ui, int row) {
         int cur = component_index(g_filter);
         int to = tg_ui_dropdown(ui, "Mod", opts, g_ncomp + 1, cur);
         if (to < 0) return to == -2;
-        strcpy(g_filter, to ? opts[to] : "");
+        snprintf(g_filter, sizeof g_filter, "%s", to ? opts[to] : "");
     } else return 0;
     g_view_dirty = 1;
     g_jump.ino = 0;
@@ -1650,6 +1661,13 @@ static void draw_first(tg_ui *ui, void *ctx) {
     render(ui, &s->c, &s->f);
 }
 
+/* The last message before the console closes; the pause lets it be read. */
+static void farewell(tg_ui *ui, const char *title, const char *text, useconds_t pause_us) {
+    tg_ui_message(ui, title, text);
+    tg_ui_present(ui);
+    usleep(pause_us);
+}
+
 int main(int argc, char **argv) {
     tgc_log('I', "settings", "start");
     g_sources[0].label = "tinkerglass";
@@ -1693,31 +1711,12 @@ int main(int argc, char **argv) {
         }
     }
 
-    if (c.action == ACT_REBOOT) {
-        tg_ui_message(ui, "Rebooting…", NULL);
-        tg_ui_present(ui);
-        usleep(1500000);
-    } else if (c.action == ACT_POWER_OFF) {
-        tg_ui_message(ui, "Powering off…", NULL);
-        tg_ui_present(ui);
-        usleep(1500000);
-    } else if (c.action == ACT_STOP) {
-        tg_ui_message(ui, "Stopping mods…", NULL);
-        tg_ui_present(ui);
-        usleep(800000);
-    } else if (c.action == ACT_OFF) {
-        tg_ui_message(ui, "Turning off…", NULL);
-        tg_ui_present(ui);
-        usleep(800000);
-    } else if (c.action == ACT_STOP_ONLY) {
-        tg_ui_message(ui, "Stopping mods…", "Start at power-on could not be turned off.");
-        tg_ui_present(ui);
-        usleep(2500000);
-    } else if (c.reload) {
-        tg_ui_message(ui, "Applying…", NULL);
-        tg_ui_present(ui);
-        usleep(600000);
-    }
+    if (c.action == ACT_REBOOT) farewell(ui, "Rebooting…", NULL, 1500000);
+    else if (c.action == ACT_POWER_OFF) farewell(ui, "Powering off…", NULL, 1500000);
+    else if (c.action == ACT_STOP) farewell(ui, "Stopping mods…", NULL, 800000);
+    else if (c.action == ACT_OFF) farewell(ui, "Turning off…", NULL, 800000);
+    else if (c.action == ACT_STOP_ONLY) farewell(ui, "Stopping mods…", "Start at power-on could not be turned off.", 2500000);
+    else if (c.reload) farewell(ui, "Applying…", NULL, 600000);
     tg_ui_hide(ui);
     pthread_t save;
     int aside = pthread_create(&save, NULL, remember_save, &c) == 0;

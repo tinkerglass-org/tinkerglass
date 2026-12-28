@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { TGD, makeRoot, stage, tgd, healthyNow, read, ctl, sleep, until, session, killUi, exited, installArmed, describe, test } from "./tgd.fixture.ts";
+import { TGD, makeRoot, withEnv, stage, tgd, healthyNow, read, ctl, sleep, until, session, killUi, exited, installArmed, describe, test } from "./tgd.fixture.ts";
 
 describe("start", () => {
   test("a UI is never stopped in its first seconds", async () => {
@@ -107,6 +107,24 @@ describe("start", () => {
     const c = session(r, "start");
     try {
       await until(() => read(r, "ui.log").includes("start"));
+      assert.equal((tgd(r, "status") as unknown as { session: { running: boolean } }).session.running, true);
+    } finally {
+      assert.equal(tgd(r, "stop").ok, true);
+      await exited(c);
+    }
+  });
+
+  test("a failed stop-request write returns immediately and leaves the session running", async () => {
+    const r = makeRoot();
+    tgd(r, "commit", stage(r));
+    const c = session(r, "start");
+    try {
+      await until(() => read(r, "ui.log").includes("start"));
+      const t0 = Date.now();
+      const res = tgd(withEnv(r, { TG_TEST_STOP_REQ_FAIL: "1" }), "stop");
+      assert.equal(res.ok, false);
+      assert.match(String(res.error), /cannot request session stop/);
+      assert.ok(Date.now() - t0 < 1000, "does not wait for the stop timeout");
       assert.equal((tgd(r, "status") as unknown as { session: { running: boolean } }).session.running, true);
     } finally {
       assert.equal(tgd(r, "stop").ok, true);

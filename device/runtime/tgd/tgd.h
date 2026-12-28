@@ -42,9 +42,12 @@ void tgd_build_id(char *out, int n);
 /* The lock between an install and a session that picks its version: a descriptor, -1 on error. */
 int tgd_lock_vendor(int flags);
 int tgd_session_healthy(const char *dir);
-/* Ask a running session to stop and wait. 0 when stopped (or none ran). */
+/* Ask a running session to stop and wait.
+ * 0: stopped or no session; -1: stop request write failed (errno set);
+ * -2: session did not stop before timeout. */
 int tgd_session_stop(int timeout_ms);
-/* tgd_session_stop, then the stock UI back if it isn't running. 0 when stopped. */
+/* Stop the session, then restore stock UI.
+ * 0: stopped; 1: stopped, but stock UI did not start; -1/-2: see tgd_session_stop. */
 int tgd_stop_to_stock(void);
 /* Ask for a reboot or the power button's power-off; 0 when taken. */
 int tgd_power_reboot(void);

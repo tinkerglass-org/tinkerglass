@@ -209,6 +209,19 @@ describe("winusb-pipe ordering and close", () => {
     assert.deepEqual(seen, [0, -1, 1, 2]);
   });
 
+  test("short writes fail without poisoning the send queue", async () => {
+    let short = true;
+    const pipe = openWinUsbInterface(one({
+      async write(_id, data) {
+        if (short && data.length === 2) { short = false; return 1; }
+        return data.length;
+      },
+    }), opts)!;
+    await assert.rejects(pipe.send(new Uint8Array([1, 2])), /short write \(1\/2\)/);
+    await pipe.send(new Uint8Array([3]));
+    await pipe.close();
+  });
+
   test("writes queued behind one in flight do not reach the handle after close", async () => {
     let release!: (n: number) => void;
     const writes: number[] = [];

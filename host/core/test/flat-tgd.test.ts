@@ -149,3 +149,16 @@ test("a test build with the shell launcher: its mods are read, an install ends i
   assert.ok(logs.includes("ending the launcher of an older test build…"));
   assert.equal(existsSync(old), false);
 });
+
+test("an install does not remove a shell launcher whose stop timed out", async () => {
+  const { root, install } = await goggles(), old = join(root, "data/local/tmp/tg");
+  mkdirSync(join(old, "launch.lock"), { recursive: true });
+  mkdirSync(join(root, "data/tinkerglass/current"), { recursive: true });
+  writeFileSync(join(root, "data/tinkerglass/current/flat.index"), ["tinkerglass-flat 1", "version 0.0.9", "id 12345678", "layout vendor_flat", "data /data/tinkerglass/current",
+    "boot_so /vendor/tg_bootstrap.so", "boot_script /vendor/tg_boot.sh", "boot_rc /vendor/tg_boot.rc", `file vendor /vendor/tg_loader.so 0644 ${"a".repeat(64)} 6`, `file vendor /vendor/tg_boot.rc 0644 ${"a".repeat(64)} 6`,
+    "preload /vendor/tg_loader.so lib/loader.so", "mod core.menu 1.0.0 core", "mod demo 1.0.0 mod", "dir menu", "dir demo", ""].join("\n"));
+  writeFileSync(join(root, "bin/sleep"), "#!/bin/sh\nexec /bin/sleep 0.05\n", { mode: 0o755 });
+  const res = await install("0.1.0");
+  assert.equal(res.ok, false);
+  assert.equal(existsSync(join(old, "launch.lock")), true);
+});

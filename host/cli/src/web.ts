@@ -14,7 +14,7 @@ import { tmpdir } from "node:os";
 import { extname, join, normalize, relative, sep } from "node:path";
 import { promisify } from "node:util";
 import { bundleFileName, readBundle } from "../../core/src/bundle.ts";
-import { device, KNOWN_PLATFORMS, platformName, targetPlatform } from "../../core/src/contract.ts";
+import { device, KNOWN_PLATFORMS, targetPlatform } from "../../core/src/contract.ts";
 import proxyContract from "../../../contract/mod-proxy.json" with { type: "json" };
 import { isCore } from "../../core/src/mod/manifest.ts";
 import { build, findNdk, localBuildModDirs, selectBuildMods } from "./build.ts";

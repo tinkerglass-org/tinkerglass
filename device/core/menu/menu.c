@@ -152,16 +152,17 @@ static const tg_menu_api g_api = { api_add, api_remove };
 static int add_menu_line(char *line) {
     char *field[7], *p = line;
     int nf = 0;
+    long priority = 0;
     /* strsep keeps empty fields (subtitle/icon may be empty) */
     while (nf < 7 && (field[nf] = strsep(&p, "\t"))) nf++;
-    if (nf < 7 || !field[0][0] || !field[2][0] || !field[5][0] || strstr(field[5], "..") ||
+    if (nf < 7 || !field[0][0] || !tgc_parse_long(field[1], &priority) || !field[2][0] || !field[5][0] || strstr(field[5], "..") ||
         (field[5][0] == '/' && strncmp(field[5], "/vendor/tg_", 11))) {
         if (line[0]) TG_LOG(H, TG_WARN, "menu: bad line skipped");
         return 0;
     }
     slot_t *s = slot_for(field[0]);
     if (!s) return -1;
-    s->priority = atoi(field[1]);
+    s->priority = (int)priority;
     snprintf(s->label, sizeof s->label, "%s", field[2]);
     snprintf(s->subtitle, sizeof s->subtitle, "%s", field[3]);
     if (field[4][0]) snprintf(s->icon, sizeof s->icon, "%s/%s", tgc_current_dir(), field[4]);
@@ -181,18 +182,31 @@ static int add_menu_line(char *line) {
 }
 
 /* Parse the generated menu file. Malformed lines are skipped and logged. */
+static int load_menu_stream(FILE *f) {
+    char line[1024];
+    int n = 0, r = 0;
+    while (r >= 0 && fgets(line, sizeof line, f)) {
+        if (!strchr(line, '\n')) {
+            int c = fgetc(f);
+            if (c != EOF && c != '\n') {
+                while (c != '\n' && c != EOF) c = fgetc(f);
+                if (line[0]) TG_LOG(H, TG_WARN, "menu: bad line skipped");
+                continue;
+            }
+        }
+        line[strcspn(line, "\n")] = 0;
+        r = add_menu_line(line);
+        n += r > 0;
+    }
+    return n;
+}
+
 static void load_menu_file(void) {
     char path[300];
     snprintf(path, sizeof path, "%s/%s", tgc_current_dir(), TG_FILE_MENU);
     FILE *f = fopen(path, "re");
     if (!f) return;
-    char line[1024];
-    int n = 0, r = 0;
-    while (r >= 0 && fgets(line, sizeof line, f)) {
-        line[strcspn(line, "\n")] = 0;
-        r = add_menu_line(line);
-        n += r > 0;
-    }
+    int n = load_menu_stream(f);
     fclose(f);
     sort_slots();
     TG_LOG(H, TG_INFO, "%d menu entr%s from manifests", n, n == 1 ? "y" : "ies");

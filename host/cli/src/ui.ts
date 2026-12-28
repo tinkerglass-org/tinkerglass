@@ -1,12 +1,13 @@
 // `tg ui`: drive the goggles' console by meaning, checked against the state the goggles report
 // (host/core/src/ui.ts).
 import { readFileSync, writeFileSync } from "node:fs";
+import { device } from "../../core/src/contract.ts";
 import type { Device } from "../../core/src/device.ts";
 import { encodePng } from "../../core/src/png.ts";
 import { screenshot } from "../../core/src/screen.ts";
 import { deviceTransport, predicateArgs, runUiCommand, runUiScript, UI_COMMANDS, UiDriver, UiError } from "../../core/src/ui.ts";
 import { withGoggles } from "./commands.ts";
-import { act, csv, deviceOptions, type DeviceOpts, int, program } from "./registry.ts";
+import { act, csv, deviceOptions, type DeviceOpts, int, oneOf, program } from "./registry.ts";
 
 async function snapTo(dev: Device, file: string, scale = 2) {
   const shot = await screenshot(dev, { scale });
@@ -20,7 +21,7 @@ const ui = program.command("ui").description("drive the goggles' console by mean
   .argument("[args...]", "the command's arguments")
   .option("--allow <labels>", "labels of dangerous rows or dialogs that OK may confirm (comma-separated)", csv)
   .option("--snap <file>", "write a screenshot (PNG) afterwards")
-  .option("--scale <n>", "screenshot scale", int(1), 2)
+  .option("--scale <n>", "screenshot scale", oneOf(device.limits.screencap_scales), 2)
   .option("--timeout <ms>", "how long wait and expect poll", int(0));
 deviceOptions(ui)
   .action(act<DeviceOpts & { allow?: string[]; snap?: string; scale: number; timeout?: number }>(async (r) => {

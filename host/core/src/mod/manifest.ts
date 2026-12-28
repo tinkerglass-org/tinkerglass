@@ -89,9 +89,6 @@ export interface PageDecl {
   hint?: string;          // the line under it
 }
 
-/** SDK libraries a program can use (device/lib/<name>). */
-export const SDK_LIBS = ["ui", "nanopb"] as const;
-
 export interface ModAuthor {
   name: string;
   email?: string;

@@ -31,7 +31,14 @@ class Updates {
   busy: () => boolean = () => false;
   private readonly loaded = Date.now();
 
-  async start() {
+  /** Returns what stops the periodic check for a new version. */
+  start(): () => void {
+    const stop = new AbortController();
+    void this.run(stop.signal);
+    return () => stop.abort();
+  }
+
+  private async run(signal: AbortSignal) {
     const sw = typeof navigator !== "undefined" ? navigator.serviceWorker : undefined;
     if (!sw) return;
     if (dev) {
@@ -72,7 +79,9 @@ class Updates {
     track(reg.installing);
     reg.addEventListener("updatefound", () => track(reg.installing));
     void sw.ready.then(() => (this.offline = true));
-    setInterval(() => void reg.update().catch(() => {}), CHECK_MS);
+    if (signal.aborted) return;
+    const timer = setInterval(() => void reg.update().catch(() => {}), CHECK_MS);
+    signal.addEventListener("abort", () => clearInterval(timer), { once: true });
   }
 
   /** Switch to the waiting version (or reload a stale page). The caller makes sure this page

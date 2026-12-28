@@ -175,8 +175,9 @@ static pid_t find_pid(const char *run, pid_t skip) {
     pid_t found = 0;
     struct dirent *de;
     while (!found && (de = readdir(d))) {
-        if (de->d_name[0] < '1' || de->d_name[0] > '9') continue;
-        pid_t pid = (pid_t)atoi(de->d_name);
+        long num;
+        if (de->d_name[0] < '1' || de->d_name[0] > '9' || !tgc_parse_long(de->d_name, &num)) continue;
+        pid_t pid = (pid_t)num;
         if (pid != skip && runs(pid, run) && !runs(parent_of(pid), run)) found = pid;
     }
     closedir(d);
@@ -192,8 +193,9 @@ static void find_pids(const entry *e, int n, pid_t *pids) {
     if (!d) return;
     struct dirent *de;
     while ((de = readdir(d))) {
-        if (de->d_name[0] < '1' || de->d_name[0] > '9') continue;
-        pid_t pid = (pid_t)atoi(de->d_name);
+        long num;
+        if (de->d_name[0] < '1' || de->d_name[0] > '9' || !tgc_parse_long(de->d_name, &num)) continue;
+        pid_t pid = (pid_t)num;
         char p[64], exe[TGC_PATH_MAX];
         snprintf(p, sizeof p, "/proc/%d/exe", (int)pid);
         ssize_t k = readlink(p, exe, sizeof exe - 1);
@@ -210,11 +212,10 @@ static void find_pids(const entry *e, int n, pid_t *pids) {
 
 /* The pid in run/<mod>/ready (an app writes it once it serves its clients), 0 if none. */
 static pid_t ready_pid(const char *mod) {
-    char dir[TGC_PATH_MAX], p[TGC_PATH_MAX], b[32];
+    char dir[TGC_PATH_MAX], p[TGC_PATH_MAX];
     tgc_join(dir, sizeof dir, TG_PATH_RUN, mod);
     snprintf(p, sizeof p, "%s/%s", dir, TG_FILE_APP_READY);
-    if (tgc_read(p, b, sizeof b) <= 0) return 0;
-    return (pid_t)atoi(b);
+    return (pid_t)tgc_read_long(p, 0);
 }
 
 /* ---- requests ------------------------------------------------------------------------------ */

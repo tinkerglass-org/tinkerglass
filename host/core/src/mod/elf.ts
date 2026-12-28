@@ -185,6 +185,3 @@ export function inspectElf(data: Uint8Array): ElfInfo {
     },
   };
 }
-
-export const isElf = (data: Uint8Array): boolean =>
-  data.length >= 4 && data[0] === 0x7f && data[1] === 0x45 && data[2] === 0x4c && data[3] === 0x46;

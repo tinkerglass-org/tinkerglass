@@ -7,7 +7,7 @@ import { detectPlatform, device as contract, firmwareInfo, targetPlatform, type 
 import { DUML_PORTS, enablePlan, parseHandshake, type DumlPort } from "./duml.ts";
 import { makeUsbBlackboxLink, makeBlackboxServiceRunner, blackboxStatusExchange, type BlackboxLink } from "./blackbox.ts";
 import { provisionBootAdb } from "./bootadb.ts";
-import { sleep } from "./device.ts";
+import { concatBytes, sleep } from "./device.ts";
 
 export interface EnableResult {
   alreadyEnabled: boolean;
@@ -116,7 +116,7 @@ async function handshake(d: USBDevice, pipe: Pipe, packets: Uint8Array[], initCo
   const chunks: Uint8Array[] = [];
   let done = false;
   let reading = true;
-  const seen = () => new TextDecoder("latin1").decode(concat(chunks)).includes("</dji>");
+  const seen = () => new TextDecoder("latin1").decode(concatBytes(chunks)).includes("</dji>");
   const reader = (async () => {
     while (reading) {
       try {
@@ -135,14 +135,7 @@ async function handshake(d: USBDevice, pipe: Pipe, packets: Uint8Array[], initCo
   for (let i = 0; i < 20 && !done; i++) await sleep(50);
   reading = false;
   void reader;
-  return concat(chunks);
-}
-
-function concat(parts: Uint8Array[]): Uint8Array {
-  const out = new Uint8Array(parts.reduce((s, p) => s + p.length, 0));
-  let o = 0;
-  for (const p of parts) { out.set(p, o); o += p.length; }
-  return out;
+  return concatBytes(chunks);
 }
 
 /** Send packets until the device disconnects (= switched to ADB). */

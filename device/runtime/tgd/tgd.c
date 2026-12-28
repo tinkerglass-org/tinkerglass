@@ -247,7 +247,8 @@ static int stock_wait_ms(void) {
 /* -1: the session did not stop; 1: it stopped, but init does not report the stock UI running
  * within a few seconds */
 int tgd_stop_to_stock(void) {
-    if (tgd_session_stop(TGD_STOP_WAIT_MS) < 0) return -1;
+    int stopped = tgd_session_stop(TGD_STOP_WAIT_MS);
+    if (stopped < 0) return stopped;
     char st[32];
     plat_service_state(TG_INIT_UI_SERVICE, st, sizeof st);
     if (strcmp(st, "running")) plat_service(TG_INIT_UI_SERVICE, 1);
@@ -261,7 +262,8 @@ int tgd_stop_to_stock(void) {
 
 static int cmd_stop(void) {
     int was = tgc_session_running(), rc = tgd_stop_to_stock();
-    if (rc < 0) return tgd_fail("session did not stop");
+    if (rc == -1) { int e = errno; return tgd_fail("cannot request session stop: %s", strerror(e)); }
+    if (rc == -2) return tgd_fail("session did not stop");
     if (rc > 0) { tgd_fail("stopped, but the stock UI does not run (init did not start it)"); return 3; }
     return ok(was ? "stopped; the stock UI is back" : "no session was running");
 }

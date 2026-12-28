@@ -169,6 +169,15 @@ void *event_thread(void *arg) {
                 snprintf(ev.body.config.mod, sizeof ev.body.config.mod, "%s", now[i].mod);
                 send_event(f, &ev);
             }
+            for (int i = 0; i < nwas; i++) {
+                int j = 0;
+                while (j < nnow && strcmp(now[j].mod, was[i].mod)) j++;
+                if (j < nnow) continue;
+                memset(&ev, 0, sizeof ev);
+                ev.which_body = tinkerglass_control_v1_Event_config_tag;
+                snprintf(ev.body.config.mod, sizeof ev.body.config.mod, "%s", was[i].mod);
+                send_event(f, &ev);
+            }
         }
         log_events(f, &tail);
         status = st;

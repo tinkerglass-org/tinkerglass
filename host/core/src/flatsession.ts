@@ -39,6 +39,8 @@ export async function endOldLauncher(dev: Device, log: (s: string) => void): Pro
   log("ending the launcher of an older test build…");
   const armed = (await dev.sh(`test -e ${OLD_LAUNCHER}/BOOT`)).code === 0;
   await dev.sh(`cd ${OLD_LAUNCHER} && [ -e launch.lock ] && touch stop && n=0 && while [ -e launch.lock ] && [ $n -lt 45 ]; do sleep 1; n=$((n+1)); done`);
+  if ((await dev.sh(`test -e ${OLD_LAUNCHER}/launch.lock`)).code === 0)
+    throw new Error("the older shell launcher did not stop (launch.lock remains)");
   await shOk(dev, `rm -rf ${OLD_LAUNCHER}`);
   return armed;
 }

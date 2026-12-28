@@ -56,7 +56,12 @@ static void child_exec(char *const argv[], int domain) {
  * could not run or was killed. */
 static int run_tgd(const ctx *c, response *r, char *const argv[], int domain, int writing) {
     char what[160] = "tgd";
-    for (int i = 1; argv[i] && strlen(what) + strlen(argv[i]) + 2 < sizeof what; i++) { strcat(what, " "); strcat(what, argv[i]); }
+    size_t len = strlen(what);
+    for (int i = 1; argv[i]; i++) {
+        int w = snprintf(what + len, sizeof what - len, " %s", argv[i]);
+        if (w < 0 || (size_t)w >= sizeof what - len) { what[len] = 0; break; }   /* an argument that does not fit is left out */
+        len += (size_t)w;
+    }
     progress(c, what, writing);
     int out[2], err[2];
     if (pipe2(out, O_CLOEXEC) < 0) { set_msg(r, tinkerglass_control_v1_Code_CODE_IO, "%s: %s", what, strerror(errno)); return -1; }

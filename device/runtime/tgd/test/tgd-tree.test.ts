@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { chmodSync, existsSync, mkdirSync, readlinkSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { FAKE_HUB, FAKE_LINK } from "./hostbuild.ts";
-import { makeRoot, withEnv, type Root, stage, tgd, healthyNow, read, ctl, vendorRo, sleep, until, session, exited, remounts, describe, test } from "./tgd.fixture.ts";
+import { makeRoot, type Root, stage, tgd, healthyNow, read, ctl, sleep, until, session, exited, remounts, describe, test } from "./tgd.fixture.ts";
 
 test("uninstall with nothing on /vendor does not remount it", () => {
   const r = makeRoot();

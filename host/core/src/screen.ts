@@ -4,7 +4,7 @@
 // (BGRA, 1920x1080 divided by the scale). Needs a running session.
 // `panelShot` (below): what the panel really shows, video included.
 import { device, devPath } from "./contract.ts";
-import { shq, sleep, type Device } from "./device.ts";
+import { shq, shOk, sleep, type Device } from "./device.ts";
 
 export interface Shot {
   w: number;
@@ -24,15 +24,15 @@ export async function screenshot(dev: Device, opts: { scale?: number; opaque?: b
   const want = SCALES.includes(opts.scale ?? 1) ? (opts.scale ?? 1) : 1;
   const req = devPath("run", device.files.screencap_req), cap = devPath("run", device.files.screencap);
   const err = `${cap}.err`;
-  await dev.sh(`rm -f ${shq(cap)} ${shq(err)}; echo ${want} > ${shq(req)}`);
+  await shOk(dev, `rm -f ${shq(cap)} ${shq(err)} && echo ${want} > ${shq(req)}`);
   const end = Date.now() + (opts.timeoutMs ?? 5000);
   let ready = false;
   while (!ready && Date.now() < end) {
     await sleep(120);
     // core.display answers with the picture, or with why there is none (an older one: nothing)
-    const r = await dev.sh(`if [ -f ${shq(cap)} ]; then echo ok; elif [ -f ${shq(err)} ]; then cat ${shq(err)}; fi`);
-    if (r.out.trim() === "ok") ready = true;
-    else if (r.out.trim()) throw new Error(`no screenshot: ${r.out.trim()}`);
+    const result = (await shOk(dev, `if [ -f ${shq(cap)} ]; then echo ok; elif [ -f ${shq(err)} ]; then cat ${shq(err)}; fi`)).trim();
+    if (result === "ok") ready = true;
+    else if (result) throw new Error(`no screenshot: ${result}`);
   }
   if (!ready) throw new Error("no screenshot: is a session running with core.display? (status, logs)");
   const bgra = await dev.pull(cap);
@@ -285,7 +285,7 @@ async function readPhys(dev: Device, ranges: { addr: number; len: number }[]): P
   const file = shotFile("/data/local/tmp");
   let raw: Uint8Array;
   try {
-    const dd = await dev.sh(`{ ${reads.map((r) => r.cmd).join("; ")}; } > ${file}`);
+    const dd = await dev.sh(`{ ${reads.map((r) => r.cmd).join(" && ")}; } > ${file}`);
     if (dd.code !== 0) throw new Error(`no panel shot: reading /dev/mem failed (${dd.out.trim()})`);
     raw = await dev.pull(file);
   } finally { await dev.sh(`rm -f ${file}`); }

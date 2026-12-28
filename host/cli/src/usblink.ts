@@ -2,6 +2,7 @@
 // Uses koffi + WinUSB on Windows (per-interface, avoiding libusb's whole-device open) and
 // node-usb's WebUSB layer on Linux/macOS. Any failure returns null so the caller falls back to ADB.
 import { device } from "../../core/src/contract.ts";
+import { sleep as defaultSleep } from "../../core/src/device.ts";
 import { ControlLink, Role, connectLink, hasLink } from "../../core/src/link.ts";
 import { LinkGoggles } from "../../core/src/goggles.ts";
 import type { Reconnect } from "../../core/src/install.ts";
@@ -72,7 +73,7 @@ async function bootId(g: LinkGoggles): Promise<string | null> {
  *  Returns the link and a `reconnect` function that follows the same rule (ADB at once after a
  *  stop this host made), refusing a different goggles than the one connected at the start. */
 export async function openCliGoggles(deps: FallbackDeps): Promise<{ g: LinkGoggles; reconnect: Reconnect }> {
-  const sleep = deps.sleep ?? ((ms) => new Promise<void>((r) => setTimeout(r, ms)));
+  const sleep = deps.sleep ?? defaultSleep;
   const openOnce = async (retries: number, adb = !!deps.forceAdb): Promise<LinkGoggles> => {
     if (!adb) {
       for (let i = 0; i <= retries; i++) {

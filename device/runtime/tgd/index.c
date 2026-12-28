@@ -126,7 +126,8 @@ int idx_read(idx_t *x, const char *path, char *err, int errlen) {
         if (!nt) continue;                      /* spaces only */
 
         if (!have_header) {
-            if (nt != 2 || strcmp(tok[0], IDX_HEADER) || atoi(tok[1]) != IDX_FORMAT)
+            long fmt;
+            if (nt != 2 || strcmp(tok[0], IDX_HEADER) || !tgc_parse_long(tok[1], &fmt) || fmt != IDX_FORMAT)
                 FAIL("not an index of format %d", IDX_FORMAT);
             have_header = 1;
             continue;

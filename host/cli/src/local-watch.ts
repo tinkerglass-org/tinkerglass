@@ -152,7 +152,7 @@ export function watchLocalMods(
     }
     for (const [root, current] of watchers)
       if (!wanted.has(root)) { current.watcher.close(); watchers.delete(root); }
-    const nextMods = JSON.stringify(selected.sort());
+    const nextMods = JSON.stringify([...selected].sort());
     const different = mods !== nextMods;
     mods = nextMods;
     return different;

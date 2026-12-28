@@ -47,6 +47,7 @@ long tgc_read(const char *path, char *buf, size_t n);   /* NUL-terminated; -1 on
 int tgc_write_atomic(const char *path, const void *data, size_t len, mode_t mode);
 int tgc_write_str(const char *path, const char *s);     /* atomic, 0644 */
 long tgc_read_long(const char *path, long dflt);
+int tgc_parse_long(const char *s, long *out);   /* 1 if all of s is a decimal number (a trailing newline or spaces aside) that fits a long */
 int tgc_write_long(const char *path, long v);
 int tgc_mkdirs(const char *path, mode_t mode);
 int tgc_rm_rf(const char *path);

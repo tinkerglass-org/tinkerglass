@@ -77,7 +77,7 @@ export async function discover(log: (s: string) => void = () => {}, port: number
       if (over) return;
       over = true;
       for (const t of timers) clearTimeout(t);
-      try { sock.close(); } catch {}
+      try { sock.close(); } catch { /* throws when the socket is no longer running: nothing to close */ }
       if (e instanceof Error) failed(new Error(`discovery: ${e.message}`));
       else done(e);
     };

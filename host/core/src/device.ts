@@ -52,7 +52,14 @@ export async function shOk(dev: Device, cmd: string): Promise<string> {
   return r.out;
 }
 
-export const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+export const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+
+export function concatBytes(parts: Uint8Array[]): Uint8Array {
+  const out = new Uint8Array(parts.reduce((s, p) => s + p.length, 0));
+  let o = 0;
+  for (const p of parts) { out.set(p, o); o += p.length; }
+  return out;
+}
 
 /** Write a file and give it `mode`. This firmware's adbd applies fs_config() to /data paths, which
  *  forces 0644 and ignores the ADB sync SEND mode, so the shell chmods after the write. */

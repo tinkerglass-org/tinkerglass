@@ -2,6 +2,7 @@
 // Pure frame matching and a retrying ServiceRunner over an abstract raw link; the CLI/WebUSB
 // transports supply the USB read/write side.
 import type { BlackboxConfig } from "./contract.ts";
+import { concatBytes, sleep as defaultSleep } from "./device.ts";
 import { blackboxServiceFrame, frame } from "./duml.ts";
 import type { ServiceRunner } from "./vendorpush.ts";
 
@@ -59,8 +60,6 @@ export interface BlackboxRunnerOpts {
   /** attempts (busy/no-reply) after which a cancel control frame tries to unwedge the exporter */
   cancelAfter?: number;
 }
-
-const defaultSleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
 /** dji_blackbox reply status bytes: 00 system() returned 0 (command succeeded), e8 shell ran / grep miss,
  *  d7 exporter busy (retry), e0 no handler at this cmd_set/cmd_id. */
@@ -160,20 +159,12 @@ export interface UsbLike {
   transferIn(endpointNumber: number, length: number): Promise<{ data?: { buffer: ArrayBufferLike; byteOffset: number; byteLength: number } | null } | null>;
 }
 
-function concatBytes(parts: Uint8Array[]): Uint8Array {
-  const out = new Uint8Array(parts.reduce((s, p) => s + p.length, 0));
-  let o = 0;
-  for (const p of parts) { out.set(p, o); o += p.length; }
-  return out;
-}
-
 /** BlackboxLink over USB bulk endpoints of an already-claimed DUML interface: send the frame and
  *  collect reply bytes until the reply that matches this request's routing (sender/receiver/seq)
  *  is seen, or the timeout passes. Stale frames from an earlier exchange's abandoned read are
  *  skipped, not mistaken for the answer. One read is pending on the endpoint at a time. A failed
  *  read ends the exchange: on a disconnected device every further one fails at once. */
 export function makeUsbBlackboxLink(dev: UsbLike, epOut: number, epIn: number, readMs = 150): BlackboxLink {
-  const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
   const TIMER = Symbol("timer"), FAILED = Symbol("failed");
   // link-scoped: exactly one read pending, kept across exchanges (WebUSB cannot cancel it)
   let pending: Promise<{ data?: { buffer: ArrayBufferLike; byteOffset: number; byteLength: number } | null } | null | typeof FAILED> | null = null;
@@ -200,7 +191,7 @@ export function makeUsbBlackboxLink(dev: UsbLike, epOut: number, epIn: number, r
       while (Date.now() < deadline) {
         if (!pending) pending = dev.transferIn(epIn, 1024).catch(() => FAILED);
         const wait = Math.min(readMs, Math.max(1, deadline - Date.now()));
-        const r = await Promise.race([pending, sleep(wait).then(() => TIMER)]);
+        const r = await Promise.race([pending, defaultSleep(wait).then(() => TIMER)]);
         if (r === TIMER) continue;
         pending = null;
         if (typeof r === "symbol") break;

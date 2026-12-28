@@ -408,6 +408,19 @@ test("a number is a slider: unit in the schema, left/right change it in place, s
   assert.ok(!reload(r2));
 });
 
+test("malformed slider metadata is not shown", () => {
+  const r = root(undefined, bundle(level));
+  const schema = join(r, "vendor/tinkerglass/v1/settings");
+  writeFileSync(schema, settingsText(bundle(level)) +
+    "int\tlevel\tbad\t40\tBad\t10x|200|5\n" +
+    "int\tlevel\toverflow\t40\tOverflow\t10|200|999999999999999999999\n" +
+    "int\tlevel\tout-of-range\t40\tOut of range\t-2147483649|200|5\n");
+
+  const page = last(r, `${RAIL},OK`);
+  assert.deepEqual(page.items.filter((i) => ["Volume", "Bad", "Overflow", "Out of range"].includes(i.label))
+    .map((i) => i.label), ["Volume"]);
+});
+
 test("Back applies an unsaved change in one press", () => {
   const r = root();
   run(r, `${RAIL},OK,RIGHT,BACK,BACK`);

@@ -6,7 +6,7 @@ import { dirname, join, resolve } from "node:path";
 import { linuxC } from "../../testing.ts";
 import { fileURLToPath } from "node:url";
 import { buildHostTgd } from "../../../device/runtime/tgd/test/hostbuild.ts";
-import { readBundle, sha256Hex, writeBundle, type BundleMeta, type FileEntry } from "../src/bundle.ts";
+import { readBundle, sha256Hex, writeBundle, type Bundle, type BundleMeta, type FileEntry } from "../src/bundle.ts";
 import { validateManifest, configText, hiddenSettings, needsReload, parseConfig, type Manifest } from "../src/mod/manifest.ts";
 import { compareVersions, defaultSelection, downgradeFor, makePlan, menuText, resolveSelection, settingsText, updateFor } from "../src/plan.ts";
 import { tmpDir } from "../../leftovers.ts";
@@ -160,6 +160,23 @@ test("plan: loader first, core in fixed order, the boot rc in every version", as
   // arming is not part of the plan: the same files, armed or not
   const armed = await makePlan(b, { mods: [], bootStart: true }, null);
   assert.match(armed.index, /^boot_rc boot\.rc$/m);
+});
+
+test("plan: rejects bundle files that collide with generated install paths", async () => {
+  const b = await fixture();
+  const path = device.files.menu;
+  const data = new TextEncoder().encode("collision");
+  const entry = {
+    path, sha256: await sha256Hex(data), size: data.length, mode: "0644", label: "file",
+  } satisfies FileEntry;
+  const files = new Map(b.files);
+  files.set(path, data);
+  const collision: Bundle = {
+    ...b,
+    meta: { ...b.meta, runtime: { ...b.meta.runtime, files: [...b.meta.runtime.files, entry] } },
+    files,
+  };
+  await assert.rejects(makePlan(collision, { mods: [], bootStart: false }, null), /duplicate install path/);
 });
 
 test("plan: every selected mod's mod.json in manifests/, core ones too, compact and in the index", async () => {

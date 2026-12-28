@@ -100,12 +100,15 @@ int tgd_session_stop(int timeout_ms) {
     if (!tgc_session_running()) return 0;
     char p[TGC_PATH_MAX];
     PJ(p, TG_PATH_RUN, TG_FILE_STOP_REQ);
-    tgc_write_str(p, "stop\n");
+#ifdef TG_HOST
+    if (getenv("TG_TEST_STOP_REQ_FAIL")) { errno = EIO; return -1; }
+#endif
+    if (tgc_write_str(p, "stop\n") < 0) return -1;
     for (int t = 0; t < timeout_ms; t += 100) {
         if (!tgc_session_running()) return 0;
         tgc_sleep_ms(100);
     }
-    return -1;
+    return -2;
 }
 
 /* ---- status --------------------------------------------------------------- */

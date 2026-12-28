@@ -31,7 +31,6 @@ function rulesText(): string {
 
 function reportText(label: string, r: CompatReport): string {
   const mod = r.mod ? `${r.mod.id} ${r.mod.version}` : "invalid mod";
-  const count = r.summary.errors + r.summary.warnings;
   const state = !r.ok ? "INCOMPATIBLE" : r.summary.warnings ? "compatible (with warnings)" : "compatible";
   const lines = [`${label} (${mod}): ${state} — ${r.summary.errors} error(s), ${r.summary.warnings} warning(s)`];
   for (const i of r.issues) {

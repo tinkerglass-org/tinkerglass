@@ -30,7 +30,7 @@
     const stopTheme = theme.start();
     updates.idle = () => !app.g && !app.busy;   // nothing connected, nothing running: a switch costs nothing
     updates.busy = () => !!app.busy;
-    void updates.start();
+    const stopUpdates = updates.start();
     if (desktop) {
       document.documentElement.dataset.desktop = "";
       inApp = true;
@@ -39,7 +39,7 @@
         if (mode) theme.set(mode);
       });
     }
-    return stopTheme;
+    return () => { stopTheme(); stopUpdates(); };
   });
   // closing the tab mid-operation (install, apply, restart) leaves the goggles half-changed: the
   // browser's own "leave site?" box. Attached only while busy, a handler costs the page its bfcache.
