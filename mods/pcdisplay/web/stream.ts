@@ -13,21 +13,24 @@
 // with one Configure (codec, mono layout) and starts sending video once that is acknowledged.
 import type { PanelCapture, PanelClient } from "#tg/panel";
 import { describe, pairName, refusal, select, type AccelPref, type Candidate, type CodecPref, type Probe, type Selection, type Want } from "./encoder.ts";
-import { CODEC, CONFIGURE, CONTROL, EP_VERSION, RecordReader, decode, encode, type Incoming } from "./wire.ts";
+import { CODEC, CONFIGURE, CONTROL, EP_VERSION, LAYOUT, RecordReader, decode, encode, type Incoming } from "./wire.ts";
 import { StreamWriter } from "./writer.ts";
 
 // always the panel size: the goggles have no scaler (a smaller stream would be a small picture
-// in the middle); the capture is scaled to fit on the PC (canvas below)
+// in the middle); the capture is scaled to fit on the PC (canvas below).
+// Hardware 3D SBS uses 2560x720 (two 1280x720 eyes, VOP0 + VOP1).
 export const W = 1920, H = 1080;
+export const SBS_W = 2560, SBS_H = 720;
 
 export interface StreamOptions {
   client: PanelClient;
-  capture: PanelCapture;    // from client.capture.start(); the stream owns it from here
+  capture: PanelCapture;    // from client.capture.start() or cinema.ts; the stream owns it from here
   signal?: AbortSignal;
-  fps: number;              // 60 / 100 (panel runs at 100 Hz)
+  fps: number;              // 24 / 30 / 60 / 100 (panel runs at 100 Hz)
   bitrate: number;          // bit/s
   codec: CodecPref;         // an explicit codec is honoured or refused; only "auto" falls back
   accel: AccelPref;         // hardware / software encoder, same rule
+  layout?: "mono" | "sbs";  // "mono" = 1920x1080 2D (default), "sbs" = 2560x720 hardware 3D SBS
   gopSeconds?: number;      // keyframe interval (default 2 s)
   headTracking?: boolean;   // MCU head orientation (Pose → onPose); off by default, setHeadTracking() later
   onPose?: (p: Pose) => void;
@@ -82,9 +85,16 @@ const nowUs = () => Math.round(performance.now() * 1000);
 export const browserProbe: Probe = async (config) =>
   typeof VideoEncoder !== "undefined" && !!(await VideoEncoder.isConfigSupported(config)).supported;
 
-/** What the browser confirms for these choices at the panel size (no encoder is opened). */
-export function probeEncoders(fps: number, bitrate: number, codec: CodecPref, accel: AccelPref): Promise<Selection> {
-  return select({ codec, accel, fps, bitrate, width: W, height: H }, browserProbe);
+/** What the browser confirms for these choices at the target frame size (no encoder is opened). */
+export function probeEncoders(
+  fps: number,
+  bitrate: number,
+  codec: CodecPref,
+  accel: AccelPref,
+  width = W,
+  height = H,
+): Promise<Selection> {
+  return select({ codec, accel, fps, bitrate, width, height }, browserProbe);
 }
 
 /** This page's display refresh rate (requestAnimationFrame over ~0.5 s), or null if hidden. */
@@ -105,7 +115,7 @@ export function measureRefresh(ms = 500): Promise<number | null> {
 type Route = { chunk?: (ch: EncodedVideoChunk) => void; error?: (e: Error) => void };
 
 /** Configure an encoder and check it with one black frame (catches what the probe can't). */
-async function openEncoder(c: Candidate, route: Route):
+async function openEncoder(c: Candidate, route: Route, width: number, height: number):
     Promise<{ enc: VideoEncoder; actual: Pick<ActualEncoder, "codecString" | "width" | "height"> }> {
   let first: ((m: EncodedVideoChunkMetadata | undefined) => void) | undefined;
   let failed: ((e: Error) => void) | undefined;
@@ -118,16 +128,16 @@ async function openEncoder(c: Candidate, route: Route):
       first = ok; failed = fail;
       setTimeout(() => fail(new Error("no output within 3 s")), 3000);
       enc.configure(c.config);
-      const canvas = new OffscreenCanvas(W, H);
+      const canvas = new OffscreenCanvas(width, height);
       const ctx = canvas.getContext("2d")!;
-      ctx.fillStyle = "#000"; ctx.fillRect(0, 0, W, H);
+      ctx.fillStyle = "#000"; ctx.fillRect(0, 0, width, height);
       const f = new VideoFrame(canvas, { timestamp: 0 });
       enc.encode(f, { keyFrame: true });
       f.close();
     });
     failed = undefined;
     const d = meta?.decoderConfig;
-    return { enc, actual: { codecString: d?.codec ?? c.config.codec, width: d?.codedWidth ?? W, height: d?.codedHeight ?? H } };
+    return { enc, actual: { codecString: d?.codec ?? c.config.codec, width: d?.codedWidth ?? width, height: d?.codedHeight ?? height } };
   } catch (e) {
     failed = undefined; first = undefined;
     try { enc.close(); } catch { /* ignore */ }
@@ -137,6 +147,9 @@ async function openEncoder(c: Candidate, route: Route):
 
 export async function startStream(o: StreamOptions): Promise<StreamHandle> {
   const fps = o.fps;
+  const layout = o.layout ?? "mono";
+  const outW = layout === "sbs" ? SBS_W : W;
+  const outH = layout === "sbs" ? SBS_H : H;
   const gop = Math.max(1, Math.round((o.gopSeconds ?? 2) * fps));
   const say = (s: string) => o.onLog?.(s);
 
@@ -144,7 +157,7 @@ export async function startStream(o: StreamOptions): Promise<StreamHandle> {
 
   // ---- encoder: the explicit codec and encoder, or Auto's first that works ----
   // (before the screen picker: a refusal should not cost the user a share dialog)
-  const want: Want = { codec: o.codec, accel: o.accel, fps, bitrate: o.bitrate, width: W, height: H };
+  const want: Want = { codec: o.codec, accel: o.accel, fps, bitrate: o.bitrate, width: outW, height: outH };
   const sel = await select(want, browserProbe);
   o.signal?.throwIfAborted();
   for (const [c, a] of sel.refused) say(`encoder: ${pairName(c, a)} not confirmed by the browser`);
@@ -154,7 +167,7 @@ export async function startStream(o: StreamOptions): Promise<StreamHandle> {
   const failures: string[] = [];
   for (const c of sel.candidates) {
     try {
-      const r = await openEncoder(c, route);
+      const r = await openEncoder(c, route, outW, outH);
       if (o.signal?.aborted) { r.enc.close(); o.signal.throwIfAborted(); }
       opened = { enc: r.enc, actual: { candidate: c, summary: describe(c, want), ...r.actual } };
       break;
@@ -201,7 +214,7 @@ export async function startStream(o: StreamOptions): Promise<StreamHandle> {
     if (videoOpened) await video.close();
     throw e;
   }
-  say(`tinkerglass: connected to PC Display's bridge over USB, encoder ${encName}, ${W}x${H}@${fps}, ${(o.bitrate / 1e6).toFixed(0)} Mbit/s`);
+  say(`tinkerglass: connected to PC Display's bridge over USB, encoder ${encName}, ${outW}x${outH}@${fps} (${layout}), ${(o.bitrate / 1e6).toFixed(0)} Mbit/s`);
   const writer = new StreamWriter((bytes) => video.send(bytes));
 
   let running = true;
@@ -260,6 +273,7 @@ export async function startStream(o: StreamOptions): Promise<StreamHandle> {
   // starts after the acknowledgement. The bridge refuses it (3) if a menu-started bridge already
   // decodes something else.
   const codecId = cand.codec === "hevc" ? CODEC.HEVC : CODEC.H264;
+  const wireLayout = layout === "sbs" ? LAYOUT.SBS : LAYOUT.MONO;
   const answer = new Promise<number>((ok) => waiting.set("1", ok));
   const abandon = async (why: string) => {            // before the stats exist
     running = false;
@@ -278,7 +292,7 @@ export async function startStream(o: StreamOptions): Promise<StreamHandle> {
   if (version === -2) await abandon("panel closed");
   if (version !== EP_VERSION)
     await abandon(version < 0 ? "the bridge did not answer" : `the bridge speaks protocol ${version}, this panel ${EP_VERSION}: update the mods`);
-  void send(encode.configure("1", codecId));
+  void send(encode.configure("1", codecId, wireLayout));
   const status = await Promise.race([answer, aborted, new Promise<number>((ok) => setTimeout(() => ok(-1), 5000))]);
   if (status === -2) await abandon("panel closed");
   if (status !== CONFIGURE.READY)
@@ -311,8 +325,8 @@ export async function startStream(o: StreamOptions): Promise<StreamHandle> {
   };
   route.error = (e) => { if (running) stop("encoder: " + e.message); };
 
-  // ---- frames: 16:9 + black bars on a GPU canvas when the source isn't W×H ----
-  const canvas = new OffscreenCanvas(W, H);
+  // ---- frames: fit + black bars on a GPU canvas when the source isn't outW×outH ----
+  const canvas = new OffscreenCanvas(outW, outH);
   const ctx = canvas.getContext("2d", { alpha: false, desynchronized: true })!;
   let n = 0;
   const encodeFrame = (f: VideoFrame) => {
@@ -323,11 +337,11 @@ export async function startStream(o: StreamOptions): Promise<StreamHandle> {
       st.encDropped++; f.close(); return;
     }
     let frame = f;
-    if (f.displayWidth !== W || f.displayHeight !== H) {
-      const s = Math.min(W / f.displayWidth, H / f.displayHeight);
+    if (f.displayWidth !== outW || f.displayHeight !== outH) {
+      const s = Math.min(outW / f.displayWidth, outH / f.displayHeight);
       const w = Math.round(f.displayWidth * s), h = Math.round(f.displayHeight * s);
-      ctx.fillStyle = "#000"; ctx.fillRect(0, 0, W, H);
-      ctx.drawImage(f, (W - w) >> 1, (H - h) >> 1, w, h);
+      ctx.fillStyle = "#000"; ctx.fillRect(0, 0, outW, outH);
+      ctx.drawImage(f, (outW - w) >> 1, (outH - h) >> 1, w, h);
       frame = new VideoFrame(canvas, { timestamp: f.timestamp });
       f.close();
     }

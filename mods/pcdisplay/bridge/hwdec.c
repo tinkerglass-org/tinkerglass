@@ -13,6 +13,9 @@
  * Every struct offset below comes from test_vdec; the log prints enough to
  * check them on the first device run.
  */
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
 #include <dlfcn.h>
 #include <pthread.h>
 #include <stdatomic.h>

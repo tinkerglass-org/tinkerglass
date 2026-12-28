@@ -3,9 +3,9 @@
   "sdk": "^1.5.0",
   "id": "pcdisplay",
   "name": "PC Display",
-  "version": "0.6.0",
-  "summary": "Use the goggles as a PC monitor over USB, with head tracking.",
-  "description": "Shows an H.264/HEVC stream from the PC on the goggles' video plane with hardware decoding, and sends the head orientation back. Start it from More → tinkerglass → Mods → PC Display with OK on the page's first row, then connect from the web app or eyepiece-pc.",
+  "version": "0.7.0",
+  "summary": "Use the goggles as a 1080p OLED monitor over USB-C or 5 GHz Wi-Fi (PC & Phone Cinema / Mobile Cast), with 100 Hz head tracking.",
+  "description": "Shows an H.264/HEVC stream on the goggles' video plane with VC8000D hardware decoding over USB-C or 5 GHz Wi-Fi (TCP :4175, UDP :4176 discovery, read-only HTTP :4178 info/DVR companion), and sends 100 Hz head orientation back. Includes a dual-tab Web Panel (Desktop Screen Share + Phone Cinema Mode in 2D 1080p or hardware 3D SBS 2560x720 with Bluetooth lip-sync). Start it from More → tinkerglass → Mods → PC Display, then connect from the web app, eyepiece-pc, or a wireless mobile companion.",
   "authors": [{ "name": "Zuim" }],
   "license": "AGPL-3.0-or-later",
   "links": {
@@ -36,9 +36,9 @@
   },
   "assets": ["assets/icon.rgba"],
   "menu": [
-    { "label": "PC Display", "subtitle": "Use the goggles as a PC monitor", "icon": "assets/icon.rgba",
-      "run": "pcdisplay_bridge", "args": ["-b"], "priority": 200 }
+    { "label": "PC Display", "subtitle": "USB monitor & wireless Wi-Fi display (:4175)", "icon": "assets/icon.rgba",
+      "run": "pcdisplay_bridge", "args": ["-b", "-p", "4175", "-A"], "priority": 200 }
   ],
-  "home": { "order": 30, "glyph": "display", "idle": "Idle", "hint": "connect over USB" },
+  "home": { "order": 30, "glyph": "display", "idle": "Idle", "hint": "USB or Wi-Fi 5G (:4175)" },
   "web": { "panel": "web/Panel.svelte" }
 }

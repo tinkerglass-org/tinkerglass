@@ -138,6 +138,27 @@ itself (`tinkerglass_hub -Z -f` sends it anyway). Its output line contains
 -l FILE      log file (default $TG_RUN_DIR/bridge.log)
 ```
 
+## Wireless Wi-Fi Display & Mobile Companion
+
+When started from the goggles' menu (`-b -p 4175 -A`), `pcdisplay_bridge` accepts
+both the USB link stream **and** wireless connections over 5 GHz Wi-Fi (for example
+when the `network` mod's hotspot or LAN client is active):
+
+- **TCP `:4175`** — same protobuf v4 stream protocol (`eyepiece-rpc.proto`) over
+  TCP, allowing Android phones (e.g. `MediaProjection` + `MediaCodec` screen
+  mirroring with Bluetooth audio on the phone) or wireless PC clients to stream
+  1080p H.264/HEVC and receive 100 Hz IMU head pose without a USB cable.
+- **UDP `:4176`** — lightweight local discovery: replying `TGCAST! <stream_port> <http_port> Goggles3`
+  to a `TGCAST?` (or `G3CAST?`) probe so mobile/desktop clients connect with zero manual IP setup.
+- **HTTP `:4178` (read-only)** — companion telemetry and microSD DVR access:
+  - `GET /api/info` — model, ports, battery %, CPU temperature, microSD free/total MB.
+  - `GET /api/dvr` — JSON list of `.mp4`/`.mov`/`.m4v` recordings indexed by integer ID.
+  - `GET /api/dvr/<id>` — streamed clip download (strict integer index into scanned allowlist; no path traversal).
+
+The Web Panel (`web/Panel.svelte`) also includes a **Cinema · Local Video** tab for
+playing local `.mp4`/`.mkv`/`.webm` movies from an Android phone or PC over USB-C
+in 2D 1080p or hardware 3D SBS (`2560×720`) with adjustable Bluetooth A/V lip-sync delay.
+
 ## Build
 
 Part of `tg dev build`. The standalone script builds the binary alone, or an

@@ -39,6 +39,7 @@
 #include <sys/system_properties.h>
 #endif
 #include "bridge.h"
+#include "companion.h"
 #include "tg_contract.h"
 #include "tg_status.h"
 #include "tg_stream.h"
@@ -1274,6 +1275,10 @@ int main(int argc, char **argv) {
                 socklen_t al = sizeof(addr);   /* -p 0: the port the kernel picked (tests) */
                 if (getsockname(ls, (struct sockaddr *)&addr, &al) == 0) opt_port = ntohs(addr.sin_port);
                 vlog("listening on %s:%d", opt_any_addr ? "0.0.0.0" : "127.0.0.1", opt_port);
+                if (opt_any_addr && opt_port > 0) {
+                    tg_companion_start(opt_port, &g_exit);
+                    vlog("wireless companion active (UDP :%d discovery, HTTP :%d info/DVR)", TG_CAST_UDP_PORT, TG_CAST_HTTP_PORT);
+                }
                 ready_write();
             }
         }
