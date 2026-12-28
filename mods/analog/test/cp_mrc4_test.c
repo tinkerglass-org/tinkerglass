@@ -212,6 +212,53 @@ int main(void)
         CHECK(yi * r[0] > 0 && yq * r[1] > 0 && abs(yi) > 50 && abs(yq) > 50);
     }
 
+    /* ---- M2M4 noisy-antenna rejection: loud broadband noise on ant 0 must not dominate clean ant 1 ---- */
+    {
+        for (int k = 0; k < N; k++) {
+            const double phi = k * step * (6.283185307179586 / 256.0);
+            int8_t s[8];
+            s[0] = clamp8(48.0 * grand());
+            s[1] = clamp8(48.0 * grand());
+            s[2] = clamp8(30.0 * cos(phi + 0.7) + 3.0 * grand());
+            s[3] = clamp8(30.0 * sin(phi + 0.7) + 3.0 * grand());
+            s[4] = clamp8(12.0 * grand()); s[5] = clamp8(12.0 * grand());
+            s[6] = clamp8(12.0 * grand()); s[7] = clamp8(12.0 * grand());
+            buf[2 * k] = pack4(s[0], s[1], s[2], s[3]);
+            buf[2 * k + 1] = pack4(s[4], s[5], s[6], s[7]);
+        }
+        cp_mrc4_reset(&m);
+        (void)cp_mrc4_run(&m, buf, N, 2u, 0u, 0u, FG_TOP >> 4, out_cp, NULL, NULL);
+        (void)cp_mrc4_run(&m, buf, N, 2u, 0u, 0u, FG_TOP >> 4, out_cp, NULL, NULL);
+        const double w_noisy = hypot(m.W[0], m.W[1]), w_clean = hypot(m.W[2], m.W[3]);
+        CHECK(w_clean > w_noisy * 3.0 && tone_rms(phases(out_cp, N), N, step) < 5.0);
+    }
+
+    /* ---- phase continuity when dominant antenna swaps from ant 0 to ant 2 (different phase offset) ---- */
+    {
+        cp_mrc4_reset(&m);
+        static uint8_t b0[2 * N], b1[2 * N];
+        for (int blk = 0; blk < 2; blk++) {
+            const double a0 = blk == 0 ? 55.0 : 12.0, a2 = blk == 0 ? 12.0 : 55.0;
+            for (int k = 0; k < N; k++) {
+                const double phi = (blk * N + k) * step * (6.283185307179586 / 256.0);
+                int8_t s[8] = {
+                    clamp8(a0 * cos(phi + 0.2) + 2.0 * grand()), clamp8(a0 * sin(phi + 0.2) + 2.0 * grand()),
+                    clamp8(20.0 * cos(phi - 1.0) + 2.0 * grand()), clamp8(20.0 * sin(phi - 1.0) + 2.0 * grand()),
+                    clamp8(a2 * cos(phi + 2.4) + 2.0 * grand()), clamp8(a2 * sin(phi + 2.4) + 2.0 * grand()),
+                    clamp8(15.0 * cos(phi - 2.1) + 2.0 * grand()), clamp8(15.0 * sin(phi - 2.1) + 2.0 * grand()),
+                };
+                buf[2 * k] = pack4(s[0], s[1], s[2], s[3]);
+                buf[2 * k + 1] = pack4(s[4], s[5], s[6], s[7]);
+            }
+            (void)cp_mrc4_run(&m, buf, N, 2u, 0u, 0u, FG_TOP >> 4, blk == 0 ? b0 : b1, NULL, NULL);
+        }
+        const int ph_end = phase8((int8_t)b0[2 * (N - 1)], (int8_t)b0[2 * (N - 1) + 1]);
+        const int ph_beg = phase8((int8_t)b1[0], (int8_t)b1[1]);
+        int diff = (ph_beg - ph_end - (int)step) & 255;
+        if (diff > 128) diff -= 256;
+        CHECK(abs(diff) < 18);
+    }
+
     if (fails) return 1;
     printf("cp_mrc4: ok (4-ant gain %.2f dB)\n", gain_db);
     return 0;

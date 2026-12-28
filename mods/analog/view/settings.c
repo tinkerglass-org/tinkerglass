@@ -7,11 +7,12 @@ static int on(const char *v, int dflt) {
     return v[0] == '1' ? 1 : v[0] == '0' ? 0 : dflt;
 }
 
-/* click_filter's 0 and 1 from before it got a third choice: the default, as Settings shows them (tgc_cfg_get) */
+/* click_filter's 0 and 1 from before it got enum choices: the default, as Settings shows them (tgc_cfg_get) */
 static int click_choice(const char *v, int dflt) {
     if (!strncmp(v, "Off", 3)) return 0;
     if (!strncmp(v, "Single", 6)) return 1;
     if (!strncmp(v, "Phase", 5)) return 2;
+    if (!strncmp(v, "Hybrid", 6)) return 3;
     return dflt;
 }
 /* an enum's label (mod.json's options, in G3H_* order) as its index; anything else keeps the default */
@@ -22,18 +23,23 @@ static int choice(const char *v, const char *const *labels, int dflt) {
 static const char *const HUD_SIDE[] = { "Off", "Left", "Right", "Center", NULL };
 static const char *const HUD_VPOS[] = { "Bottom", "Middle", "Top", NULL };
 static const char *const HUD_SIZE[] = { "Small", "Medium", "Large", "Extra large", NULL };
+static const char *const ADAPTIVE_PQ[] = { "Off", "Auto", "Rescue", NULL };
+static const char *const NTSC_SETUP[] = { "Auto", "0 IRE", "7.5 IRE", NULL };
 
 void settings_read(const char *path, analog_settings_t *s) {
     s->wide = 1;
     s->combine = 2;
     s->shape = PIC_SHAPE_43;
-    s->click_filter = 2;
+    s->click_filter = 3;                /* Hybrid (Fusion) */
     s->temporal = 1;
     s->channel_filter = 1;
     s->steady_black = 1;
     s->flywheel = 1;
     s->hold_lost = 1;
     s->cp_offload = 1;
+    s->smart_color = 1;                 /* Raven SmartColor + 2nd-order Burst Flywheel */
+    s->adaptive_pq = 1;                 /* Auto SNR-adaptive noise filter */
+    s->ntsc_setup = 0;                  /* Auto 0 / 7.5 IRE FPV camera black setup */
     s->hud_side = 3;                    /* Center */
     s->hud_vpos = 2;                    /* Top */
     s->hud_size = 1;                    /* Medium */
@@ -49,13 +55,16 @@ void settings_read(const char *path, analog_settings_t *s) {
         if (!strcmp(line, "antennas"))
             s->combine = !strncmp(v, "All", 3) ? 2 : !strncmp(v, "Two", 3) ? 1 : !strncmp(v, "Best", 4) ? 0 : s->combine;
         if (!strcmp(line, "picture_shape")) s->shape = !strcmp(v, "16:9") ? PIC_SHAPE_169 : !strcmp(v, "Native 2x") ? PIC_SHAPE_2X : !strcmp(v, "4:3") ? PIC_SHAPE_43 : s->shape;
-        if (!strcmp(line, "click_filter")) s->click_filter = click_choice(v, 2);
+        if (!strcmp(line, "click_filter")) s->click_filter = click_choice(v, 3);
         if (!strcmp(line, "channel_filter")) s->channel_filter = on(v, 1);
         if (!strcmp(line, "steady_black")) s->steady_black = on(v, 1);
         if (!strcmp(line, "sync_flywheel")) s->flywheel = on(v, 1);
         if (!strcmp(line, "hold_lost_lines")) s->hold_lost = on(v, 1);
         if (!strcmp(line, "temporal_filter")) s->temporal = on(v, 1);
         if (!strcmp(line, "cp_offload")) s->cp_offload = on(v, 1);
+        if (!strcmp(line, "smart_color")) s->smart_color = on(v, 1);
+        if (!strcmp(line, "adaptive_pq")) s->adaptive_pq = choice(v, ADAPTIVE_PQ, 1);
+        if (!strcmp(line, "ntsc_setup")) s->ntsc_setup = choice(v, NTSC_SETUP, 0);
         if (!strcmp(line, "hud_side")) s->hud_side = choice(v, HUD_SIDE, 3);
         if (!strcmp(line, "hud_vpos")) s->hud_vpos = choice(v, HUD_VPOS, 2);
         if (!strcmp(line, "hud_size")) s->hud_size = choice(v, HUD_SIZE, 1);
@@ -70,4 +79,11 @@ void settings_apply(const analog_settings_t *s, int *despike, int *steady, int *
     __atomic_store_n(hold, s->hold_lost, __ATOMIC_RELAXED);
     __atomic_store_n(lowpass, s->channel_filter, __ATOMIC_RELAXED);
     __atomic_store_n(calm, s->temporal, __ATOMIC_RELAXED);
+}
+
+void settings_apply_fusion(const analog_settings_t *s, int *smart_color, int *adaptive_pq, int *ntsc_setup, int *narrow_bw) {
+    *smart_color = s->smart_color;
+    *adaptive_pq = s->adaptive_pq;
+    *ntsc_setup = s->ntsc_setup;
+    *narrow_bw = !s->wide;
 }

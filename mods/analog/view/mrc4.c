@@ -79,48 +79,212 @@ static void combine(const int8_t *s, int n, const int8_t W[8], const int16_t b[2
 }
 #endif
 
-/* The weights of a frame, and the bias undone where it is free (y starts at it) */
+static inline uint32_t mrc4_isqrt(uint32_t v)
+{
+    if (!v) return 0u;
+    uint32_t x = 1u << ((33u - (uint32_t)__builtin_clz(v)) >> 1);
+    for (;;) {
+        const uint32_t nx = (x + v / x) >> 1;
+        if (nx >= x) return x;
+        x = nx;
+    }
+}
+
+static inline void mrc4_fit4(int32_t re[4], int32_t im[4], uint32_t bits)
+{
+    uint32_t mag = 0u;
+    for (int a = 0; a < 4; a++) {
+        mag |= (uint32_t)(re[a] < 0 ? -re[a] : re[a]) | (uint32_t)(im[a] < 0 ? -im[a] : im[a]);
+    }
+    const uint32_t floor_bit = 1u << (bits - 1u);
+    const uint32_t sh = 32u - bits - (uint32_t)__builtin_clz(mag | floor_bit);
+    for (int a = 0; a < 4; a++) {
+        re[a] >>= sh;
+        im[a] >>= sh;
+    }
+}
+
+/* Unified M2M4 + 4x4 Hermitian covariance + phase-continuous inter-block MRC weights
+ * (deterministic integer-only algorithm matching cp_mrc4.h, bit-exact across x86_64 and AArch64). */
 static void weights(mrc4_t *m, const int8_t *s, int n, int8_t W[8], int16_t b[2])
 {
-    for (;;) {
-        /* powers, and each one's correlation with the reference (the last frame's), from every 16th sample: some 250 a
-         * frame, smoothed over frames */
-        const int r = m->ref;
-        float p[4] = { 0 }, cr[4] = { 0 }, ci[4] = { 0 };
-        for (int k = 0; k < n; k += 16) {
-            const float ri = s[8 * k + 2 * r], rq = s[8 * k + 2 * r + 1];
+    enum { MAX_PROBES = 64 };
+    int8_t pi[MAX_PROBES][4], pq[MAX_PROBES][4];
+    uint32_t raw_p[4] = { 0u, 0u, 0u, 0u };
+    uint32_t sum_e[4] = { 0u, 0u, 0u, 0u };
+    uint32_t sum_e2[4] = { 0u, 0u, 0u, 0u };
+    uint32_t np = 0u;
+    int step = n / MAX_PROBES;
+    if (step < 16) step = 16;
+
+    for (int k = 0; k < n && np < MAX_PROBES; k += step, np++) {
+        const int8_t *x = s + 8 * k;
+        for (int a = 0; a < 4; a++) {
+            const int32_t I = x[2 * a], Q = x[2 * a + 1];
+            pi[np][a] = (int8_t)I;
+            pq[np][a] = (int8_t)Q;
+            const uint32_t e = (uint32_t)(I * I + Q * Q);
+            raw_p[a] += e;
+            const uint32_t ev = e >> 4;
+            sum_e[a] += ev;
+            sum_e2[a] += ev * ev;
+        }
+    }
+    if (np == 0u) np = 1u;
+
+    /* Maintain m->p[] smoothed antenna power for HUD bars (scaled as ~256 probes) */
+    for (int a = 0; a < 4; a++) {
+        const float p = (float)raw_p[a] * (256.0f / (float)np);
+        m->p[a] = m->have ? m->p[a] + SUM_K * (p - m->p[a]) : p;
+    }
+
+    /* M2M4 per-antenna signal vs noise estimation */
+    uint32_t sig[4], recip[4], gain[4];
+    int ref = 0;
+    uint32_t best_q = 0u;
+    for (int a = 0; a < 4; a++) {
+        const uint32_t m2 = sum_e[a] / np;
+        const uint32_t m4 = sum_e2[a] / np;
+        const uint32_t disc = 2u * m2 * m2;
+        uint32_t tone = disc > m4 ? mrc4_isqrt(disc - m4) : 0u;
+        if (tone > m2) tone = m2;
+        const uint32_t fresh_n = m2 - tone;
+        uint32_t mean_n = fresh_n;
+        if (m->have && m->noise[a] > 0u) {
+            uint32_t old = m->noise[a];
+            if (old > m2) old = m2;
+            mean_n = old - (old >> 2) + (fresh_n >> 2);
+        }
+        m->noise[a] = mean_n ? mean_n : (m2 ? 1u : 0u);
+        sig[a] = m2 > mean_n ? m2 - mean_n : 0u;
+        const uint32_t nfloor = (m2 - sig[a]) + (m2 >> 5) + 1u;
+        recip[a] = 32768u / nfloor;
+        const uint32_t rel = sig[a] * recip[a];
+        gain[a] = rel < 8192u ? (recip[a] * rel) >> 13 : recip[a];
+        if (rel > best_q) { best_q = rel; ref = a; }
+    }
+    if (!best_q) {
+        for (int a = 1; a < 4; a++) if (raw_p[a] > raw_p[ref]) ref = a;
+    }
+    m->ref = ref;
+
+    /* 4x4 Hermitian covariance matrix; diagonal holds signal power only */
+    int32_t cov_r[4][4], cov_i[4][4];
+    for (int a = 0; a < 4; a++) {
+        cov_r[a][a] = (int32_t)((sig[a] * np) >> 4);
+        cov_i[a][a] = 0;
+        for (int c = a + 1; c < 4; c++) {
+            int32_t sr = 0, si = 0;
+            for (uint32_t k = 0; k < np; k++) {
+                const int32_t ai = pi[k][a], aq = pq[k][a];
+                const int32_t ci = pi[k][c], cq = pq[k][c];
+                sr += ci * ai + cq * aq;
+                si += ci * aq - cq * ai;
+            }
+            sr >>= 8; si >>= 8;
+            cov_r[c][a] = sr; cov_i[c][a] = si;
+            cov_r[a][c] = sr; cov_i[a][c] = -si;
+        }
+    }
+
+    int32_t wr[4], wi[4];
+    if (best_q == 0u) {
+        for (int a = 0; a < 4; a++) {
+            wr[a] = a == ref ? (int32_t)(raw_p[a] >> 8) : cov_r[ref][a];
+            wi[a] = a == ref ? 0 : -cov_i[ref][a];
+        }
+    } else {
+        for (int a = 0; a < 4; a++) { wr[a] = cov_r[a][ref]; wi[a] = cov_i[a][ref]; }
+        mrc4_fit4(wr, wi, 14u);
+        for (int a = 0; a < 4; a++) { wr[a] *= (int32_t)gain[a]; wi[a] *= (int32_t)gain[a]; }
+        mrc4_fit4(wr, wi, 11u);
+
+        for (int round = 0; round < 2; round++) {
+            int32_t nr[4], ni[4];
             for (int a = 0; a < 4; a++) {
-                const float i = s[8 * k + 2 * a], q = s[8 * k + 2 * a + 1];
-                p[a] += i * i + q * q; cr[a] += i * ri + q * rq; ci[a] += q * ri - i * rq;
+                int32_t tr = 0, ti = 0;
+                for (int c = 0; c < 4; c++) {
+                    tr += cov_r[c][a] * wr[c] + cov_i[c][a] * wi[c];
+                    ti += cov_r[c][a] * wi[c] - cov_i[c][a] * wr[c];
+                }
+                nr[a] = tr >> 8;
+                ni[a] = ti >> 8;
+            }
+            mrc4_fit4(nr, ni, 14u);
+            for (int a = 0; a < 4; a++) { wr[a] = nr[a] * (int32_t)gain[a]; wi[a] = ni[a] * (int32_t)gain[a]; }
+            mrc4_fit4(wr, wi, 11u);
+        }
+    }
+
+    /* Phase-continuous inter-block alignment: rotate onto previous frame's W */
+    if (m->have) {
+        int32_t ar = 0, ai = 0;
+        for (int a = 0; a < 4; a++) {
+            const int32_t pr = m->W[2 * a], pqi = m->W[2 * a + 1];
+            ar += wr[a] * pr + wi[a] * pqi;
+            ai += wr[a] * pqi - wi[a] * pr;
+        }
+        const uint32_t ap = (uint32_t)(ar < 0 ? -ar : ar) | (uint32_t)(ai < 0 ? -ai : ai);
+        if (ap > 0u) {
+            const uint32_t ash = 22u - (uint32_t)__builtin_clz(ap | 1024u);
+            ar >>= ash;
+            ai >>= ash;
+            for (int a = 0; a < 4; a++) {
+                const int32_t r0 = wr[a], i0 = wi[a];
+                wr[a] = (r0 * ar - i0 * ai) >> 10;
+                wi[a] = (r0 * ai + i0 * ar) >> 10;
             }
         }
-        if (!m->have) { memcpy(m->p, p, sizeof p); memcpy(m->cr, cr, sizeof cr); memcpy(m->ci, ci, sizeof ci); m->have = 1; }
-        else for (int a = 0; a < 4; a++) {
-            m->p[a] += SUM_K * (p[a] - m->p[a]); m->cr[a] += SUM_K * (cr[a] - m->cr[a]); m->ci[a] += SUM_K * (ci[a] - m->ci[a]);
-        }
-        int best = 0;
-        for (int a = 1; a < 4; a++) if (m->p[a] > m->p[best]) best = a;
-        if (m->p[best] <= REF_UP * m->p[r]) break;
-        m->ref = best;                  /* a new reference: its sums start from this frame's */
-        m->have = 0;
+    } else if (wr[ref] < 0) {
+        for (int a = 0; a < 4; a++) { wr[a] = -wr[a]; wi[a] = -wi[a]; }
     }
-    const int r = m->ref;
-    /* weights conj(c) / sqrt(p_r) as 8-bit numbers whose magnitudes add up to at most 254: y then fits 16 bits (|x| <= 128) */
-    const float norm = 1.0f / sqrtf(m->cr[r] > 1.0f ? m->cr[r] : 1.0f);
-    float wr[4], wi[4], sum = 0, top = 0;
+    m->have = 1;
+
+    int32_t sum = 0, top = 0;
     for (int a = 0; a < 4; a++) {
-        wr[a] = m->cr[a] * norm; wi[a] = -m->ci[a] * norm;
-        sum += fabsf(wr[a]) + fabsf(wi[a]); top = fmaxf(top, fmaxf(fabsf(wr[a]), fabsf(wi[a])));
+        const int32_t ar = wr[a] < 0 ? -wr[a] : wr[a];
+        const int32_t ai = wi[a] < 0 ? -wi[a] : wi[a];
+        sum += ar + ai;
+        if (ar > top) top = ar;
+        if (ai > top) top = ai;
     }
-    const float g = sum > 0 ? fminf(254.0f / sum, 127.0f / top) : 0;     /* and each within an int8 */
-    for (int a = 0; a < 4; a++) { W[2 * a] = (int8_t)lrintf(wr[a] * g); W[2 * a + 1] = (int8_t)lrintf(wi[a] * g); }
-    /* rounding can add up to 4 over the budget: taken off the largest, or y may wrap */
-    for (;;) {
-        int sum = 0, big = 0;
-        for (int j = 0; j < 8; j++) { sum += abs(W[j]); if (abs(W[j]) > abs(W[big])) big = j; }
-        if (sum <= 254) break;
-        W[big] = (int8_t)(W[big] > 0 ? W[big] - 1 : W[big] + 1);
+
+    if (sum <= 0 || top <= 0) {
+        for (int j = 0; j < 8; j++) W[j] = 0;
+        W[2 * m->ref] = 127;
+    } else {
+        uint32_t usum = (uint32_t)sum, utop = (uint32_t)top, norm_sh = 0u;
+        while (usum > 65535u) { usum >>= 1; utop >>= 1; norm_sh++; }
+        if (usum == 0u) usum = 1u;
+        if (utop == 0u) utop = 1u;
+        const uint32_t s_sum = (254u << 16) / usum;
+        const uint32_t s_top = (127u << 16) / utop;
+        const uint32_t g = s_sum < s_top ? s_sum : s_top;
+        for (int a = 0; a < 4; a++) {
+            const int32_t nr = wr[a] >> norm_sh;
+            const int32_t ni = wi[a] >> norm_sh;
+            int32_t vr = (nr * (int32_t)g + (nr >= 0 ? 32768 : -32768)) >> 16;
+            int32_t vi = (ni * (int32_t)g + (ni >= 0 ? 32768 : -32768)) >> 16;
+            if (vr > 127) vr = 127;
+            if (vr < -127) vr = -127;
+            if (vi > 127) vi = 127;
+            if (vi < -127) vi = -127;
+            W[2 * a] = (int8_t)vr;
+            W[2 * a + 1] = (int8_t)vi;
+        }
+        for (;;) {
+            int32_t ssum = 0, big = 0, bigv = 0;
+            for (int j = 0; j < 8; j++) {
+                const int32_t av = W[j] < 0 ? -W[j] : W[j];
+                ssum += av;
+                if (av > bigv) { bigv = av; big = j; }
+            }
+            if (ssum <= 254) break;
+            W[big] = (int8_t)(W[big] > 0 ? W[big] - 1 : W[big] + 1);
+        }
     }
+    memcpy(m->W, W, 8);
+
     /* the bias undone where it is free: y starts at sum of W (dc/4 + j dc/4); |y| stays within 16 bits */
     int32_t sr = 0, si = 0;
     for (int a = 0; a < 4; a++) { sr += W[2 * a] - W[2 * a + 1]; si += W[2 * a] + W[2 * a + 1]; }

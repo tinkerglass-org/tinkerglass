@@ -25,6 +25,8 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include "smart_color.h"
+#include "fusion_pq.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -51,6 +53,7 @@ typedef enum {
 #define CVBS_CLICK_OFF      0
 #define CVBS_CLICK_SPIKES   1   /* one sample of frequency far outside both neighbours: their mean */
 #define CVBS_CLICK_IMPULSES 2   /* one sample of phase whose steps in and out disagree: midway */
+#define CVBS_CLICK_HYBRID   3   /* G3 Fusion: phase impulses first, then frequency spike suppression */
 
 typedef struct {
     /* Configuration */
@@ -58,8 +61,12 @@ typedef struct {
     int      enable_color;     /* 1 = quadrature chroma + color killer, 0 = luma only */
     int      invert_fm;        /* 0 = standard FPV (sync = lower freq), 1 = inverted */
     int      despike;          /* click filter of the phase8 path: CVBS_CLICK_* (default CVBS_CLICK_SPIKES) */
-    int      steady_black;     /* 1 = each line takes the smoothed blanking level instead of its own back porch's */
+    int      steady_black;     /* 1 = field-median steady black level instead of per-line back porch */
     int      flywheel;         /* 1 = line and field flywheel (pulses only where predicted; default), 0 = any pulse */
+    int      smart_color;      /* 1 = Raven SmartColor + 2nd-order burst flywheel (default), 0 = legacy 2-line */
+    int      narrow_bw;        /* 1 = 10 MHz reception (SmartColor single-sideband burst curve), 0 = 20 MHz */
+    int      adaptive_pq;      /* CVBS_PQ_OFF / CVBS_PQ_AUTO (default) / CVBS_PQ_RESCUE */
+    int      ntsc_setup;       /* CVBS_SETUP_AUTO (default) / CVBS_SETUP_0 / CVBS_SETUP_75 */
     cvbs_std_t force_std;      /* CVBS_STD_AUTO, NTSC, or PAL */
 
     /* Discriminator state */
@@ -181,10 +188,11 @@ typedef struct {
     int16_t  pend[32];          /* input samples (I/Q pairs) waiting for a full group of 16 */
     int      pend_n;
     uint8_t  ph_prev;           /* fm_cvbs_process_phase8(): previous phase sample */
+    int8_t   hyb_prev_d;        /* CVBS_CLICK_HYBRID: previous raw phase delta for local baseline */
     int16_t  spk_prev;          /* last discriminator sample of the previous block, as received */
     int      spk_have;
     int8_t   imp_e;             /* CVBS_CLICK_IMPULSES: the correction of the previous block's last phase */
-    uint8_t  ph_pend[16];       /*   ... and samples waiting for a full group of 16 */
+    uint8_t  ph_pend[20];       /*   ... and samples waiting for a full group of 16 (+lookahead) */
     int      ph_pend_n;
     int      dec;               /* sync path decimation factor (1, 2, 4 or 8) */
     int      dec_log2;
@@ -223,6 +231,13 @@ typedef struct {
     double   v_cand_at;         /*   ... where the last one was (line_ctr + fraction) */
     int      fly_mode;          /* the flywheel setting the state above was built with */
     float    vs_frac;           /* where in its line the last V-sync was detected (0..1 of a line) */
+
+    /* ---- G3 Fusion unified DSP state (ported from Raven) ---- */
+    tg_smart_color_t sc;        /* SmartColor ACC + 2nd-order burst flywheel */
+    tg_med_ref_t     med_blank; /* field IQM blanking level reference */
+    tg_med_ref_t     med_span;  /* field IQM video span (sync height) reference */
+    tg_ntsc_black_t  ntsc_black;/* automatic 0 IRE / 7.5 IRE NTSC setup detector */
+    tg_pq_t          pq;        /* live SNR meter + adaptive 7-tap Gaussian luma PQ */
 } fm_cvbs_demod_t;
 
 /* Initialize demodulator state for a given sample rate (e.g. 15360000 or 7680000). */

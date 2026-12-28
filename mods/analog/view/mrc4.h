@@ -8,9 +8,11 @@
 #include <stdint.h>
 
 typedef struct {
-    float cr[4], ci[4], p[4];   /* sums, smoothed over frames */
-    int have, ref;
-    int dc;                     /* the samples' bias, -dc/4 in I and Q (the dump's >> 4, and at 20 MHz the averaging, round down) */
+    float    cr[4], ci[4], p[4]; /* smoothed power (HUD bars) & legacy fields */
+    uint32_t noise[4];           /* M2M4 per-antenna noise floor estimate */
+    int8_t   W[8];               /* previous frame weights for phase-continuous alignment */
+    int      have, ref;
+    int      dc;                 /* samples' bias, -dc/4 in I and Q */
 } mrc4_t;
 
 void mrc4_reset(mrc4_t *m);

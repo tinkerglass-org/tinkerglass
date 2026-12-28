@@ -37,6 +37,7 @@
 #include "hud.h"
 #include "later.h"
 #include "pace.h"
+#include "pll_trim.h"
 #include "picture.h"
 #include "radio.h"
 #include "scan.h"
@@ -73,10 +74,11 @@ enum { GROWING, SHOW, DROP };
 
 static struct { unsigned shown, no_buffer, late; uint64_t lat_sum, lat_max, scale_us; } g_out;
 
-/* ---- the panel's refresh (pace.h) ---- */
+/* ---- the panel's refresh (pace.h + continuous media0_pll trim) ---- */
 static struct {
     pthread_mutex_t mu;
     pace_t p;
+    pll_trim_t trim;
     int on, quit;               /* on: the panel can follow */
     unsigned sets, n, tears; double sum, max;           /* of the rows: from the radio to the panel */
 } G = { .mu = PTHREAD_MUTEX_INITIALIZER };
@@ -108,6 +110,7 @@ static void pace_now(void) {
     } while (++tries < STARTS && ok && pace_again(missed, tries));
     pthread_mutex_lock(&G.mu);
     pace_set(&G.p);
+    if (G.p.trim_on) { G.trim.base_ppm = 0.0; pll_trim_set(&G.trim, 0.0); }
     G.on = ok; G.sets += (unsigned)tries;
     pthread_mutex_unlock(&G.mu);
     fprintf(stderr, "panel: %dx%d, %.2f Hz, after %d tries, off by %.1f ms (at first %.1f), camera to slow down by %.1f ppm%s\n", h, v, 1e6 / T, tries, missed / 1e3, first / 1e3, warm * 1e6, ok ? "" : ", failed");
@@ -126,6 +129,7 @@ static void *pacer(void *arg) {
         const double t = (double)now_us();
         pthread_mutex_lock(&G.mu);
         pace_vsync(&G.p, t);
+        if (G.p.trim_on && G.p.set && G.p.trim_ready) pll_trim_steer(&G.trim, G.p.trim_err);
         pthread_mutex_unlock(&G.mu);
     }
 }
@@ -852,6 +856,7 @@ int main(int argc, char **argv) {
     picture_init(g_width, g_height);
     fm_cvbs_init(&D, RADIO_RATE, 1);
     settings_apply(&set, &D.despike, &D.steady_black, &g_calm, &g_lowpass, &D.flywheel, &g_hold_lost);
+    settings_apply_fusion(&set, &D.smart_color, &D.adaptive_pq, &D.ntsc_setup, &D.narrow_bw);
     if (screen_open(g_width, g_height, still_wanted) < 0) goto out;
     show_black();
     int h, v;
@@ -859,6 +864,10 @@ int main(int argc, char **argv) {
     clock_read();
     pace_init(&G.p, skew_now(&g_skew));
     pace_window(&G.p, ((TG_SCREEN_H - g_height) / 2) & ~1, g_height);
+    if (g_chase && pll_trim_open(&G.trim) == 0) {
+        G.p.trim_on = 1;
+        fprintf(stderr, "panel: fractional media0_pll trim enabled (+/-%.0f ppm)\n", G.trim.max_ppm);
+    }
     if ((G.on = g_chase && screen_timing(&h, &v) == 0)) { G.p.h = h; G.p.v = v; }
     if (pthread_create(&pa, NULL, pacer, NULL) != 0) goto out;
     pacing = 1;
@@ -926,6 +935,7 @@ int main(int argc, char **argv) {
                 set = g_set_next;
                 __atomic_store_n(&g_set_read, 0, __ATOMIC_RELEASE);
                 settings_apply(&set, &D.despike, &D.steady_black, &g_calm, &g_lowpass, &D.flywheel, &g_hold_lost);
+                settings_apply_fusion(&set, &D.smart_color, &D.adaptive_pq, &D.ntsc_setup, &D.narrow_bw);
             }
             later_call(LATER_READ, settings_fetch);
             if (!file && !fixed_flags && set.wide != wide) { flight_log("bandwidth set to %s MHz: the picture starts again", set.wide ? "20" : "10"); rc = VIEW_RESTART; break; }
@@ -948,6 +958,7 @@ out:
         pthread_mutex_lock(&G.mu); G.quit = 1; pthread_mutex_unlock(&G.mu);
         pthread_join(pa, NULL);
     }
+    pll_trim_close(&G.trim);
     hud_stop();
     later_stop();
     screen_close();

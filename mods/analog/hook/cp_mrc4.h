@@ -23,7 +23,8 @@
 #define CP_W_SUM 252                    /* sum of |W| at most */
 
 typedef struct {
-    int32_t p[4], cr[4], ci[4];         /* smoothed power & correlation with ref */
+    int32_t p[4], cr[4], ci[4];         /* smoothed power & legacy scratch */
+    uint32_t noise[4];                  /* smoothed M2M4 noise floor per antenna */
     int32_t ref;
     int32_t have;
     int8_t  W[8];                       /* cached MRC weights */
@@ -32,7 +33,7 @@ typedef struct {
 
 static inline void cp_mrc4_reset(cp_mrc4_t *m)
 {
-    for (int i = 0; i < 4; i++) { m->p[i] = 0; m->cr[i] = 0; m->ci[i] = 0; }
+    for (int i = 0; i < 4; i++) { m->p[i] = 0; m->cr[i] = 0; m->ci[i] = 0; m->noise[i] = 0u; }
     m->ref = 0; m->have = 0;
     for (int i = 0; i < 8; i++) m->W[i] = 0;
     m->b[0] = m->b[1] = 0;
@@ -70,47 +71,184 @@ static inline uint8_t cp_byte(int32_t y) { y >>= 8; return (uint8_t)(y > 127 ? 1
 #define CP_MINSIZE
 #endif
 
-/* Computes 8-bit MRC weights W[8] (sum |W| <= CP_W_SUM) and DC bias b[2] from every 64th sample. */
+static inline uint32_t cp_isqrt(uint32_t v)
+{
+    if (!v) return 0u;
+    uint32_t x = 1u << ((33u - (uint32_t)__builtin_clz(v)) >> 1);
+    for (;;) {
+        const uint32_t nx = (x + v / x) >> 1;
+        if (nx >= x) return x;
+        x = nx;
+    }
+}
+
+static inline void cp_fit4(int32_t re[4], int32_t im[4], uint32_t bits)
+{
+    uint32_t mag = 0u;
+    for (int a = 0; a < 4; a++) {
+        mag |= (uint32_t)(re[a] < 0 ? -re[a] : re[a]) | (uint32_t)(im[a] < 0 ? -im[a] : im[a]);
+    }
+    const uint32_t floor_bit = 1u << (bits - 1u);
+    const uint32_t sh = 32u - bits - (uint32_t)__builtin_clz(mag | floor_bit);
+    for (int a = 0; a < 4; a++) {
+        re[a] >>= sh;
+        im[a] >>= sh;
+    }
+}
+
+/* Computes 8-bit MRC weights W[8] (sum |W| <= CP_W_SUM) and DC bias b[2] using M2M4
+ * per-antenna noise estimation, 4x4 Hermitian covariance power iteration, and phase-continuous
+ * inter-block alignment (informed by Raven quad.c, 32-bit integer only). */
 static CP_MINSIZE void cp_mrc4_weights(cp_mrc4_t *m, const uint32_t *src, uint32_t n, uint32_t stride,
                                        uint32_t dc, int8_t W[8], int32_t b[2])
 {
-    for (int tries = 0; tries < 2; tries++) {
-        const int r = m->ref;
-        int32_t p[4] = { 0, 0, 0, 0 }, cr[4] = { 0, 0, 0, 0 }, ci[4] = { 0, 0, 0, 0 };
-        for (uint32_t k = 0; k < n; k += CP_W_STEP) {
-            const uint32_t *x = src + k * stride;
-            uint32_t w0 = x[0], w1 = x[1];
-            if (stride == 4u) { w0 = cp_shadd8(w0, x[2]); w1 = cp_shadd8(w1, x[3]); }
-            int32_t I[4] = { (int8_t)w0, (int8_t)(w0 >> 16), (int8_t)w1, (int8_t)(w1 >> 16) };
-            int32_t Q[4] = { (int8_t)(w0 >> 8), (int8_t)(w0 >> 24), (int8_t)(w1 >> 8), (int8_t)(w1 >> 24) };
-            const int32_t ri = I[r], rq = Q[r];
-            for (int a = 0; a < 4; a++) {
-                p[a]  += I[a] * I[a] + Q[a] * Q[a];
-                cr[a] += I[a] * ri + Q[a] * rq;
-                ci[a] += Q[a] * ri - I[a] * rq;
-            }
+    enum { MAX_PROBES = 64 };
+    int8_t pi[MAX_PROBES][4], pq[MAX_PROBES][4];
+    uint32_t raw_p[4] = { 0u, 0u, 0u, 0u };
+    uint32_t sum_e[4] = { 0u, 0u, 0u, 0u };
+    uint32_t sum_e2[4] = { 0u, 0u, 0u, 0u };
+    uint32_t np = 0u;
+    uint32_t step = n / MAX_PROBES;
+    if (step < CP_W_STEP) step = CP_W_STEP;
+    if (step == 0u) step = 1u;
+
+    for (uint32_t k = 0; k < n && np < MAX_PROBES; k += step, np++) {
+        const uint32_t *x = src + k * stride;
+        uint32_t w0 = x[0], w1 = x[1];
+        if (stride == 4u) { w0 = cp_shadd8(w0, x[2]); w1 = cp_shadd8(w1, x[3]); }
+        const int32_t I[4] = { (int8_t)w0, (int8_t)(w0 >> 16), (int8_t)w1, (int8_t)(w1 >> 16) };
+        const int32_t Q[4] = { (int8_t)(w0 >> 8), (int8_t)(w0 >> 24), (int8_t)(w1 >> 8), (int8_t)(w1 >> 24) };
+        for (int a = 0; a < 4; a++) {
+            pi[np][a] = (int8_t)I[a];
+            pq[np][a] = (int8_t)Q[a];
+            const uint32_t e = (uint32_t)(I[a] * I[a] + Q[a] * Q[a]);
+            raw_p[a] += e;
+            const uint32_t ev = e >> 4;
+            sum_e[a] += ev;
+            sum_e2[a] += ev * ev;
         }
-        if (!m->have) {
-            for (int a = 0; a < 4; a++) { m->p[a] = p[a]; m->cr[a] = cr[a]; m->ci[a] = ci[a]; }
-            m->have = 1;
-        } else {
-            for (int a = 0; a < 4; a++) {
-                m->p[a]  += (p[a]  - m->p[a])  >> 2;
-                m->cr[a] += (cr[a] - m->cr[a]) >> 2;
-                m->ci[a] += (ci[a] - m->ci[a]) >> 2;
-            }
-        }
-        int best = 0;
-        for (int a = 1; a < 4; a++) if (m->p[a] > m->p[best]) best = a;
-        if (m->p[best] <= 2 * m->p[r]) break;
-        m->ref = best;
-        m->have = 0;
+    }
+    if (np == 0u) np = 1u;
+
+    /* Maintain m->p[] smoothed antenna power for HUD bars */
+    for (int a = 0; a < 4; a++) {
+        const int32_t p = (int32_t)raw_p[a];
+        m->p[a] = m->have ? m->p[a] + ((p - m->p[a]) >> 2) : p;
     }
 
-    int32_t wr[4], wi[4], sum = 0, top = 0;
+    /* M2M4 per-antenna signal vs noise estimation */
+    uint32_t sig[4], recip[4], gain[4];
+    int ref = 0;
+    uint32_t best_q = 0u;
     for (int a = 0; a < 4; a++) {
-        wr[a] = m->cr[a];
-        wi[a] = -m->ci[a];
+        const uint32_t m2 = sum_e[a] / np;
+        const uint32_t m4 = sum_e2[a] / np;
+        const uint32_t disc = 2u * m2 * m2;
+        uint32_t tone = disc > m4 ? cp_isqrt(disc - m4) : 0u;
+        if (tone > m2) tone = m2;
+        const uint32_t fresh_n = m2 - tone;
+        uint32_t mean_n = fresh_n;
+        if (m->have && m->noise[a] > 0u) {
+            uint32_t old = m->noise[a];
+            if (old > m2) old = m2;
+            mean_n = old - (old >> 2) + (fresh_n >> 2);
+        }
+        m->noise[a] = mean_n ? mean_n : (m2 ? 1u : 0u);
+        sig[a] = m2 > mean_n ? m2 - mean_n : 0u;
+        const uint32_t nfloor = (m2 - sig[a]) + (m2 >> 5) + 1u;
+        recip[a] = 32768u / nfloor;
+        const uint32_t rel = sig[a] * recip[a];
+        gain[a] = rel < 8192u ? (recip[a] * rel) >> 13 : recip[a];
+        if (rel > best_q) { best_q = rel; ref = a; }
+    }
+    if (!best_q) {
+        for (int a = 1; a < 4; a++) if (raw_p[a] > raw_p[ref]) ref = a;
+    }
+    m->ref = ref;
+
+    /* 4x4 Hermitian covariance matrix: cov[b][a] = sum conj(x_b) * x_a >> 8; diagonal = signal only */
+    int32_t cov_r[4][4], cov_i[4][4];
+    for (int a = 0; a < 4; a++) {
+        cov_r[a][a] = (int32_t)((sig[a] * np) >> 4);
+        cov_i[a][a] = 0;
+        for (int c = a + 1; c < 4; c++) {
+            int32_t sr = 0, si = 0;
+            for (uint32_t k = 0; k < np; k++) {
+                const int32_t ai = pi[k][a], aq = pq[k][a];
+                const int32_t ci = pi[k][c], cq = pq[k][c];
+                sr += ci * ai + cq * aq;
+                si += ci * aq - cq * ai;
+            }
+            sr >>= 8; si >>= 8;
+            cov_r[c][a] = sr; cov_i[c][a] = si;
+            cov_r[a][c] = sr; cov_i[a][c] = -si;
+        }
+    }
+
+    int32_t wr[4], wi[4];
+    if (best_q == 0u) {
+        /* All antennas noise-like: fall back to raw correlation with strongest */
+        for (int a = 0; a < 4; a++) {
+            wr[a] = a == ref ? (int32_t)(raw_p[a] >> 8) : cov_r[ref][a];
+            wi[a] = a == ref ? 0 : -cov_i[ref][a];
+        }
+    } else {
+        /* 2 rounds of inverse-noise-weighted power iteration on the 4x4 covariance */
+        for (int a = 0; a < 4; a++) {
+            wr[a] = cov_r[a][ref];
+            wi[a] = cov_i[a][ref];
+        }
+        cp_fit4(wr, wi, 14u);
+        for (int a = 0; a < 4; a++) { wr[a] *= (int32_t)gain[a]; wi[a] *= (int32_t)gain[a]; }
+        cp_fit4(wr, wi, 11u);
+
+        for (int round = 0; round < 2; round++) {
+            int32_t nr[4], ni[4];
+            for (int a = 0; a < 4; a++) {
+                int32_t tr = 0, ti = 0;
+                for (int c = 0; c < 4; c++) {
+                    /* conj(cov[c][a]) * w[c] -> cov[a][c] * w[c] */
+                    tr += cov_r[c][a] * wr[c] + cov_i[c][a] * wi[c];
+                    ti += cov_r[c][a] * wi[c] - cov_i[c][a] * wr[c];
+                }
+                nr[a] = tr >> 8;
+                ni[a] = ti >> 8;
+            }
+            cp_fit4(nr, ni, 14u);
+            for (int a = 0; a < 4; a++) {
+                wr[a] = nr[a] * (int32_t)gain[a];
+                wi[a] = ni[a] * (int32_t)gain[a];
+            }
+            cp_fit4(wr, wi, 11u);
+        }
+    }
+
+    /* Phase-continuous inter-block alignment: rotate onto previous W (or positive ref on first block) */
+    if (m->have) {
+        int32_t ar = 0, ai = 0;
+        for (int a = 0; a < 4; a++) {
+            const int32_t pr = m->W[2 * a], pqi = m->W[2 * a + 1];
+            ar += wr[a] * pr + wi[a] * pqi;
+            ai += wr[a] * pqi - wi[a] * pr;
+        }
+        const uint32_t ap = (uint32_t)(ar < 0 ? -ar : ar) | (uint32_t)(ai < 0 ? -ai : ai);
+        if (ap > 0u) {
+            const uint32_t ash = 22u - (uint32_t)__builtin_clz(ap | 1024u);
+            ar >>= ash;
+            ai >>= ash;
+            for (int a = 0; a < 4; a++) {
+                const int32_t r0 = wr[a], i0 = wi[a];
+                wr[a] = (r0 * ar - i0 * ai) >> 10;
+                wi[a] = (r0 * ai + i0 * ar) >> 10;
+            }
+        }
+    } else if (wr[ref] < 0) {
+        for (int a = 0; a < 4; a++) { wr[a] = -wr[a]; wi[a] = -wi[a]; }
+    }
+    m->have = 1;
+
+    int32_t sum = 0, top = 0;
+    for (int a = 0; a < 4; a++) {
         const int32_t ar = wr[a] < 0 ? -wr[a] : wr[a];
         const int32_t ai = wi[a] < 0 ? -wi[a] : wi[a];
         sum += ar + ai;
@@ -135,8 +273,10 @@ static CP_MINSIZE void cp_mrc4_weights(cp_mrc4_t *m, const uint32_t *src, uint32
             const int32_t ni = wi[a] >> norm_sh;
             int32_t vr = (nr * (int32_t)g + (nr >= 0 ? 32768 : -32768)) >> 16;
             int32_t vi = (ni * (int32_t)g + (ni >= 0 ? 32768 : -32768)) >> 16;
-            if (vr > 127) vr = 127; if (vr < -127) vr = -127;
-            if (vi > 127) vi = 127; if (vi < -127) vi = -127;
+            if (vr > 127) vr = 127;
+            if (vr < -127) vr = -127;
+            if (vi > 127) vi = 127;
+            if (vi < -127) vi = -127;
             W[2 * a] = (int8_t)vr;
             W[2 * a + 1] = (int8_t)vi;
         }
@@ -184,14 +324,14 @@ typedef struct {
     "smlad   r14, r8,  r7, r14\n\t"             /* yq += i23.wi23 */                        \
     "smuad   r10, r11, r7\n\t"                  /* tmp2 = q23.wi23 */
 
-/* The sum's bits 8 up, clipped to a byte each (the weights carry `up`) */
+/* The sum's bits 8 up, clipped to a byte each (the weights carry `up`).
+ * ssat r14 fills the smuad r10 latency slot, removing the dead nop. */
 #define CP_MRC4_SAMPLE                                                                      \
     CP_MRC4_DOT                                                                             \
-    "nop\n\t"                                   /* smuad latency */                         \
+    "ssat    r14, #8, r14, asr #8\n\t"          /* fills smuad r10 shadow */                \
     "sub     r12, r12, r10\n\t"                 /* yi -= tmp2 */                            \
-    "ssat    r14, #8, r14, asr #8\n\t"                                                     \
-    "ssat    r12, #8, r12, asr #8\n\t"                                                     \
-    "bfi     r12, r14, #8, #8\n\t"                                                         \
+    "ssat    r12, #8, r12, asr #8\n\t"                                                      \
+    "bfi     r12, r14, #8, #8\n\t"                                                          \
     "strh    r12, [r1], #2\n\t"
 
 __attribute__((noinline, naked))

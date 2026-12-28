@@ -97,6 +97,15 @@ static void signals(void)
     begin(&l); run(&l, 20, -60, 1000); l.under = 0; run(&l, -22, -60, 1000);
     CHECK(l.under / MS < 100, "low for %.0f ms", l.under / MS);
     printf("42 dB weaker: low for %.0f ms\n", l.under / MS);
+    /* boundary anti-hunting: 3.5 dB periodic flutter across a gain boundary stays damped */
+    begin(&l);
+    run(&l, 0, -60, 500);
+    l.changes = 0; l.clipped = 0;
+    for (int k = 0; k < 40; k++) {
+        run(&l, -5.5, -60, 22);
+        run(&l, -1.5, -60, 12);
+    }
+    CHECK(l.changes < 20 && l.clipped * 1.0 / MS < 25, "boundary flutter: %ld changes, clipped %.1f ms", l.changes, l.clipped / MS);
     /* never outside its limits */
     begin(&l); for (int i = 0; i < 200000; i++) { frame(&l, -80 + 160.0 * rand() / RAND_MAX, -60); if (l.g.d < l.g.min || l.g.d > l.g.max) { CHECK(0, "at %d", l.g.d); break; } }
 }

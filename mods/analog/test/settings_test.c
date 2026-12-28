@@ -53,8 +53,9 @@ static int click(int on) {
 int main(void) {
     analog_settings_t s;
     settings_read("/nonexistent/analog.conf", &s);
-    CHECK(s.wide == 1 && s.combine == 2 && s.click_filter == CVBS_CLICK_IMPULSES && s.temporal == 1 && s.shape == PIC_SHAPE_43);
+    CHECK(s.wide == 1 && s.combine == 2 && s.click_filter == CVBS_CLICK_HYBRID && s.temporal == 1 && s.shape == PIC_SHAPE_43);
     CHECK(s.channel_filter == 1 && s.steady_black == 1 && s.flywheel == 1 && s.hold_lost == 1);
+    CHECK(s.smart_color == 1 && s.adaptive_pq == CVBS_PQ_AUTO && s.ntsc_setup == CVBS_SETUP_AUTO);
     CHECK(s.hud_side == 3 && s.hud_vpos == 2 && s.hud_size == 1);
     CHECK(s.cp_offload == 1);
     s = from("cp_offload=0\n");
@@ -79,24 +80,35 @@ int main(void) {
     s = from("bandwidth=10 MHz\nclick_filter=Single samples\n");
     CHECK(s.wide == 0 && s.click_filter == 1 && s.temporal == 1);
     s = from("bandwidth=\nantennas=x\nclick_filter=x\n");
-    CHECK(s.wide == 1 && s.combine == 2 && s.click_filter == CVBS_CLICK_IMPULSES);
+    CHECK(s.wide == 1 && s.combine == 2 && s.click_filter == CVBS_CLICK_HYBRID);
 
     /* the old 0/1 are not among click_filter's choices: the default, as Settings shows it */
     s = from("click_filter=0\n");
-    CHECK(s.click_filter == CVBS_CLICK_IMPULSES);
+    CHECK(s.click_filter == CVBS_CLICK_HYBRID);
     s = from("click_filter=1\n");
-    CHECK(s.click_filter == CVBS_CLICK_IMPULSES);
+    CHECK(s.click_filter == CVBS_CLICK_HYBRID);
 
-    /* click_filter's third choice and the switches (on unless set off) */
+    /* click_filter choices and G3 Fusion merged Raven DSP switches */
     CHECK(s.channel_filter == 1 && s.steady_black == 1);
     s = from("channel_filter=0\nsteady_black=0\nsync_flywheel=0\nhold_lost_lines=0\n");
     CHECK(s.channel_filter == 0 && s.steady_black == 0 && s.flywheel == 0 && s.hold_lost == 0);
     s = from("click_filter=Phase impulses\nchannel_filter=1\nsteady_black=1\n");
     CHECK(s.click_filter == CVBS_CLICK_IMPULSES && s.channel_filter == 1 && s.steady_black == 1);
+    s = from("click_filter=Hybrid (Fusion)\n");
+    CHECK(s.click_filter == CVBS_CLICK_HYBRID);
     s = from("click_filter=Off\n");
     CHECK(s.click_filter == CVBS_CLICK_OFF);
     s = from("click_filter=Single samples\n");
     CHECK(s.click_filter == CVBS_CLICK_SPIKES);
+    s = from("smart_color=0\nadaptive_pq=Rescue\nntsc_setup=0 IRE\nbandwidth=10 MHz\n");
+    CHECK(s.smart_color == 0 && s.adaptive_pq == CVBS_PQ_RESCUE && s.ntsc_setup == CVBS_SETUP_0 && s.wide == 0);
+    {
+        int sc = 1, pq = 0, ns = 2, nb = 0;
+        settings_apply_fusion(&s, &sc, &pq, &ns, &nb);
+        CHECK(sc == 0 && pq == CVBS_PQ_RESCUE && ns == CVBS_SETUP_0 && nb == 1);
+    }
+    s = from("adaptive_pq=Off\nntsc_setup=7.5 IRE\n");
+    CHECK(s.adaptive_pq == CVBS_PQ_OFF && s.ntsc_setup == CVBS_SETUP_75);
     {
         int despike = 0, steady = 0, calm = 1, lowpass = 0, fly = 0, hold = 0;
         s = from("click_filter=Phase impulses\nchannel_filter=1\nsteady_black=1\n");

@@ -1,3 +1,6 @@
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
 /*
  * Host test for the analog entry logic (entry.c, no device): the decision
  * table over text buffers, exactly as the worker reads the files.

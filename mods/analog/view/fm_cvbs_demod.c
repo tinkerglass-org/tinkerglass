@@ -342,9 +342,9 @@ static inline int spike_hit(int32_t l, int32_t c, int32_t r, int32_t *mean)
  * successor: `ahead`, the one after the block (written to x[n], which is free), else the
  * last sample stays as it is (once per call). The first sample of the stream, and the first after a gap, has no
  * predecessor and stays too. */
-static void despike_q13(fm_cvbs_demod_t *d, int16_t *x, int n, const int16_t *ahead)
+static void despike_q13_run(fm_cvbs_demod_t *d, int16_t *x, int n, const int16_t *ahead)
 {
-    if (d->despike != CVBS_CLICK_SPIKES || n < 1) return;
+    if (n < 1) return;
     const int m = n + (ahead != NULL);
     if (ahead) x[n] = *ahead;
     const int16_t first = x[0], last = x[n - 1];
@@ -353,12 +353,21 @@ static void despike_q13(fm_cvbs_demod_t *d, int16_t *x, int n, const int16_t *ah
     for (; i < m - 1; i++) {
         const int32_t c = x[i];
         int32_t h;
-        if (spike_hit(l, c, x[i + 1], &h)) x[i] = (int16_t)h;
+        if (spike_hit(l, c, x[i + 1], &h)) {
+            x[i] = (int16_t)h;
+            d->pq.clicks++;
+        }
         l = c;
     }
     if (!d->spk_have) x[0] = first;
     d->spk_prev = last;
     d->spk_have = 1;
+}
+
+static void despike_q13(fm_cvbs_demod_t *d, int16_t *x, int n, const int16_t *ahead)
+{
+    if (d->despike != CVBS_CLICK_SPIKES || n < 1) return;
+    despike_q13_run(d, x, n, ahead);
 }
 
 /* ====================================================================================
@@ -985,9 +994,20 @@ void fm_cvbs_init(fm_cvbs_demod_t *d, uint32_t sample_rate_hz, int enable_color)
     d->sample_rate_hz = sample_rate_hz;
     d->enable_color   = enable_color;
     d->despike        = CVBS_CLICK_SPIKES;
+    d->smart_color    = 1;
+    d->narrow_bw      = 0;
+    d->adaptive_pq    = CVBS_PQ_AUTO;
+    d->ntsc_setup     = CVBS_SETUP_AUTO;
     d->force_std      = CVBS_STD_AUTO;
     d->detected_std   = CVBS_STD_NTSC;
     d->out_h          = 240;
+
+    tg_sc_reset(&d->sc);
+    tg_med_reset(&d->med_blank);
+    tg_med_reset(&d->med_span);
+    tg_ntsc_black_reset(&d->ntsc_black);
+    tg_pq_reset(&d->pq);
+    d->est_snr_db = d->pq.snr_db;
 
     /* Nominal NTSC line period = 63.5555 us */
     d->nom_line_samples = (float)sample_rate_hz / 15734.2657f;
@@ -1219,31 +1239,41 @@ static void decode_scanline(fm_cvbs_demod_t *d, const int16_t *line, int avail, 
             d->sy_thr_valid = 1;
         }
     }
-    /* In a fade a few noisy lines would make the whole picture glare or go dark: what is known from many clean ones sets
-     * the limits. The blanking level may move (the camera is AC coupled), but not jump for a single line. */
-    /* steady_black: a click in the back porch moved a whole line by ~10 IRE, and the limit below waits for many clean
-     * lines, which a link that starts weak never has; with it each line takes the smoothed level from the start */
+    /* steady_black: G3 Fusion holds BOTH blanking level and video span via Field Interquartile
+     * Trimmed Mean (25..75% sorted per field), rejecting one-sided back-porch noise bursts AND
+     * cancelling symmetric +- clicks with zero vertical brightness/contrast ramp. */
     const int known = d->sync_h_n >= LEVEL_KNOWN;
     if (known) {
         const float lo = 0.9f * d->sync_h_long, hi = 1.1f * d->sync_h_long;
         d->sync_h_ema = d->sync_h_ema < lo ? lo : d->sync_h_ema > hi ? hi : d->sync_h_ema;
     }
-    if (known || (d->steady_black && d->sync_h_ema > 0.0f)) {
-        const float most = 0.15f * (known ? d->sync_h_long : d->sync_h_ema);
-        if (d->blank_n < 16) {
-            d->blank_n++;
-            d->blank_ref += (blank_avg - d->blank_ref) / (float)d->blank_n;
-            if (d->steady_black) blank_avg = d->blank_ref;
-        } else {
-            const float e = blank_avg - d->blank_ref, in = e > most ? most : e < -most ? -most : e;
-            d->blank_ref += 0.125f * in;
-            blank_avg = d->steady_black ? d->blank_ref : blank_avg - e + in;
-        }
-    }
     float video_span = (d->sync_h_ema > 0.0f) ? SPAN_PER_SYNC[si] * d->sync_h_ema
                                               : glob_span * 0.7143f;
     if (video_span < 0.04f) video_span = 0.04f;
+
+    if (d->steady_black) {
+        if (line_sync_h > glob_span * 0.14f && line_sync_h < glob_span * 0.48f) {
+            const float held_sh = tg_med_update(&d->med_span, line_sync_h, glob_span, d->frames_completed);
+            if (held_sh > 0.015f) video_span = SPAN_PER_SYNC[si] * held_sh;
+        }
+        blank_avg = tg_med_update(&d->med_blank, blank_avg, video_span, d->frames_completed);
+        d->blank_ref = blank_avg;
+        if (d->blank_n < 16) d->blank_n++;
+    } else if (known) {
+        const float most = 0.15f * d->sync_h_long;
+        if (d->blank_n < 16) {
+            d->blank_n++;
+            d->blank_ref += (blank_avg - d->blank_ref) / (float)d->blank_n;
+        } else {
+            const float e = blank_avg - d->blank_ref, in = e > most ? most : e < -most ? -most : e;
+            d->blank_ref += 0.125f * in;
+            blank_avg = blank_avg - e + in;
+        }
+    }
     const float inv_video_span = 1.0f / video_span;
+
+    tg_pq_on_field(&d->pq, d->frames_completed, &d->est_snr_db);
+    tg_pq_measure_line(&d->pq, lb, d->st_s0, d->st_s1, sync_avg, inv_video_span);
 
     /* ---- Color burst: phase reference, PAL V switch, color killer, ACC ---- */
     int   use_chroma = 0;
@@ -1295,64 +1325,108 @@ static void decode_scanline(fm_cvbs_demod_t *d, const int16_t *line, int avail, 
         const float rel2 = amp2 * inv_video_span * inv_video_span;
         d->last_burst_amp = rel2;
 
-        /* Color killer. What the FM link leaves of the burst is often well under half of nominal (an FPV
-         * camera's, over a receiver 10 MHz wide: 0.4x), which an amplitude floor of 0.55x switched off on
-         * nearly every line. Noise has no steady phase: the burst of consecutive lines (PAL: of every second
-         * one) has to agree, as it does in the free-running LO frame, for a few lines in a row before the
-         * line is colour. */
         const float nom = BURST_NOM[si];
-        const int plausible = rel2 > BURST_MIN_REL * BURST_MIN_REL * nom * nom && rel2 < 4.0f * nom * nom;
-        if (is_pal ? have_prev2 : have_prev) {
-            const int v = d->burst_vote;
-            d->burst_vote = (plausible && coh >= BURST_COHERENT) ? (v < BURST_VOTE_MAX ? v + 1 : v)
-                                                                  : (v > 2 ? v - 2 : 0);
-        }
-        const int accept = plausible && d->burst_vote >= BURST_VOTES;
-        if (accept) {
-            if (is_pal) {
-                const float par = (d->line_ctr & 1u) ? -1.0f : 1.0f;
-                if (have_prev) {
-                    /* BT.470: the burst's V component has the sign of the V switch,
-                     * A = -|A| e^{-j s pi/4} e^{j phi0}, so Im(A * conj(-M)) has the sign s. */
-                    const float t = ai * (-mr) - ar * (-mi);
-                    const float s_meas = (t >= 0.0f) ? 1.0f : -1.0f;
-                    d->pal_parity += (int)(s_meas * par);
-                    if (d->pal_parity > 8)  d->pal_parity = 8;
-                    if (d->pal_parity < -8) d->pal_parity = -8;
+        if (d->smart_color) {
+            float sc_mr = 0.0f, sc_mi = 0.0f, sc_gain = 0.0f;
+            int sc_usable = 0;
+            const int force_seed = (d->burst_vote >= BURST_VOTES);
+            if (tg_sc_step(&d->sc, ar, ai, amp2, video_span * nom, d->line_ctr,
+                           is_pal, d->narrow_bw, force_seed, &sc_mr, &sc_mi, &sc_gain, &sc_usable)) {
+                mr = sc_mr;
+                mi = sc_mi;
+                if (is_pal) {
+                    const float par = (d->line_ctr & 1u) ? -1.0f : 1.0f;
+                    const int both_cls = d->sc.mvalid[0] && d->sc.mvalid[1];
+                    if (both_cls && sc_usable) {
+                        const float t = ai * (-mr) - ar * (-mi);
+                        const float s_meas = (t >= 0.0f) ? 1.0f : -1.0f;
+                        d->pal_parity += (int)(s_meas * par);
+                        if (d->pal_parity > 8)  d->pal_parity = 8;
+                        if (d->pal_parity < -8) d->pal_parity = -8;
+                    }
+                    v_sign = (d->pal_parity >= 0) ? par : -par;
+                    if (!both_cls) {
+                        const float rr = INV_SQRT2_F * (ar - v_sign * ai);
+                        const float ri = INV_SQRT2_F * (ai + v_sign * ar);
+                        mr = rr;
+                        mi = ri;
+                    }
                 }
-                v_sign = (d->pal_parity >= 0) ? par : -par;
-                if (!have_prev) {
-                    /* Single burst: rotate it by +s*45 deg onto the -U axis */
-                    const float rr = INV_SQRT2_F * (ar - v_sign * ai);
-                    const float ri = INV_SQRT2_F * (ai + v_sign * ar);
-                    mr = rr;
-                    mi = ri;
+                const float m2 = mr * mr + mi * mi;
+                const float amp = amp2 > 0.0f ? sqrtf(amp2) : 0.0f;
+                const float mn = m2 > 0.0f ? sqrtf(m2) : 0.0f;
+                if (d->burst_amp_ema <= 0.0f) d->burst_amp_ema = amp;
+                else if (amp > 0.0f)          d->burst_amp_ema += 0.125f * (amp - d->burst_amp_ema);
+                const float inv_m = -1.0f / (mn + 1e-12f);
+                const float pr = mr * inv_m, pi_ = mi * inv_m;
+                e_c = pr * d->lo_rot_c + pi_ * d->lo_rot_s;
+                e_s = pi_ * d->lo_rot_c - pr * d->lo_rot_s;
+                const float pq_sat = tg_pq_chroma_scale(&d->pq, d->adaptive_pq);
+                chroma_scale = 2.0f * sc_gain * inv_video_span * pq_sat;
+                if (chroma_scale > 1e-4f) {
+                    use_chroma = 1;
+                    d->color_locked = 1;
+                } else {
+                    d->color_locked = 0;
                 }
+            } else {
+                d->color_locked = 0;
             }
-
-            /* e^{j phi0} = -M/|M|, back to the line frame: E = e^{j phi0} * conj(Q) */
-            const float m2 = mr * mr + mi * mi;
-#if CVBS_NEON
-            const float32x2_t magnitudes = vsqrt_f32((float32x2_t){amp2, m2});
-            const float amp = vget_lane_f32(magnitudes, 0), mn = vget_lane_f32(magnitudes, 1);
-#else
-            const float amp = amp2 > 0 ? __builtin_sqrtf(amp2) : 0;
-            const float mn = m2 > 0 ? __builtin_sqrtf(m2) : 0;
-#endif
-            if (d->burst_amp_ema <= 0.0f) d->burst_amp_ema = amp;
-            else                          d->burst_amp_ema += 0.125f * (amp - d->burst_amp_ema);
-            const float inv_m = -1.0f / (mn + 1e-12f);
-            const float pr = mr * inv_m, pi_ = mi * inv_m;
-            e_c = pr * d->lo_rot_c + pi_ * d->lo_rot_s;
-            e_s = pi_ * d->lo_rot_c - pr * d->lo_rot_s;
-
-            /* ACC: scale so that a nominal-amplitude burst gives unity chroma gain; this
-             * also cancels FM deviation spread. */
-            chroma_scale = 2.0f * nom / d->burst_amp_ema;
-            use_chroma = 1;
-            d->color_locked = 1;
         } else {
-            d->color_locked = 0;
+            /* Legacy line-by-line burst + binary colour killer */
+            const int plausible = rel2 > BURST_MIN_REL * BURST_MIN_REL * nom * nom && rel2 < 4.0f * nom * nom;
+            if (is_pal ? have_prev2 : have_prev) {
+                const int v = d->burst_vote;
+                d->burst_vote = (plausible && coh >= BURST_COHERENT) ? (v < BURST_VOTE_MAX ? v + 1 : v)
+                                                                      : (v > 2 ? v - 2 : 0);
+            }
+            const int accept = plausible && d->burst_vote >= BURST_VOTES;
+            if (accept) {
+                if (is_pal) {
+                    const float par = (d->line_ctr & 1u) ? -1.0f : 1.0f;
+                    if (have_prev) {
+                        /* BT.470: the burst's V component has the sign of the V switch,
+                         * A = -|A| e^{-j s pi/4} e^{j phi0}, so Im(A * conj(-M)) has the sign s. */
+                        const float t = ai * (-mr) - ar * (-mi);
+                        const float s_meas = (t >= 0.0f) ? 1.0f : -1.0f;
+                        d->pal_parity += (int)(s_meas * par);
+                        if (d->pal_parity > 8)  d->pal_parity = 8;
+                        if (d->pal_parity < -8) d->pal_parity = -8;
+                    }
+                    v_sign = (d->pal_parity >= 0) ? par : -par;
+                    if (!have_prev) {
+                        /* Single burst: rotate it by +s*45 deg onto the -U axis */
+                        const float rr = INV_SQRT2_F * (ar - v_sign * ai);
+                        const float ri = INV_SQRT2_F * (ai + v_sign * ar);
+                        mr = rr;
+                        mi = ri;
+                    }
+                }
+
+                /* e^{j phi0} = -M/|M|, back to the line frame: E = e^{j phi0} * conj(Q) */
+                const float m2 = mr * mr + mi * mi;
+#if CVBS_NEON
+                const float32x2_t magnitudes = vsqrt_f32((float32x2_t){amp2, m2});
+                const float amp = vget_lane_f32(magnitudes, 0), mn = vget_lane_f32(magnitudes, 1);
+#else
+                const float amp = amp2 > 0 ? __builtin_sqrtf(amp2) : 0;
+                const float mn = m2 > 0 ? __builtin_sqrtf(m2) : 0;
+#endif
+                if (d->burst_amp_ema <= 0.0f) d->burst_amp_ema = amp;
+                else                          d->burst_amp_ema += 0.125f * (amp - d->burst_amp_ema);
+                const float inv_m = -1.0f / (mn + 1e-12f);
+                const float pr = mr * inv_m, pi_ = mi * inv_m;
+                e_c = pr * d->lo_rot_c + pi_ * d->lo_rot_s;
+                e_s = pi_ * d->lo_rot_c - pr * d->lo_rot_s;
+
+                /* ACC: scale so that a nominal-amplitude burst gives unity chroma gain; this
+                 * also cancels FM deviation spread. */
+                chroma_scale = 2.0f * nom / d->burst_amp_ema;
+                use_chroma = 1;
+                d->color_locked = 1;
+            } else {
+                d->color_locked = 0;
+            }
         }
     }
 
@@ -1369,7 +1443,22 @@ static void decode_scanline(fm_cvbs_demod_t *d, const int16_t *line, int avail, 
         comb_luma(d, si, act, i0, yn, (int16_t)sat16((int32_t)(blank_avg * Q13_F)), e_c, e_s, yb);
     else
         luma_fir(act, yn, d->fir_c[si], d->fir_k[si], yb);
+
+    /* SNR-adaptive 7-tap Gaussian horizontal luma low-pass (0% on clean signals >= 34 dB) */
+    const int pq_k = tg_pq_luma_step(&d->pq, d->adaptive_pq);
+    if (pq_k > 0 && yn > 8 && yn <= CVBS_LINE_MAX - 16) {
+        int16_t yp[CVBS_LINE_MAX + 16];
+        for (int i = 0; i < 4; i++) yp[i] = yb[0];
+        memcpy(yp + 4, yb, (size_t)yn * sizeof(int16_t));
+        for (int i = 0; i < 4; i++) yp[4 + yn + i] = yb[yn - 1];
+        luma_fir(yp + 4, yn, d->pq.taps[pq_k], 3, yb);
+    }
     for (int i = yn; i < yn + 16; i++) yb[i] = 0;
+
+    const float setup = is_pal ? 0.0f
+        : tg_ntsc_black_update(&d->ntsc_black, d->ntsc_setup, yb, yn,
+                               (int32_t)(blank_avg * Q13_F), inv_video_span,
+                               y, d->frames_completed, d->med_blank.ready || known);
 
     px_cfg_t pc;
     pc.base  = d->px_base[si][ph];
@@ -1379,10 +1468,10 @@ static void decode_scanline(fm_cvbs_demod_t *d, const int16_t *line, int avail, 
     pc.cidx  = d->pc_idx[si];
     pc.simd  = d->px_simd[si];
     {
-        const float b = (blank_avg + SETUP[si] * video_span) * Q13_F;
+        const float b = (blank_avg + setup * video_span) * Q13_F;
         pc.blank = (int16_t)sat16((int32_t)(b < 0.0f ? b - 0.5f : b + 0.5f));
         /* Q13 radians -> Q6 pixel units: 255 * 64 / (span * 8192), as mantissa * 2^sy */
-        float gy = (255.0f * 64.0f / Q13_F) * inv_video_span / (1.0f - SETUP[si]);
+        float gy = (255.0f * 64.0f / Q13_F) * inv_video_span / (1.0f - setup);
         int sy = 0;
         while (gy >= 1.0f && sy < 12) { gy *= 0.5f; sy++; }
         const int32_t q = (int32_t)(gy * 32768.0f + 0.5f);
@@ -1408,7 +1497,7 @@ static void decode_scanline(fm_cvbs_demod_t *d, const int16_t *line, int avail, 
      * matrix also carries the rotation by e^{-j w shift}. */
     chroma_cfg_t cc;
     {
-        const float ku = 255.0f * chroma_scale / (1.0f - SETUP[si]);
+        const float ku = 255.0f * chroma_scale / (1.0f - setup);
         const float uu =  ku * e_c, uv = -ku * e_s;                     /* U = uu*u + uv*v */
         const float vu = -ku * e_s * v_sign, vv = -ku * e_c * v_sign;   /* V = vu*u + vv*v */
         const float cs = d->lo_cos[si][shift], ss = d->lo_sin[si][shift];
@@ -2201,12 +2290,104 @@ static void phase8_impulses(fm_cvbs_demod_t *d, const uint8_t *p, int n, const u
     d->spk_have = 1;
 }
 
-static void phase8_block(fm_cvbs_demod_t *d, const uint8_t *p, int n, const uint8_t *next, int16_t *out)
+static void despike_q13_inplace_block(fm_cvbs_demod_t *d, int16_t *out, int n, const int16_t *ahead)
 {
-    if (d->despike == CVBS_CLICK_IMPULSES) { phase8_impulses(d, p, n, next, out); return; }
+#if CVBS_NEON
+    if (n >= 16) {
+        const int16_t last_orig = out[n - 1];
+        int16x8_t a = vld1q_s16(out), b = vld1q_s16(out + 8);
+        int16x8_t left = vdupq_n_s16(d->spk_have ? d->spk_prev : vgetq_lane_s16(a, 0));
+        uint32_t hits = 0u;
+        for (int i = 0; i < n - 16; i += 16) {
+            const int16x8_t next_a = vld1q_s16(out + i + 16);
+            const int16x8_t next_b = vld1q_s16(out + i + 24);
+            const int16x8_t fa = despike8(left, a, b);
+            const int16x8_t fb = despike8(a, b, next_a);
+            hits += (uint32_t)(-(int32_t)vaddvq_s16(vreinterpretq_s16_u16(vmvnq_u16(vceqq_s16(fa, a)))));
+            hits += (uint32_t)(-(int32_t)vaddvq_s16(vreinterpretq_s16_u16(vmvnq_u16(vceqq_s16(fb, b)))));
+            vst1q_s16(out + i, fa);
+            vst1q_s16(out + i + 8, fb);
+            left = b;
+            a = next_a;
+            b = next_b;
+        }
+        const int16x8_t fa = despike8(left, a, b);
+        const int16x8_t fb = despike8(a, b, vdupq_n_s16(ahead ? *ahead : last_orig));
+        hits += (uint32_t)(-(int32_t)vaddvq_s16(vreinterpretq_s16_u16(vmvnq_u16(vceqq_s16(fa, a)))));
+        hits += (uint32_t)(-(int32_t)vaddvq_s16(vreinterpretq_s16_u16(vmvnq_u16(vceqq_s16(fb, b)))));
+        vst1q_s16(out + n - 16, fa);
+        vst1q_s16(out + n - 8, fb);
+        d->pq.clicks += hits;
+        d->spk_prev = last_orig;
+        d->spk_have = 1;
+        return;
+    }
+#endif
+    despike_q13_run(d, out, n, ahead);
+}
+
+/* Local-baseline phase impulse suppressor for CVBS_CLICK_HYBRID:
+ * Judges phase steps relative to their neighbours (da = d[i] - d[i-1], db = d[i+1] - d[i+2])
+ * rather than against 0. This makes it invariant to luma brightness (works equally on 0 IRE
+ * and 100 IRE video) AND prevents smearing permanent 2pi FM clicks into 2-sample blobs so
+ * the following despike_q13 pass cleanly removes 100% of permanent FM threshold clicks!
+ * Requires 2 lookahead bytes at `next` (next[0], next[1]) when available. */
+static void phase8_impulses_local(fm_cvbs_demod_t *d, const uint8_t *p, int n,
+                                  const uint8_t *next, int next_n, int16_t *out)
+{
+    const int16_t k = (int16_t)(d->invert_fm ? -CVBS_PH8_K : CVBS_PH8_K);
+    int8_t dl[CVBS_BLOCK + 3];
+    dl[0] = d->spk_have ? d->hyb_prev_d : (int8_t)(uint8_t)(p[0] - d->ph_prev);
+    uint8_t pv = d->ph_prev;
+    for (int i = 0; i < n; i++) {
+        dl[i + 1] = (int8_t)(uint8_t)(p[i] - pv);
+        pv = p[i];
+    }
+    dl[n + 1] = next_n >= 1 ? (int8_t)(uint8_t)(next[0] - pv) : dl[n];
+    dl[n + 2] = next_n >= 2 ? (int8_t)(uint8_t)(next[1] - next[0]) : dl[n + 1];
+
+    int8_t e0 = d->imp_e;
+    for (int i = 0; i < n; i++) {
+        const int8_t dprev = dl[i];
+        const int8_t a     = dl[i + 1];
+        const int8_t b     = dl[i + 2];
+        const int8_t dnext = dl[i + 3];
+        const int8_t da = (int8_t)(uint8_t)(a - dprev);
+        const int8_t db = (int8_t)(uint8_t)(b - dnext);
+        const int big = (da < 0 ? -da : da) >= CVBS_IMPULSE && (db < 0 ? -db : db) >= CVBS_IMPULSE;
+        const int8_t e = ((da ^ db) < 0 && big) ? (int8_t)(((int)db - (int)da) >> 1) : 0;
+        const int8_t o = (int8_t)(uint8_t)(a + e - e0);
+        out[i] = (int16_t)q15mul((int32_t)o * 256, k);
+        e0 = e;
+    }
+    d->imp_e = e0;
+    d->hyb_prev_d = dl[n];
+    d->ph_prev = pv;
+}
+
+static void phase8_block_ex(fm_cvbs_demod_t *d, const uint8_t *p, int n, const uint8_t *next, int next_n, int16_t *out)
+{
+    if (d->despike == CVBS_CLICK_IMPULSES) { phase8_impulses(d, p, n, next_n ? next : NULL, out); return; }
+    if (d->despike == CVBS_CLICK_HYBRID) {
+        /* G3 Fusion Dual-Stage Declicker:
+         * 1. Remove single-sample phase impulses (brightness-invariant local baseline).
+         * 2. Remove permanent 2pi phase-wrap FM threshold clicks in Q13 frequency domain. */
+        phase8_impulses_local(d, p, n, next, next_n, out);
+        int16_t nx = 0;
+        const int16_t *ahead = NULL;
+        if (next_n >= 1) {
+            const int16_t k = (int16_t)(d->invert_fm ? -CVBS_PH8_K : CVBS_PH8_K);
+            const int8_t a_next = (int8_t)(uint8_t)(next[0] - p[n - 1]);
+            const int8_t adj = (int8_t)(uint8_t)(a_next - d->imp_e);
+            nx = (int16_t)q15mul((int32_t)adj * 256, k);
+            ahead = &nx;
+        }
+        despike_q13_inplace_block(d, out, n, ahead);
+        return;
+    }
     d->imp_e = 0;
     int16_t nx;
-    const int16_t *ahead = phase8_ahead(d, p[n - 1], next, next != NULL, &nx);
+    const int16_t *ahead = phase8_ahead(d, p[n - 1], next_n ? next : NULL, next_n > 0, &nx);
 #if CVBS_NEON
     if (d->despike == CVBS_CLICK_SPIKES) {
         const int16x8_t k = vdupq_n_s16(d->invert_fm ? -CVBS_PH8_K : CVBS_PH8_K);
@@ -2238,11 +2419,17 @@ static void phase8_block(fm_cvbs_demod_t *d, const uint8_t *p, int n, const uint
     despike_q13(d, out, n, ahead);
 }
 
+static inline void phase8_block(fm_cvbs_demod_t *d, const uint8_t *p, int n, const uint8_t *next, int16_t *out)
+{
+    phase8_block_ex(d, p, n, next, next != NULL, out);
+}
+
 int fm_cvbs_process_phase8(fm_cvbs_demod_t *d, const uint8_t *ph, uint32_t count)
 {
     int fields = 0;
-    /* phase impulses judge a group's last sample by the one after it: a group waits for that sample */
-    const uint32_t keep = d->despike == CVBS_CLICK_IMPULSES ? 1u : 0u;
+    /* phase impulses need 1 lookahead sample; hybrid needs 2 for local baseline d[i+2] */
+    const uint32_t keep = d->despike == CVBS_CLICK_HYBRID ? 2u
+                        : d->despike == CVBS_CLICK_IMPULSES ? 1u : 0u;
 
     /* Samples left over from the previous call are completed to a group of 16 first */
     if (d->ph_pend_n > 0) {
@@ -2250,15 +2437,48 @@ int fm_cvbs_process_phase8(fm_cvbs_demod_t *d, const uint8_t *ph, uint32_t count
             d->ph_pend[d->ph_pend_n++] = *ph++;
             count--;
         }
-        if (d->ph_pend_n < 16 || (keep && count == 0u)) return 0;
-        phase8_block(d, d->ph_pend, 16, count ? ph : NULL, d->vbuf + d->vb_len);
-        d->ph_pend_n = 0;
-        fields += process_block(d, 16);
+        if (d->ph_pend_n < 16 || count < keep) {
+            while (d->ph_pend_n < 20 && count > 0u && (uint32_t)d->ph_pend_n < 16u + keep) {
+                d->ph_pend[d->ph_pend_n++] = *ph++;
+                count--;
+            }
+            if ((uint32_t)d->ph_pend_n < 16u + keep) return 0;
+            const int extra = d->ph_pend_n - 16;
+            phase8_block_ex(d, d->ph_pend, 16, extra ? d->ph_pend + 16 : NULL, extra, d->vbuf + d->vb_len);
+            if (extra > 0) memmove(d->ph_pend, d->ph_pend + 16, (size_t)extra);
+            d->ph_pend_n = extra;
+            fields += process_block(d, 16);
+        } else {
+            const int nxt = count >= 2u ? 2 : (int)count;
+            phase8_block_ex(d, d->ph_pend, 16, nxt ? ph : NULL, nxt, d->vbuf + d->vb_len);
+            d->ph_pend_n = 0;
+            fields += process_block(d, 16);
+        }
+    }
+    /* If ph_pend still holds lookahead bytes (1..2), drain a 16-sample group once enough arrive */
+    if (d->ph_pend_n > 0) {
+        while (d->ph_pend_n < 16 && count > 0u) {
+            d->ph_pend[d->ph_pend_n++] = *ph++;
+            count--;
+        }
+        if (d->ph_pend_n == 16 && count >= keep) {
+            const int nxt = count >= 2u ? 2 : (int)count;
+            phase8_block_ex(d, d->ph_pend, 16, nxt ? ph : NULL, nxt, d->vbuf + d->vb_len);
+            d->ph_pend_n = 0;
+            fields += process_block(d, 16);
+        } else {
+            while (d->ph_pend_n < 20 && count > 0u) {
+                d->ph_pend[d->ph_pend_n++] = *ph++;
+                count--;
+            }
+            return fields;
+        }
     }
     while (count >= 16u + keep) {
         uint32_t n = (count - keep) & ~15u;
         if (n > (uint32_t)CVBS_BLOCK) n = (uint32_t)CVBS_BLOCK;
-        phase8_block(d, ph, (int)n, count > n ? ph + n : NULL, d->vbuf + d->vb_len);
+        const int nxt = (count - n) >= 2u ? 2 : (int)(count - n);
+        phase8_block_ex(d, ph, (int)n, nxt ? ph + n : NULL, nxt, d->vbuf + d->vb_len);
         fields += process_block(d, (int)n);
         ph    += n;
         count -= n;
@@ -2339,11 +2559,20 @@ int fm_cvbs_skip(fm_cvbs_demod_t *d, uint32_t count)
     d->in_sync    = 0;
     d->sync_run   = 0;
     d->line_pos   = (float)rem;
-    /* the subcarrier reference does not survive the gap: the next burst starts it again */
+    /* the subcarrier reference does not survive the gap: the next burst starts it again.
+     * SmartColor keeps locked ACC amplitude/confidence across short gaps (<= 40 lines). */
     d->lo_rot_c = 1.0f;
     d->lo_rot_s = 0.0f;
     d->burst_prev_valid = 0;
     d->pal_prev_valid = 0;
+    if (count > d->sample_rate_hz / 4u || whole > TG_SC_GAP_MAX) {
+        tg_sc_reset(&d->sc);
+        tg_med_reset(&d->med_blank);
+        tg_med_reset(&d->med_span);
+    } else {
+        d->sc.mvalid[0] = d->sc.mvalid[1] = 0u;
+        d->sc.turn = 0.0f;
+    }
     update_fly(d);
     return fields;
 }

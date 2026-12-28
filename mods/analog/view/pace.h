@@ -59,6 +59,9 @@ typedef struct {
     int set, bad, due;                  /* it was set; looks out of bounds; to be set (again) */
     int sets, off;                      /* how often; given up */
     int looks;                          /* good ones since it was set */
+    int trim_on;                        /* continuous fractional PLL trim active: track drift without blanking */
+    double trim_err;                    /* latest lead error (ahead - PACE_AHEAD) for the PLL loop */
+    int trim_ready;                     /* 1 once a look has published trim_err */
 } pace_t;
 
 static inline int pace_pal(const pace_t *p) { return p->field > 18000; }
@@ -119,7 +122,7 @@ static inline double pace_rows(pace_t *p, int row0, double t) {
 }
 
 /* There was no picture for a while: what comes may be another camera, or the same one switched off and on */
-static inline void pace_new(pace_t *p) { p->field = p->warm = 0; p->sets = p->off = p->n = p->due = p->bad = p->looks = 0; p->before = p->ahead; }
+static inline void pace_new(pace_t *p) { p->field = p->warm = 0; p->sets = p->off = p->n = p->due = p->bad = p->looks = p->trim_ready = 0; p->trim_err = 0; p->before = p->ahead; }
 
 /* A field with a clear picture is done */
 static inline void pace_end(pace_t *p) {
@@ -138,9 +141,12 @@ static inline void pace_end(pace_t *p) {
     /* the third lowest: a single field held up by the goggles' other work is no reason */
     if (!p->set) { p->at = PACE_AHEAD - p->least[2]; p->due = 1; return; }
     p->ahead = p->least[2] + PACE_AHEAD;
+    p->trim_err = p->least[2];
+    p->trim_ready = 1;
     /* a camera that was switched off and on begins its fields at another moment; after a fade it does not */
     const int moved = !p->sets && p->looks < PACE_FIRST && fabs(p->ahead - p->before) > PACE_MOVED;
-    p->bad = p->ahead < PACE_LATE || p->ahead > (moved ? PACE_NEAR : PACE_FAR) ? p->bad + 1 : 0;
+    const double hi = p->trim_on ? PACE_FAR * 1.5 : (moved ? PACE_NEAR : PACE_FAR);
+    p->bad = p->ahead < PACE_LATE || p->ahead > hi ? p->bad + 1 : 0;
     if (!p->bad) { p->looks++; return; }
     if (p->bad < PACE_LOOKS) return;
     if (p->looks > PACE_LONG) p->sets = 0;
@@ -152,7 +158,8 @@ static inline void pace_set(pace_t *p) {
     p->h = p->h1; p->v = p->v1;
     p->vsync = 0;
     p->set = 1; p->sets++;
-    p->due = p->bad = p->n = p->looks = 0;
+    p->due = p->bad = p->n = p->looks = p->trim_ready = 0;
+    p->trim_err = 0;
 }
 
 /* After `tries` starts, the last one `missed` us late: once more? Too early would tear the picture. Too late only costs
