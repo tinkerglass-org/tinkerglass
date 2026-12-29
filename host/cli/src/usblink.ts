@@ -10,14 +10,15 @@ import { openWindowsLinkPipe } from "./winusb-pipe.ts";
 const HELLO_CLOSE_MS = 1500;
 
 type UsbDevices = { getDevices(): Promise<USBDevice[]> };
+type UsbModule = { WebUSB: new (opts: { allowAllDevices: boolean }) => UsbDevices };
+const loadUsb = () => import("usb") as unknown as Promise<UsbModule>;
 let usbDevices: Promise<UsbDevices> | undefined;
 
 /** node-usb's WebUSB, one for the whole process: a second one cannot read a device this process has
  *  open already and leaves it out, so a reconnect (after an update's version switch) would never
  *  find the goggles again. */
-export function cliUsbDevices(): Promise<UsbDevices> {
-  return usbDevices ??= (import("usb") as Promise<typeof import("usb")>)
-    .then(({ WebUSB }) => new WebUSB({ allowAllDevices: true }) as unknown as UsbDevices);
+export function cliUsbDevices(load: () => Promise<UsbModule> = loadUsb): Promise<UsbDevices> {
+  return usbDevices ??= load().then(({ WebUSB }) => new WebUSB({ allowAllDevices: true }));
 }
 
 /** Open a link interface of the goggles over USB and complete Hello. Returns null when the goggles

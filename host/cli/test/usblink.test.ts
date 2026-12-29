@@ -242,5 +242,9 @@ describe("winusb-pipe ordering and close", () => {
 });
 
 test("one WebUSB for the whole process: a second one does not see goggles that are open already", async () => {
-  assert.equal(await cliUsbDevices(), await cliUsbDevices());
+  let made = 0;
+  class WebUSB { constructor() { made++; } async getDevices(): Promise<USBDevice[]> { return []; } }
+  const load = async () => ({ WebUSB });          // usb itself is optional: not every checkout has it
+  assert.equal(await cliUsbDevices(load), await cliUsbDevices(load));
+  assert.equal(made, 1);
 });
