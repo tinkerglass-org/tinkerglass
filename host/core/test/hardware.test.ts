@@ -50,33 +50,32 @@ test("the read-only check samples the recent kernel log once", async () => {
   assert.equal(result.state, "warning");
 });
 
-test("declining a warning stops both ending the RAM try and installing", async () => {
+test("declining a warning prevents installation", async () => {
   const calls: string[] = [];
   const dev = { sh: async () => ({ out: io(1) + "\n" + io(2), code: 0 }) };
-  const proceed = async () => { calls.push("leave-ram", "install"); };
-  const run = (accept: boolean) => withHardwareCheck(dev, false, () => true, () => {}, () => accept, proceed);
+  const proceed = async () => { calls.push("install"); };
+  const run = (accept: boolean) => withHardwareCheck(dev, () => true, () => {}, () => accept, proceed);
   await assert.rejects(run(false), /cancelled/);
   assert.deepEqual(calls, []);
   await run(true);
-  assert.deepEqual(calls, ["leave-ram", "install"]);
+  assert.deepEqual(calls, ["install"]);
 });
 
-test("RAM tries skip the check and device replacement cancels a permanent install", async () => {
+test("device replacement cancels installation", async () => {
   let checks = 0, installs = 0, current = true;
   const dev = { sh: async () => { checks++; current = false; return { out: io(1), code: 0 }; } };
-  const run = (ram: boolean) => withHardwareCheck(dev, ram, () => current, () => {},
+  const run = () => withHardwareCheck(dev, () => current, () => {},
     () => assert.fail("unexpected prompt"), async () => { installs++; });
-  await run(true);
-  assert.equal(checks, 0);
-  await assert.rejects(run(false), /Goggles changed/);
-  assert.equal(installs, 1);
+  await assert.rejects(run(), /Goggles changed/);
+  assert.equal(checks, 1);
+  assert.equal(installs, 0);
 });
 
 test("a disconnect during confirmation takes precedence over either answer", async () => {
   const dev = { sh: async () => ({ out: io(1) + "\n" + io(2), code: 0 }) };
   for (const answer of [true, false]) {
     let current = true;
-    await assert.rejects(withHardwareCheck(dev, false, () => current, () => {}, async () => {
+    await assert.rejects(withHardwareCheck(dev, () => current, () => {}, async () => {
       await Promise.resolve();
       current = false;
       return answer;
