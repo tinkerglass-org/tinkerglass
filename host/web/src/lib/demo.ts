@@ -1,5 +1,6 @@
 // Made-up state for looking at every screen without goggles (screenshots, design work).
 // Loaded only by the dev server (`tg web`, `?demo=<name>` on /app/); builds strip it.
+import { formatWall, hostWall } from "#core/clock.ts";
 import { firmwareInfo } from "#core/contract.ts";
 import { SessionMode, type ControlLink } from "#core/link.ts";
 import { formatOtherModsError, type ModFinding } from "#core/other-mods.ts";
@@ -25,6 +26,12 @@ Filesystem              1K-blocks    Used Available Use% Mounted on
 /dev/block/vold/sdcard0  15564032 4121600  11442432  27% /mnt/media_rw/sdcard0
 `;
 
+// a clock 33 days behind, in another time zone than most
+const clockLine = () => {
+  const wall = hostWall() - 33 * 86_400_000;
+  return `${Math.floor(wall / 1000) - 7200} ${formatWall(wall)}\n`;
+};
+
 const fakeDev = {
   label: "USB demo",
   sh: async () => ({ out: "", code: 0 }),
@@ -44,7 +51,10 @@ const fakeLink = {
     return { device, path, totalKb: Number(total), usedKb: Number(used), availKb: Number(avail) };
   }),
   getConfig: async () => ({ mods: [] }),
-  shellExec: async (command: string) => ({ out: command.startsWith("du ") ? "18544\t/vendor/tinkerglass\n300\t/data/tinkerglass\n" : "", code: 0 }),
+  shellExec: async (command: string) => ({
+    out: command.startsWith("date ") ? clockLine() : command.startsWith("du ") ? "18544\t/vendor/tinkerglass\n300\t/data/tinkerglass\n" : "",
+    code: 0,
+  }),
   close: async () => {},
 } as unknown as ControlLink;
 
@@ -147,7 +157,7 @@ export async function demo(name: string) {
     case "blocked-install": connect(); app.status = null; app.screen = "install"; app.error = formatOtherModsError(DEMO_BLOCKING); break;
     case "link-busy": connect(); app.status = status(); app.screen = "overview"; app.linkBusy = "Both link interfaces of the goggles are in use"; break;
     case "busy": app.error = "The goggles' ADB is in use by another program; close it, then Connect again:\n" +
-      "- An adb server: run `adb kill-server` (Android Studio and scrcpy start one)\n- Another tab or window with tinkerglass"; break;
+      "- An adb server: run `adb kill-server` (Android Studio and scrcpy start one)\n- Another tab or window with tinkerglass"; app.held = { adb: true, programs: ["adb"] }; break;
     case "disconnected": app.disconnected = true; break;
     case "mod-update": {
       // the same tinkerglass version, an older mod on the goggles

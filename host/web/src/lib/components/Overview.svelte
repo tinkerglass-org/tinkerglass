@@ -11,6 +11,7 @@
   import { modIcon } from "#web/mod-icons.ts";
   import Logs from "./Logs.svelte";
   import SystemStats from "./SystemStats.svelte";
+  import Clock from "./Clock.svelte";
   import ModCard from "./ModCard.svelte";
   import Working from "./Working.svelte";
   import ErrorNote from "./ErrorNote.svelte";
@@ -122,7 +123,7 @@
     {#if app.linkBusy}
       <div class="note warn">
         <Icon name="alert" />
-        <span>The goggles' USB control link is in use by another tab, browser window or program (eyepiece-pc, a tg command), so this page uses ADB. Close the other one, then <button class="link" onclick={app.reconnect} disabled={!!app.busy}>Reconnect</button>.</span>
+        <span>The goggles' USB control link is in use by another tab, browser window or program (the desktop app, eyepiece-pc, a tg command), so this page uses ADB. Close the other one, then <button class="link" onclick={app.reconnect} disabled={!!app.busy}>Reconnect</button>.</span>
       </div>
     {/if}
     {#if app.finalCheck && app.progress}<Working slim />{/if}
@@ -279,6 +280,7 @@
         </div>
       </div>
       {#if app.devMode}<Developer />{/if}
+      <Clock />
       <SystemStats {info} />
       <div class="card danger-zone">
         <h3>Uninstall</h3>

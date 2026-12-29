@@ -42,13 +42,16 @@ import { screencast } from "./screencast.ts";
 import { serveNetwork, stopServing } from "./serve.ts";
 import { installedNetwork, networkChanges, networkJson, networkOptions, networkText, type NetworkFlags } from "./network.ts";
 import { toConfig } from "../../../mods/network/web/settings.ts";
-import { explainUnopenable, windowsDrivers } from "./winusb.ts";
+import { DRIVER_HELP, explainUnopenable, isUsb0, windowsDrivers } from "./winusb.ts";
+import { windowsUsb0 } from "./libusb0.ts";
+import { makeUsb0 } from "../../core/src/usb0.ts";
 import { modReader, modSelection, updateReader, modSourceOptions, modVariantOptions, type ModSourceOpts, type ModVariantOpts } from "./mod-reader.ts";
 import { changeConfig, ConfigRefused, networkProblems } from "./config-cmd.ts";
 import { connectCliUsb, openCliGoggles } from "./usblink.ts";
-import { pickGoggles } from "./usbpick.ts";
+import { pickGoggles, usbSerialFor } from "./usbpick.ts";
 import { statusText, terminalStyle } from "./status.ts";
 import { DUML_PORTS } from "../../core/src/duml.ts";
+import { clockOffset, describeOffset, formatWall, formatZone, hostZoneMin, parseWall, readClock, setClock, wholeHours, zoneAtWall, type ClockReading } from "../../core/src/clock.ts";
 
 /** What a command that talks to the goggles takes, besides `--json`. */
 type DevRun<O = object> = Run<O & DeviceOpts>;
@@ -124,17 +127,18 @@ const buildFirmware = (build: string): FirmwareInfo => {
 /** Opens the goggles' dji_services channel over USB, for the backend that works through it. */
 const serviceChannel = (r: DevRun, fw: FirmwareInfo) => async (): Promise<ServiceChannel> => {
   if (!fw.blackbox) throw new Error(`${fw.platform} has no dji_services channel`);
-  let usbMod: UsbModule;
-  try { usbMod = (await import("usb")) as unknown as UsbModule; }
-  catch { throw new Error("the 'usb' package is not installed (pnpm install; it needs libusb on Linux)"); }
   const { openBlackboxLink } = await import("../../core/src/usb.ts");
   const { makeBlackboxServiceRunner } = await import("../../core/src/blackbox.ts");
-  const usb = new usbMod.WebUSB({ allowAllDevices: true });
-  const d = pickGoggles(await usb.getDevices(), r.opts.serial);
+  const { usb } = await dumlUsb();
+  const d = pickGoggles(await usb.getDevices(), await usbSerialFor(r.opts.serial, adbGoggles_, "the dji_services channel"));
   if (!d) throw new Error("the dji_services channel needs the goggles on USB");
   const h = await openBlackboxLink(usb, { pick: async () => d, log: progress(r) });
   return { run: makeBlackboxServiceRunner(fw.blackbox, h.link), close: h.close };
 };
+
+/** The goggles this command reached over ADB: a USB interface opened next to it must be theirs. One
+ *  command runs per process. */
+let adbGoggles_: AdbDevice | null = null;
 
 /** Every device command: a USB link interface first (the lowest free one), falling back to ADB
  *  with the host's own server (same rule as the web app). `--adb`, `--serial=S` or
@@ -156,7 +160,7 @@ async function linked(o: DeviceOpts & BundleOpts, opts?: { forceAdb?: boolean })
     },
     connectAdb: async () => {
       const dev = await connectDevice(o.serial);
-      lastDev = dev;
+      lastDev = adbGoggles_ = dev;
       return adbGoggles(o, dev);
     },
   });
@@ -659,6 +663,37 @@ deviceOptions(program.command("start").description("start the mods exactly as at
     return s.ok ? 0 : 1;
   })));
 
+const clockText = (r: ClockReading) => {
+  const zone = hostZoneMin();
+  return `goggles   ${formatWall(r.wall)} (${formatZone(r.zoneMin)})\ncomputer  ${formatWall(r.hostWall)} (${formatZone(zone)})\n${describeOffset(clockOffset(r))}` +
+    (r.zoneMin === zone ? "" : `\nthe time zones differ: dates the goggles store in UTC, such as a recording's, are off by the difference (${
+      r.zoneMin === wholeHours(zone) ? "the goggles keep whole hours only" : "tg clock sync sets the zone too"})`);
+};
+const clockJson = (r: ClockReading) => ({
+  ok: true, goggles: formatWall(r.wall), goggles_zone_min: r.zoneMin, computer: formatWall(r.hostWall), computer_zone_min: hostZoneMin(), offset_s: clockOffset(r),
+});
+
+const CLOCK_USAGE = 'tg clock [sync | set "YYYY-MM-DD HH:MM[:SS]"]';
+deviceOptions(program.command("clock").description("the goggles' clock next to this computer's; sync: set it to this computer's time and time zone; set: to a given local time. Not while recording or flying"))
+  .addArgument(new Argument("[action]").choices(["sync", "set"]))
+  .argument("[time...]", "with set: the local time, YYYY-MM-DD HH:MM[:SS]")
+  .action(act<DeviceOpts>(async (r) => {
+    const [what, ...rest] = r.args;
+    if (what !== undefined && !(what === "sync" && !rest.length) && !(what === "set" && rest.length)) throw new Error(`usage: ${CLOCK_USAGE}`);
+    const wanted = what === "set" ? parseWall(rest.join(" ")) : null;
+    if (what === "set" && wanted === null) throw new Error(`not a date and time: ${rest.join(" ")} (usage: ${CLOCK_USAGE})`);
+    const start = Date.now();
+    return withGoggles(r, async ({ g, dev, firmware, o }) => {
+      const fw = what ? firmware(await g.status()) : null;
+      const c = !fw ? await readClock(dev) : await setClock(g, fw, {
+        ...o(r.out), service: serviceChannel(r, fw),
+        ...(wanted === null ? {} : { time: () => wanted + Date.now() - start, zoneMin: zoneAtWall(wanted) }),
+      });
+      r.out(clockText(c), clockJson(c));
+      return 0;
+    });
+  }));
+
 /** Show a mod's settings, or change some through the goggles' one writer once they pass the
  *  installed schema; a change that is not live reloads the session, or starts one. */
 async function config(c: Run<DeviceOpts & BundleOpts>, mod: string, values: Record<string, string>) {
@@ -838,9 +873,10 @@ readingOptions(program.command("doctor").description("read-only check of this ma
     if (process.platform === "win32") {
       const iface = DUML_PORTS[0].iface;
       const duml = windowsDrivers(device.usb.vid, device.usb.pid).find((d) => d.iface === iface);
-      if (duml) add("usb driver", /^winusb$/i.test(duml.service), /^winusb$/i.test(duml.service)
-        ? `DUML interface ${iface}: WinUSB`
-        : `DUML interface ${iface}: ${duml.service || "none"}; tg adb and the browser need WinUSB (Zadig, see docs/dev.md)`);
+      const winusb = !!duml && /^winusb$/i.test(duml.service), usb0 = !!duml && isUsb0(duml.service);
+      if (duml) add("usb driver", winusb || usb0, `DUML interface ${iface}: ${winusb ? "WinUSB"
+        : usb0 ? "libusb0 (DJI Assistant's): tg and the desktop app use it, a browser cannot"
+        : `${duml.service || "none"}; ${DRIVER_HELP}`}`);
     }
     // a USB link interface first, else ADB with the host's server
     const conn = await linked(a.opts, { forceAdb: !!(a.opts.pr || a.opts.bundle) })
@@ -1028,16 +1064,12 @@ program.command("adb").description("enable root ADB over USB (DUML)")
   .action(act<{ serial?: string; scan?: boolean; yes?: boolean; acceptUnknownDevice?: boolean }>(async (r) => {
     const { opts, out } = r;
     const ser = opts.serial;
-    let usbMod: UsbModule;
-    try {
-      usbMod = (await import("usb")) as unknown as UsbModule;
-    } catch {
-      throw new Error("the 'usb' package is not installed (pnpm install; it needs libusb on Linux)");
-    }
     const { enableAdb, UnknownDeviceError } = await import("../../core/src/usb.ts");
-    const usb = new usbMod.WebUSB({ allowAllDevices: true });
+    const { usb, usbMod } = await dumlUsb();
+    // a device of libusb0 is the DUML interface alone, which does not show that ADB is on
+    if (!usbMod && await connectDevice(ser).then(() => true, () => false)) { out("ADB already enabled", { ok: true, alreadyEnabled: true }); return 0; }
     const d = pickGoggles(await usb.getDevices(), ser);
-    if (!d) throw new Error(unopenedReason(usbMod));
+    if (!d) throw new Error(usbMod ? unopenedReason(usbMod) : "no DJI device on USB");
     const res = await enableAdb(usb, {
       log: progress(r),
       pick: async () => d,
@@ -1065,6 +1097,20 @@ program.command("adb").description("enable root ADB over USB (DUML)")
 interface UsbModule {
   WebUSB: new (o: { allowAllDevices: boolean }) => USB;
   getDeviceList(): { deviceDescriptor: { idVendor: number; idProduct: number }; open(): void; close(): void }[];
+}
+
+/** WebUSB for the DUML interface: the `usb` package's, or on Windows the libusb0 driver's (no `usbMod` then) when DJI Assistant
+ *  bound the interface to that. */
+async function dumlUsb(): Promise<{ usb: USB; usbMod?: UsbModule }> {
+  const usb0 = await windowsUsb0();
+  if (usb0) {
+    const usb = makeUsb0(usb0);
+    if ((await usb.getDevices()).length) return { usb };
+  }
+  let usbMod: UsbModule;
+  try { usbMod = (await import("usb")) as unknown as UsbModule; }
+  catch { throw new Error("the 'usb' package is not installed (pnpm install; it needs libusb on Linux)"); }
+  return { usb: new usbMod.WebUSB({ allowAllDevices: true }), usbMod };
 }
 
 /**

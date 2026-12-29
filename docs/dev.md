@@ -52,15 +52,15 @@ checkout) works the same; build, the device commands and `tg web` work. `pnpm te
 compiles C for the host: those need a C compiler, most of them also Linux. `tg dev test` runs
 them in the container (Docker Desktop or Podman); nothing else (no WSL setup, no local gcc) is needed.
 
-The browser and `tg adb` (through the `usb` package, which is libusb) can only open the DUML
-interface (interface 4) when Windows has bound it to **WinUSB**. DJI Assistant installs
-libusb-win32 (`libusb0`) for interfaces 3–7 instead; libusb cannot open that, and the goggles then
-look absent. `tg doctor` shows the driver (`usb driver`), `tg adb` names it. To switch: open
-[Zadig](https://zadig.akeo.ie), Options → List All Devices, pick **BULK Interface (Interface 4)**
-(USB ID `2CA3 0020 04`; all five DJI bulk interfaces have that name, only the number differs),
-choose WinUSB, Replace Driver, replug. Only that interface changes; to undo, Device Manager → the
-interface → Driver → Roll Back (or uninstall it and replug). DJI Assistant may want its own
-driver back on that interface.
+DJI Assistant 2 installs libusb-win32 (`libusb0`) for the goggles' interfaces 3–7. `tg` and the desktop app
+([desktop.md](desktop.md)) talk to that driver themselves (`host/cli/src/libusb0.ts`) to turn ADB on over DUML (interface 4); a
+browser cannot, so on Windows use one of them. `tg doctor` shows the driver (`usb driver`). Without DJI Assistant the interface
+has no driver: install it. While tinkerglass runs on the goggles, Windows gives its own interfaces WinUSB by itself and the browser
+connects, too. An interface bound to WinUSB works everywhere, the browser included.
+If the app does not work with DJI's driver, or you want to use a browser, bind it yourself: open [Zadig](https://zadig.akeo.ie),
+Options → List All Devices, pick **BULK Interface (Interface 4)** (USB ID `2CA3 0020 04`; all five DJI bulk interfaces have
+that name, only the number differs), choose WinUSB, Replace Driver, replug. DJI Assistant may want its own driver back: Device
+Manager → the interface → Driver → Roll Back.
 
 After the ADB enable the goggles come back as `acm,adb`, and Windows 10/11 binds the ADB
 interface (`ff/42/01`) to its own `winusb.inf` by class: no second driver step. WinUSB lets one
@@ -100,6 +100,7 @@ test) are grouped under `tg dev` (`tg dev build`, `tg dev push`, …).
 | `tg dev check [mod ...] [--dir=<checkout>] [--release=<zip>] [--target=n3\|g3] [--strict] [--list-rules]` | static compatibility check for mods (default N3): manifest platform/SDK ranges, N3 source hazards and built ELF architecture/dependencies/exports/SDK; no goggles, adb or NDK needed; exit 1 on errors (`--strict` also on warnings), `--json` for CI |
 | `tg dev proto-mod --dir=<checkout>` | regenerate nanopb code declared by a standalone mod's `build.protos` |
 | `tg web --pr=<n>` | serve the site CI built for pull request n on `localhost:2xxxx` (its own origin); the PR site uses a core-only bundle |
+| `tg desktop [--bundle=zip[,zip]] [--no-site]` | build the [desktop app](desktop.md) from this checkout and start it |
 | `tg adb [--scan] [--accept-unknown-device]` | enable ADB over USB (only the firmware's known command; `--scan` also tries unknown ones). It leaves SELinux as it is: on the Goggles 3 the next command that connects over ADB (`tg status`) makes it permissive until a restart, so run one before a plain `adb shell`; the Goggles N3 stay enforcing. A device whose handshake id is not a known platform is refused without `--accept-unknown-device` (`--yes` is only about the firmware) |
 | `tg status` / `tg doctor` | what is installed and running (`*` after a mod: installed from a local build; with `--json` each entry of `status.mods` has `local`) / read-only checks of this machine's tools and the goggles. `status`, `config`, `network`, `logs` (not `-f`) and `doctor`'s goggles part read through the control protocol over ADB: this tree's server, or `--bundle=<zip>` / `--pr=<n>`. With an NDK it is built and kept in `out/cache/server` with a hash of `device/`, `contract/`, the build version and the NDK, so an unchanged tree builds nothing; without one it is the CI bundle's of this commit |
 | `tg mod installed` | read installed mod release identities; identify legacy mods |
@@ -119,6 +120,7 @@ test) are grouped under `tg dev` (`tg dev build`, `tg dev push`, …).
 | `tg logs [-f] [--mod=<id>] [--since=90s\|5m\|session\|<date>] [--grep=<regex>] [--all] [--bridge] [--report=file.json]` | the goggles' log; `--all`: one timeline in wall time with the PC Display bridge (`B`) and kernel (`K`, periodic chatter left out) logs; `--since=session`: from the running session's start; `--report`: every log, whole, as JSON (what the app's "Download report" saves) |
 | `tg diagnostics [--out=file.zip] [--full-blackbox]` | read-only scan over plain ADB, for goggles where the rest fails: other mods and leftover shims (what an install refuses), and a ZIP with system state, directory listings, tinkerglass' files, crash dumps and `/blackbox` logs (`--full-blackbox`: all of it, several GB; what does not fit into a 4 GB ZIP is listed as skipped). Unlike `tg logs --report` it has serial numbers and Wi-Fi passwords: share it privately. The app has the same at `/app/diagnostics`; browsers that can't save straight to a file (Brave, Android) are limited to 256 MiB |
 | `tg config <mod> [k=v...]` | show or change settings, checked against the installed version's schema |
+| `tg clock [sync \| set "YYYY-MM-DD HH:MM[:SS]"]` | the goggles' clock next to the computer's; `sync` sets it to the computer's local time and time zone (the goggles keep whole hours), `set` to a given local time. Both stay set while the goggles are off; on the Goggles 3 the time does only once DJI's 2.4 GHz service has run after the set (Analog stops it). It needs tinkerglass installed: `tgd clock` runs its program (`tg_clock.h`, docs/mods.md), on the N3 through `dji_services` (the goggles on USB). Not while recording or flying: the time jumps |
 | `tg dev snap [file.png] [--scale=2] [--ui]` / `tg dev shell [cmd]` | screenshot of what the panel shows (FPV video, front cameras, UI): one finished frame of the display controller's own output, which it writes to memory in the stock 1080p mode (`wrb` in `/proc/display/plane`, read from `/dev/mem`). In the 720p camera mode there is none: the controller's planes (video, both UI layers) are then blended on the PC from its register state (`/proc/display/regcfg`), a moving video may tear, and the output says so and names what the blend cannot draw (dimming, peaking, zebra, …) and planes that are on but not on the panel. Read-only, no session needed, at the panel's mode (1920x1080 or 1280x720). `--ui`: the UI canvas alone through core.display (needs a session; refused when the UI has drawn nothing since it started, never a stale picture) / root shell, stdout and stderr together, the exit code shown |
 | `tg dev key DOWN DOWN OK [--snap=ui.png] [--ui]` | press buttons (BACK, OK, UP, DOWN, LEFT, RIGHT), optionally screenshot afterwards (the panel; `--ui`: the UI canvas alone) |
 | `tg ui <command>` | drive the console by meaning, each step checked against the state the goggles report: `state`, `open`, `go Mods/Background`, `set Volume 35`, `expect …`, `run script.txt` (below, "Driving the UI") |
@@ -202,7 +204,7 @@ platform requirements. PC Display's bridge and hub integration tests require Lin
   `boot-on`, `boot-paused`, `crash`, `update`, `error`, `fwdialog`, `devicedialog`, `connecting`,
   `needclick`, `nonechosen`, `disconnected`, `cast`, `network`, `network-join`). The last three show Screen Cast
   playing a recorded liveview and the Network panel (a default hotspot, or join for `network-join`).
-  Run `tg web --experimental` and put a `tg screencast --out` recording at
+  Run `tg web --experimental` and put your own `tg screencast --out` recording (none is tracked) at
   `host/web/static/demo-liveview.h264`. Append `-untested` for the firmware warning, `#logs`/`#more`
   for a tab.
 - Someone's PR, no checkout: `tg dev push --pr=<n> --no-boot-start` installs its bundle; a
@@ -235,7 +237,7 @@ qualifies; `tg dev test --container` provides an executable tmpfs.
   The one zip is the device bundle (`tg install --bundle=<zip>`) plus the built web app, a dependency-free local
   server and a README (`node serve.mjs`, then open `http://localhost:5199/app/`): [host/release](../host/release).
 - npm: the same workflow publishes the package `tinkerglass` ([host/release/pack-npm.mjs](../host/release/pack-npm.mjs)): the CLI compiled with
-  esbuild to `dist/tg.js` (`usb` stays an optional dependency, and `TG_PACKAGED` makes it the package's CLI), the site of that
+  esbuild to `dist/tg.js` (`koffi` is a dependency and `usb` an optional one, and `TG_PACKAGED` makes it the package's CLI), the site of that
   release in `site/`, and the licence files. The package version is the version of the bundle embedded in the site, which must be
   `package.json`'s (a `-dev-`/`-pr-` suffix in CI, where ci.yml packs and installs it as a check but does not publish).
   `npm publish --provenance` runs by trusted publishing (OIDC, no token): the package's *Trusted publisher* on npmjs.com
@@ -262,7 +264,7 @@ qualifies; `tg dev test --container` provides an executable tmpfs.
   on Cloudflare Workers: [preview.yml](../.github/workflows/preview.yml) deploys every
   successful PR build with `wrangler preview` to the worker `tinkerglass-previews`, at
   `https://pr-<n>.pr-previews.tinkerglass.org/app/` (one origin per PR), and keeps one comment
-  on the PR up to date. It needs the same two secrets (setup steps in the workflow header), and
+  on the PR up to date, which also links to the build's desktop apps (GitHub login needed). It needs the same two secrets (setup steps in the workflow header), and
   nothing else depends on it. It only uploads the static site CI built, also for forks, and
   never runs PR code with the secrets. CI
   artifacts are kept 14 days.
@@ -461,7 +463,7 @@ reported as skipped, with the reason, where it can't run.
   start, restart and stop;
 - `host/core/test`: DUML vectors, planner (including the TS → C index round trip), and the whole
   install flow against fake goggles.
-- `device/core/hub/test`: the hub built for the host with a fake MCU (`mcu_fake.c`: its state
+- `device/core/hub/test`: `--set-clock` and `tgd clock` against a fake of DJI's message tool, and the hub built for the host with a fake MCU (`mcu_fake.c`: its state
   is the file `$TG_ROOT/mcu`, so it outlives its process as on the goggles) and clients on the
   SDK helper: fan-out, reference counts, slow clients, every exit path of the MCU stop,
   protocol refusals, `-Z`, and the real hub under the real host `tgd`;
