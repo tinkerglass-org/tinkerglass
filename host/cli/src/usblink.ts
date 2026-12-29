@@ -18,7 +18,8 @@ let usbDevices: Promise<UsbDevices> | undefined;
  *  open already and leaves it out, so a reconnect (after an update's version switch) would never
  *  find the goggles again. */
 export function cliUsbDevices(load: () => Promise<UsbModule> = loadUsb): Promise<UsbDevices> {
-  return usbDevices ??= load().then(({ WebUSB }) => new WebUSB({ allowAllDevices: true }));
+  return usbDevices ??= load().then(({ WebUSB }) => new WebUSB({ allowAllDevices: true }))
+    .catch((e) => { usbDevices = undefined; throw e; });   // the next call tries again
 }
 
 /** Open a link interface of the goggles over USB and complete Hello. Returns null when the goggles

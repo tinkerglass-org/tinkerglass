@@ -245,6 +245,7 @@ test("one WebUSB for the whole process: a second one does not see goggles that a
   let made = 0;
   class WebUSB { constructor() { made++; } async getDevices(): Promise<USBDevice[]> { return []; } }
   const load = async () => ({ WebUSB });          // usb itself is optional: not every checkout has it
+  await assert.rejects(cliUsbDevices(() => Promise.reject(new Error("no usb"))), /no usb/);   // not kept
   assert.equal(await cliUsbDevices(load), await cliUsbDevices(load));
   assert.equal(made, 1);
 });
