@@ -446,6 +446,39 @@ test("the web app uses one transport at a time, and only the goggles it is conne
   });
 
 
+  await t.test("a second failed health poll cancels a warning opened while it waited", async (t) => {
+    const page = app as unknown as {
+      askHardware(message: string): Promise<boolean>;
+      healthTick(): Promise<void>;
+      restore(): Promise<boolean>;
+      healthFails: number;
+      g: unknown;
+      link: unknown;
+    };
+    t.mock.method(page, "restore", async () => false);
+    const status = Promise.withResolvers<never>();
+    page.link = { close: async () => {} };
+    page.g = { via: "usb", status: () => status.promise };
+    page.healthFails = 1;
+    app.usb = a as unknown as USBDevice;
+    app.lost = app.disconnected = false;
+    app.installOpen = true;
+    try {
+      const poll = page.healthTick();
+      app.busy = "Installing";
+      const pending = page.askHardware("warning");
+      assert.ok(app.hardwareQuestion);
+      status.reject(new Error("link timed out"));
+      await poll;
+      assert.equal(app.hardwareQuestion, null);
+      assert.equal(await pending, false);
+    } finally {
+      app.busy = null;
+      app.installOpen = false;
+      await app.disconnect();
+    }
+  });
+
   await t.test("unplug cancels the hardware dialog even during a busy install", async () => {
     const page = app as unknown as { askHardware(message: string): Promise<boolean>; usbGone(d: unknown): void };
     app.appOpen = true;

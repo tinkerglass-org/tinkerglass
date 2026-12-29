@@ -519,7 +519,10 @@ class App {
   private async closeLink() {
     const link = this.link;
     this.link = null;
-    if (this.g?.via === "usb") this.g = null;
+    if (this.g?.via === "usb") {
+      this.g = null;
+      this.hardwareQuestion?.answer(false);
+    }
     await link?.close().catch(() => {});
   }
 
