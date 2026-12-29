@@ -22,11 +22,15 @@ function flatPeaks(files: readonly SpaceFile[], previous: readonly SpaceFile[], 
 
   const todo = files.filter((f) => f.dest !== index && !same.has(f.dest));
   // A failed copy can leave one temporary file behind through rollback. Data is
-  // restored in full, but only earlier vendor replacements need copying back.
+  // restored in full. Vendor files with mode drift need restoring even before the first copy.
   let restoreData = 0, restoreVendor = 0;
   // Retrying a data path truncates its .part, so only earlier restores coexist with it.
   const before = new Map<string, number>();
-  for (const f of previous) if (f.kind === "data") {
+  for (const f of previous) {
+    if (f.kind === "vendor") {
+      if (!previousSame.has(f.dest)) restoreVendor = Math.max(restoreVendor, blocks(f));
+      continue;
+    }
     before.set(f.dest, restoreData);
     restoreData = Math.max(restoreData, blocks(f));
   }
@@ -45,7 +49,7 @@ function flatPeaks(files: readonly SpaceFile[], previous: readonly SpaceFile[], 
   if (newIndex) copy("data", blocks(newIndex) + Math.max(restoreData, restoreVendor));
 
   // The way back starts from everything written above. It writes every data file again, but only
-  // the /vendor files that were replaced.
+  // the /vendor files that were replaced or already differed from the snapshot.
   const replaced = new Set(todo.map((f) => f.dest));
   for (const f of previous) if (f.kind === "data" || replaced.has(f.dest) || !previousSame.has(f.dest)) write(f);
 

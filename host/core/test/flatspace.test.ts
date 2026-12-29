@@ -80,6 +80,7 @@ test("rollback budgets a previous vendor file whose live mode differs, even when
   // The dropped file matches its indexed mode: rollback leaves it alone.
   check(files, old, 3, 5, [], 0, ["a", "dropped"]);
   // Its live mode differs, so rollback must copy the 5-block file back beside the forward copy.
-  assert.throws(() => check(files, old, 4, 5, [], 0, ["a"]), /vendor.*20 KB/);
-  check(files, old, 5, 5, [], 0, ["a"]);
+  assert.throws(() => check(files, old, 7, 8, [], 0, ["a"]), /vendor.*32 KB/);
+  assert.throws(() => check(files, old, 8, 7, [], 0, ["a"]), /data.*32 KB/);
+  check(files, old, 8, 8, [], 0, ["a"]);
 });
