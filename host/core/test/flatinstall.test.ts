@@ -428,6 +428,17 @@ test("a tight /data refuses an update whose data files have no room for their se
   assert.ok((await install(g, "0.2.0", [])).ok);
 });
 
+test("a live vendor mode mismatch of a dropped file is budgeted for rollback", async () => {
+  const g = goggles();
+  assert.ok((await install(g, "0.1.0", ["analog"])).ok);
+  g.dev.files.get("/vendor/tg_analog.so")!.mode = "0755";   // indexed 0644: rollback must rewrite it
+  const free = { "/data": 100000, "/vendor": 0 } as Record<string, number>;
+  g.g.systemInfo = (async () => ({ disks: Object.entries(free).map(([mount, freeKb]) => ({ mount, freeKb })) })) as unknown as typeof g.g.systemInfo;
+  const before = g.changes();
+  await assert.rejects(install(g, "0.1.0", []), /insufficient space on \/vendor/);
+  assert.equal(g.changes(), before);
+});
+
 test("a failed start on a tight /vendor returns to the previous version within the checked space", async () => {
   const g = goggles({ starts: (version) => version !== "0.2.0" });
   assert.ok((await install(g, "0.1.0", [])).ok);

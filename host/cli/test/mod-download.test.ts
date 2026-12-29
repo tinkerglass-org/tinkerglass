@@ -659,7 +659,9 @@ test("install --updates --dry-run reviews an installed source's update without d
     assert.match(push("--dry-run").stdout, /boot start: STAYS ON: this development build starts at power-on \(--no-boot-start/);
     assert.match(push("--dry-run", "--no-boot-start").stdout, /boot start: on, turned off before the install/);
     assert.deepEqual(changes(), [], "a review changes nothing");
-    assert.equal(push("--yes", "--no-boot-start").status, 1, "the fake goggles take no install");
+    const failed = push("--yes", "--no-boot-start");
+    assert.equal(failed.status, 1, "the fake goggles take no install");
+    assert.match(failed.stdout, /start at power-on is off now \(tg boot on\)/);
     assert.deepEqual(changes()[0], { $case: "boot", value: { mode: BootMode.OFF } });
     assert.match(push("--dry-run").stdout, /boot start: off/);
     writeFileSync(join(dir, "status.json"), JSON.stringify({

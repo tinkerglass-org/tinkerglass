@@ -11,7 +11,7 @@ const blocks = (f: SpaceFile | undefined) => Math.ceil((f?.data.length ?? 0) / B
 /** Peak extra bytes of an install and of the return to `previous` should the new version fail.
  *  Every file is written as a second copy and renamed over the old one, and `index` is deleted before
  *  the first write (flatinstall.ts, writeFlat). Removed mods remain until the new UI starts. */
-function flatPeaks(files: readonly SpaceFile[], previous: readonly SpaceFile[], index: string, same: ReadonlySet<string>) {
+function flatPeaks(files: readonly SpaceFile[], previous: readonly SpaceFile[], index: string, same: ReadonlySet<string>, previousSame: ReadonlySet<string>) {
   const old = new Map(previous.map((f) => [f.dest, f]));
   // Space freed by shrinking files is not counted on: `growth` only rises.
   const growth = { vendor: 0, data: 0 }, peak = { vendor: 0, data: 0 };
@@ -47,7 +47,7 @@ function flatPeaks(files: readonly SpaceFile[], previous: readonly SpaceFile[], 
   // The way back starts from everything written above. It writes every data file again, but only
   // the /vendor files that were replaced.
   const replaced = new Set(todo.map((f) => f.dest));
-  for (const f of previous) if (f.kind === "data" || replaced.has(f.dest)) write(f);
+  for (const f of previous) if (f.kind === "data" || replaced.has(f.dest) || !previousSame.has(f.dest)) write(f);
 
   peak.data = Math.max(0, peak.data - blocks(old.get(index)));
   return peak;
@@ -59,8 +59,9 @@ export function checkFlatSpace(
   files: readonly SpaceFile[], previous: readonly SpaceFile[], index: string,
   disks: readonly Disk[], logBytes: number, log: (message: string) => void,
   same: ReadonlySet<string>,
+  previousSame: ReadonlySet<string> = new Set(previous.filter((f) => f.kind === "vendor").map((f) => f.dest)),
 ): void {
-  const peak = flatPeaks(files, previous, index, same);
+  const peak = flatPeaks(files, previous, index, same, previousSame);
   const required = { "/vendor": peak.vendor, "/data": peak.data + logBytes };
   for (const [mount, bytes] of Object.entries(required)) {
     if (!bytes) continue;

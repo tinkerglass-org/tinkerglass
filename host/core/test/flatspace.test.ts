@@ -10,8 +10,9 @@ const disk = (mount: string, freeBlocks: number) =>
   ({ mount, device: "test", totalKb: 1000, usedKb: 1000 - freeBlocks * 4, freeKb: freeBlocks * 4 });
 const quiet = () => {};
 /** The check with this much free (in blocks); no log margin, to see the files alone. */
-const check = (files: SpaceFile[], old: SpaceFile[], vendor: number, data: number, same: string[] = [], logBytes = 0) =>
-  checkFlatSpace(files, old, INDEX, [disk("/vendor", vendor), disk("/data", data)], logBytes, quiet, new Set(same));
+const check = (files: SpaceFile[], old: SpaceFile[], vendor: number, data: number, same: string[] = [], logBytes = 0, previousSame?: string[]) =>
+  checkFlatSpace(files, old, INDEX, [disk("/vendor", vendor), disk("/data", data)], logBytes, quiet, new Set(same),
+    previousSame ? new Set(previousSame) : undefined);
 
 test("a first install reserves vendor files, one staging copy, index and log space", () => {
   const files = [file("a", 1), file("b", 2), file("d", 1, "data"), file(INDEX, 1, "data")];
@@ -72,4 +73,13 @@ test("an interrupted second replacement can leave its copy beside the first roll
     check(files, files, 8, 8);
     assert.throws(() => check(files, files, 7, 7), kind === "vendor" ? /vendor.*32 KB/ : /data.*32 KB/);
   }
+});
+
+test("rollback budgets a previous vendor file whose live mode differs, even when the plan drops it", () => {
+  const files = [file("a", 3)], old = [file("a", 3), file("dropped", 5)];
+  // The dropped file matches its indexed mode: rollback leaves it alone.
+  check(files, old, 3, 5, [], 0, ["a", "dropped"]);
+  // Its live mode differs, so rollback must copy the 5-block file back beside the forward copy.
+  assert.throws(() => check(files, old, 4, 5, [], 0, ["a"]), /vendor.*20 KB/);
+  check(files, old, 5, 5, [], 0, ["a"]);
 });
