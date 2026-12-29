@@ -99,6 +99,15 @@ static int acquire_lock(void) {
     return fd;   /* held for the life of the session */
 }
 
+/* The supervisor pid in run/session, 0 when there is none yet or it does not parse. */
+static pid_t session_supervisor(void) {
+    char p[TGC_PATH_MAX], line[256];
+    int pid = 0;
+    runf(p, sizeof p, TG_FILE_SESSION);
+    if (tgc_read(p, line, sizeof line) <= 0) return 0;
+    return sscanf(line, "mode=%*s tgd=%d", &pid) == 1 && pid > 1 ? (pid_t)pid : 0;
+}
+
 #define MAX_AFTER 8
 typedef struct { char id[MAX_AFTER][64]; int n; } after_t;
 
@@ -638,6 +647,10 @@ static int session(int boot, int detach, int handover) {
         idx_free(&x);
         if (boot) boot_trigger_ensure();    /* a manual session holds it, retry next boot */
         if (detach) {                       /* dji_services' channel runs every command twice */
+            pid_t running = session_supervisor();
+            if (running) printf("already running (pid %d)\n", (int)running);
+            else printf("already running\n");
+            fflush(stdout);
             tgc_log('I', "tgd", "start: a session is already running");
             return 0;
         }

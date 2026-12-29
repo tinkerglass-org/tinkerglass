@@ -170,6 +170,11 @@ describe("start", () => {
     const res = tgd(r, "start", "--detach");
     assert.equal(res.detached, true);
     await until(() => healthyNow(r));
+    const again = tgd(r, "start", "--detach");
+    assert.equal(again.ok, true);
+    assert.equal(again.out.trim().split("\n").length, 1, "one stdout line");
+    assert.match(again.out.trim(), /^already running \(pid \d+\)$/);
+    assert.equal(again.detached, false);
     assert.equal(tgd(r, "stop").ok, true);
   });
 
