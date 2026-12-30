@@ -3,7 +3,7 @@
 // ?scenario=local-update: a local build 1.5.0 of alpha is installed and the checkout is 2.0.0; ?scenario=local-only: the
 // same with nothing listed in the marketplace. ?scenario=installed: alpha is installed from repository A at
 // a release the marketplace lists; ?scenario=unlisted: from A at a release it no longer lists. Repositories A and
-// B both list alpha 1.0.0.
+// B both list alpha 1.0.0. The legacy scenario adds installed mods to the previews catalog.
 import { mount } from "svelte";
 import { validateManifest } from "../../../core/src/mod/manifest.ts";
 import type { ModReleaseMeta } from "../../../core/src/mod/release.ts";
@@ -23,10 +23,24 @@ const repo = (url: string, sha: string) => ({
   }] } }],
 });
 
+function previewRepos(mixed = false) {
+  const preview = (id: string) => ({
+    tag: "v2.0.0-pr.42", releaseId: 2, prerelease: true,
+    mods: { [id]: [{ assetId: 2, sha256: digest("c"), size: 1, downloads: 1, attestations: [], manifest: { ...manifest("2.0.0-pr.42"), id } }] },
+  });
+  const analog = repo("https://github.com/tinkerglass-org/tinkerglass-mod-analog", digest("a"));
+  if (mixed) return [{ ...analog, releases: [preview("alpha")] }, repo(B, digest("b"))];
+  return [{ ...analog, releases: [...analog.releases, preview("alpha")] },
+    { url: "https://github.com/tinkerglass-org/tinkerglass-mod-sounds", releases: [preview("sounds")] }];
+}
+const scenario = new URLSearchParams(location.search).get("scenario");
+const repos = scenario === "local-only" ? []
+  : scenario === "mixed" ? previewRepos(true)
+  : scenario === "previews" || scenario === "legacy" ? previewRepos()
+  : [repo(A, digest("a")), repo(B, digest("b"))];
 const json = (value: unknown) => Response.json(value);
 globalThis.fetch = async (input) => {
   const url = new URL(String(input));
-  const repos = scenario === "local-only" ? [] : [repo(A, digest("a")), repo(B, digest("b"))];
   if (url.pathname === "/repos") return json({ repos });
   // a mod's page asks for its own repository only
   const own = repos.find((item) => url.pathname === `/repos/${item.url.replace("https://", "")}`);
@@ -34,7 +48,6 @@ globalThis.fetch = async (input) => {
   return new Response("not found", { status: 404 });
 };
 
-const scenario = new URLSearchParams(location.search).get("scenario");
 const listed = scenario !== "unlisted";
 const localInstalled = scenario === "local-update" || scenario === "local-only";
 if (scenario === "local" || localInstalled) {
@@ -42,9 +55,11 @@ if (scenario === "local" || localInstalled) {
   app.bundle = { meta: { sdk: "1.4.0", mods: [] } };
   app.localBundle = { meta: { sdk: "1.4.0", mods: [{ manifest: manifest("2.0.0") }] }, files: new Map() };
 }
-app.snapshot = {
+app.status.installed = scenario !== "previews";
+app.snapshot = !app.status.installed ? null : {
   dir: "/data/tinkerglass", version: "1.0.0",
-  mods: [{
+  mods: scenario === "mixed" ? [{ id: "alpha", version: "0.9.0", release: null }]
+    : scenario === "legacy" ? ["alpha", "sounds"].map((id) => ({ id, version: "0.9.0", release: null })) : [{
     id: "alpha", version: listed ? "1.0.0" : "0.9.0",
     release: {
       identity: { schema: 1, source: A, tag: listed ? "v1.0.0" : "v0.9.0", releaseId: 1, assetId: 1, sha256: digest(listed ? "a" : "c") },

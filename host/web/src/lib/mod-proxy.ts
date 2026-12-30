@@ -4,7 +4,7 @@ import {
 } from "#core/mod/proxy.ts";
 import { modSource, type ModSource } from "#core/mod/source.ts";
 import { device, targetPlatform } from "#core/contract.ts";
-import { compatibleManifest } from "#web/mod-catalog.ts";
+import { compatibleManifest, isPreview } from "#web/mod-catalog.ts";
 import { assessTrust, isTrusted, NO_TRUST, summaryTrust, untrustedError, type AttestationSummary, type ModTrust } from "#core/mod/trust.ts";
 import { cachedAttestations, clearAttestationMemory, forgetAttestations } from "./attestation-cache.ts";
 
@@ -75,11 +75,16 @@ export type CatalogMod = KnownMod & { trust: ModTrust; trusted: boolean };
 
 /** Lists the marketplace's mods, or one repository's, without verifying any: trust here is what their listed
  *  attestations claim, for filtering. The details page and installs verify. */
-export const listKnownMods = async (only?: ModSource): Promise<CatalogMod[]> =>
-  (await marketplaceRequest(() => listMods(proxyUrl(), true, only))).map((mod) => {
+export const listKnownMods = async (
+  { only, showPrereleases = false }: { only?: ModSource; showPrereleases?: boolean } = {},
+): Promise<CatalogMod[]> => {
+  const listed = await marketplaceRequest(() => listMods(proxyUrl(), true, only));
+  const mods = showPrereleases ? listed : listed.filter((mod) => !isPreview(mod));
+  return mods.map((mod) => {
     const trust = summaryTrust(mod.attestations ?? [], mod.source, mod.tag);
     return { ...mod, trust, trusted: isTrusted(trust) };
   });
+};
 export const proxiedArchiveUrl = (source: ModSource, tag: string, id: string, digest: string) =>
   modProxyArchiveUrl(proxyUrl(), source, tag, id, digest);
 export const proxiedImageUrls = (source: ModSource, tag: string, id: string, digest: string, images: string[] = [], width?: number) =>
@@ -129,7 +134,12 @@ export async function addBrowserRepository(
   const proxy = proxyUrl();
   const tag = await marketplaceRequest(() => announceProxiedMod(proxy, source));
   const mods = await marketplaceRequest(() => listMods(proxy, true, source));
-  const releaseMods = mods.filter((item) => item.source.url === source.url && item.tag === tag);
+  const announced = mods.filter((item) => item.source.url === source.url && item.tag === tag);
+  const releaseMods = announced.filter((item) => !isPreview(item));
+  if (announced.length && !releaseMods.length) {
+    const versions = [...new Set(announced.map((item) => item.version))].join(", ");
+    throw new Error(`This release contains only previews (${versions}). Choose one on the development site or use a stable release.`);
+  }
   const compatible = releaseMods.filter((mod) => mod.yanked === undefined &&
     compatibleManifest(mod.manifest, platform, firmware, false, sdk));
   if (!compatible.length) {

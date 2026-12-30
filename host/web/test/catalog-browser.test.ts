@@ -82,7 +82,7 @@ class Page {
 interface Card { repository: string; selectValue: string; version: string; versions: string[]; options: string[]; checked: boolean; selected: string; text: string }
 const CARD = `document.querySelector('li[data-card="remote%3Aalpha"]')`;
 
-async function withCatalog(scenario: string, body: (page: Page) => Promise<void>) {
+async function withCatalog(scenario: string, body: (page: Page) => Promise<void>, site: "official" | "preview" | "dev" = "official") {
   const profile = tmpDir("tg-catalog-browser-");
   let server: ViteDevServer | undefined, browser: ChildProcess | undefined, shutdown: (() => Promise<void>) | undefined;
   try {
@@ -97,7 +97,11 @@ async function withCatalog(scenario: string, body: (page: Page) => Promise<void>
         { find: "$app/navigation", replacement: `${ui}navigation.ts` },
         { find: "$app/state", replacement: `${ui}state.svelte.ts` },
       ] },
-      define: { "import.meta.env.VITE_TG_MOD_PROXY": JSON.stringify("https://proxy.example") },
+      define: {
+        "import.meta.env.VITE_TG_MOD_PROXY": JSON.stringify("https://proxy.example"),
+        "import.meta.env.VITE_TG_SOURCE": JSON.stringify(site === "official" ? "official" : "preview"),
+        "import.meta.env.VITE_TG_DEV": JSON.stringify(site === "dev" ? "1" : ""),
+      },
       server: { host: "127.0.0.1", port: 0, fs: { allow: [root] }, hmr: false },
     });
     await server.listen();
@@ -152,9 +156,12 @@ const card = (page: Page) => page.eval<Card>(`(() => {
     checked: li?.querySelector('input[type="checkbox"]')?.checked, selected: document.querySelector(".chip.accent")?.textContent.trim().replace(/\\s+/g, " ") ?? "",
     text: li?.innerText ?? "" };
 })()`);
-const chooseRepository = async (page: Page, url: string) => {
+const changeRepository = async (page: Page, url: string) => {
   await page.eval(`(() => { const select = ${CARD}.querySelector('select[name="repository"]');
     select.value = ${JSON.stringify(url)}; select.dispatchEvent(new Event("change", { bubbles: true })); })()`);
+};
+const chooseRepository = async (page: Page, url: string) => {
+  await changeRepository(page, url);
   // with a local build selected the title links to that build
   await page.until(`${url} shown`, `["/mod/local/", "/mod/" + ${JSON.stringify(url.replace("https://", ""))}]
     .some((path) => ${CARD}.querySelector('h3 a').getAttribute("href").startsWith(path))`);
@@ -172,6 +179,85 @@ async function preview(page: Page) {
   await page.until("a review request", `window.app.previews.length > ${before}`);
   return page.eval<{ selections: string[]; remove: string[]; local: string[] }>("window.app.previews.at(-1)");
 }
+
+for (const site of ["official", "preview", "dev"] as const) {
+  test(`marketplace prereleases on the ${site} site`, { skip: !chrome && "needs Chrome or Chromium (CHROME)", timeout: 120000 }, async () => {
+    await withCatalog("previews", async (page) => {
+      const source = "https://github.com/tinkerglass-org/tinkerglass-mod-analog";
+      const stable = `v1.0.0:${"a".repeat(64)}`, pre = `v2.0.0-pr.42:${"c".repeat(64)}`;
+      await page.until("the recommended mod", `${CARD}?.querySelector('input[type="checkbox"]')?.checked`);
+      const shown = await card(page);
+      assert.equal(shown.version, stable);
+      assert.deepEqual(shown.versions, site === "dev" ? [stable, pre] : [stable]);
+      const onlyPreview = `document.querySelector('li[data-card="remote%3Asounds"]')`;
+      assert.equal(await page.eval(`!!${onlyPreview}`), site === "dev");
+      assert.deepEqual((await preview(page)).selections, [`${source}@v1.0.0`]);
+      if (site !== "dev") return;
+      assert.equal(await page.eval(`${onlyPreview}.querySelector('input[type="checkbox"]').checked`), false);
+      assert.match(shown.text, /v2\.0\.0-pr\.42 \(preview\)/);
+      await toggle(page);
+      await page.eval(`[...document.querySelectorAll("button")].find((button) => button.textContent.trim() === "Select all").click()`);
+      assert.equal((await card(page)).checked, true);
+      assert.equal(await page.eval(`${onlyPreview}.querySelector('input[type="checkbox"]').checked`), false);
+      await chooseVersion(page, pre);
+      await page.until("the selected preview", `${CARD}.querySelector('h3 a').href.includes("/v2.0.0-pr.42?")`);
+      assert.deepEqual((await preview(page)).selections, [`${source}@v2.0.0-pr.42`]);
+    }, site);
+  });
+}
+
+test("migration and Select all use a stable fork until a preview switch is confirmed", { skip: !chrome && "needs Chrome or Chromium (CHROME)", timeout: 120000 }, async () => {
+  await withCatalog("mixed", async (page) => {
+    const org = "https://github.com/tinkerglass-org/tinkerglass-mod-analog";
+    await page.until("both repositories", `${CARD}?.querySelector('select[name="repository"]')`);
+    assert.equal((await card(page)).repository, B);
+    assert.deepEqual((await preview(page)).selections, [`${B}@v1.0.0`]);
+    await toggle(page);
+    await page.eval(`[...document.querySelectorAll("button")].find((button) => button.textContent.trim() === "Select all").click()`);
+    assert.deepEqual((await preview(page)).selections, [`${B}@v1.0.0`]);
+    await changeRepository(page, org);
+    assert.equal((await card(page)).repository, B);
+    const dialog = `document.querySelector("dialog[open]")`;
+    assert.match(await page.eval<string>(`${dialog}.innerText`), /v2\.0\.0-pr\.42/);
+    assert.equal(await page.eval(`document.activeElement === ${dialog}.querySelector('button[value="cancel"]')`), true);
+    await page.eval(`${dialog}.querySelector('button[value="cancel"]').click()`);
+    await page.until("the stable fork restored", `${CARD}.querySelector('select[name="repository"]').value === ${JSON.stringify(B)}`);
+    assert.deepEqual(await preview(page), { selections: [`${B}@v1.0.0`], remove: [], local: [] });
+    await changeRepository(page, org);
+    await page.eval(`${dialog}.querySelector('button[value="preview"]').click()`);
+    await page.until("the confirmed preview", `${CARD}.querySelector('h3 a').href.includes("/v2.0.0-pr.42?")`);
+    assert.equal((await card(page)).checked, true);
+    assert.deepEqual((await preview(page)).selections, [`${org}@v2.0.0-pr.42`]);
+  }, "dev");
+});
+
+test("a legacy mod with only a preview can be removed without selecting the preview", { skip: !chrome && "needs Chrome or Chromium (CHROME)", timeout: 120000 }, async () => {
+  await withCatalog("legacy", async (page) => {
+    const installed = `document.querySelector('li[data-card="installed%3Asounds"]')`;
+    const remote = `document.querySelector('li[data-card="remote%3Asounds"]')`;
+    const stable = "https://github.com/tinkerglass-org/tinkerglass-mod-analog@v1.0.0";
+    const prerelease = "https://github.com/tinkerglass-org/tinkerglass-mod-sounds@v2.0.0-pr.42";
+    await page.until("the stable migration", `${CARD}?.querySelector('input[type="checkbox"]')?.checked`);
+    assert.equal(await page.eval(`${remote}.querySelector('input[type="checkbox"]').checked`), false);
+    assert.doesNotMatch(await page.eval<string>(`${remote}.innerText`), /Will be removed/);
+    assert.equal(await page.eval(`${installed}?.querySelector('input[type="checkbox"]')?.checked`), true);
+    assert.match(await page.eval<string>(`${installed}.querySelector('input').getAttribute("aria-label")`), /installed/i);
+    assert.deepEqual(await preview(page), { selections: [stable], remove: [], local: [] });
+
+    await page.eval(`${installed}.querySelector('input[type="checkbox"]').click()`);
+    assert.match(await page.eval<string>(`${installed}.innerText`), /Will be removed/);
+    assert.doesNotMatch(await page.eval<string>(`${remote}.innerText`), /Will be removed/);
+    assert.deepEqual(await preview(page), { selections: [stable], remove: ["sounds"], local: [] });
+
+    await page.eval(`${remote}.querySelector('input[type="checkbox"]').click()`);
+    assert.equal(await page.eval(`!!${installed}`), false);
+    assert.deepEqual(await preview(page), { selections: [stable, prerelease], remove: [], local: [] });
+
+    await page.eval(`${remote}.querySelector('input[type="checkbox"]').click()`);
+    assert.equal(await page.eval(`${installed}?.querySelector('input[type="checkbox"]')?.checked`), false);
+    assert.deepEqual(await preview(page), { selections: [stable], remove: ["sounds"], local: [] });
+  }, "dev");
+});
 
 test("cancelling a replacement shows the installed repository again; removing the install keeps the remembered one", { skip: !chrome && "needs Chrome or Chromium (CHROME)", timeout: 120000 }, async () => {
   await withCatalog("installed", async (page) => {

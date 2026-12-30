@@ -2,6 +2,7 @@
   import { untrack } from "svelte";
   import { resolve } from "$app/paths";
   import { goto } from "$app/navigation";
+  import { IS_DEV } from "#web/site.ts";
   import AuthorLinks from "./AuthorLinks.svelte";
   import { targetPlatform } from "#core/contract.ts";
   import { app, localMods } from "#web/app.svelte.ts";
@@ -64,7 +65,7 @@
       locals: localMods,
       platform: app.fw?.platform ?? targetPlatform(),
       firmware: app.fw?.version ?? "",
-      listKnownMods,
+      listKnownMods: (only) => listKnownMods({ only, showPrereleases: IS_DEV }),
       loadLocalBundle: () => app.loadLiveBundle(),
       verify: (mod) => trustOf(mod.source, mod.tag, mod.id, mod.sha256, mod.attestations),
       installedSnapshot: () => app.installedSnapshot(),

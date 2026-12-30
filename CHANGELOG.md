@@ -113,6 +113,13 @@ Newest first.
 - The RC Motion 3's joystick pushed left on the home screen opens the console, like the goggles'.
 - Behind a popup or a hidden GUI, the RC Motion 3's buttons and trigger are kept from DJI's UI.
 
+### Marketplace
+
+- The web app shows mod previews only on the development site. Recommendations, migrations
+  and Select all skip previews. Switching repositories asks before replacing a selection
+  with a preview. If only a preview is available, you can still remove the installed mod.
+  The review screen flags any preview you choose.
+
 ### Tooling
 
 - `tg screencast` is now the Screen Cast mod's own program: `tg run screencast`, with the same options. It needs the mod's

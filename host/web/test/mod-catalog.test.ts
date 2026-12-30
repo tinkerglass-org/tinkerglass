@@ -144,6 +144,20 @@ test("local checkout update detection distinguishes identical, version-bumped, a
   );
 });
 
+test("stable releases come first, but an explicit preview pin wins", () => {
+  const source = modSource("https://github.com/owner/example");
+  const release = (version: string, sha: string) => ({
+    source, tag: `v${version}`, sha256: sha.repeat(64), version, id: "alpha", name: "Alpha", summary: "Test",
+    manifest: manifest("alpha", version), trusted: true, attestations: [], downloads: 0, stars: 0,
+  });
+  const stable = release("1.0.0", "a"), preview = release("2.0.0-pr.42", "b");
+  const choices = catalogChoices([preview, stable], [], false, "zv902", "1.0.1600");
+  assert.deepEqual(choices.map((mod) => mod.tag), ["v1.0.0", "v2.0.0-pr.42"]);
+  assert.equal(compatibleReleases([preview, stable], "zv902", "1.0.1600")[0].tag, "v1.0.0");
+  assert.deepEqual(versionOptions(choices, () => false).map((item) => item.label), ["v1.0.0 (latest)", "v2.0.0-pr.42 (preview)"]);
+  assert.equal(catalogReleases(choices, { [modSelectionKey(preview)]: modVariantKey(preview) })[0].tag, "v2.0.0-pr.42");
+});
+
 test("catalog filters and sorts metadata without treating missing stars as zero", () => {
   const alpha = manifest("alpha", "1.10.0", { authors: [{ name: "Ada" }], description: "Track the horizon", maturity: "alpha" });
   const beta = manifest("beta", "1.2.0", { authors: [{ name: "Zoe" }], license: "MIT", maturity: "eol" });
@@ -401,6 +415,11 @@ test("mod details resolve the exact source, checkout, or installed version", asy
   const oldDetails = await loadModDetails({ kind: "remote", source: source.url, tag: "v1.0.0" }, deps);
   assert.equal(oldDetails.manifest.version, "1.0.0");
   assert.deepEqual(oldDetails.versions?.map(({ tag }) => tag), ["v2.0.0", "v1.0.0"]);
+  const flagged = await loadModDetails({ kind: "remote", source: source.url, tag: mod.tag }, {
+    ...deps, listKnownMods: async () => [{ ...mod, prerelease: true }, older],
+  });
+  assert.deepEqual(versionOptions(flagged.versions!, () => false).map((o) => o.label),
+    ["v1.0.0 (latest)", "v2.0.0 (preview)"]);
   const otherDetails = await loadModDetails({ kind: "remote", source: source.url, tag: "v3.0.0" }, deps);
   assert.equal(otherDetails.manifest.version, "3.0.0");
   assert.deepEqual(otherDetails.versions?.map(({ tag }) => tag), ["v2.0.0", "v1.0.0"]);
@@ -448,6 +467,16 @@ test("review warns for unverified releases and local archives, not verified rele
   const result = reviewWarnings(prepared, ["beta", "gamma"]);
   assert.deepEqual(result.untrusted, ["gamma"]);
   assert.deepEqual(result.experimental, ["alpha", "gamma"]);
+  assert.deepEqual(result.previews, []);
+  const version = "2.0.0-pr.42";
+  const to = { version, identity: { ...identity, tag: `v${version}` }, capabilities: [], panel: false };
+  const changes = [{ id: "beta", action: "update" as const, from: null, to }];
+  assert.deepEqual(reviewWarnings({ ...prepared, changes }, ["beta"]).previews, ["beta"]);
+  const flagged = { id: "beta", source: modSource(identity.source), tag: identity.tag, sha256: identity.sha256, prerelease: true };
+  const update = { ...prepared, changes: [{ ...changes[0], to: { ...to, version: "1.0.0", identity } }] };
+  assert.deepEqual(reviewWarnings(update, ["beta"], [flagged]).previews, ["beta"], "a preview can have a stable version");
+  assert.deepEqual(reviewWarnings(update, [], [{ ...flagged, sha256: "c".repeat(64) }]).previews, [], "another archive");
+  assert.deepEqual(reviewWarnings(prepared, [], [flagged]).previews, [], "a kept preview");
 });
 
 test("the plan says what happens to tinkerglass itself", () => {

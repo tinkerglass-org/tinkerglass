@@ -1,17 +1,19 @@
 <script lang="ts">
   import type { LocalPlan, MarketplaceChange, MarketplacePlan } from "#core/mod/plan.ts";
+  import type { KnownMod } from "#core/mod/proxy.ts";
   import { changeAction, platformAction, reviewWarnings } from "#web/mod-review.ts";
   import Icon from "./Icon.svelte";
 
-  let { prepared, localIds = [], trustedIds = [], currentVersion = null, downgrade = false }: {
+  let { prepared, selections = [], localIds = [], trustedIds = [], currentVersion = null, downgrade = false }: {
     prepared: LocalPlan | MarketplacePlan; localIds?: string[]; trustedIds?: string[];
+    selections?: KnownMod[];
     /** tinkerglass' version on the goggles, null when it is not installed */
     currentVersion?: string | null;
     downgrade?: boolean;
   } = $props();
   const platform = $derived(platformAction(currentVersion, prepared.plan.version, downgrade));
   const platformLabels = { install: "Install", keep: "Keep", update: "Update", downgrade: "Downgrade" };
-  const warnings = $derived(reviewWarnings(prepared, trustedIds));
+  const warnings = $derived(reviewWarnings(prepared, trustedIds, selections));
   const names = $derived(new Map(prepared.plan.mods.map(({ manifest }) => [manifest.id, manifest.name])));
   const labels: Record<LocalPlan["changes"][number]["action"] | MarketplaceChange["action"] | "downgrade", string> = {
     keep: "Keep", add: "Add", update: "Update", "replace-source": "Change source", migrate: "Migrate",
@@ -83,6 +85,13 @@
     <div><span class="eyebrow">Review</span><h3>What changes</h3></div>
     <span class="small muted mono">{prepared.plan.dir}</span>
   </div>
+  {#if warnings.previews.length}
+    <div class="note warn" role="alert">
+      <Icon name="alert" />
+      <strong>Preview releases</strong>
+      <span>{warnings.previews.join(", ")} {warnings.previews.length === 1 ? "is a prerelease" : "are prereleases"} and may be unstable.</span>
+    </div>
+  {/if}
   {#if warnings.experimental.length}
     <div class="note warn" role="alert">
       <Icon name="alert" />

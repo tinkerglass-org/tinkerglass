@@ -2,7 +2,7 @@
   import { onMount, tick, untrack } from "svelte";
   import { resolve } from "$app/paths";
   import { app } from "#web/app.svelte.ts";
-  import { PREVIEW_PR } from "#web/site.ts";
+  import { IS_DEV, PREVIEW_PR } from "#web/site.ts";
   import { device, KNOWN_PLATFORMS, platformName, targetPlatform } from "#core/contract.ts";
   import type { Manifest, ModMaturity } from "#core/mod/manifest.ts";
   import { installedFrom, type InstalledMod } from "#core/mod/installed.ts";
@@ -23,6 +23,7 @@
     fitsPlatforms,
     hasLocalUpdate,
     isInstalledRelease,
+    isPreview,
     isSameLocalBuild,
     localChange,
     localChangeText,
@@ -96,6 +97,7 @@
   let variants = $state<Record<string, string>>({});
   // the repository a card shows for a mod ID that more than one repository lists
   let repositories = $state<Record<string, string>>({});
+  let previewSwitch = $state.raw<KnownMod>();
   let loading = $state(true);
   // the list stays as it is while a reload runs, and stays hidden until the first load is done
   let loaded = $state(false);
@@ -282,9 +284,23 @@
     if (source && !removed.includes(id) && !localActive(id) && `${source}\0${id}` in installedVariants) return source;
     return repositories[id] || source;
   }
+  // Only a deliberate choice on the card can add a preview, even when there's no stable release.
+  const canAutoSelect = (mod: KnownMod) => mod.yanked === undefined && !isPreview(mod);
   const available = $derived.by<ListedMod[]>(() => {
     if (!loaded) return [];
-    const remote = mergeRepositories(releases, shownRepository);
+    // Prefer a stable fork to an implicit preview, while keeping installed and explicitly chosen builds visible.
+    const stable = new Set(releases.filter(canAutoSelect).map((mod) => mod.id));
+    const remote = mergeRepositories(releases.filter((mod) => {
+      if (!stable.has(mod.id) || canAutoSelect(mod)) return true;
+      const key = modSelectionKey(mod);
+      return selected.includes(key) || key in installedVariants || key in variants || repositories[mod.id] === mod.source.url;
+    }), shownRepository);
+    // An unchecked preview cannot stand in for the installed mod's removal checkbox.
+    function hasReplacement(id: string) {
+      const release = remote.find((item) => item.id === id);
+      if (!release) return localMods.some((item) => item.id === id);
+      return canAutoSelect(release) || selected.includes(modSelectionKey(release)) || selectedLocal.includes(id);
+    }
     return [
       // a local checkout of a listed mod is one more version in that mod's dropdown
       ...localMods
@@ -294,8 +310,7 @@
         ? installed
             .filter((mod) =>
               needsReplacement(mod)
-                ? !remote.some((item) => item.id === mod.id) &&
-                  !localMods.some((item) => item.id === mod.id)
+                ? !hasReplacement(mod.id)
                 : !(mod.local && localMods.some((item) => item.id === mod.id)) &&
                   !permitted.some(
                     (item) =>
@@ -410,7 +425,14 @@
     if (!mod) return;
     keepFocus(item, "repository");
     const moves = itemSelected(item) && !localActive(id);
-    repositories = { ...repositories, [id]: url };
+    if (moves && isPreview(mod)) {
+      previewSwitch = mod;
+      return;
+    }
+    switchRepository(mod, moves);
+  }
+  function switchRepository(mod: KnownMod, moves: boolean) {
+    repositories = { ...repositories, [mod.id]: mod.source.url };
     if (moves) onselect?.(mod, false);
   }
   const filtered = $derived(
@@ -427,7 +449,7 @@
     for (const item of available) {
       if (
         item.kind !== "remote" ||
-        item.mod.yanked !== undefined ||
+        !canAutoSelect(item.mod) ||
         !legacyIds.has(item.mod.id) ||
         preselected.has(item.mod.id)
       )
@@ -448,7 +470,7 @@
       )
         continue;
       recommendedDone.add(modSelectionKey(item.mod));
-      if (item.mod.yanked === undefined && !untrack(() => itemSelected(item)))
+      if (canAutoSelect(item.mod) && !untrack(() => itemSelected(item)))
         untrack(() => onselect(item.mod, false));
     }
   });
@@ -457,10 +479,13 @@
     isSelected: boolean,
   ): "migrate" | "remove" | "unlisted" | "incompatible" | undefined {
     const id = item.mod.id;
-    if (removed.includes(id)) return "remove";
+    if (removed.includes(id)) {
+      if (item.kind === "remote" && available.some((other) => other.kind === "installed" && other.mod.id === id)) return;
+      return "remove";
+    }
     if (item.kind === "installed" && item.mod.incompatible) return "incompatible";
-    if (legacyIds.has(id))
-      return !isSelected ? "remove" : item.kind === "installed" ? "unlisted" : "migrate";
+    if (!isSelected) return;
+    if (legacyIds.has(id)) return item.kind === "installed" ? "unlisted" : "migrate";
     return undefined;
   }
   function itemSelected(item: ListedMod): boolean {
@@ -495,9 +520,7 @@
       if (
         !handler ||
         ids.has(item.mod.id) ||
-        (item.kind === "remote" &&
-          item.mod.yanked !== undefined &&
-          !itemSelected(item))
+        (item.kind === "remote" && !canAutoSelect(item.mod) && !itemSelected(item))
       )
         return false;
       ids.add(item.mod.id);
@@ -532,7 +555,7 @@
     loading = true;
     error = "";
     try {
-      const result = await listKnownMods();
+      const result = await listKnownMods({ showPrereleases: IS_DEV });
       if (current === loadRevision) mods = result;
     } catch (e) {
       if (current === loadRevision)
@@ -828,7 +851,7 @@
           ? INSTALLED_LOCAL_VERSION
           : modVariantKey(item.mod)}
       repositories={repositoryOptions(releases, item.mod.id)}
-      repository={item.mod.source.url}
+      repository={previewSwitch?.id === item.mod.id ? previewSwitch.source.url : item.mod.source.url}
       onrepository={(url) => chooseRepository(item, url)}
       onversion={(variant) => {
         keepFocus(item, "version");
@@ -939,8 +962,30 @@
   </ul>
 {/if}
 {#if details}<ModDetailDialog target={details} onclose={() => { details = null; }} />{/if}
+{#if previewSwitch}
+  <dialog class="card" aria-labelledby="preview-title" aria-describedby="preview-description"
+    {@attach (dialog) => dialog.showModal()}
+    onclose={(event) => {
+      const mod = previewSwitch;
+      previewSwitch = undefined;
+      if (event.currentTarget.returnValue === "preview" && !disabled && mod && releases.includes(mod)) {
+        keepFocus({ kind: "remote", mod }, "repository");
+        switchRepository(mod, true);
+      }
+    }}>
+    <h2 id="preview-title">Switch to a preview?</h2>
+    <p id="preview-description">This replaces your selection for {previewSwitch.name} with the preview
+      <strong>{previewSwitch.tag}</strong> from {previewSwitch.source.owner}/{previewSwitch.source.repo}.</p>
+    <form method="dialog" class="row">
+      <button value="cancel">Cancel</button>
+      <button value="preview" class="primary" disabled={disabled || !releases.includes(previewSwitch)}>Use preview</button>
+    </form>
+  </dialog>
+{/if}
 
 <style>
+  dialog { margin: auto; width: min(460px, calc(100% - 32px)); color: inherit; overflow-wrap: anywhere; }
+  dialog::backdrop { background: color-mix(in srgb, var(--bg) 60%, rgb(0 0 0 / 0.35)); backdrop-filter: blur(3px); }
   .catalog-controls {
     display: grid;
     /* one row however many filters are shown */

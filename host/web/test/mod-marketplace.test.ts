@@ -151,6 +151,11 @@ test("add repository announces an exact tag and selects a verified variant", asy
     assert.equal((await addBrowserRepository(source, [], "1.0.1600", device.sdk, true)).length, 1, "a shared cache may still serve the list from before");
     globalThis.fetch = live;
     await assert.rejects(addBrowserRepository(source, [], "1.0.1600", "2.0.0", true), /No non-yanked variants are compatible/);
+    announcement.releases[0].mods.alpha[0].manifest = { ...meta.manifest, version: "1.0.0-pr.42" };
+    const downloads = requests;
+    await assert.rejects(addBrowserRepository(source, [], "1.0.1600", device.sdk, true), /preview.*1\.0\.0-pr\.42/i);
+    assert.equal(requests, downloads);
+    announcement = makeRepo();
     announcement.releases[0].mods.alpha.unshift({
       assetId: 3, sha256: "0".repeat(64), size: archive.length,
       manifest: { ...meta.manifest, platforms: { zv902: "2.0.0" } },

@@ -15,7 +15,7 @@ export type ModDetailsTarget =
 export type ModDetails = {
   manifest: Manifest; origin: string; source?: ModSource; tag?: string; id?: string; digest?: string;
   stars?: number | null; downloads?: number; attestations?: number; listed?: KnownMod["attestations"]; yanked?: string; trust?: ModTrust;
-  versions?: { tag: string; version: string; sha256: string; manifest: Manifest }[];
+  versions?: Pick<KnownMod, "tag" | "version" | "sha256" | "manifest" | "prerelease">[];
   /** variant keys of the releases of this mod that are installed on the connected goggles */
   installedVariants?: string[];
   local?: boolean;
@@ -50,7 +50,7 @@ export async function loadModDetails(target: ModDetailsTarget, deps: {
       stars: mod.stars, downloads: mod.downloads, attestations: mod.attestations?.length, listed: mod.attestations, yanked: mod.yanked,
       ...(trust ? { trust } : {}),
       versions: compatible.filter((item) => item.id === mod.id)
-        .map(({ tag, version, sha256, manifest }) => ({ tag, version, sha256, manifest })) };
+        .map(({ tag, version, sha256, manifest, prerelease }) => ({ tag, version, sha256, manifest, prerelease })) };
   }
   if (target.kind === "local") {
     const local = deps.locals.find((item) => item.directory === target.directory);
