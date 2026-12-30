@@ -234,6 +234,8 @@ Newest first.
 
 ### Fixed
 
+- Stop right after a start is no longer lost: the mods used to start anyway when it came before the start had
+  taken over the goggles' menu.
 - Web app: PC Display's "Stream to the goggles" failed in Chrome with `Invalid security origin`,
   since a sandboxed panel may not ask for screen capture. The app now captures and hands the
   panel the frames (`capture.start()` in the panel client); panels stay in the opaque-origin sandbox.
