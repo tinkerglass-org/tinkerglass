@@ -136,7 +136,7 @@ function startLink(r: Root): ChildProcess {
 
 /** core.menu's part: take each request (claimed by renaming it, tg_request.h), start the app;
  *  `ready` after readyMs (demo writes it). */
-function playMenu(r: Root, opts: { readyMs?: number; startMs?: number; onRequest?: () => void } = {}): string[] {
+function playMenu(r: Root, opts: { readyMs?: number; startMs?: number; onRequest?: () => void; program?: string } = {}): string[] {
   const lines: string[] = [];
   const dir = join(r.run, "menu");
   r.menu = setInterval(() => {
@@ -149,7 +149,7 @@ function playMenu(r: Root, opts: { readyMs?: number; startMs?: number; onRequest
       opts.onRequest?.();
       const mod = line.split(" ")[0].split(".")[0];
       setTimeout(() => {
-        const app = spawn(join(r.version, "mods", mod, "bin/app"), ["30"], { stdio: "ignore", detached: true });
+        const app = spawn(opts.program ?? join(r.version, "mods", mod, "bin/app"), ["30"], { stdio: "ignore", detached: true });
         procs.push(app);
         if (mod === "demo" && opts.readyMs !== undefined)
           setTimeout(() => writeFileSync(join(r.run, "demo/ready"), `${app.pid}
@@ -266,6 +266,24 @@ describe("core.link", { timeout: 60_000 }, () => {
       const replaced = await l.launch({ entry: "demo.app", replace: true, readyTimeoutMs: 5000 });
       assert.equal(replaced.code, Code.OK);
       assert.notEqual(replaced.pid, res.pid, "a new process, not the old one's ready marker");
+      await l.close();
+    } finally { cleanup(r); }
+  });
+
+  test("launch and status on the flat layout: the menu file names the program's whole path (Goggles N3)", async () => {
+    const r = makeRoot(), program = join(r.dir, "vendor/tg_demo_app");
+    copyFileSync(APPS.demo, program);
+    chmodSync(program, 0o755);
+    writeFileSync(join(r.version, "menu"), "demo.app\t100\tDemo\tA demo\t\t/vendor/tg_demo_app\t\n");
+    startLink(r);
+    playMenu(r, { readyMs: 50, program });
+    try {
+      const l = await connect(r);
+      await l.hello(Role.PC_APP, "test", 4000);
+      const res = await l.launch({ entry: "demo", readyTimeoutMs: 3000 });
+      assert.equal(res.code, Code.OK);
+      assert.equal(res.ready, true);
+      assert.deepEqual((await l.status()).apps, [{ entry: "demo.app", label: "Demo", pid: res.pid, ready: true }]);
       await l.close();
     } finally { cleanup(r); }
   });

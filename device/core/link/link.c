@@ -131,7 +131,8 @@ static int load_entries(entry *e, int max) {
         char *dot = strrchr(x->mod, '.');          /* mod id: the entry id before its last '.' */
         if (dot) *dot = 0;
         snprintf(x->label, sizeof x->label, "%s", field[2]);
-        snprintf(x->run, sizeof x->run, "%s/%s", dir, field[5]);
+        if (field[5][0] == '/') tgc_path(x->run, sizeof x->run, field[5]);   /* flat /vendor exec (N3) */
+        else snprintf(x->run, sizeof x->run, "%s/%s", dir, field[5]);
     }
     fclose(f);
     return n;

@@ -345,6 +345,8 @@ Newest first.
   any installed mod: a client shows settings, help, secrets and conditions, and any later field, from
   it. The install writes each mod's to `manifests/<id>.json`; a `mod.json` may be at most
   12 KiB as compact JSON (`limits.mod_manifest_max`).
+- Goggles N3: `Launch` and the status find a mod's running program, which lies in `/vendor/tg_*` there. Under
+  enforcing SELinux they still can't.
 
 ### tgd
 
