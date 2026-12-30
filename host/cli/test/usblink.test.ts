@@ -3,7 +3,7 @@ import { describe, test } from "node:test";
 import { device } from "../../core/src/contract.ts";
 import { LinkGoggles } from "../../core/src/goggles.ts";
 import { USB_CLASS, USB_LINK_PROTOCOL, USB_SUBCLASS, type ControlLink } from "../../core/src/link.ts";
-import { openCliGoggles } from "../src/usblink.ts";
+import { cliUsbDevices, openCliGoggles } from "../src/usblink.ts";
 import { matchesVidPid, openWinUsbInterface, parseGuid, type WinUsbBackend, type WinUsbHandle } from "../src/winusb-pipe.ts";
 
 describe("winusb-pipe", () => {
@@ -242,4 +242,13 @@ describe("winusb-pipe ordering and close", () => {
     await pending;
     assert.equal(freed, true);
   });
+});
+
+test("one WebUSB for the whole process: a second one does not see goggles that are open already", async () => {
+  let made = 0;
+  class WebUSB { constructor() { made++; } async getDevices(): Promise<USBDevice[]> { return []; } }
+  const load = async () => ({ WebUSB });          // usb itself is optional: not every checkout has it
+  await assert.rejects(cliUsbDevices(() => Promise.reject(new Error("no usb"))), /no usb/);   // not kept
+  assert.equal(await cliUsbDevices(load), await cliUsbDevices(load));
+  assert.equal(made, 1);
 });

@@ -246,6 +246,8 @@ Newest first.
 
 ### Fixed
 
+- `tg dev push` and `tg install` over USB no longer report a healthy update as failed: the CLI finds the goggles again after
+  the running session switched to the new version.
 - Web app: PC Display's "Stream to the goggles" failed in Chrome with `Invalid security origin`,
   since a sandboxed panel may not ask for screen capture. The app now captures and hands the
   panel the frames (`capture.start()` in the panel client); panels stay in the opaque-origin sandbox.

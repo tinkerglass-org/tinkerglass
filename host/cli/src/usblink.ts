@@ -9,6 +9,19 @@ import { openWindowsLinkPipe } from "./winusb-pipe.ts";
 
 const HELLO_CLOSE_MS = 1500;
 
+type UsbDevices = { getDevices(): Promise<USBDevice[]> };
+type UsbModule = { WebUSB: new (opts: { allowAllDevices: boolean }) => UsbDevices };
+const loadUsb = () => import("usb") as unknown as Promise<UsbModule>;
+let usbDevices: Promise<UsbDevices> | undefined;
+
+/** node-usb's WebUSB, one for the whole process: a second one cannot read a device this process has
+ *  open already and leaves it out, so a reconnect (after an update's version switch) would never
+ *  find the goggles again. */
+export function cliUsbDevices(load: () => Promise<UsbModule> = loadUsb): Promise<UsbDevices> {
+  return usbDevices ??= load().then(({ WebUSB }) => new WebUSB({ allowAllDevices: true }))
+    .catch((e) => { usbDevices = undefined; throw e; });   // the next call tries again
+}
+
 /** Open a link interface of the goggles over USB and complete Hello. Returns null when the goggles
  *  are absent, not in tinkerglass USB mode, both link interfaces are held by other programs, or the
  *  protocol version does not match (caller falls back to ADB with its own server). */
@@ -26,16 +39,9 @@ export async function connectCliUsb(client: string): Promise<ControlLink | null>
     }
   }
 
-  let WebUSB: new (opts: { allowAllDevices: boolean }) => { getDevices(): Promise<USBDevice[]> };
-  try {
-    ({ WebUSB } = await import("usb") as typeof import("usb"));
-  } catch {
-    return null;
-  }
-  const webusb = new WebUSB({ allowAllDevices: true });
   let dev: USBDevice | undefined;
   try {
-    dev = (await webusb.getDevices())
+    dev = (await (await cliUsbDevices()).getDevices())
       .find((d) => d.vendorId === device.usb.vid && d.productId === device.usb.pid && hasLink(d));   // not a Goggles N3 next to them
   } catch {
     return null;
