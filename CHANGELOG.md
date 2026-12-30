@@ -246,6 +246,8 @@ Newest first.
 
 ### Fixed
 
+- `core.display`: DJI's "OTG Wired Connection" setting no longer stays greyed out while tinkerglass
+  runs. One saved as on, which keeps phones from connecting, can be turned off again.
 - Web app: PC Display's "Stream to the goggles" failed in Chrome with `Invalid security origin`,
   since a sandboxed panel may not ask for screen capture. The app now captures and hands the
   panel the frames (`capture.start()` in the panel client); panels stay in the opaque-origin sandbox.
