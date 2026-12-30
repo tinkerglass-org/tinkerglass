@@ -11,7 +11,9 @@
  *     them (grabbed where allowed, else filtered by core.display);
  *     tg_ui_key() returns them by name (the joystick's mirrored codes are
  *     handled through the contract's key map);
- *   - screenshots: `tg dev snap` gets the canvas while the app is in front.
+ *   - screenshots: tg_ui_key() answers `tg dev snap --ui` with the canvas or
+ *     the last frame shown by tg_ui_frame_show(). Keep polling even if the
+ *     app needs no buttons, or screenshot requests time out.
  *
  * It runs outside dji_glasses: a crash ends the app, not the stock UI. Colors
  * are 0xAARRGGBB. Host builds (-DTG_HOST) render into files instead (tests).
@@ -108,6 +110,14 @@ const tg_style *tg_ui_style(const tg_ui *ui);
 
 uint32_t *tg_ui_pixels(tg_ui *ui);                /* canvas, TG_UI_W x TG_UI_H */
 int tg_ui_present(tg_ui *ui);                     /* 0 ok */
+/* Instead of the canvas and tg_ui_present, for pictures at the display's rate: a frame to fill whole, as the video
+ * plane takes it (NV12, BT.709 limited range, TG_UI_W x TG_UI_H, both planes with this stride). Any threads may write
+ * it, best in runs of whole rows: the memory may be uncached. All writing ends before tg_ui_frame_show, which hands
+ * the frame to the display, also when it fails: get another one for the next picture. The canvas is then the app's own
+ * to draw text into; nothing shows it. Full screen only. 0 ok */
+typedef struct { uint8_t *luma, *chroma; int stride; } tg_ui_frame;
+int tg_ui_frame_get(tg_ui *ui, tg_ui_frame *f);
+int tg_ui_frame_show(tg_ui *ui);                  /* the frame got last; 0 ok */
 /* Next key, waiting up to timeout_ms (-1 = forever). TG_UI_NONE on timeout. */
 int tg_ui_key(tg_ui *ui, int timeout_ms);
 /* The RC Motion 3 works in every app: Back, joystick, wheel (turn: up and down, click: OK) and
