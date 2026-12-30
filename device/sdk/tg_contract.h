@@ -5,9 +5,9 @@
 #define TG_NAME "tinkerglass"
 #define TG_PLATFORM "zv902"
 #define TG_SDK_MAJOR 1
-#define TG_SDK_MINOR 10
+#define TG_SDK_MINOR 11
 #define TG_SDK_PATCH 0
-#define TG_SDK_VERSION "1.10.0"
+#define TG_SDK_VERSION "1.11.0"
 #define TG_INDEX_FORMAT 1
 
 #define TG_MOD_PROXY "https://api.tinkerglass.org"
@@ -112,6 +112,16 @@
 #define TG_FILE_HUB_CLOCK_BUS "hub/clock_bus.json"
 #define TG_FILE_LINK "core/bin/tinkerglass_link"
 #define TG_FILE_LINK_LOCK "link/link.lock"
+#define TG_FILE_LINK_ID "link.id"
+#define TG_FILE_LINK_CERT "link/cert"
+#define TG_FILE_LINK_KEY "link/key"
+#define TG_FILE_LINK_PHONES "link/phones"
+#define TG_FILE_LINK_PHONES_LOCK "link/phones.lock"
+#define TG_FILE_LINK_PAIR "link/pair"
+#define TG_FILE_LINK_PAIR_ASK "link/pair_ask"
+#define TG_FILE_LINK_PAIR_ANSWER "link/pair_answer"
+#define TG_FILE_LINK_PAIR_DONE "link/pair_done"
+#define TG_FILE_NETWORK_STATE "network.state"
 #define TG_FILE_APP_READY "ready"
 #define TG_FILE_STREAM_SOCKET "stream.sock"
 
@@ -192,6 +202,14 @@
 #define TG_LIMIT_LINK_STREAM_BUFFER 1048576
 #define TG_LIMIT_LINK_STREAM_RECV_MAX 4194304
 #define TG_LIMIT_LINK_STREAM_OPEN_MS 2000
+#define TG_LIMIT_LINK_NET_PORT 47810
+#define TG_LIMIT_LINK_NET_MAX 2
+#define TG_LIMIT_LINK_NET_HANDSHAKE_MS 10000
+#define TG_LIMIT_LINK_NET_STALL_MS 10000
+#define TG_LIMIT_LINK_PAIR_MS 300000
+#define TG_LIMIT_LINK_PAIR_ANSWER_MS 60000
+#define TG_LIMIT_LINK_PHONES_MAX 8
+#define TG_LIMIT_LINK_PHONE_NAME_MAX 63
 #define TG_LIMIT_MENU_ENTRIES 32
 #define TG_LIMIT_SETTINGS_FIELDS 32
 #define TG_LIMIT_SETTINGS_STRINGS 6
@@ -317,6 +335,12 @@
 #define TG_CAST_NET_DISCOVERY_PER_S 16
 #define TG_CAST_NET_DISCOVERY_BATCH 32
 #define TG_CAST_NET_LOG_LINES_PER_MIN 60
+#define TG_MDNS_SERVICE "_tinkerglass._tcp"
+#define TG_MDNS_NAME "tinkerglass"
+#define TG_MDNS_PORT 5353
+#define TG_MDNS_GROUP "224.0.0.251"
+#define TG_MDNS_TTL_S 4500
+#define TG_MDNS_HOST_TTL_S 120
 #define TG_NETWORK_MOD "network"
 #define TG_NETWORK_BIN "mods/network/bin/network"
 #define TG_NETWORK_HOLD_POLL_MS 1000
