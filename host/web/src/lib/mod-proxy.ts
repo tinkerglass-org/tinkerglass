@@ -3,6 +3,7 @@ import {
   modProxyArchiveUrl, modProxyImageUrl, type KnownMod, type ModVariantSelection, type ProxiedDownloadOptions,
 } from "#core/mod/proxy.ts";
 import { modSource, type ModSource } from "#core/mod/source.ts";
+import { canLoadBuild } from "#core/mod/release.ts";
 import { device, targetPlatform } from "#core/contract.ts";
 import { compatibleManifest } from "#web/mod-catalog.ts";
 import { assessTrust, isTrusted, NO_TRUST, summaryTrust, untrustedError, type AttestationSummary, type ModTrust } from "#core/mod/trust.ts";
@@ -131,7 +132,7 @@ export async function addBrowserRepository(
   const mods = await marketplaceRequest(() => listMods(proxy, true, source));
   const releaseMods = mods.filter((item) => item.source.url === source.url && item.tag === tag);
   const compatible = releaseMods.filter((mod) => mod.yanked === undefined &&
-    compatibleManifest(mod.manifest, platform, firmware, false, sdk));
+    canLoadBuild(mod.buildSdk, sdk) && compatibleManifest(mod.manifest, platform, firmware, false, sdk));
   if (!compatible.length) {
     const reason = releaseMods.length && releaseMods.every((mod) => mod.yanked !== undefined)
       ? releaseMods[0].yanked : undefined;

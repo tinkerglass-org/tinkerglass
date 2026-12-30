@@ -109,9 +109,10 @@ test("add repository announces an exact tag and selects a verified variant", asy
     const alternateSha = await sha256Hex(alternate);
     const newerSha = await sha256Hex(newer);
     const archives = new Map([[sha, archive], [alternateSha, alternate], [newerSha, newer]]);
-    const makeRepo = (yanked?: string) => ({
+    const makeRepo = (yanked?: string, buildSdk?: string) => ({
       url: source, releases: [{ tag: "v1.0.0", releaseId: 1, mods: { alpha: [{
         assetId: 2, sha256: sha, size: archive.length, manifest: meta.manifest,
+        ...(buildSdk ? { buildSdk } : {}),
         ...(yanked !== undefined ? { yanked } : {}),
       }] } }],
     });
@@ -150,6 +151,11 @@ test("add repository announces an exact tag and selects a verified variant", asy
     globalThis.fetch = async (input, init) => String(input).endsWith("/repos") ? Response.json({ repos: [] }) : live(input, init);
     assert.equal((await addBrowserRepository(source, [], "1.0.1600", device.sdk, true)).length, 1, "a shared cache may still serve the list from before");
     globalThis.fetch = live;
+    announcement = makeRepo(undefined, "999.0.0");
+    const downloaded = requests;
+    await assert.rejects(addBrowserRepository(source, [], "1.0.1600", device.sdk, true), /No non-yanked variants are compatible/);
+    assert.equal(requests, downloaded);
+    announcement = makeRepo();
     await assert.rejects(addBrowserRepository(source, [], "1.0.1600", "2.0.0", true), /No non-yanked variants are compatible/);
     announcement.releases[0].mods.alpha.unshift({
       assetId: 3, sha256: "0".repeat(64), size: archive.length,

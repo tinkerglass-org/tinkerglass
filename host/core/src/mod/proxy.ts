@@ -5,7 +5,7 @@ import { verifyModReleaseIdentity } from "./identity.ts";
 import { parseAttestationBundle, type SigstoreBundle } from "./attestation.ts";
 import { assessTrust, isTrusted, NO_TRUST, untrustedError, UntrustedModError, type AttestationSummary, type ModTrust } from "./trust.ts";
 import { modSource, sameModSource, type ModSource } from "./source.ts";
-import { IncompatibleModError } from "./release.ts";
+import { canLoadBuild, IncompatibleModError, sdkCompatible, validBuildSdk } from "./release.ts";
 import { satisfies } from "semver";
 
 export interface KnownMod {
@@ -18,6 +18,8 @@ export interface KnownMod {
   summary: string;
   version: string;
   manifest: Extract<Manifest, { schema: 3 }>;
+  /** Exact SDK in release.json, absent from older proxy listings. */
+  buildSdk?: string;
   downloads: number;
   stars: number | null;
   /** what the archive's attestations claim, not a verification result; unknown with an older proxy */
@@ -60,6 +62,12 @@ function validCount(value: unknown): value is number {
 
 const isSummary = (value: unknown): boolean => record(value) && typeof value.type === "string" &&
   ["issuer", "subject", "signer", "repository", "ref"].every((key) => value[key] === undefined || typeof value[key] === "string");
+
+function listedBuildSdk(value: unknown): string | undefined {
+  if (value === undefined) return;
+  if (typeof value !== "string" || !validBuildSdk(value)) throw new Error("invalid mod proxy variant listing");
+  return value;
+}
 
 export function modProxyArchiveUrl(proxy: string, source: ModSource, tag: string, id: string, digest: string): string {
   return `${variantUrl(proxy, source, tag, id, digest)}/archive`;
@@ -167,6 +175,8 @@ export async function listKnownMods(proxy: string, allReleases = false, only?: M
               (variant.yanked !== undefined && typeof variant.yanked !== "string"))
             throw new Error("invalid mod proxy variant listing");
           downloads.set(id, (downloads.get(id) ?? 0) + (variant.downloads ?? 0));
+          const buildSdk = listedBuildSdk(variant.buildSdk);
+          if (!allReleases && !canLoadBuild(buildSdk)) return [];
           const manifest = hostManifest(variant.manifest);
           // a release format this host does not know (older or newer) is not offered
           if (!manifest) return [];
@@ -177,6 +187,7 @@ export async function listKnownMods(proxy: string, allReleases = false, only?: M
           return [{
             id, source, tag, sha256: variant.sha256, manifest, version: manifest.version,
             name: manifest.name, summary: manifest.summary, stars,
+            ...(buildSdk !== undefined ? { buildSdk } : {}),
             ...(variant.attestations !== undefined ? { attestations: variant.attestations as AttestationSummary[] } : {}),
             ...(variant.yanked !== undefined ? { yanked: variant.yanked } : {}),
           }];
@@ -259,7 +270,8 @@ export async function downloadProxiedMod(proxy: string, input: ModSource, tag?: 
         throw new Error("invalid mod proxy variant listing");
       if (variant.yanked !== undefined && typeof variant.yanked !== "string")
         throw new Error("invalid mod proxy variant listing");
-      return { id, sha256: variant.sha256, yanked: variant.yanked, manifest: variant.manifest };
+      return { id, sha256: variant.sha256, yanked: variant.yanked, manifest: variant.manifest,
+        buildSdk: listedBuildSdk(variant.buildSdk) };
     });
   });
   const manifestOf = (candidate: (typeof candidates)[number]) => {
@@ -270,17 +282,18 @@ export async function downloadProxiedMod(proxy: string, input: ModSource, tag?: 
   };
   // a release has an archive for each goggles model: take the connected goggles', also when their firmware is unknown
   const forPlatform = (list: typeof candidates) => {
-    if (list.length < 2 || !options.compatibility) return list;
+    if (candidates.length < 2 || !options.compatibility) return list;
     const { platform } = options.compatibility;
     return list.filter((candidate) => supportsPlatform(manifestOf(candidate), platform));
   };
+  const fitsSdk = (candidate: (typeof candidates)[number]) => canLoadBuild(candidate.buildSdk, options.compatibility?.sdk);
   let eligible = candidates;
   if (!options.sha256 && options.modId) {
     // not an incompatible variant (which an update skips): a release without the ID changed it
     if (!candidates.some((candidate) => candidate.id === options.modId))
       throw new Error(`the release has no mod ${options.modId}; if its mod ID changed, select it explicitly`);
     eligible = forPlatform(candidates.filter((candidate) => {
-      if (candidate.id !== options.modId || candidate.yanked !== undefined) return false;
+      if (candidate.id !== options.modId || candidate.yanked !== undefined || !fitsSdk(candidate)) return false;
       if (!options.compatibility) return true;
       const manifest = hostManifest(candidate.manifest);
       if (!manifest) return false;
@@ -293,8 +306,10 @@ export async function downloadProxiedMod(proxy: string, input: ModSource, tag?: 
       throw new Error(`multiple variants for ${options.modId}; select a variant explicitly`);
   }
   const single = () => {
+    const builds = candidates.filter(fitsSdk);
     const fitting = candidates.length > 1 && options.compatibility
-      ? forPlatform(candidates.filter((candidate) => candidate.yanked === undefined)) : candidates;
+      ? forPlatform(builds.filter((candidate) => candidate.yanked === undefined)) : builds;
+    if (candidates.length && !fitting.length) throw new IncompatibleModError("no compatible mod variant");
     return fitting.length === 1 ? fitting : [];
   };
   const selected = options.sha256
@@ -347,6 +362,8 @@ export async function downloadProxiedMod(proxy: string, input: ModSource, tag?: 
     }, archive);
     const manifest = verified.mod.meta.manifest;
     if (manifest.id !== selected.id) throw new Error("mod proxy returned a different mod ID");
+    if (options.compatibility && !sdkCompatible(verified.mod.meta.sdk, options.compatibility.sdk))
+      throw new IncompatibleModError("mod proxy returned an incompatible build SDK");
     if (!options.sha256 && options.compatibility &&
         (manifest.schema !== 3 || !satisfies(options.compatibility.sdk, manifest.sdk) ||
           options.compatibility.firmware !== null &&

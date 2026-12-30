@@ -826,6 +826,7 @@
           "assetId": { "type": "integer", "minimum": 1 },
           "sha256": { "$ref": "#/components/schemas/Digest" },
           "size": { "type": "integer", "minimum": 0 },
+          "buildSdk": { "type": "string", "description": "Exact SDK version from release.json. May be absent for older cached archives." },
           "manifest": { "$ref": "#/components/schemas/Manifest" },
           "downloads": { "type": "integer", "minimum": 0, "description": "Archive downloads of this variant served by the proxy." },
           "attestations": { "type": "array", "items": { "$ref": "#/components/schemas/AttestationSummary" }, "description": "One summary per cached bundle of the archive digest, for filtering only; not a verification result." },
