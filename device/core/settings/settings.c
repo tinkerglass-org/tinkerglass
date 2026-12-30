@@ -1136,6 +1136,7 @@ typedef struct {
     int follow;                                        /* a page's field the focus stays on as rows come and go, or -1 */
     line_id anchor[NTABS];
     int reload, ready, action, failed, nafter;   /* ready: the reload and its apps are prepared */
+    int app;                               /* it closes for an app of the open page */
     const char *note;
     char launch[TG_REQUEST_PATH];          /* an app's request, published once the popup is gone */
     char after[MAX_AFTER * (TXT + 1)];     /* ids the reload at closing would stop: for the next UI */
@@ -1182,6 +1183,12 @@ static void remember_load(console_t *c) {
     if (tab < 0 || tab >= NTABS) return;
     c->tab = tab;
     memcpy(c->sel, sel, sizeof sel);
+    /* the second line, if an app of a mod's page closed the console: back on that page when an app opens it again */
+    const char *by = getenv("TG_LAUNCHED_BY"), *line = strchr(b, '\n');
+    char mod[TXT];
+    if (!by || strcmp(by, "request") || !line || sscanf(line, "%d %63s", &c->field, mod) != 2) return;
+    for (int i = 0; i < g_nmods; i++)
+        if (!strcmp(g_mods[i].id, mod)) { c->tab = TAB_MODS; c->sel[TAB_MODS] = c->page = i; c->content = 1; }
 }
 
 /* Aside, while the popup goes: a console opened again at once reads it, and the storage holds even an unsynced
@@ -1198,6 +1205,7 @@ static void *remember_save(void *console) {
     FILE *f = fopen(tmp, "we");
     if (!f) goto out;
     fprintf(f, "%d 2 %d %d %d %d %d\n", c->tab, c->sel[0], c->sel[1], c->sel[2], c->sel[3], c->sel[4]);
+    if (c->app) fprintf(f, "%d %s\n", c->field, g_mods[c->page].id);
     if (fclose(f) != 0 || rename(tmp, p) < 0) unlink(tmp);
 out:
     if (turn >= 0) close(turn);
@@ -1408,7 +1416,7 @@ static int page_key(tg_ui *ui, console_t *c, int key) {
     /* a switch takes Left and Right as a setting's switch does; an app or an action starts on OK or Right */
     if (key != TG_UI_OK && key != TG_UI_RIGHT && !(key == TG_UI_LEFT && a->kind == APP_TOGGLE)) return 0;
     if (apply_page(c, m) < 0) return 0;
-    return app_key(c, a, TG_UI_OK);
+    return c->app = app_key(c, a, TG_UI_OK);
 }
 
 static int logs_key(tg_ui *ui, int row) {
@@ -1679,7 +1687,7 @@ int main(int argc, char **argv) {
         int timeout = c.note ? NOTE_MS : elapsed < interval ? interval - (int)elapsed : 0;
         int key = tg_ui_key(ui, timeout);
         draw = c.note != NULL;
-        c.note = NULL; c.failed = 0;
+        c.note = NULL; c.failed = c.app = 0;
         if (key != TG_UI_NONE) {
             if (handle_key(ui, &c, &frame, key) && (prepare_close(&c) || key == TG_UI_EXIT)) {
                 break;

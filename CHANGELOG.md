@@ -107,6 +107,8 @@ Newest first.
 
 - Point at a category or row with the RC Motion 3 and click it with the trigger. A click on a
   slider's bar sets that value; a click beside the console closes it.
+- An app started from a mod's page that asks for the console again brings it back on that page, not
+  on the Mods list.
 
 ### core.display 1.2.0
 

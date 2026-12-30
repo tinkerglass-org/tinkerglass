@@ -755,7 +755,8 @@ version in `requires`.
 
 The tinkerglass console (core.settings) opens from More → tinkerglass (Goggles N3: tinkerglass in the main menu) or with the joystick pushed
 left on the home screen (with nothing of DJI's open; core.display's `console_key` setting turns
-that off), on the category rail: Home on first use, the last category thereafter. Home shows status cards, rows from mods that declare `home`, devices
+that off), on the category rail: Home on first use, the last category thereafter. It closes when an app of a mod's page starts; an app
+that asks for it again (a launch request with the line `core.settings`) brings it back on that page. Home shows status cards, rows from mods that declare `home`, devices
 and viewers when present, and recent errors. OK on a card or row does what the mod's page would: it
 flips the first `toggle` among the mod's `menu` entries, else starts the first entry that is not hidden. A mod
 without one has a read-only card. Nothing extra is declared for it. OK on an error opens its line in Logs. The rail has a LIVE footer and Logs has a source pill per log.
