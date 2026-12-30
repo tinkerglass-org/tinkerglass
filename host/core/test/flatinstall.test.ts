@@ -53,7 +53,7 @@ watchTiming.pollMs = 1;
 /** An N3 as files. `cutAfter`: the cable is pulled after that many changes to the files; `starts`:
  *  whether tgd brings the installed version up healthy. tgd is a stand-in here (the real one:
  *  flat-tgd.test.ts). */
-function fakeDevice(opts: { starts?: (version: string) => boolean } = {}) {
+function fakeDevice(opts: { full?: string; starts?: (version: string) => boolean } = {}) {
   const files = new Map<string, Entry>([[STOCK, { data: enc("stock-lib"), mode: "0644" }]]);
   const commands: string[] = [];
   let rw = false, changes = 0;
@@ -145,7 +145,9 @@ function fakeDevice(opts: { starts?: (version: string) => boolean } = {}) {
   const channel = { opened: 0, closed: 0 };
   const service = async () => { channel.opened++; return { run: svc, close: async () => { channel.closed++; } }; };
   // the host's server on them: what it answers itself, and the root shell (`dev`) over its link
-  const g = { via: "adb", status: async () => status(), log: async () => "", device: () => dev, link: {
+  const g = { systemInfo: async () => ({ disks: ["/data", "/vendor"].map(mount => ({
+    mount, freeKb: opts.full === mount ? 0 : 100000,
+  })) }), via: "adb", status: async () => status(), log: async () => "", device: () => dev, link: {
     lost: null,
     async status() { return { nowMs: 2000, tgdStatus: tgdStatus() }; },
     async readFile() { return { exists: false }; },
@@ -392,4 +394,69 @@ test("an install is refused before opening dji_services when another mod or shim
   );
   assert.equal(g.channel.opened, 0, "service channel must not be opened");
   assert.equal(g.changes(), 0, "no files changed");
+});
+
+test("insufficient space leaves the running N3 installation untouched", async () => {
+  for (const full of ["/vendor", "/data"]) {
+    const opts = { full: "" };
+    const g = goggles(opts);
+    assert.ok((await install(g, "0.1.0", [])).ok);
+    opts.full = full;
+    const before = g.changes();
+    await assert.rejects(install(g, "0.2.0", ["analog"]), new RegExp("insufficient space on " + full));
+    assert.equal(g.changes(), before);
+    assert.ok(g.state.running);
+  }
+});
+
+/** Blocks as KB: every file of the fixture fills one. */
+const kb = (n: number) => n * 4;
+
+test("a tight /data refuses an update whose data files have no room for their second copy", async () => {
+  const g = goggles();
+  assert.ok((await install(g, "0.1.0", [])).ok);
+  const free = { "/data": 0, "/vendor": 100000 } as Record<string, number>;
+  g.g.systemInfo = (async () => ({ disks: Object.entries(free).map(([mount, freeKb]) => ({ mount, freeKb })) })) as unknown as typeof g.g.systemInfo;
+  const logs = 2 * (device.limits.log_bytes / 1024 + 4);
+  // The old index frees one block. A retained temporary beside a rollback copy needs one more.
+  free["/data"] = logs + 3;
+  const before = g.changes();
+  await assert.rejects(install(g, "0.2.0", []), /insufficient space on \/data/);
+  assert.equal(g.changes(), before);
+  assert.ok(g.state.running);
+  free["/data"] = logs + 4;
+  assert.ok((await install(g, "0.2.0", [])).ok);
+});
+
+test("a live vendor mode mismatch of a dropped file is budgeted for rollback", async () => {
+  const g = goggles();
+  assert.ok((await install(g, "0.1.0", ["analog"])).ok);
+  g.dev.files.get("/vendor/tg_analog.so")!.mode = "0755";   // indexed 0644: rollback must rewrite it
+  const free = { "/data": 100000, "/vendor": 0 } as Record<string, number>;
+  g.g.systemInfo = (async () => ({ disks: Object.entries(free).map(([mount, freeKb]) => ({ mount, freeKb })) })) as unknown as typeof g.g.systemInfo;
+  const before = g.changes();
+  await assert.rejects(install(g, "0.1.0", []), /insufficient space on \/vendor/);
+  assert.equal(g.changes(), before);
+});
+
+test("a failed start on a tight /vendor returns to the previous version within the checked space", async () => {
+  const g = goggles({ starts: (version) => version !== "0.2.0" });
+  assert.ok((await install(g, "0.1.0", [])).ok);
+  const used = () => [...g.dev.files].filter(([f]) => f.startsWith("/vendor/")).reduce((n, [, e]) => n + Math.ceil(e.data.length / 4096), 0);
+  const start = used(), before = g.programs();
+  const free = { "/data": 100000, "/vendor": 0 } as Record<string, number>;
+  g.g.systemInfo = (async () => ({ disks: Object.entries(free).map(([mount, freeKb]) => ({ mount, freeKb })) })) as unknown as typeof g.g.systemInfo;
+  // 0.2.0 adds the analog mod (one block), and each replacement needs one more beside it.
+  free["/vendor"] = kb(1);
+  await assert.rejects(install(g, "0.2.0", ["analog"]), /insufficient space on \/vendor/);
+  assert.deepEqual(g.programs(), before);
+  free["/vendor"] = kb(2);
+  let peak = 0;
+  const run = g.svc, service = async () => ({ run: async (cmd: string) => {
+    if (cmd.startsWith("cp ")) peak = Math.max(peak, used() + 1 - start);   // the temporary copy
+    await run(cmd);
+  }, close: async () => {} });
+  const res = await install(g, "0.2.0", ["analog"], false, { service });
+  assert.deepEqual([res.ok, res.rolledBack, res.rollbackError], [false, true, undefined]);
+  assert.equal(kb(peak), free["/vendor"], "the return used all of what the check asked for, and no more");
 });

@@ -5,10 +5,11 @@
 import type { Backend, HostOpts } from "./backend.ts";
 import { device, type FirmwareInfo } from "./contract.ts";
 import { shq, shOk, type Device } from "./device.ts";
-import { installFlat, readFlatSnapshot, rollbackFlat, sweepFlat, uninstallFlat } from "./flatinstall.ts";
+import { checkFlatSpace, logReserve } from "./flatspace.ts";
+import { unchangedVendorFiles, installFlat, readFlatSnapshot, rollbackFlat, sweepFlat, uninstallFlat } from "./flatinstall.ts";
 import { domainTgd, endOldLauncher } from "./flatsession.ts";
 import { bootTurnedOff, bootUnconfirmed, Conn, reloadSession, type BootMode, type SessionOpts, type SessionResult } from "./install.ts";
-import { makeFlatPlan } from "./flat.ts";
+import { FLAT_INDEX, makeFlatPlan } from "./flat.ts";
 import { makePlan } from "./plan.ts";
 import { assertNoOtherMods } from "./other-mods.ts";
 import { waitHealthy } from "./session.ts";
@@ -128,6 +129,16 @@ export const flatBackend = (fw: FirmwareInfo): Backend => {
       return withService(opts, "installing", async (run) => {
         opts.step?.("prepare");
         const previous = await readFlatSnapshot(dev(c), fw, log);
+        // Refuse before stopping the old session or entering rollback.
+        const flat = await makeFlatPlan(plan, fw);
+        const same = await unchangedVendorFiles(dev(c), flat.files);
+        const previousSame = previous ? await unchangedVendorFiles(dev(c), previous.files) : new Set<string>();
+        const disks = await c.g.systemInfo().then(info => info.disks, () => []);
+        const index = `${fw.flat!.data_current}/${FLAT_INDEX}`;
+        const previousFiles = (previous ? [...previous.files, { dest: index, data: previous.index }] : [])
+          .map((f) => ({ dest: f.dest, data: f.data, kind: f.dest.startsWith("/vendor/") ? "vendor" as const : "data" as const }));
+        // The log keeps one rotated file beside the current one.
+        checkFlatSpace(flat.files, previousFiles, index, disks, logReserve(device.limits.log_bytes), log, same, previousSame);
         let written = false, wasArmed = false;
         const failed = async (error: string, more: object = {}) => ({ ok: false, plan, status: await c.status().catch(() => null), rolledBack: false, error, ...more });
         try {

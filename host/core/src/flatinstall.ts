@@ -74,7 +74,7 @@ export async function readFlatSnapshot(dev: Device, fw: FirmwareInfo, log: Log =
 /** The /vendor files that already are as `files` wants them, by what is really there: an install may
  *  have been cut off anywhere, between a file and its mode too. Leaving them alone avoids rewriting
  *  a boot file that a running service may have mapped or opened. */
-async function unchangedVendorFiles(dev: Device, files: FlatFile[]): Promise<Set<string>> {
+export async function unchangedVendorFiles(dev: Device, files: FlatFile[]): Promise<Set<string>> {
   const wanted = files.filter(inVendor), same = new Set<string>();
   if (!wanted.length) return same;
   const modes = new Map((await dev.sh(`stat -c '%a %n' ${wanted.map((f) => shq(f.dest)).join(" ")} 2>/dev/null`)).out

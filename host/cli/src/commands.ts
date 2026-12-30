@@ -459,27 +459,35 @@ async function reviewAndInstall(r: Run<ReviewOpts>, i: {
   let live = g;   // the USB switch replaces the ADB connection
   const base = i.o(out);
   const phase = progress(r), service = serviceChannel(r, firmware), backend = backendOf(firmware);
-  const res = await backend.install(g, prepared.bundle, {
-    mods: prepared.plan.mods.filter((mod) => !mod.manifest.id.startsWith("core.")).map((mod) => mod.manifest.id),
-    bootStart,
-  }, {
-    ...base, firmware, service, client: i.client,
-    preflight: async () => {
-      if (JSON.stringify(snapshot) !== JSON.stringify(await readInstalledMods(live)))
-        throw new Error("installed set changed before installation");
-      const now = await live.status();
-      if (!!now?.armed !== armed) throw new Error("boot start changed before installation");
-      // before anything is written: a build that hangs the goggles must not be the one that boots
-      if (turnOff) {
-        phase(await backend.setBootMode(live, "off", { ...base, service }));
-        turnedOff = true;
-      }
-    },
-    ...(opts.bootStart === false ? { bootStartWanted: () => false } : {}),   // the N3's launcher from before tgd may be on by itself
-    usbSwitch: true,
-    step: (st) => { if (st === "commit") phase("commit: the dangerous write starts (keep the goggles powered)"); if (st === "start") phase("commit done: the dangerous write is over"); },
-    reconnected: (n) => { live = n; base.reconnected?.(n); },
-  });
+  let res;
+  try {
+    res = await backend.install(g, prepared.bundle, {
+      mods: prepared.plan.mods.filter((mod) => !mod.manifest.id.startsWith("core.")).map((mod) => mod.manifest.id),
+      bootStart,
+    }, {
+      ...base, firmware, service, client: i.client,
+      preflight: async () => {
+        if (JSON.stringify(snapshot) !== JSON.stringify(await readInstalledMods(live)))
+          throw new Error("installed set changed before installation");
+        const now = await live.status();
+        if (!!now?.armed !== armed) throw new Error("boot start changed before installation");
+        // before anything is written: a build that hangs the goggles must not be the one that boots
+        if (turnOff) {
+          phase(await backend.setBootMode(live, "off", { ...base, service }));
+          turnedOff = true;
+        }
+      },
+      ...(opts.bootStart === false ? { bootStartWanted: () => false } : {}),   // the N3's launcher from before tgd may be on by itself
+      usbSwitch: true,
+      step: (st) => { if (st === "commit") phase("commit: the dangerous write starts (keep the goggles powered)"); if (st === "start") phase("commit done: the dangerous write is over"); },
+      reconnected: (n) => { live = n; base.reconnected?.(n); },
+    });
+  } catch (e) {
+    if (!turnedOff) throw e;
+    const error = e instanceof Error ? e.message : String(e);
+    out(`failed: ${error}; start at power-on is off now (tg boot on)`, { ok: false, error, bootStart: false });
+    return 1;
+  }
   out(res.ok
     ? `${res.plan.dir} installed and healthy`
     : `failed: ${res.error}${res.rolledBack ? " (rolled back)" : ""}${turnedOff ? "; start at power-on is off now (tg boot on)" : ""}`,
