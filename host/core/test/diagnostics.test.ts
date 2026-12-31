@@ -140,9 +140,8 @@ test("collectDiagnostics default mode streams full /blackbox/system without trun
   try {
     const root = mkdtempSync(join(base, "g-"));
     const { bigLogBytes } = populateRoot(root);
-    const before = snapshotTree(root);
-
     const fake = new DiagnosticsFake(root);
+    const before = snapshotTree(root);
     const res = await collectDiagnostics(fake, { client: "test 0.5.0", platform: "linux", host: ["started"] });
 
     assert.deepEqual(snapshotTree(root), before, "diagnostics must not create or modify any file on the goggles");
@@ -284,6 +283,11 @@ test("collectDiagnostics enforces maxCompressedBytes strictly and probes boot fl
     assert.ok(
       res.summary.skipped.some((s) => s.path === "/blackbox/system/huge.gz" && s.reason === "archive size budget reached"),
     );
+
+    // v0.4.0's kill switch left `armed` in place: off
+    writeFileSync(join(root, "data/tinkerglass/state/disabled"), "disabled\n");
+    const off = await collectDiagnostics(fake, { client: "test 0.5.0", maxCompressedBytes: 32 * 1024 });
+    assert.equal(off.summary.tinkerglass.armed, false);
   } finally {
     rmSync(base, { recursive: true, force: true });
   }

@@ -27,9 +27,10 @@ import { InvalidArgumentError, Option } from "commander";
 
 const WEB = join(ROOT, "host/web");
 
-export function selectedLocalMods(root: string) {
+/** `platform`: the one the bundle is built for, as `requires` may differ by platform. */
+export function selectedLocalMods(root: string, platform?: string) {
   const localDirs = new Set(localBuildModDirs(root));
-  return selectBuildMods(root, {}).filter(({ dir }) => localDirs.has(dir))
+  return selectBuildMods(root, { platform }).filter(({ dir }) => localDirs.has(dir))
     .map((mod) => ({ ...mod, directory: relative(join(root, "mods-external"), mod.dir) }));
 }
 
@@ -44,7 +45,7 @@ export function launchVite(env: NodeJS.ProcessEnv): ChildProcess {
 
 async function serveLocalMods(dirs: string[], env: NodeJS.ProcessEnv, out: (s: string) => void, experimental: boolean, platform: string): Promise<number> {
   const updateLocalIds = () => {
-    const mods = selectedLocalMods(ROOT);
+    const mods = selectedLocalMods(ROOT, platform);
     env.VITE_TG_LOCAL_MODS = JSON.stringify(mods.map(({ manifest, directory }) => ({ id: manifest.id, directory })));
     env.TG_LIVE_PANEL_MODS = JSON.stringify(mods.map(({ manifest, dir }) => ({ id: manifest.id, dir, panel: manifest.web?.panel })));
   };
@@ -165,7 +166,7 @@ function prArtifact(pr: string, name: string, repo: string[]): { dir: string; sh
   const sha = execFileSync("gh", ["pr", "view", pr, ...repo, "--json", "headRefOid", "-q", ".headRefOid"]).toString().trim();
   const runs = JSON.parse(execFileSync("gh", ["run", "list", ...repo, "--commit", sha, "--workflow", "ci.yml",
     "--json", "databaseId,conclusion,event"]).toString()) as { databaseId: number; conclusion: string; event: string }[];
-  // the pull_request run labels its site as a preview ("Try" first, journal says which PR)
+  // the pull_request run labels its site as a preview (the journal says which PR)
   const ok = runs.filter((r) => r.conclusion === "success");
   const run = ok.find((r) => r.event === "pull_request") ?? ok[0];
   if (!run) throw new Error(`no successful CI run for PR #${pr} (${sha.slice(0, 8)}) yet`);

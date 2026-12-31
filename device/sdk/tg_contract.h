@@ -5,10 +5,14 @@
 #define TG_NAME "tinkerglass"
 #define TG_PLATFORM "zv902"
 #define TG_SDK_MAJOR 1
-#define TG_SDK_MINOR 7
+#define TG_SDK_MINOR 10
 #define TG_SDK_PATCH 0
-#define TG_SDK_VERSION "1.7.0"
+#define TG_SDK_VERSION "1.10.0"
 #define TG_INDEX_FORMAT 1
+
+#define TG_MOD_PROXY "https://api.tinkerglass.org"
+#define TG_FIRMWARE_BUILDS_COUNT 2
+#define TG_FIRMWARE_BUILDS { "10.00.67.17", "1.0.1600" }
 
 #define TG_PATH_VENDOR_MOUNT "/vendor"
 #define TG_PATH_VENDOR_ROOT "/vendor/tinkerglass"
@@ -28,6 +32,7 @@
 #define TG_PATH_RUN_UI "/data/tinkerglass/run/ui"
 #define TG_PATH_TMP "/data/tinkerglass/tmp"
 #define TG_PATH_SHELL_TMP "/data/local/tmp"
+#define TG_PATH_RAM_TMP "/tmp"
 #define TG_PATH_UI_BINARY "/system/bin/dji_glasses"
 #define TG_PATH_STOCK_BACKGROUND "/system/etc/extern_bitmap/background_disconnect.jpg"
 #define TG_PATH_DJI_LIB_DIR "/system/lib64"
@@ -45,6 +50,7 @@
 #define TG_PATH_RADIO_CALIBRATION "/cali/sdr/nvram"
 #define TG_PATH_USB_SYSFS "/sys/bus/usb/devices"
 #define TG_PATH_USB_NODES "/dev/bus/usb"
+#define TG_PATH_HUB_PROGRAM "/vendor/tinkerglass/current/core/bin/tinkerglass_hub"
 
 #define TG_FILE_INDEX "index"
 #define TG_FILE_MENU "menu"
@@ -90,6 +96,7 @@
 #define TG_FILE_BRIDGE_LOG "bridge.log"
 #define TG_FILE_SCREENCAST_LOCK "bridge.lock"
 #define TG_FILE_POPUP "display/popup"
+#define TG_FILE_POPUP_FRAME "tinkerglass-popup"
 #define TG_FILE_POPUP_LOCK "display/popup.lock"
 #define TG_FILE_OVERLAY "display/overlay"
 #define TG_FILE_OVERLAY_LOCK "display/overlay.lock"
@@ -101,6 +108,8 @@
 #define TG_FILE_HUB_SOCKET "hub/hub.sock"
 #define TG_FILE_HUB_LOCK "hub/hub.lock"
 #define TG_FILE_HUB_IMU_ON "hub/imu_on"
+#define TG_FILE_HUB_CLOCK_LOCK "hub/clock.lock"
+#define TG_FILE_HUB_CLOCK_BUS "hub/clock_bus.json"
 #define TG_FILE_LINK "core/bin/tinkerglass_link"
 #define TG_FILE_LINK_LOCK "link/link.lock"
 #define TG_FILE_APP_READY "ready"
@@ -116,6 +125,8 @@
 #define TG_TREE_VENDOR_LABEL TG_LABEL_FILE
 #define TG_TREE_DATA_MODE 0771
 #define TG_TREE_DATA_LABEL TG_LABEL_DATA
+#define TG_TREE_TMP_MODE 0755
+#define TG_TREE_TMP_LABEL TG_LABEL_DATA
 #define TG_TREE_DATA_DIRS_COUNT 7
 #define TG_TREE_DATA_DIRS { TG_PATH_DATA_ROOT, TG_PATH_CONFIG, TG_PATH_DATA, TG_PATH_STATE, TG_PATH_LOG, TG_PATH_RUN, TG_PATH_RUN_UI }
 #define TG_TREE_MOD_DIRS_COUNT 2
@@ -152,7 +163,7 @@
 #define TG_LIMIT_STOP_TIMEOUT_MS 5000
 #define TG_LIMIT_MAX_FILES 512
 #define TG_LIMIT_MAX_PATH 200
-#define TG_LIMIT_RAM_BYTES 33554432
+#define TG_LIMIT_ARCHIVE_BYTES 33554432
 #define TG_LIMIT_SCREENCAP_SCALES_COUNT 3
 #define TG_LIMIT_SCREENCAP_SCALES { 1, 2, 4 }
 #define TG_LIMIT_SCREENCAST_FPS_MAX 30
@@ -186,7 +197,7 @@
 #define TG_LIMIT_MENU_ENTRIES 32
 #define TG_LIMIT_SETTINGS_FIELDS 32
 #define TG_LIMIT_SETTINGS_STRINGS 6
-#define TG_LIMIT_POPUP_SLIDE_MS 220
+#define TG_LIMIT_POPUP_SLIDE_MS 160
 #define TG_LIMIT_ANALOG_SEARCH_FRESH_MIN 10
 
 #define TG_KEY_BACK_DEV "event0"
@@ -202,6 +213,17 @@
 #define TG_KEY_RIGHT_DEV "event3"
 #define TG_KEY_RIGHT_CODE 105
 #define TG_BYPASS_KEY_CODE 158
+#define TG_MOTION_TOUCH_DEV "ext_touch"
+#define TG_MOTION_BACK_DEV "ext_key"
+#define TG_MOTION_WHEEL_DEV "wheel_keys"
+#define TG_MOTION_BACK_CODE 158
+#define TG_MOTION_UP_CODE 104
+#define TG_MOTION_DOWN_CODE 109
+#define TG_MOTION_LEFT_CODE 102
+#define TG_MOTION_RIGHT_CODE 107
+#define TG_MOTION_CLICK_CODE 333
+#define TG_MOTION_CCW_CODE 335
+#define TG_MOTION_CW_CODE 336
 
 
 /* usb: DJI's ids and modes, and the tinkerglass USB mode */
@@ -302,5 +324,15 @@
 #define TG_NETWORK_HOLD_POLL_MS 1000
 #define TG_NETWORK_STOP_WAIT_MS 6000
 #define TG_NETWORK_UP_MS 90000
+#define TG_CLOCK_TOOL "/system/bin/dji_mb_ctrl"
+#define TG_CLOCK_ZONE_MAX_MIN 840
+#define TG_CLOCK_TARGET 60
+#define TG_CLOCK_CMD_SET 0
+#define TG_CLOCK_CMD_ID 74
+#define TG_CLOCK_YEAR_MIN 2020
+#define TG_CLOCK_YEAR_MAX 2099
+#define TG_CLOCK_TOLERANCE_S 2
+#define TG_CLOCK_SENDER 7680
+#define TG_CLOCK_SEND_LEAD_MS 200
 
 #endif /* TG_CONTRACT_H */
