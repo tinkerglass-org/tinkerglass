@@ -210,6 +210,7 @@ Newest first.
   trusted publishing and provenance.
 - `tg dev build` refuses a preloaded mod library that does not export `tg_mod_init` or `TG_MOD`'s
   symbols; the loader would skip it on the goggles.
+- `tg dev test --mod <checkout>` runs an external mod checkout's tests in this tree.
 - Web app: the browser asks for confirmation before the tab is closed or left while an operation runs on the goggles.
 - The goggles' clock can be set: "Sync clock" in the app (More) and `tg clock sync` set it to the time and
   time zone of the computer or phone, `tg clock set` to any other, and `tg clock` shows how far off it is.
