@@ -14,6 +14,7 @@
 #define TG_AIRCRAFT_H
 
 #include <errno.h>
+#include <limits.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -30,7 +31,7 @@
 static inline pid_t aircraft_holder(const char *line) {
     char *end;
     const long pid = strtol(line, &end, 10);
-    if (end == line || pid <= 1) return 0;
+    if (end == line || pid <= 1 || pid > INT_MAX) return 0;    /* cast, a larger one could be -1: every process */
     const char *a = strstr(end, "alpha=");
     if (a && atoi(a + 6) > 0 && !strstr(end, "aircraft=close")) return 0;
     return (pid_t)pid;

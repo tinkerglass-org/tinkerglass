@@ -75,6 +75,11 @@ test("a line without a pid, or with one no app can have, asks nobody; an app alr
   assert.match(execFileSync(BIN, ["2147483647 alpha=0", "300"], { encoding: "utf8" }), /^1 2147483647 \d$/m);
 });
 
+test("a pid too large for a process is nobody's, not every process's", () => {
+  for (const pid of ["2147483648", "4294967295", "4294967294", "99999999999999999999"])
+    assert.equal(execFileSync(BIN, [`${pid} alpha=0`], { encoding: "utf8" }), "0\n", pid);
+});
+
 test("an app that gave up its lease just now is waited for, but not asked", async () => {
   // SIGTERM would end this one at once, with the wait far below 400 ms
   const app = spawn("sh", ["-c", "echo ready; exec sleep 0.6 >&-"], { stdio: ["ignore", "pipe", "inherit"] });
