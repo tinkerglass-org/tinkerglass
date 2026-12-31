@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { onMount } from "svelte";
+  import HardwareDialog from "#web/components/HardwareDialog.svelte";
   import { goto } from "$app/navigation";
   import { resolve } from "$app/paths";
   import { app } from "#web/app.svelte.ts";
@@ -8,6 +10,11 @@
   import FirmwareDialog from "#web/components/FirmwareDialog.svelte";
   import Install from "#web/components/Install.svelte";
   import MarketplaceInstall from "#web/components/MarketplaceInstall.svelte";
+
+  onMount(() => {
+    app.installOpen = true;
+    return () => { app.installOpen = false; };
+  });
 
   const blockedPress = (e: PointerEvent) => {
     if (app.busy && e.target instanceof Element && e.target.closest("button:disabled, input:disabled")) app.nudges++;
@@ -42,6 +49,7 @@
   {/if}
 </section>
 
+{#if app.hardwareQuestion}<HardwareDialog />{/if}
 {#if app.fwQuestion}<FirmwareDialog />{/if}
 
 <style>

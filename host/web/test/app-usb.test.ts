@@ -5,7 +5,8 @@ import { test } from "node:test";
 import { compileModule } from "svelte/compiler";
 import ts from "typescript";
 import type { Bundle } from "#core/bundle.ts";
-import { FIRST_LINK_BUSY, InterfaceBusy, LinkError, USB_CLASS, USB_LINK_PROTOCOL, USB_SUBCLASS, type LinkEvent } from "#core/link.ts";
+import { FIRST_LINK_BUSY, InterfaceBusy, LinkError, USB_CLASS, USB_LINK_PROTOCOL, USB_SUBCLASS, type ControlLink, type LinkEvent } from "#core/link.ts";
+import { LinkGoggles } from "#core/goggles.ts";
 import { StaysEnforcing } from "#core/selinux.ts";
 import type { WebAdbDevice } from "../src/lib/webadb.ts";
 
@@ -430,6 +431,94 @@ test("the web app uses one transport at a time, and only the goggles it is conne
     onBus = [b];
     await app.reconnect();
     assert.deepEqual([app.lost, chooser], [false, 1], "goggles that answer need no choice");
+    await app.disconnect();
+  });
+  await t.test("the install route can confirm hardware warnings independently", async () => {
+    const page = app as unknown as { askHardware(message: string): Promise<boolean> };
+    app.appOpen = false;
+    assert.equal(await page.askHardware("warning"), false);
+    app.installOpen = true;
+    const pending = page.askHardware("warning");
+    assert.equal(await page.askHardware("duplicate"), false);
+    app.hardwareQuestion?.answer(true);
+    assert.equal(await pending, true);
+    app.installOpen = false;
+  });
+
+
+  await t.test("a second failed health poll cancels a warning opened while it waited", async (t) => {
+    const page = app as unknown as {
+      askHardware(message: string): Promise<boolean>;
+      healthTick(): Promise<void>;
+      restore(): Promise<boolean>;
+      healthFails: number;
+      g: unknown;
+      link: unknown;
+    };
+    t.mock.method(page, "restore", async () => false);
+    const status = Promise.withResolvers<never>();
+    page.link = { close: async () => {} };
+    page.g = { via: "usb", status: () => status.promise };
+    page.healthFails = 1;
+    app.usb = a as unknown as USBDevice;
+    app.lost = app.disconnected = false;
+    app.installOpen = true;
+    try {
+      const poll = page.healthTick();
+      app.busy = "Installing";
+      const pending = page.askHardware("warning");
+      assert.ok(app.hardwareQuestion);
+      status.reject(new Error("link timed out"));
+      await poll;
+      assert.equal(app.hardwareQuestion, null);
+      assert.equal(await pending, false);
+    } finally {
+      app.busy = null;
+      app.installOpen = false;
+      await app.disconnect();
+    }
+  });
+
+  await t.test("unplug cancels the hardware dialog even during a busy install", async () => {
+    const page = app as unknown as { askHardware(message: string): Promise<boolean>; usbGone(d: unknown): void };
+    app.appOpen = true;
+    app.usb = a as unknown as USBDevice;
+    app.busy = "Installing";
+    app.lost = false;
+    const pending = page.askHardware("warning");
+    page.usbGone(b);
+    assert.ok(app.hardwareQuestion);
+    page.usbGone(a);
+    assert.equal(await pending, false);
+    assert.equal(app.hardwareQuestion, null);
+    assert.equal(app.lost, true);
+    app.busy = null;
+    app.appOpen = false;
+    await app.disconnect();
+  });
+
+  await t.test("control link close cancels the hardware dialog for USB and ADB even while busy", { timeout: 2000 }, async () => {
+    const page = app as unknown as {
+      askHardware(message: string): Promise<boolean>;
+      onLinkEvent(link: unknown, e: LinkEvent): void;
+      g: unknown;
+      link: unknown;
+    };
+    app.appOpen = true;
+    for (const via of ["usb", "adb"] as const) {
+      const link = { close: async () => {} };
+      page.link = via === "usb" ? link : null;
+      page.g = new LinkGoggles(link as unknown as ControlLink, via);
+      app.busy = "Installing";
+      const pending = page.askHardware("warning");
+      page.onLinkEvent({ close: async () => {} }, { $case: "closing", closing: { reason: "other" } });
+      assert.ok(app.hardwareQuestion, `unrelated ${via} link must not cancel`);
+      page.onLinkEvent(link, { $case: "closing", closing: { reason: "fixture" } });
+      assert.equal(await pending, false, `${via} link close must cancel`);
+      assert.equal(app.hardwareQuestion, null);
+      app.busy = null;
+    }
+    app.appOpen = false;
     await app.disconnect();
   });
 

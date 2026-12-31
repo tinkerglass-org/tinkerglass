@@ -13,6 +13,7 @@
 import { asset } from "$app/paths";
 import { bootStartState, type BootStartState } from "#core/bootstart.ts";
 import { requireBundleFor, readBundle, sha256Hex, type Bundle } from "#core/bundle.ts";
+import { withHardwareCheck } from "#core/hardware.ts";
 import { platformName, detectPlatform, device, firmwareFromBuild, firmwareInfo, targetPlatform, type FirmwareInfo } from "#core/contract.ts";
 import { sleep } from "#core/device.ts";
 import type { GitHubRelease } from "#core/github-mod.ts";
@@ -154,7 +155,9 @@ class App {
   fwQuestion = $state<{ fw: FirmwareInfo; when: "connect" | "install"; answer: (ok: boolean) => void } | null>(null);
   /** the /app page is open: the only page that shows the device question (Connect is only there) */
   appOpen = false;
+  installOpen = false;
   /** pending question about a device the handshake did not identify */
+  hardwareQuestion = $state<{ message: string; answer: (ok: boolean) => void } | null>(null);
   deviceQuestion = $state<{ id: UnknownDevice; device: USBDevice; answer: (ok: boolean) => void } | null>(null);
   /** the user said yes to this untested firmware (asked once per connection) */
   fwAccepted = $state(false);
@@ -484,6 +487,7 @@ class App {
    *  kept, a working one is never switched. Without either it looks for a new session every
    *  two seconds. */
   private linkGone() {
+    this.hardwareQuestion?.answer(false);
     void this.closeLink();
     if (this.busy) return;               // the operation that ran ends in the guard's finally
     const ended = this.ended;
@@ -506,7 +510,10 @@ class App {
   private async closeLink() {
     const link = this.link;
     this.link = null;
-    if (this.g?.via === "usb") this.g = null;
+    if (this.g?.via === "usb") {
+      this.g = null;
+      this.hardwareQuestion?.answer(false);
+    }
     await link?.close().catch(() => {});
   }
 
@@ -560,7 +567,10 @@ class App {
   private dropServer() {
     const a = this.adbG;
     this.adbG = null;
-    if (this.g?.via === "adb") this.g = null;
+    if (this.g?.via === "adb") {
+      this.g = null;
+      this.hardwareQuestion?.answer(false);
+    }
     void a?.p.then((g) => g.link.close(), () => {}).catch(() => {});
   }
 
@@ -937,6 +947,10 @@ class App {
     if (d === this.deviceQuestion?.device) this.deviceQuestion.answer(false);
     const same = !!this.usb && (d === this.usb || (d.vendorId === this.usb.vendorId && d.productId === this.usb.productId
       && (!d.serialNumber || !this.usb.serialNumber || d.serialNumber === this.usb.serialNumber)));
+    if (same && this.hardwareQuestion) {
+      this.lost = true;
+      this.hardwareQuestion.answer(false);
+    }
     if (this.busy || !same) return;
     this.lost = true;
     this.healthFails = 0;
@@ -1150,6 +1164,27 @@ class App {
       throw new Error("local mods changed; review the changes again");
   }
 
+  private async askHardware(message: string): Promise<boolean> {
+    if ((!this.appOpen && !this.installOpen) || this.hardwareQuestion) return false;
+    return new Promise<boolean>((resolve) => {
+      const answer = (ok: boolean) => {
+        if (this.hardwareQuestion?.answer !== answer) return;
+        this.hardwareQuestion = null;
+        resolve(ok);
+      };
+      this.hardwareQuestion = { message, answer };
+    });
+  }
+
+  private checkedInstall(overLink: boolean, proceed: (g: LinkGoggles, fw: FirmwareInfo) => Promise<void>) {
+    return this.changing(overLink, async (g) => {
+      const fw = this.fw ?? firmwareInfo(null);
+      if (fw.status !== "supported" && !this.fwAccepted && !(await this.askFirmware(fw, "install"))) return;
+      await withHardwareCheck(g.device(), () => this.g === g && !this.lost && !g.link.lost, this.log,
+        message => this.askHardware(message), () => proceed(g, fw));
+    });
+  }
+
   /** Install (or update) the mods to /vendor and start them. Boot start stays as it is: an armed
    *  one stays armed; it is never switched on here (that is its own switch on the overview). */
   install = (mods: string[], opts: { downgrade?: boolean; marketplace?: MarketplacePreview } = {}) => {
@@ -1157,9 +1192,7 @@ class App {
     // over the USB link when the running session switches to the new version in place (its
     // supervisor hands over to a new tgd itself); else ADB with the page's server
     const overLink = canSwitch(this.status);
-    return this.guard(opts.downgrade ? "Downgrading" : update ? "Updating" : "Installing", () => this.changing(overLink, async (g0) => {
-      const fw = this.fw ?? firmwareInfo(null);
-      if (fw.status !== "supported" && !this.fwAccepted && !(await this.askFirmware(fw, "install"))) return;
+    return this.guard(opts.downgrade ? "Downgrading" : update ? "Updating" : "Installing", () => this.checkedInstall(overLink, async (g0, fw) => {
       const snapshot = await this.previewSnapshot(g0);
       const confirmed = opts.marketplace;
       if (confirmed?.downgrade && (!this.devMode || !opts.downgrade))
@@ -1416,6 +1449,7 @@ class App {
    *  afterwards. A PC Display stream from this page ends with the connection. */
   disconnect = async () => {
     this.disconnected = true;
+    this.hardwareQuestion?.answer(false);
     this.deviceQuestion?.answer(false);   // as "Stop here": the connect waiting on it ends
     this.linkBusy = null;
     clearInterval(this.healthTimer);
