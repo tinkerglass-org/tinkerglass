@@ -112,6 +112,13 @@ Newest first.
 - Point at a category or row with the RC Motion 3 and click it with the trigger. A click on a
   slider's bar sets that value; a click beside the console closes it.
 
+### core.display 1.3.0
+
+- An aircraft that connects while an app is in front gets its picture: the app that hides DJI's UI is asked to end
+  (SIGTERM), and DJI's request for the video plane waits until it is gone, at most 2 s. Before, the picture stayed black
+  until the aircraft reconnected. An app that shows the UI over its picture asks for the same with `aircraft=close` in its
+  lease ([docs/mods.md](docs/mods.md)).
+
 ### core.display 1.2.0
 
 - The RC Motion 3's joystick pushed left on the home screen opens the console, like the goggles'.

@@ -218,8 +218,10 @@ Result:
   panel, the quick bar or a dialog shows; found by class through the exported `__vmt_` symbols),
   the suppression of the home picture while a shown GUI lies over an app's picture (the
   background layer's opacity, set to 0 and back: never its visibility, which the UI reads back as
-  state; hiding the layer moved the UI's key focus to it and could leave the UI blank), and
-  screenshots on request (`run/display/screencap.req`).
+  state; hiding the layer moved the UI's key focus to it and could leave the UI blank),
+  screenshots on request (`run/display/screencap.req`), and the aircraft's way to the video plane
+  (`aircraft.h`): DJI asks for it once when an aircraft connects, so its call waits until the app
+  that hides the UI has ended ([mods.md](mods.md)).
   While a popup is the topmost view, `CoreGroup_Draw` and the image, frame and text views' `Draw`
   return at once for a view that lies completely under opaque pixels of its card (`cull.h`). The UI
   paints in software, and after a large change its next two updates repaint that area too.

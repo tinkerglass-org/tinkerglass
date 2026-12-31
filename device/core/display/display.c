@@ -54,6 +54,8 @@
  *    busy or a popup shows. Only the changed part of a frame is copied and redrawn.
  *  - DJI's double tap (doubletap.h): with the double_tap setting off, a tap
  *    no longer opens Real View; one that closes it still does.
+ *  - An aircraft connects (aircraft.h): the app that hides the UI is asked to end, and DJI's
+ *    start of the aircraft's picture waits until it is gone.
  *
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
@@ -94,6 +96,7 @@
 #include "doubletap.h"
 #include "uisound.h"
 #include "cull.h"
+#include "aircraft.h"
 
 TG_MOD("core.display");
 
@@ -372,13 +375,18 @@ static int lock_held(const char *path, const char *what) {
     return held;
 }
 
+static void lease_line(char *b, size_t n) {
+    b[0] = 0;
+    int fd = open(g_hide, O_RDONLY | O_CLOEXEC);
+    if (fd >= 0) { ssize_t r = pread(fd, b, n - 1, 0); if (r > 0) b[r] = 0; close(fd); }
+}
+
 /* The lease: -1 when no app holds it, else its GUI alpha (0..255); its keys go to g_claim.
- * A line is "<pid> [alpha=N] [keys=C,C...]"; anything else in it is ignored. */
+ * A line is "<pid> [alpha=N] [keys=C,C...] [aircraft=close]"; anything else in it is ignored. */
 static int lease_read(void) {
     if (!lock_held(g_hide, "gui_hide")) return -1;
-    char b[160] = "";
-    int fd = open(g_hide, O_RDONLY | O_CLOEXEC);
-    if (fd >= 0) { ssize_t r = pread(fd, b, sizeof b - 1, 0); if (r > 0) b[r] = 0; close(fd); }
+    char b[160];
+    lease_line(b, sizeof b);
     int alpha = 0;
     const char *a = strstr(b, "alpha=");
     if (a) { alpha = atoi(a + 6); if (alpha < 0) alpha = 0; if (alpha > 255) alpha = 255; }
@@ -396,6 +404,32 @@ static int lease_read(void) {
         __atomic_store_n(&g_nclaim, n, __ATOMIC_RELEASE);
     }
     return alpha;
+}
+
+/* ---- an aircraft connects (aircraft.h) ------------------------------------- */
+
+static void aircraft_coming(void) {
+    if (!lock_held(g_hide, NULL)) return;       /* NULL: the worker removes stale files */
+    char b[160];
+    lease_line(b, sizeof b);
+    pid_t pid;
+    int ms;
+    switch (aircraft_clear(b, TG_LIMIT_AIRCRAFT_WAIT_MS, &pid, &ms)) {
+    case 1: TG_LOG(H, TG_INFO, "aircraft: the app in front (pid %d) ended after %d ms", (int)pid, ms); break;
+    case 0: TG_LOG(H, TG_WARN, "aircraft: the app in front (pid %d) still runs after %d ms, the picture may stay black", (int)pid, ms); break;
+    case -1: TG_LOG(H, TG_WARN, "aircraft: the app in front (pid %d) cannot be asked to end: %s", (int)pid, strerror(errno)); break;
+    }
+}
+
+/* SysmodeManager::setSysmodeSceneMigrationInfo(int, unsigned char), called through libapp_util's PLT */
+__attribute__((visibility("default")))
+int _ZN14SysmodeManager28setSysmodeSceneMigrationInfoEih(void *self, int scene, unsigned char event) {
+    typedef int (*scene_fn)(void *, int, unsigned char);
+    static scene_fn real;
+    if (!real) real = (scene_fn)tg_sym_next("_ZN14SysmodeManager28setSysmodeSceneMigrationInfoEih",
+                                          (const void *)_ZN14SysmodeManager28setSysmodeSceneMigrationInfoEih);
+    if (H && g_hide[0] && scene == AIRCRAFT_SCENE && event == AIRCRAFT_BEGIN) aircraft_coming();
+    return real ? real(self, scene, event) : -1;
 }
 
 /* ---- popups: an app's frames shown by the UI itself ------------------------ */
