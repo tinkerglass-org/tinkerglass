@@ -10,6 +10,7 @@ import { FLAT_INDEX, flatBinName } from "../../core/src/flat.ts";
 import { parse, valid } from "semver";
 import device from "../../../contract/device.json" with { type: "json" };
 import firmware from "../../../contract/firmware.json" with { type: "json" };
+import proxy from "../../../contract/mod-proxy.json" with { type: "json" };
 
 export const HEADER_PATH = "device/sdk/tg_contract.h";
 
@@ -19,13 +20,33 @@ const str = (s: string | number) => JSON.stringify(s);
 interface PlatformContract {
   selinux_state?: string[];
   limits?: Record<string, number>;
+  liveview?: Record<string, unknown>;
+  liveview_clean?: Record<string, unknown>;
+  clock?: Record<string, number>;
   install_flat?: { vendor_prefix: string; loader: string; boot_rc: string; data_current: string };
+  selinux_policy?: { file: string; boot_rc: string; property: string };
 }
 
-/** The platform contract as C defines. A platform with the flat layout has its own paths and limits
- *  (firmware.json) in place of device.json's, and TG_FLAT, which picks tgd's flat variant. */
-export function genHeader(platform: string = targetPlatform()): string {
-  const own = (firmware.platforms as Record<string, PlatformContract>)[platform], flat = own?.install_flat;
+/** A media data channel's registration on this platform: device.json's, with the platform's own values
+ *  (firmware.json) in place of the ones that differ there. */
+function ownBlock(name: "liveview" | "liveview_clean", platform: string): Record<string, unknown> {
+  const base: Record<string, unknown> = device[name];
+  const own = (firmware.platforms as Record<string, PlatformContract>)[platform]?.[name] ?? {};
+  for (const [k, v] of Object.entries(own)) {
+    if (k.startsWith("$")) continue;
+    if (!Object.hasOwn(base, k) || typeof v !== typeof base[k] || Array.isArray(v) !== Array.isArray(base[k]))
+      throw new Error(`contract firmware ${platform}: ${name}.${k} does not match a value of device.json's ${name}`);
+  }
+  return { ...base, ...own };
+}
+
+/** The platform contract as C defines. A platform's own limits, clock and liveview
+ *  values (firmware.json) replace device.json's. `flatLayout`: for the platform's flat layout, with
+ *  its paths and TG_FLAT, which picks tgd's flat variant. */
+export function genHeader(platform: string = targetPlatform(), flatLayout = false): string {
+  const own = (firmware.platforms as Record<string, PlatformContract>)[platform], flat = flatLayout ? own?.install_flat : undefined;
+  if (flatLayout && !flat) throw new Error(`contract firmware ${platform}: no install_flat`);
+  const policy = flat ? undefined : own?.selinux_policy;
   const devicePaths = flat ? { ...device.paths, current: flat.data_current, boot_rc: flat.boot_rc } : device.paths;
   const files = flat ? { ...device.files, index: FLAT_INDEX } : device.files;
   const sdk = parse(device.sdk);
@@ -44,7 +65,18 @@ export function genHeader(platform: string = targetPlatform()): string {
     `#define TG_INDEX_FORMAT ${device.index_format}`,
     "",
   ];
+  // the firmware versions a mod's release must name to run here: the build it reports and its formal version
+  const verified = ((firmware.platforms as Record<string, { firmware?: Record<string, { build?: string }> }>)[platform]?.firmware) ?? {};
+  const builds = Object.entries(verified)
+    .filter(([, f]) => f.build)
+    .flatMap(([formal, f]) => [str(f.build!), str(formal.split(".").map((part) => String(Number(part))).join("."))]);
+  L.push(`#define TG_MOD_PROXY ${str(proxy.public_url)}`);
+  L.push(`#define TG_FIRMWARE_BUILDS_COUNT ${builds.length}`);
+  L.push(`#define TG_FIRMWARE_BUILDS { ${builds.join(", ")} }`);
+  L.push("");
   for (const [k, v] of Object.entries(devicePaths)) L.push(`#define TG_PATH_${up(k)} ${str(v)}`);
+  // where a program of ours can be run from differs between the layouts
+  L.push(`#define TG_PATH_HUB_PROGRAM ${str((flat && flatBinName(device.files.hub, flat)) ?? `${devicePaths.current}/${device.files.hub}`)}`);
   L.push("");
   for (const [k, v] of Object.entries(files)) if (!k.startsWith("$")) L.push(`#define TG_FILE_${up(k)} ${str(v)}`);
   L.push("");
@@ -53,7 +85,7 @@ export function genHeader(platform: string = targetPlatform()): string {
   // directory tree: mode + label per class, and the dirs tgd creates and repairs
   const labels = device.labels as Record<string, string>;
   const paths = device.paths as Record<string, string>;
-  for (const cls of ["vendor", "data"] as const) {
+  for (const cls of ["vendor", "data", "tmp"] as const) {
     const t = device.tree[cls];
     if (!/^0[0-7]{3}$/.test(t.mode) || !labels[t.label]) throw new Error(`contract tree.${cls}: bad mode or label`);
     L.push(`#define TG_TREE_${up(cls)}_MODE ${t.mode}`);
@@ -86,6 +118,7 @@ export function genHeader(platform: string = targetPlatform()): string {
   }
   const bypass = (device.keys as Record<string, { code: number }>)[device.bypass_key];
   L.push(`#define TG_BYPASS_KEY_CODE ${bypass.code}`);
+  for (const [k, v] of Object.entries(device.motion)) L.push(`#define TG_MOTION_${up(k)} ${typeof v === "number" ? v : str(v)}`);
   L.push("");
   L.push("", "/* usb: DJI's ids and modes, and the tinkerglass USB mode */");
   for (const [k, v] of Object.entries(device.usb)) {
@@ -95,6 +128,14 @@ export function genHeader(platform: string = targetPlatform()): string {
   }
   L.push("");
   L.push(...selinuxDefines(platform), "");
+  if (policy) {
+    L.push("/* permissive through a patched copy of the unit's own policy (contract/firmware.json selinux_policy) */",
+      `#define TG_POLICY_FILE ${str(policy.file)}`, `#define TG_PATH_POLICY_RC ${str(policy.boot_rc)}`, `#define TG_POLICY_PROPERTY ${str(policy.property)}`, "");
+  }
+  if (own?.install_flat && !flat) {
+    L.push("/* the flat layout of these goggles' older firmware: a commit removes what such an install left */",
+      `#define TG_FLAT_PREFIX ${str(own.install_flat.vendor_prefix)}`, `#define TG_FLAT_CURRENT ${str(own.install_flat.data_current)}`, "");
+  }
   if (flat) {
     const tgd = flatBinName(device.files.tgd, flat);
     if (!tgd) throw new Error(`contract firmware ${platform}: ${device.files.tgd} has no flat name`);
@@ -114,17 +155,17 @@ export function genHeader(platform: string = targetPlatform()): string {
     }
   }
   L.push("");
-  for (const [prefix, block] of [["TG_LIVEVIEW", device.liveview], ["TG_LIVEVIEW_CLEAN", device.liveview_clean]] as const) {
+  for (const [prefix, block] of [["TG_LIVEVIEW", ownBlock("liveview", platform)], ["TG_LIVEVIEW_CLEAN", ownBlock("liveview_clean", platform)]] as const) {
     for (const [k, v] of Object.entries(block)) {
       if (k.startsWith("$")) continue;
       if (Array.isArray(v)) {
         L.push(`#define ${prefix}_${up(k)}_COUNT ${v.length}`);
         L.push(`#define ${prefix}_${up(k)} { ${v.map(str).join(", ")} }`);
-      } else L.push(`#define ${prefix}_${up(k)} ${typeof v === "number" ? v : str(v)}`);
+      } else L.push(`#define ${prefix}_${up(k)} ${typeof v === "number" ? v : str(v as string)}`);
     }
   }
   L.push("");
-  for (const [prefix, block] of [["TG_CAST_NET", device.screencast_net], ["TG_NETWORK", device.network]] as const) {
+  for (const [prefix, block] of [["TG_CAST_NET", device.screencast_net], ["TG_NETWORK", device.network], ["TG_CLOCK", { ...device.clock, ...own?.clock }]] as const) {
     for (const [k, v] of Object.entries(block)) {
       if (!k.startsWith("$")) L.push(`#define ${prefix}_${up(k)} ${typeof v === "number" ? v : str(v)}`);
     }

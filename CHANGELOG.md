@@ -6,24 +6,146 @@ Newest first.
 
 ## Unreleased
 
+### Desktop app
+
+- tinkerglass as an app for Windows, macOS and Linux: the web app in a window of its own that connects by
+  itself, a tray icon if you want one, updates, and the `tg` command without Node.js
+  ([docs/desktop.md](docs/desktop.md)). The installers are part of every release. `pnpm tg desktop` starts it from a checkout.
+- Windows: `tg adb` and the desktop app work with the USB driver that DJI Assistant 2 installs, without replacing it.
+- When another program has the goggles' USB, the web app says so after a few seconds instead of retrying for a minute. The
+  desktop app also names it (on Linux) and can stop an adb server.
+
+### Changed
+
+- Every install is permanent, for users and developers alike: temporary installs into RAM are gone.
+  The web app's "Try until restart" is gone, `tg install --temporary` and `tg dev push --undo` are
+  removed, and `tg dev push` installs permanently through the same review, question and install as
+  `tg install` (a running session still switches to the new version in place; on the Goggles N3
+  too, which had no temporary install). Start at power-on is off after a first install, and every
+  other install leaves it as it was (one that had paused itself after failed starts is armed
+  again): while it is off, a restart brings back the stock goggles.
+  `tgd commit --ram` (now refused) and `tgd leave-ram` are removed, and so are the control protocol's `LeaveRam`
+  request and its `ram` fields. A RAM try of an older version ends when the goggles restart; until
+  then installs, rollbacks and uninstalls are refused, as they would be lost with it.
+- `tg dev push --no-boot-start` turns start at power-on off before the install, so that a restart
+  brings back the stock goggles whatever the build does. Without it, the review says when a
+  development build will start at power-on.
+- The dev web app installs local mod checkouts permanently too; before, they could only be tried.
+- An installed mod is always kept, shown and updatable from its own source, whatever its origin
+  (an untrusted release, a local checkout, a ZIP): the web app's untrusted setting and `tg install
+  --allow-untrusted` gate mods that are not installed yet. `tg` also needs the flag to replace a
+  trusted installed release with an untrusted one, and its review names untrusted updates, also
+  with the flag. Only a mod whose metadata this version cannot read is removed, unless the install
+  replaces it; the review says so.
+- The web app's steps are Review (what changes) and Install; "plan" and "Preview" are gone.
+- Start at power-on stands out on the overview until the goggles first started with it on.
+- `tg install` is the one install command: it takes what `tg mod plan` and `tg mod apply` took,
+  shows the review and asks `[y/N]`. `--yes` installs without the question, `--dry-run` shows the
+  review only. `tg mod plan`, `tg mod apply`, `--confirm`,
+  and `tg install`'s `--mods`, `--boot-start` and `--no-boot-start` are removed (`tg boot on`).
+- `tg dev push`'s `--preview` is now `--dry-run`, `--mods=a,b` is positional IDs. `--confirm=<hash>` is gone
+  without a replacement: `--yes` installs without the question and does not check an earlier `--dry-run`.
+- An install no longer turns start at power-on on again when another client turned it off meanwhile.
+- Start at power-on is on or off: `tg boot never` (the kill switch, `tgd safe on|off`) is removed, as
+  `tg stop` and `tg boot off` do the same. "Turn off permanently" in the goggles' menu now stops the mods
+  and turns start at power-on off. Goggles set to never count as off after the update.
+
+### Web app and CLI
+
+- The banners at the top of the page can be closed; the browser remembers which ones.
+- The mods page without goggles chooses platform and version apart, filters by platform, shows
+  G3/N3 badges and screenshots, and sorts by stars by default.
+- The dev web app shows when a local checkout is newer than its installed build or was rebuilt, with the same
+  badge, Keep and Install buttons and "Update all" as for releases, and notices a rebuild while the page is open.
+- A mod's details open in a dialog over the catalogue, so the selection stays; a card describes the version
+  its dropdown shows.
+- After a lost connection the web app only picks up the same goggles again; others are a new Connect.
+- Mods installed from a local build are marked: an asterisk in `tg status` (`local` on each
+  mod with `--json`), a Local badge in the web app.
+- The logs tab keeps a fixed height, stays at its newest line and colours warnings and errors.
+- Status, notices and errors share one box; goggles errors offer the report and the diagnostics.
+- The mods page loads much faster: it needs one request and verifies no mod. Which mods it shows as
+  trusted, and its trust filter, go by the condensed attestations in the listing; a mod's page and
+  the review of changes verify the bundles, fetched when first needed and then kept in the browser.
+- The mod proxy's listings carry stars, downloads and condensed attestations (a self-hosted proxy
+  needs updating, or the page hides its mods as untrusted). It revalidates metadata by ETag and
+  serves card screenshots scaled down (kept on disk, with the optional `sharp` package).
+
 ### Console
 
 - Home's cards and rows can be selected: OK flips the mod's first switch or, without one,
   starts its first visible menu entry. Mods declare nothing new; one without an entry stays read-only.
 
+### SDK 1.10.0
+
+- `tg_ui_target_add` and `tg_ui_targets_clear` in [tg_ui.h](device/lib/ui/tg_ui.h): the pointer
+  reaches what an app draws itself, reported as `TG_UI_CUSTOM`.
+- `tg_clock_set` in [tg_clock.h](device/sdk/tg_clock.h): any mod can set the goggles' clock and time
+  zone, or the clock alone from a source without a zone such as NTP. It runs `core.hub`'s program once
+  (`tinkerglass_hub --set-clock`, core.hub 1.1.0), which reads the clock back; no hub has to run.
+
+### SDK 1.9.0
+
+- The RC Motion 3 drives every app built on `tg_ui`: Back, joystick, wheel and trigger. Its input
+  is read once the controller's `wheel_keys` device exists and grabbed while such an app is open,
+  so DJI's UI does not get it (under SELinux enforcing the grab is refused and `core.display`
+  filters it from DJI's UI instead, untested). An app that reads the controller itself turns
+  this off with `tg_ui_motion(ui, 0)`.
+- `tg_ui_pointer` and `tg_ui_hit` in [tg_ui.h](device/lib/ui/tg_ui.h): the pointer as
+  `TG_UI_POINT` and `TG_UI_CLICK` with the `tg_ui_pane` target under it.
+- `TG_ITEM_TILE` in [tg_ui.h](device/lib/ui/tg_ui.h): a squarish catalog card (label, `value`, `detail`, `tag`
+  chip, `dot`); up to three share a row, and `keys` is its hint. `tg_ui_screen.pinned_top`: the first
+  rows held at the pane's head while the rest scrolls, the counterpart of `pinned`.
+- [tg_contract.h](device/sdk/tg_contract.h) carries the public mod proxy's URL (`TG_MOD_PROXY`) and
+  the firmware matrix (`TG_FIRMWARE_BUILDS`: the build the goggles report, then its formal version,
+  per pair), next to the platform id `TG_PLATFORM`, so a mod on the goggles can check a release
+  against its `platforms` and `sdk` without a host.
+- An install built with an older SDK of the same major still commits and rolls back; a newer SDK
+  or another major is refused. A bundle's index names the bundle's SDK, not the host's.
+
+### core.settings 1.9.0
+
+- Point at a category or row with the RC Motion 3 and click it with the trigger. A click on a
+  slider's bar sets that value; a click beside the console closes it.
+
+### core.display 1.2.0
+
+- The RC Motion 3's joystick pushed left on the home screen opens the console, like the goggles'.
+- Behind a popup or a hidden GUI, the RC Motion 3's buttons and trigger are kept from DJI's UI.
+
 ### Tooling
 
+- `tg screencast` is now the Screen Cast mod's own program: `tg run screencast`, with the same options. It needs the mod's
+  next version. The old copy of the mod in this repository is gone.
+- `tg run <mod>` works without the goggles for the mods of tinkerglass-org: it takes the version that ran last or the latest
+  release, so watching Screen Cast over the network needs no USB.
 - `tg dev check`: static N3 (and G3) compatibility checker for mods — manifest platform/SDK
   ranges, N3 source rules (hard-coded paths, SELinux/kernel-memory access, `/vendor` writes,
   data-tree exec, USB mode, G3 symbols) and built ELF artifacts (architecture, dependencies,
   preload exports, embedded SDK), with `--json`, `--strict`, `--list-rules` and a reusable
   `COMPAT_RULES` API ([docs/mods.md](docs/mods.md)).
+- `requires` in a mod's source may name platforms (`"network": { "zv902": "^0.3.0" }`): the others do not
+  need that mod. The build resolves it; bundles and archives keep plain ranges ([docs/mods.md](docs/mods.md)).
+- A platform in `contract/firmware.json` may give its own `liveview` and `liveview_clean` values: the
+  Goggles N3 register the encoded channel with another buffer size (from their log; a receiver using it gets the stream),
+  and have only one of the two channels with the drone's own picture, so that one is tried first.
 - `tg dev push <mod...>` builds only the mods it names and what they require, so its size warning is
   about what it installs.
+- `tg dev snap` saves the display's own output in the 1080p mode, so it shows exactly what the panel
+  shows; in the 720p camera mode it still blends the layers itself, and says so.
 
 ### Goggles N3
 
-- Goggles N3 (`zv300`, supported firmware `01.00.0900`) core support on the enforcing flat backend: executables
+- Goggles N3 firmware `01.00.1500` is supported and works like the Goggles 3: versioned directories,
+  rollback, start at power-on, the tinkerglass USB mode, and SELinux permissive while tinkerglass runs.
+  `tg adb` and the app enable root ADB there through DJI's DCS file import, as this firmware rejects
+  the `dji_blackbox` command. Mods can require this firmware alone.
+- SELinux on `01.00.1500` is switched by a patched copy of the unit's own policy, in RAM only: before the
+  host's server runs over ADB, and at power-on after every boot gate, from the `sepolicy` file of each
+  install. A start skipped by BACK, a firmware change or failed starts stays enforcing, and any
+  restart restores the stock policy. `tg dev permissive on|off|status` does the same by hand.
+- `01.00.0900` stays supported as it was: the flat layout below, enforcing, without the USB mode.
+- Goggles N3 `01.00.0900` (`zv300`) core support on the flat backend: executables
   and boot files are pushed flat to `/vendor/tg_*` (`su` remounts, `dji_services` writes), data lives
   in `/data/tinkerglass/current`, and boot start uses the stock saved-command trigger in
   `/cache/upgrade_test` to load `/vendor/tg_boot.rc`; init starts `/system/bin/dji_glasses` with
@@ -34,9 +156,10 @@ Newest first.
   `/data/dji/tg-adb.sh` it runs when there is none (whole or not at all) and report a command that did
   not run or did not switch USB. A `boot-adb.sh` of another tool is neither run nor changed.
 - The app and `tg` read the installed mods, their panels and settings from the flat layout, so an
-  update keeps them and the plan shows what it removes. "Try until restart" is not offered there.
+  update keeps them and the plan shows what it removes.
 - Status, settings, files and logs of the Goggles N3 go through the same control protocol as the Goggles 3's:
-  `tg` and the app run their own server there over ADB, with SELinux left enforcing.
+  `tg` and the app run their own server there over ADB (with SELinux left enforcing on `01.00.0900`, and
+  permissive on `01.00.1500`). A versioned install on `01.00.1500` removes what an older flat install left.
 - `tg adb --serial=usb:<bus>-<port>` names one of two goggles with the same serial; a drone or a
   controller on USB no longer gets in the way.
 - Start at power-on on the Goggles N3 is a switch, off after an install, with the limit of failed starts
@@ -51,6 +174,7 @@ Newest first.
 - Restarting the mods and settings that need a restart take effect on the Goggles N3: a running session
   reloads its UI.
 - Background runs on the Goggles N3.
+- Head tracking on the Goggles N3: `core.hub`, which was installed but never started there, runs with the session.
 - The Goggles N3's menu no longer crashes within seconds of some starts, which left the stock menu without mods:
   the workaround for a fault in DJI's flight tutorial now covers the N3 too.
 - The tinkerglass icon in the Goggles N3's main menu is no longer cut off at the sides.
@@ -77,6 +201,8 @@ Newest first.
 
 ### Added
 
+- CLI: the adb server is restarted halfway through `tg adb`'s wait for the post-switch device,
+  which the server would otherwise keep reporting offline.
 - Mod proxy: `discordWebhookUrl` (or `TG_PROXY_DISCORD_WEBHOOK_URL`) posts new mods, new versions and mods that became trusted to a Discord channel ([docs/mod-proxy.md](docs/mod-proxy.md)).
 - CLI: `tg mod review` checks a mod release against the marketplace's rules (topic, release, archives, size, contents, build provenance) for mod reviews.
 - Trust: an `owner/repo` entry in `trusted_maintainers` lets that repository's `mod-attest.yml` workflow on `main` vouch for mods (`tg mod attest` in GitHub Actions); `tinkerglass-org/tinkerglass-mods` is listed for its `/attest` comment.
@@ -88,6 +214,12 @@ Newest first.
   trusted publishing and provenance.
 - `tg dev build` refuses a preloaded mod library that does not export `tg_mod_init` or `TG_MOD`'s
   symbols; the loader would skip it on the goggles.
+- Web app: the browser asks for confirmation before the tab is closed or left while an operation runs on the goggles.
+- The goggles' clock can be set: "Sync clock" in the app (More) and `tg clock sync` set it to the time and
+  time zone of the computer or phone, `tg clock set` to any other, and `tg clock` shows how far off it is.
+  The time is kept while the goggles are off (on the Goggles 3, set it with Analog off). Setting it needs
+  tinkerglass installed: hosts ask with the control protocol's `SetClock`, which runs `tgd clock` (on the
+  Goggles N3 through `dji_services`).
 
 ### Changed
 
@@ -109,6 +241,8 @@ Newest first.
   `tg_ui_detail` returns 1 for OK where it returned 0, so a mod can tell closing from exiting.
 - The `./tg` and `tg.cmd` launchers are gone: `pnpm tg …` in a checkout, `tg` when installed. An installed `tg`
   stops with "needs a checkout" for what builds from source (`tg web --build`, `tg dev build`, …).
+- Web app: marketplace mods with maturity alpha are listed only in Developer mode; one that is
+  installed as alpha stays listed and keeps getting alpha updates.
 
 ### Fixed
 
@@ -119,9 +253,28 @@ Newest first.
   row is selected on the Goggles N3 main sidebar.
 - `tg_ui_open`, `tg_ui_open_popup` and `tg_ui_open_popup_at` load the shared palette when they open,
   so the OSD of the analog and Doom mods follows the theme, not only the console.
+- An outage of the mod proxy is reported as such (`mod proxy: HTTP 502`), no longer as `response exceeds size limit`.
+
+### SDK 1.8.0
+
+- `tg_ui_open_popup_drawn` in [tg_ui.h](device/lib/ui/tg_ui.h): opens a popup with a first frame the
+  app draws, so it comes up with its content instead of an empty card. `tg_ui_open_popup` is unchanged.
+- `tg_ui_hide`: takes the popup off the screen before `tg_ui_close`, for an app that writes files when it closes.
+- `tg_popup_write_areas` in [tg_popup.h](device/sdk/tg_popup.h): publishes a card whose writer knows what can differ.
+- `tg_ui_pane` draws, and a popup publishes, only the parts that changed, with the same pixels. An app
+  that takes `tg_ui_pixels` still gets whole panes and frames.
+- A popup's frames are in RAM (`/tmp`) and no longer on the flash, where a write could stall for 0.3 s.
+- Fixed in `tg_ui`, for a mod once it is built with this SDK: a popup could come up full screen after a
+  second, or not at all, when core.display checked its lock file while the app was taking it. Popups also
+  draw with less CPU, are gone as soon as they are closed (before the buttons are given back), and give
+  all buttons back at once: a press right after closing reaches DJI's UI and the mods.
 
 ### SDK 1.7.0
 
+- `host` in the manifest: a mod's program for the PC, an archive and the command that starts it, which `tg run <mod>` runs
+  ([docs/mods.md](docs/mods.md#programs-for-the-pc)).
+- [panel.ts](device/sdk/panel.ts): `launchHost(args)` in the panel client starts that program from the mod's panel in the desktop
+  app and gives the panel its stdin, stdout, stderr and exit code.
 - `TG_ITEM_METER` in [tg_ui.h](device/lib/ui/tg_ui.h): a read-only reading tile (icon, label, value,
   detail) with an optional usage bar (`pos` within `min..max`, filled in `dot`); two in a row stand side by side. Icons
   `TG_ICON_INFO`, `TG_ICON_CLOCK`, `TG_ICON_STORAGE`, `TG_ICON_TAG`, `TG_ICON_CPU` and
@@ -198,6 +351,26 @@ Newest first.
 - The battery is found in DJI's log also when other lines fill its last 64 KiB, and a report still
   being written is skipped.
 
+### core.display 1.1.2
+
+- A popup slides in faster (160 ms) and smoothly, 60 pictures per second instead of about 15, and a busy UI makes the slide longer instead of making it jump.
+- The console key works again right after the console was opened with the joystick held to the left; the
+  next press was ignored before.
+- The console, popups and DJI's own UI no longer vanish over an app's picture (analog, PC Display with the UI
+  over it) once PC Display has run: the UI's layer was asked onto the place another layer had taken meanwhile,
+  and the display dropped it. The place is looked up now, and again while the picture shows.
+- The console key and a new popup frame wake the worker instead of waiting for its next look (up to 20 ms).
+- While a popup shows, DJI's views that its opaque pixels hide completely are not painted: the status
+  icons and notices under the console cost up to 100 ms per repaint.
+
+### core.menu 1.1.2
+
+- A launch request is picked up at once (up to 100 ms before).
+
+### core.settings 1.8.1
+
+- Opens with its content instead of an empty card, and redraws with less CPU.
+
 ### core.settings 1.8.0
 
 - A fifth category, Info, at the foot of the rail, on one screen: the version (release, development or
@@ -236,6 +409,8 @@ Newest first.
   dropdown. Cards name the owner of mods outside tinkerglass-org, mark untrusted releases, warn when
   a release replaces an installed mod from another repository, and list untrusted mods last under
   their own heading.
+- The connect page says which USB cable to use (USB-A to USB-C) and what to do if the computer has
+  only USB-C ports or you only have a USB-C to USB-C cable.
 
 ## 0.4.0 - 2026-12-14
 

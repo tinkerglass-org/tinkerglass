@@ -13,6 +13,7 @@ import {
 import { reportEnvironment } from "#core/report-environment.ts";
 import { enableAdb, UsbClaimError } from "#core/usb.ts";
 import { app } from "./app.svelte.ts";
+import { updateConnectWait, type ConnectWait } from "./progress.ts";
 import { VERSION } from "./site.ts";
 import { WebAdbDevice, grantedAdbDevice } from "./webadb.ts";
 
@@ -45,6 +46,7 @@ class DiagnosticsState {
   running = $state(false);
   needClick = $state(false);
   stage = $state<DiagnosticsStage>("idle");
+  connectWait = $state<ConnectWait | null>(null);
   progress = $state<DiagnosticsProgress | null>(null);
   lines = $state<string[]>([]);
   error = $state<string | null>(null);
@@ -73,6 +75,7 @@ class DiagnosticsState {
     this.running = false;
     this.needClick = false;
     this.stage = "idle";
+    this.connectWait = null;
     this.progress = null;
     this.lines = [];
     this.error = null;
@@ -153,6 +156,7 @@ class DiagnosticsState {
     this.savedFileName = null;
     this.removed = this.removeFailed = false;
     this.pendingHandle = null;
+    this.connectWait = null;
     this.lines = [];
     try {
       // The archive goes straight to a file where the browser can; the picker needs the click, so it comes first.
@@ -190,10 +194,12 @@ class DiagnosticsState {
       } else {
         const r = await enableAdb(navigator.usb, {
           log: this.log,
+          onProgress: (p) => { this.connectWait = updateConnectWait(this.connectWait, p, Date.now()); },
           allowScan: app.devMode,
           confirmEnable: () => app.confirmRisks(),
           confirmFirmware: async () => true,
         });
+        this.connectWait = null;
         this.platformHint = r.alreadyEnabled ? undefined : r.firmware.platform;
         const twice = !r.alreadyEnabled && !!r.firmware.blackbox;
         this.stage = "waiting";
@@ -231,6 +237,7 @@ class DiagnosticsState {
       }
       this.log(`error: ${e instanceof Error ? e.message : String(e)}`);
     } finally {
+      this.connectWait = null;
       this.running = false;
     }
   };
@@ -254,6 +261,7 @@ class DiagnosticsState {
       }
       this.log(`error: ${e instanceof Error ? e.message : String(e)}`);
     } finally {
+      this.connectWait = null;
       this.running = false;
     }
   };

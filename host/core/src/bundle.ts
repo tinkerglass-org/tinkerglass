@@ -33,7 +33,13 @@ export interface BundleMeta {
   built?: string;
   runtime: { files: FileEntry[] };
   mods: BundleMod[];
+  /** for goggles with firmware on the flat layout: its files, each as `flat/<path>`. They take the
+   *  place of the file at <path>, or add one. */
+  flat?: { files: FileEntry[] };
 }
+
+/** The path in a bundle of the flat layout's variant of a file. */
+export const flatVariant = (path: string): string => `flat/${path}`;
 
 export type Source = "official" | "preview" | "local";
 
@@ -64,11 +70,14 @@ export async function readBundle(zip: Uint8Array, source: Source): Promise<Bundl
   const meta = JSON.parse(strFromU8(metaBytes)) as BundleMeta;
   if (meta.schema !== BUNDLE_SCHEMA || meta.name !== "tinkerglass") throw new Error("unsupported bundle format: use the installer and bundle from the same release");
   if (meta.platform !== undefined && !KNOWN_PLATFORMS.includes(meta.platform)) throw new Error("this bundle is for goggles this tinkerglass does not know");
-  if (typeof meta.sdk !== "string" || valid(meta.sdk) !== meta.sdk) throw new Error("invalid mod SDK version");
+  // the device's index parser takes at most 63 bytes for the SDK token: a longer one would plan an index
+  // it cannot commit, and the failure would only show after the upload
+  if (typeof meta.sdk !== "string" || valid(meta.sdk) !== meta.sdk || meta.sdk.length > 63)
+    throw new Error("invalid mod SDK version");
   for (const m of meta.mods) validateManifest(m.manifest, `bundle mod ${m.manifest?.id}`);
 
   const files = new Map<string, Uint8Array>();
-  const all = [...meta.runtime.files, ...meta.mods.flatMap((m) => m.files)];
+  const all = [...meta.runtime.files, ...meta.mods.flatMap((m) => m.files), ...(meta.flat?.files ?? [])];
   const seen = new Set<string>();
   for (const f of all) {
     if (f.mode !== "0644" && f.mode !== "0755") throw new Error(`invalid file mode for ${f.path}`);

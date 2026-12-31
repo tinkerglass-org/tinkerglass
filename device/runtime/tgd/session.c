@@ -2,8 +2,8 @@
  * Sessions: decide, stop the stock UI, run dji_glasses with the mods,
  * supervise it, and fall back to the stock UI on any failure.
  *
- * Boot sessions (tgd boot) additionally require: armed, no kill switch,
- * firmware build unchanged since install, bypass key not held, and fewer than
+ * Boot sessions (tgd boot) additionally require: armed, firmware build
+ * unchanged since install, bypass key not held, and fewer than
  * TG_LIMIT_BOOT_ATTEMPTS_MAX starts that never became healthy. Every check
  * runs before any mod code; every "no" leaves the stock UI alone and SELinux
  * enforcing. Then the switch to permissive (selinux.c), or no session at all; the flat layout
@@ -403,11 +403,11 @@ static long stock_ui_age_ms(void) {
  * away (the app's Stop while the mods are starting) must not get the stock UI stopped, a modded UI
  * started and, after that one has settled too, the stock UI back (half a minute of a dark or
  * changing screen). */
-static int stop_stock(void) {
+static int stop_stock(int handover) {
     char st[32];
     long age = stock_ui_age_ms();
 #ifdef TG_LIMIT_STOCK_UI_WAIT_S
-    for (long t = 0; age < 0; t += 200) {
+    for (long t = 0; age < 0 && !handover; t += 200) {   /* a handover: there is none to wait for */
         if (stop_requested()) return 1;
         if (t >= STOCK_UI_WAIT_MS) return -1;
         tgc_sleep_ms(200);
@@ -446,8 +446,8 @@ static pid_t spawn_ui(const char *preload, int expected) {
     signal(SIGTERM, SIG_DFL);
     setenv("LD_PRELOAD", preload, 1);
     setenv("TG_EXPECT", exp, 1);
-#ifdef TG_FLAT
-    setenv("TG_CURRENT_DIR", TG_PATH_CURRENT, 1);   /* for mods built against an SDK that has it elsewhere */
+#ifdef TG_FLAT_PREFIX
+    setenv("TG_CURRENT_DIR", TG_PATH_CURRENT, 1);   /* for mods built for these goggles' other layout */
 #endif
     execl(ui, "dji_glasses", "-g", "-f", (char *)NULL);
     _exit(127);
@@ -592,17 +592,8 @@ static int session(int boot, int detach, int handover) {
         }
         tgc_log('I', "tgd", "boot: started in %s, %s s after power-on", ctx[0] ? ctx : "unknown domain", up);
     }
-    statef(p, sizeof p, TG_FILE_DISABLED);
-    int kill_switch = tgc_exists(p);
-    if (kill_switch) {
-        tgc_log('I', "tgd", "%s: kill switch on, stock UI", mode);
-        if (boot && boot_trigger_remove() < 0)
-            tgc_log('W', "tgd", "could not remove the boot trigger");
-        if (!detach && !boot) return tgd_fail("kill switch is on (tgd safe off)");
-        return 0;
-    }
     statef(p, sizeof p, TG_FILE_ARMED);
-    int armed = tgc_exists(p);
+    int armed = tgc_never_to_off() == 0 && tgc_exists(p);
     if (boot && !armed) {
         boot_trigger_remove();
         return 0;
@@ -632,7 +623,7 @@ static int session(int boot, int detach, int handover) {
     if (boot && !x.rc[0]) {
         idx_free(&x);
         tgc_log('I', "tgd", "boot: current version has no boot rc, leaving stock UI");
-        if (!tgd_is_ram() && tgd_arm(0, err, sizeof err) < 0) tgc_log('W', "tgd", "boot: %s", err);
+        if (tgd_arm(0, err, sizeof err) < 0) tgc_log('W', "tgd", "boot: %s", err);
         return 0;
     }
     /* the same tree every time: create what is missing, fix modes and labels */
@@ -746,7 +737,7 @@ static int session(int boot, int detach, int handover) {
 
     clear_run();
     tgc_log('I', "tgd", "%s: starting dji_glasses with %d module(s)", mode, expected);
-    int kept = stop_stock();
+    int kept = stop_stock(handover);
     if (kept) {
         /* stopped before anything was taken over: the stock UI simply stays */
         runf(p, sizeof p, TG_FILE_STOP_REQ);
@@ -975,9 +966,9 @@ static int session(int boot, int detach, int handover) {
 }
 
 /* handover: the previous tgd stopped its UI and exec'd this one (the stock UI is not running).
- * Whatever keeps this session from starting (the kill switch, a stop asked for during the switch,
- * a failure) must bring the stock UI back, as the old tgd's stop would have; not when a start that
- * came between took the session lock (its session owns the screen). */
+ * Whatever keeps this session from starting (a stop asked for during the switch, a failure) must
+ * bring the stock UI back, as the old tgd's stop would have; not when a start that came between
+ * took the session lock (its session owns the screen). */
 int cmd_session(int boot, int detach, int handover) {
     int rc = session(boot, detach, handover);
     if (handover && !g_ui_taken && !g_lock_held) restore_stock("the handed-over session did not start");

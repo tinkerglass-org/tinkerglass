@@ -1,18 +1,18 @@
 // How tinkerglass is installed, started and removed on the connected goggles. The two layouts differ
 // in that, so each has a backend, picked here once from the firmware contract:
-//   versioned (Goggles 3)  install.ts: requests of the control protocol; tgd swaps
-//                          /vendor/tinkerglass/v<version>-<id>
-//   flat (Goggles N3)      flatbackend.ts: the host writes flat files into /vendor, SELinux stays
-//                          enforcing
+//   versioned (Goggles 3, N3)  install.ts: requests of the control protocol; tgd swaps
+//                              /vendor/tinkerglass/v<version>-<id>
+//   flat (N3 on 01.00.0900)    flatbackend.ts: the host writes flat files into /vendor, SELinux
+//                              stays enforcing
 // Everything else (status, settings, files, logs, stop, reboot) is the same on both and goes to the
 // goggles through LinkGoggles. Hosts (`tg`, the web app) ask a backend, and whether it has a part;
 // only backends look at the layout (host/core/test/backend.test.ts checks that).
 import type { Bundle } from "./bundle.ts";
-import { platformName, type FirmwareInfo } from "./contract.ts";
+import { device, platformName, type FirmwareInfo } from "./contract.ts";
 import { flatBackend } from "./flatbackend.ts";
 import type { LinkGoggles } from "./goggles.ts";
 import { install, reloadSession, setBootMode, startSession, uninstall, type BootMode, type InstallOpts, type InstallResult, type SessionOpts, type SessionResult } from "./install.ts";
-import type { Selection } from "./plan.ts";
+import type { Plan, Selection } from "./plan.ts";
 import type { TgdStatus } from "./tgd.ts";
 import type { ServiceRunner } from "./vendorpush.ts";
 
@@ -29,15 +29,19 @@ export interface HostOpts {
 
 /** What only some goggles have. */
 export interface BackendParts {
-  /** an install into RAM (`target: "ram"`), a try that a restart undoes */
-  readonly ram: boolean;
   /** the tinkerglass USB mode (link interfaces, streams) */
   readonly usbMode: boolean;
   /** the version before, to swap back to */
   readonly rollback: boolean;
 }
 
+/** The UTC time and zone to set the clock to, asked right before it goes. */
+export type ClockTime = () => { utcMs: number; zoneMin: number };
+
 export interface Backend extends BackendParts {
+  /** everything of ours on the goggles, as shell words (may hold a glob) */
+  readonly ownPaths: readonly string[];
+  installBytes(plan: Plan, fw: FirmwareInfo): Promise<{ vendor: number; data: number }>;
   install(g: LinkGoggles, bundle: Bundle, sel: Selection, opts: InstallOpts & HostOpts): Promise<InstallResult>;
   uninstall(g: LinkGoggles, purge: boolean, o: SessionOpts & HostOpts): Promise<{ left: number | null; status: TgdStatus | null }>;
   start(g: LinkGoggles, o: SessionOpts & HostOpts): Promise<SessionResult>;
@@ -45,14 +49,22 @@ export interface Backend extends BackendParts {
   reload(g: LinkGoggles, o: SessionOpts & HostOpts): Promise<SessionResult>;
   /** what happened, as a line for people */
   setBootMode(g: LinkGoggles, mode: BootMode, o: Pick<SessionOpts, "detail"> & HostOpts): Promise<string>;
+  /** `tgd clock` (core.hub's program) in a domain that may send DJI's message; throws with its line */
+  setClock(g: LinkGoggles, time: ClockTime, o: Pick<SessionOpts, "reconnect" | "reconnected"> & HostOpts): Promise<string>;
 }
 
 const versionedBackend: Backend = {
-  ram: true, usbMode: true, rollback: true,
+  ownPaths: [device.paths.vendor_root, device.paths.data_root],
+  async installBytes(plan) {
+    const index = new TextEncoder().encode(plan.index).length;
+    return { vendor: plan.files.reduce((sum, f) => sum + f.data.length, index), data: 0 };
+  },
+  usbMode: true, rollback: true,
   install, uninstall,
   start: startSession,
   reload: (g, o) => reloadSession(g, o),
   setBootMode: (g, mode, o) => setBootMode(g, mode, o.detail),
+  setClock: async (g, time) => { const t = time(); return g.link.setClock(t.utcMs, t.zoneMin); },
 };
 
 /** The backend for this firmware; the versioned one while the firmware is not known. */
