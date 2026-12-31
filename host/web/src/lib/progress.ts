@@ -47,12 +47,14 @@ export interface Timeline {
   /** tgd's last log line while it works, and when it came */
   detail: string | null;
   detailAt: number;
+  /** no dji_glasses UI (dt501) */
+  headless?: boolean;
 }
 
 export function timeline(steps: StepKey[], now: number, o: Partial<Timeline> = {}): Timeline {
   return {
     steps, startedAt: now, step: null, stepAt: now, upload: { done: 0, total: 0, firstAt: null, firstDone: 0 },
-    totalHint: null, priorRate: null, session: null, sessionAt: now, stoppedAt: null, writing: false, detail: null, detailAt: now, ...o,
+    totalHint: null, priorRate: null, session: null, sessionAt: now, stoppedAt: null, writing: false, detail: null, detailAt: now, headless: false, ...o,
   };
 }
 
@@ -154,8 +156,11 @@ export function estimate(t: Timeline, now: number): Estimate {
         if (t.step === "finish") { add(Math.max(0.5, TYPICAL.finish - inStep)); detail = "finishing up"; break; }
         const h = toHealthy();
         add((h ?? HEALTH_S + POLL_S) + TYPICAL.finish);
-        if (now_) detail = runningEarly && h !== null ? `the mods are running · final check in ${Math.ceil(h)} s`
-          : "the goggles' menu is starting with the mods";
+        if (now_) detail = runningEarly
+          ? (h !== null
+            ? `${t.headless ? "the headless session is running" : "the mods are running"} · final check in ${Math.ceil(h)} s`
+            : `${t.headless ? "the headless session is running" : "the mods are running"} · waiting for the final check`)
+          : t.headless ? "the headless session is starting" : "the goggles' menu is starting with the mods";
         break;
       }
     }

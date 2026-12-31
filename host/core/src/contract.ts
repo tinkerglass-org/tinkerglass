@@ -55,14 +55,39 @@ export interface FlatInstallConfig {
   data_current: string;
 }
 
+/** A platform's switch to permissive SELinux from the root shell, for where the enforce byte is out
+ *  of reach of /dev/mem (the SDR Transmission 2). `method` core_pattern: su plants a FIFO whose
+ *  file name is a shell line under flow_dir and restarts `service`; the daemon's start-up scan runs
+ *  the line as sel_services, which arms core_pattern with a `helper` line the kernel runs as
+ *  u:r:kernel:s0 at the next crash. The payload, the snapshot and the helper's input live in
+ *  stage_dir. Runtime only (host/core/src/selinux.ts, docs/safety.md). */
+export interface SelinuxSwitch {
+  method: "core_pattern";
+  service: string;
+  flow_dir: string;
+  stage_dir: string;
+  helper: string;
+  /** how long the daemon gets to run the payload after its restart */
+  payload_wait_ms: number;
+}
+
 interface PlatformFirmware {
   name?: string;
   /** the badge of the mods page, e.g. "G3" */
   short?: string;
   latest: string | null;
+  headless?: boolean;
+  usb_mode?: boolean;
+  adb_manual?: string;
+  /** file names in /vendor root that the platform's stock firmware ships (names only) */
+  stock_vendor_root?: string[];
   install_flat?: FlatInstallConfig;
   selinux_policy?: SelinuxPolicyConfig;
+  labels?: Record<string, string>;
+  init?: Record<string, string>;
+  paths?: Record<string, string>;
   selinux_state?: string[];
+  selinux_switch?: SelinuxSwitch;
   adb_cmd_id: number | null;
   scan_cmd_ids?: number[];
   blackbox?: {
@@ -131,12 +156,20 @@ export interface FirmwareInfo {
   supported: string[];
   adbCmdId: number | null;
   scanCmdIds: number[];
+  /** instruction for enabling ADB manually when no DUML/blackbox unlock exists (dt501) */
+  adbManual: string | null;
+  /** no dji_glasses UI: tgd supervises core.link and mod services (dt501) */
+  headless: boolean;
+  /** whether this platform supports the tinkerglass USB gadget mode */
+  usbMode: boolean;
   /** dji_blackbox ADB command config when the platform has one (zv300), else null */
   blackbox: BlackboxConfig | null;
   sysPerf: SysPerfConfig | null;
   dcs: DcsConfig | null;
   selinuxState: string[];
   selinuxEnforceOffset: number;
+  /** the root shell's switch to permissive where no selinux_state address is known (dt501), else null */
+  selinuxSwitch: SelinuxSwitch | null;
   /** "versioned" = tgd swaps /vendor/tinkerglass/v<version>-<id>; "vendor_flat" = flat /vendor files on enforcing goggles (zv300 up to 01.00.0900) */
   installLayout: "versioned" | "vendor_flat";
   /** how goggles without a known selinuxState become permissive; null on the others and on the flat layout, which runs enforcing */
@@ -174,11 +207,15 @@ export function firmwareInfo(version: string | null, platform: string = targetPl
     supported: supportedVersions(p),
     adbCmdId: p?.adb_cmd_id ?? null,
     scanCmdIds: p?.scan_cmd_ids ?? [],
+    adbManual: p?.adb_manual ?? null,
+    headless: p?.headless === true,
+    usbMode: !flat && p?.usb_mode !== false,
     blackbox: p?.blackbox ?? null,
     sysPerf: p?.sys_perf ?? null,
     dcs: p?.dcs ?? null,
     selinuxState: p?.selinux_state ?? [],
     selinuxEnforceOffset: firmware.selinux_enforce_offset,
+    selinuxSwitch: p?.selinux_switch?.method === "core_pattern" ? p.selinux_switch : null,
     installLayout: flat ? "vendor_flat" : "versioned",
     policy: flat ? null : p?.selinux_policy ?? null,
     flat,
@@ -200,6 +237,10 @@ export const flatLayoutOf = (platform: string): FlatInstallConfig | null => plat
 
 /** Whether this platform switches SELinux by loading a patched policy (contract/firmware.json selinux_policy). */
 export const platformHasPolicy = (id: string): boolean => !!platforms[id]?.selinux_policy;
+
+/** The /vendor root file names a platform ships in stock (contract stock_vendor_root); none for an unknown platform. */
+export const stockVendorRoot = (platform: string | null): readonly string[] =>
+  (platform && platforms[platform]?.stock_vendor_root) || [];
 
 /** The flat layout whose directory this is (a status' `dir`), null for a versioned install's. */
 export const flatLayoutAt = (dir: string | undefined): FlatInstallConfig | null =>

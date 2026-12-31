@@ -552,8 +552,17 @@ int cmd_rollback(const char *from, const char *id, const char *to) {
     snprintf(path, sizeof path, "%s/%s/%s", root, other, TG_FILE_INDEX);
     idx_t x;
     /* idx_read: the target runs its own runtime, whose SDK may differ from this one's */
-    if (lstat(path, &st) < 0 || !S_ISREG(st.st_mode) || idx_read(&x, path, why, sizeof why) < 0)
+    if (lstat(path, &st) < 0 || !S_ISREG(st.st_mode))
         return tgd_fail("invalid index for rollback target %s: %s", other, why);
+    if (idx_read(&x, path, why, sizeof why) < 0) {
+        /* a record only a later version knows: that version may need it at switch time */
+        if (idx_peek(&x, path, indexed, sizeof indexed) == 0) {
+            idx_free(&x);
+            return tgd_fail("rollback target %s has an index record this version does not know (%s): "
+                            "reinstall that version with tg install", other, why);
+        }
+        return tgd_fail("invalid index for rollback target %s: %s", other, why);
+    }
     idx_dirname(&x, indexed, sizeof indexed);
     if (x.rc[0]) snprintf(rcsrc, sizeof rcsrc, "%s/%s/%s", root, other, x.rc);
     idx_free(&x);

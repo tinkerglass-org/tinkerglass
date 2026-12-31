@@ -218,6 +218,7 @@ class App {
   /** Reachable, but in DJI's own USB mode: the control interfaces (PC apps, the PC Display panel)
    *  need the tinkerglass mode, which only a power-on start enters by itself. */
   get usbStock(): boolean {
+    if (!this.backend.usbMode) return false;
     const u = this.status?.usb;
     return !!u && u.enabled && !u.active && !u.restart && !this.link && !!this.status?.installed;
   }
@@ -225,6 +226,7 @@ class App {
    *  waits for the next restart. Shown with the control link up too: the previous layout's mode
    *  can carry it. */
   get usbRestart(): boolean {
+    if (!this.backend.usbMode) return false;
     const u = this.status?.usb;
     return !!u?.restart && u.enabled && !u.active && !!this.status?.installed;
   }
@@ -317,7 +319,7 @@ class App {
     this.op = { kind, title };
     // a restart of a running session reloads its UI (no stock UI, nothing to settle); a stopped
     // one starts, and tgd logs a settle wait if the stock UI is young (the view picks it up)
-    this.progress = timeline(["start", "health"], Date.now(), { step: "start" });
+    this.progress = timeline(["start", "health"], Date.now(), { step: "start", headless: !!this.fw?.headless });
     try {
       const r = await fn();
       this.status = r.status;
@@ -1191,7 +1193,7 @@ class App {
         title: opts.downgrade ? `Downgrading to ${bundle.meta.version}` : update ? `Updating to ${bundle.meta.version}` : "Installing tinkerglass",
       };
       this.progress = timeline(["check", "prepare", "upload", "commit", "start", "health"], Date.now(), {
-        totalHint: this.uploadBytes(bundle, mods), priorRate: storedNumber("tg.rate"),
+        totalHint: this.uploadBytes(bundle, mods), priorRate: storedNumber("tg.rate"), headless: !!this.fw?.headless,
       });
       this.finalCheck = false;
       this.bootOffRequested = false;
@@ -1255,17 +1257,19 @@ class App {
     }));
   };
 
-  /** After the goggles reloaded their UI themselves (a setting that is not live): wait until a
-   *  new UI passed its health check, with the progress view's phases, like a start. */
-  private async reloaded(before: number): Promise<SessionResult> {
+  /** After the goggles reloaded their UI or headless services themselves (a setting that is not
+   *  live): wait until a new generation passed its health check, with the progress view's phases. */
+  private async reloaded(before: { ui: number | null; started: number | null; headless: boolean }): Promise<SessionResult> {
     const s = await waitHealthy(this.g!, {
       log: this.log,
       timeoutMs: 60_000,
-      notUi: before,
+      notUi: before.ui ?? undefined,
+      notStarted: before.headless ? before.started : undefined,
       progress: (p) => { if (this.progress) { this.progress.session = p; this.progress.sessionAt = Date.now(); } },
       running: (st) => { this.status = st; },
     });
-    return { ok: !!s && isHealthy(s) && sessionView(s).ui !== before, status: s };
+    const after = sessionView(s);
+    return { ok: !!s && isHealthy(s) && (before.headless ? after.started !== before.started : after.ui !== before.ui), status: s };
   }
 
   restart = () => this.guard("Restarting", () => this.watched("restart", "Restarting the mods",
@@ -1283,7 +1287,8 @@ class App {
   /** Change some settings of a mod. A change that is not live reloads the UI: the goggles start
    *  that themselves (on either transport), the page watches it. */
   setConfig = (mod: string, values: Record<string, string>) => this.guard("Saving", async () => {
-    const before = this.status?.session.info?.uiPid ?? 0;
+    const v = sessionView(this.status);
+    const before = { ui: v.ui, started: v.started, headless: v.headless };
     const r = await this.g!.setConfig(mod, values);
     if (!r.reload || !this.status?.session.running) return;
     if (!r.reloading) throw new Error("the settings are saved, but the goggles could not start the UI reload: restart the mods");

@@ -240,6 +240,9 @@ static int foreign_pending(const char *tp, const char *bp) {
 }
 
 int boot_trigger_present(void) {
+#ifdef TG_NO_BOOT_TRIGGER
+    return 0;
+#endif
     if (!payload_ok() || !policy_rc_present()) return 0;
     char bp[TGC_PATH_MAX], tp[TGC_PATH_MAX], *buf;
     block_path(bp, sizeof bp);
@@ -252,6 +255,9 @@ int boot_trigger_present(void) {
 }
 
 int boot_trigger_readable(void) {
+#ifdef TG_NO_BOOT_TRIGGER
+    return 1;
+#endif
     char bp[TGC_PATH_MAX], tp[TGC_PATH_MAX];
     block_path(bp, sizeof bp);
     tag_path(tp, sizeof tp);
@@ -259,10 +265,16 @@ int boot_trigger_readable(void) {
 }
 
 int boot_trigger_ensure(void) {
+#ifdef TG_NO_BOOT_TRIGGER
+    return 0;
+#endif
     return boot_trigger_present() ? 0 : boot_trigger_plant();
 }
 
 int boot_trigger_remove(void) {
+#ifdef TG_NO_BOOT_TRIGGER
+    return 0;
+#endif
     char tp[TGC_PATH_MAX], bp[TGC_PATH_MAX], dir[TGC_PATH_MAX];
     tag_path(tp, sizeof tp);
     block_path(bp, sizeof bp);
@@ -291,6 +303,9 @@ int boot_trigger_remove(void) {
 }
 
 int boot_trigger_plant(void) {
+#ifdef TG_NO_BOOT_TRIGGER
+    return 0;
+#endif
     if (!payload_ok()) {
         tgc_log('E', "tgd", "boot payload is invalid (length, newline or marker)");
         return -1;

@@ -57,7 +57,9 @@ test("the optional parts: what each layout has, and an error that names the gogg
   assert.deepEqual(parts("zv902", "01.00.1600"), [true, true]);
   assert.deepEqual(parts("zv300", "01.00.1500"), [true, true]);
   assert.deepEqual(parts("zv300", "01.00.0900"), [false, false]);
+  assert.deepEqual(parts("dt501", "01.03.0603"), [false, true]);
   assert.throws(() => requirePart(firmwareInfo("01.00.0900", "zv300"), "usbMode", "the tinkerglass USB mode"), /^Error: the tinkerglass USB mode is not available on the DJI Goggles N3$/);
+  assert.throws(() => requirePart(firmwareInfo("01.03.0603", "dt501"), "usbMode", "the tinkerglass USB mode"), /^Error: the tinkerglass USB mode is not available on the DJI SDR Transmission 2$/);
   requirePart(null, "rollback", "a rollback");
 });
 

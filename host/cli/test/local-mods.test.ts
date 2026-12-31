@@ -304,6 +304,44 @@ test("default builds include local mods and core-only builds exclude them", () =
   } finally { rmSync(project, { recursive: true, force: true }); }
 });
 
+test("headless platform builds select only core.link and mods supporting that platform", () => {
+  const project = makeProjectRoot();
+  const prev = process.env.TG_PLATFORM;
+  try {
+    mkdirSync(join(project, "device/core/link"), { recursive: true });
+    writeFileSync(join(project, "device/core/link/mod.json"), JSON.stringify({
+      schema: 2, id: "core.link", name: "Link", version: "1.0.0", summary: "core",
+      build: { bins: { tinkerglass_link: { src: ["main.c"] } } },
+    }));
+    writeMod(join(project, "mods", "goggles_only"), "goggles_only");
+    const sdrDir = join(project, "mods", "sdr_svc");
+    mkdirSync(sdrDir, { recursive: true });
+    writeFileSync(join(sdrDir, "mod.json"), JSON.stringify({
+      schema: 3, sdk: ">=1.0.0", id: "sdr_svc", name: "SDR Service", version: "1.0.0",
+      platforms: { dt501: "1.3.603" },
+      summary: "dt501 service", build: { bins: { daemon: { src: ["main.c"] } } },
+      service: { run: "daemon" },
+    }));
+    process.env.TG_PLATFORM = "dt501";
+    assert.deepEqual(selectBuildMods(project, {}).map(({ manifest }) => manifest.id), ["core.link", "sdr_svc"]);
+    assert.deepEqual(selectBuildMods(project, { coreOnly: true }).map(({ manifest }) => manifest.id), ["core.link"]);
+    assert.throws(() => selectBuildMods(project, { only: ["goggles_only"], platform: "dt501" }), /does not support platform dt501/);
+    assert.throws(() => selectBuildMods(project, { only: ["goggles_only"], platform: "zv300" }), /does not support platform zv300/);
+    const extGoggles = join(project, "mods-external", "goggles_only");
+    writeMod(extGoggles, "goggles_only");
+    assert.throws(() => selectBuildMods(project, { only: ["goggles_only"], externalMod: extGoggles, platform: "dt501" }), /does not support platform dt501/);
+    // an unsupported local checkout shadowing a supported tracked mod must not break --only
+    writeMod(join(project, "mods-external", "sdr_svc"), "sdr_svc");
+    const picked = selectBuildMods(project, { only: ["sdr_svc"], platform: "dt501" });
+    assert.deepEqual(picked.map(({ manifest }) => manifest.id), ["core.link", "sdr_svc"]);
+    assert.equal(picked.find(({ manifest }) => manifest.id === "sdr_svc")?.dir, sdrDir);
+  } finally {
+    if (prev === undefined) delete process.env.TG_PLATFORM;
+    else process.env.TG_PLATFORM = prev;
+    rmSync(project, { recursive: true, force: true });
+  }
+});
+
 test("static site builds reject bundles containing local mods", () => {
   const tmp = mkdtempSync(join(tmpdir(), "tg-static-bundle-test-"));
   try {

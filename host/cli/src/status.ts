@@ -79,8 +79,14 @@ export function statusText(s: TgdStatus | null, fw: FirmwareInfo, style: StatusS
   section("Session");
   row("state", tag(state[0], s.session.running ? (healthy ? "running, healthy" : "running, not yet healthy") : "not running"));
   const health = s.session.health;
-  if (s.session.running && health) row("modules", `${health.loaded}/${health.expected} loaded; ${health.frames} frames in ${health.seconds} s`);
-  row("stock UI", s.stock_ui || "?");
+  if (s.session.running && health) {
+    if (fw.headless) row("mode", `headless (${health.seconds} s)`);
+    else {
+      const frames = health.frames < 0 ? "frame count unavailable" : `${health.frames} frames`;
+      row("modules", `${health.loaded}/${health.expected} loaded; ${frames} in ${health.seconds} s`);
+    }
+  }
+  if (!fw.headless) row("stock UI", s.stock_ui || "?");
   if (!s.armed) row("boot start", s.boot_start_installed ? tag("off", "installed, not armed") : tag("off", "off"));
   else {
     const notes = [

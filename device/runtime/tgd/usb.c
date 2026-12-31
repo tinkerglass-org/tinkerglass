@@ -37,12 +37,18 @@
 
 #include "tgd.h"
 
-#ifdef TG_FLAT
-/* The flat layout (Goggles N3) has no USB mode of ours: init takes no such request under enforcing. */
+#if defined(TG_FLAT) || defined(TG_NO_USB_MODE)
+/* The flat layout (Goggles N3) and platforms without the tinkerglass USB mode (dt501) have none. */
 int usb_mode_enabled(void) { return 0; }
 int usb_mode_active(void) { return 0; }
 int usb_old_rc_loaded(void) { return 0; }
 void usb_mode_start(void) {}
+#ifndef TG_FLAT
+int cmd_usb(const char *arg) {
+    (void)arg;
+    return tgd_fail("the tinkerglass USB mode is not available on this platform");
+}
+#endif
 #else
 
 #define GADGET_UDC "/sys/kernel/config/usb_gadget/g1/UDC"

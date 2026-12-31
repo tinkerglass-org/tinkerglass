@@ -181,3 +181,23 @@ test("connect wait: tracks upload progress, counts down up to expected max, then
   assert.equal(at75_3.fraction, 0.95);
   assert.equal(at75_3.detail, "Taking longer than usual (1 min 15 s elapsed) — still waiting");
 });
+
+test("headless health check detail avoids goggles menu wording and tracks running countdown", () => {
+  const t = timeline(["start", "health"], 0, { headless: true });
+  t.step = "health";
+  t.stepAt = 1000;
+  t.session = sess({ phase: "starting" });
+  t.sessionAt = 2000;
+  assert.equal(estimate(t, 2000).detail, "the headless session is starting");
+
+  t.session = sess({ phase: "running", uiAgeMs: 10_000 });
+  t.sessionAt = 11_000;
+  const r1 = estimate(t, 11_000);
+  const r2 = estimate(t, 16_000);
+  assert.match(r1.detail!, new RegExp(`^the headless session is running · final check in ${H - 10 + 1} s$`));
+  assert.match(r2.detail!, new RegExp(`^the headless session is running · final check in ${H - 15 + 1} s$`));
+  assert.equal(r1.remainingS! - r2.remainingS!, 5);
+
+  t.session = sess({ phase: "running", uiAgeMs: null });
+  assert.equal(estimate(t, 16_000).detail, "the headless session is running · waiting for the final check");
+});

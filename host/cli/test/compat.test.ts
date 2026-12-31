@@ -55,6 +55,7 @@ test("tg dev check --strict fails on warnings, --list-rules and bad options beha
   assert.equal(list.code, 0);
   const rules = JSON.parse(list.out).rules as { id: string; description: string }[];
   assert.ok(rules.some((r) => r.id === "n3.selinux-bypass"));
+  assert.ok(rules.some((r) => r.id === "dt501.headless-ui"));
   assert.ok(rules.every((r) => r.description));
 
   const bad = runCli(["dev", "check", "--target=x", "--json"]);
@@ -63,4 +64,30 @@ test("tg dev check --strict fails on warnings, --list-rules and bad options beha
   const both = runCli(["dev", "check", "--dir=a", "--release=b", "--json"]);
   assert.equal(both.code, 1);
   assert.match(JSON.parse(both.out).error, /cannot be used with/);
+});
+
+test("tg dev check --target=dt501 checks headless service mods and flags template", () => {
+  const tpl = runCli(["dev", "check", "--json", "--target=dt501", "template"]);
+  assert.equal(tpl.code, 1, tpl.err);
+  const r = JSON.parse(tpl.out);
+  assert.equal(r.ok, false);
+  assert.equal(r.target, "dt501");
+  assert.equal(r.platform, "dt501");
+  const rules = (r.reports[0].issues as { rule: string }[]).map((i) => i.rule);
+  assert.ok(rules.includes("manifest.platform-missing"));
+  assert.ok(rules.includes("dt501.headless-ui"));
+
+  const dir = mkdtempSync(join(tmpdir(), "tg-cli-compat-dt501-"));
+  try {
+    writeFileSync(join(dir, "mod.json"), JSON.stringify({
+      schema: 3, sdk: "^1.0.0", id: "demo_svc", name: "Demo Service", version: "1.0.0", summary: "test",
+      platforms: { dt501: "1.3.603" }, build: { bins: { svc: { src: ["svc.c"] } } }, service: { run: "svc" },
+    }));
+    writeFileSync(join(dir, "svc.c"), "int main(void) { return 0; }\n");
+    const ok = runCli(["dev", "check", "--json", "--target=dt501", `--dir=${dir}`]);
+    assert.equal(ok.code, 0, ok.err);
+    assert.equal(JSON.parse(ok.out).ok, true);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

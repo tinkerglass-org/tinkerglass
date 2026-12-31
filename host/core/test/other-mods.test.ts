@@ -14,6 +14,7 @@ import { FakeGoggles } from "./fake.ts";
 
 function cleanProbe(overrides: Partial<OtherModsProbeInput> = {}): OtherModsProbeInput {
   return {
+    platform: "zv902",
     vendorRoot: ["build.prop", "connectivity", "cpld.bit", "default.prop", "etc", "firmware", "last_frame", "lib", "lib64", "lost+found", "model", "modem_firmware", "public_key", "ta", "top.bin", "wl_strm"],
     vendorLib64: ["gps.default.so", "libgnssmgt.so", "liblcsagent.so", "liblcscp.so", "liblcsmgt.so", "liblcswbxml2.so", "libnavcore.so", "libsupl.so"],
     vendorLib: ["npidevice"],
@@ -36,6 +37,37 @@ test("clean stock Goggles 3 produces zero findings", () => {
   assert.deepEqual(r.blocking, []);
   assert.deepEqual(r.warnings, []);
   assert.deepEqual(r.unreadable, []);
+});
+
+test("clean stock SDR Transmission 2 with /vendor/ueventd.rc produces zero findings; other .rc and other platforms block", () => {
+  const clean = analyzeOtherModsProbe(
+    cleanProbe({
+      platform: "dt501",
+      vendorRoot: ["build.prop", "default.prop", "etc", "firmware", "lost+found", "model", "modem_firmware", "ta", "ueventd.rc", "wl_strm"],
+      vendorLib64: [],
+      vendorLib: [],
+      gpsStatus: [],
+      gpsBytes: null,
+      procs: ["root 1 0 init", "root 42 1 /system/bin/dt501_rx_gui"],
+    }),
+  );
+  assert.deepEqual(clean.blocking, []);
+  assert.deepEqual(clean.warnings, []);
+  assert.deepEqual(clean.unreadable, []);
+
+  const bad = analyzeOtherModsProbe(
+    cleanProbe({
+      platform: "dt501",
+      vendorRoot: ["build.prop", "default.prop", "ueventd.rc", "evil.rc"],
+    }),
+  );
+  assert.equal(bad.blocking.length, 1);
+  assert.equal(bad.blocking[0].path, "/vendor/evil.rc");
+
+  for (const platform of ["zv902", "zv300", null]) {
+    const flagged = analyzeOtherModsProbe(cleanProbe({ platform, vendorRoot: ["build.prop", "ueventd.rc"] }));
+    assert.deepEqual(flagged.blocking.map((f) => f.path), ["/vendor/ueventd.rc"], String(platform));
+  }
 });
 
 test("tinkerglass Goggles 3 (versioned + trigger) produces zero findings", () => {
@@ -179,23 +211,23 @@ test("detectOtherMods and assertNoOtherMods work against a real filesystem root"
     writeFileSync(join(root, "vendor/lib64/gps.default.so"), "stock binary");
     const fake = new FakeGoggles(root);
 
-    await assertNoOtherMods(fake);
+    await assertNoOtherMods(fake, "zv902");
 
     fake.procs = ["root 400 1 pluginloaderd"];
-    const conflict = await detectOtherMods(fake);
+    const conflict = await detectOtherMods(fake, "zv902");
     assert.deepEqual(conflict.blocking.map((f) => f.path), ["proc:pluginloaderd"]);
     fake.procs = [];
 
     mkdirSync(join(root, "data/helmi/releases"), { recursive: true });
     await assert.rejects(
-      () => assertNoOtherMods(fake),
+      () => assertNoOtherMods(fake, "zv902"),
       (e: unknown) => e instanceof OtherModInstalledError && /helmi-mod/.test(e.message) && /\/data\/helmi/.test(e.message),
     );
 
     rmSync(join(root, "data/helmi"), { recursive: true });
     rmSync(join(root, "vendor/lib64/gps.default.so"));
     symlinkSync("/data/evil.so", join(root, "vendor/lib64/gps.default.so"));
-    const rep = await detectOtherMods(fake);
+    const rep = await detectOtherMods(fake, "zv902");
     assert.ok(rep.blocking.some((f) => f.path === "/vendor/lib64/gps.default.so" && f.kind === "shim"));
   } finally {
     rmSync(base, { recursive: true, force: true });
@@ -209,11 +241,11 @@ test("detectOtherMods rejects failed or incomplete probes", async () => {
     pull: async () => new Uint8Array(),
   };
   await assert.rejects(
-    () => detectOtherMods({ ...base, sh: async () => ({ out: "@@VENDOR_ROOT\n", code: 1 }) }),
+    () => detectOtherMods({ ...base, sh: async () => ({ out: "@@VENDOR_ROOT\n", code: 1 }) }, "zv902"),
     /could not inspect goggles/,
   );
   await assert.rejects(
-    () => detectOtherMods({ ...base, sh: async () => ({ out: "@@VENDOR_ROOT\nbuild.prop\n", code: 0 }) }),
+    () => detectOtherMods({ ...base, sh: async () => ({ out: "@@VENDOR_ROOT\nbuild.prop\n", code: 0 }) }, "zv902"),
     /could not inspect goggles/,
   );
 });
@@ -249,7 +281,7 @@ test("detectOtherMods inspects oversized gps.default.so prefix via pullStream an
       await onChunk(big.subarray(0, 128 * 1024));
       await onChunk(big.subarray(128 * 1024));
     },
-  });
+  }, "zv902");
   assert.ok(streamed.blocking.some((f) => f.path === "/vendor/lib64/gps.default.so" && f.detail.includes("LD_PRELOAD")));
 
   const unreadable = await detectOtherMods({
@@ -257,7 +289,7 @@ test("detectOtherMods inspects oversized gps.default.so prefix via pullStream an
     sh: async () => okProbe,
     push: async () => {},
     pull: async () => { throw new Error("file exceeds size limit"); },
-  });
+  }, "zv902");
   assert.deepEqual(unreadable.blocking, []);
   assert.deepEqual(unreadable.unreadable, ["/vendor/lib64/gps.default.so"]);
 });

@@ -133,6 +133,11 @@ Newest first.
   about what it installs.
 - `tg dev snap` saves the display's own output in the 1080p mode, so it shows exactly what the panel
   shows; in the 720p camera mode it still blends the layers itself, and says so.
+- `tg dev permissive` also supports the DJI SDR Transmission 2 (`on`, `off`, `status`, `self-test`),
+  switching SELinux permissive from its root ADB shell until a reboot; the chain and what it writes:
+  [safety.md](docs/safety.md).
+- CI, site and release workflows also build and check `tinkerglass-dt501.zip`, and `tg dev check`
+  accepts `--target=dt501` for headless service mods.
 
 ### Goggles N3
 

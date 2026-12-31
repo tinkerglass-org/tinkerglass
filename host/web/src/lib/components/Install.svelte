@@ -78,7 +78,9 @@
       {#if preview}
         {IS_DEV ? "This development build may be unstable." : "This is a preview of unreviewed code."} Installing replaces the version on the goggles; <a href={SITE_URL}>tinkerglass.org</a> installs the release again.
       {:else if reinstall}
-        The goggles' menu restarts once with the new choice. Your settings stay.
+        {app.fw?.headless ? "The headless session restarts once with the new choice. Your settings stay." : "The goggles' menu restarts once with the new choice. Your settings stay."}
+      {:else if app.fw?.headless}
+        The headless services start right away and run until you switch the device off.
       {:else}
         The mods start right away and appear in the goggles' menu. Until you turn on start at power-on in the
         overview, a restart brings back the stock goggles.

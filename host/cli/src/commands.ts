@@ -16,7 +16,7 @@ import { bootStartText, installBootStart } from "../../core/src/bootstart.ts";
 import { launchApp } from "../../core/src/apps.ts";
 import { backendOf, requirePart, type ServiceChannel } from "../../core/src/backend.ts";
 import { makePermissive, permissiveState, readUnitPolicy, restoreEnforcing, type PermissiveState } from "../../core/src/permissive.ts";
-import { installsEnforcing } from "../../core/src/selinux.ts";
+import { installsEnforcing, selinuxEnforcing, selinuxPermissive, selinuxSelfTest, selinuxState, type SelinuxState } from "../../core/src/selinux.ts";
 import { BOOT_MODES, enterUsbMode, maybeEnterUsbMode, type BootMode, type Reconnect, type SessionOpts } from "../../core/src/install.ts";
 import { isKey, KEYS, pressKeys, type KeyName } from "../../core/src/input.ts";
 import type { ModReleaseIdentity } from "../../core/src/mod/identity.ts";
@@ -706,6 +706,8 @@ deviceOptions(program.command("boot").description("start at power-on: on = at ev
     return withGoggles(r, async ({ g, firmware, o }) => {
       const s = await g.status().catch(() => null);
       const fw = firmware(s);
+      if (mode === "on" && !fw.bootStart)
+        throw new Error(`start at power-on is not supported on ${platformName(fw.platform)} (${fw.version ?? "unknown"}): ${fw.bootStartNote ?? "untested"}`);
       const res = {
         ok: true,
         message: await backendOf(fw).setBootMode(g, mode, { ...o(r.out), service: serviceChannel(r, fw) }),
@@ -725,16 +727,51 @@ const PERMISSIVE_STATE_TEXT: Record<PermissiveState, string> = {
 bundleOptions(dev.command("permissive"))
   .description(
     "SELinux mode until the next restart, over plain root ADB: on = permissive (Goggles 3: /dev/mem " +
-    "via core.link; Goggles N3: the goggles' own policy patched with setenforce, loaded by init), " +
-    "off = back to enforcing (Goggles N3: restores the stock policy), status = what the goggles say",
+    "via core.link; Goggles N3: the goggles' own policy patched with setenforce, loaded by init; " +
+    "SDR Transmission 2: core_pattern helper via dji_blackbox_v2), " +
+    "off = back to enforcing (Goggles N3: restores the stock policy), status = what the device says, " +
+    "self-test = run the core_pattern switch chain with a harmless helper and leave enforcing",
   )
   .addOption(serialOption())
   .option("--verbose", "show every step")
-  .addArgument(new Argument("<mode>").choices(["on", "off", "status"]).argOptional())
+  .addArgument(new Argument("<mode>").choices(["on", "off", "status", "self-test"]).argOptional())
   .action(act<BundleOpts & { serial?: string; verbose?: boolean }>(reading(async (r) => {
     const mode = r.args[0] ?? "status";
     const dev = await connectDevice(r.opts.serial);
     const fw = deviceFirmware(dev);
+    if (fw.selinuxSwitch) {
+      const service = (s: SelinuxState) => `; ${fw.selinuxSwitch!.service} ${s.service || "unknown"}`;
+      const detail = (s: SelinuxState) => `uid ${s.uid}, ${s.context}${service(s)}`;
+      const text = (s: SelinuxState) =>
+        (s.mode === "permissive" ? `SELinux permissive (${detail(s)}; core_pattern ${s.corePattern ?? "unreadable"})`
+          : s.mode === "enforcing" ? `SELinux enforcing (${detail(s)}; the root shell may read neither the mode nor core_pattern there)`
+            : `SELinux mode unknown (getenforce: ${s.getenforce || "nothing"}${service(s)})`);
+      if (mode === "status") {
+        const s = await selinuxState(dev, fw);
+        r.out(text(s), { ok: true, state: s.mode, ...s });
+        return 0;
+      }
+      if (mode === "off") {
+        const s = await selinuxEnforcing(dev, fw);
+        r.out(s.mode === "enforcing" ? `${text(s)}; enforcing again` : `still permissive: ${text(s)}`, { ok: s.mode === "enforcing", state: s.mode, ...s });
+        return s.mode === "enforcing" ? 0 : 1;
+      }
+      if (mode === "on") {
+        const s = await selinuxPermissive(dev, fw, progress(r));
+        r.out(s.mode === "permissive"
+          ? `SELinux permissive until a reboot: ${detail(s)}; core_pattern ${s.corePattern ?? "unreadable"}, put back after the switch; planted files removed`
+          : `not switched: ${text(s)}`, { ok: s.mode === "permissive", state: s.mode, ...s });
+        return s.mode === "permissive" ? 0 : 1;
+      }
+      const t = await selinuxSelfTest(dev, fw, progress(r));
+      r.out(t.ok
+        ? `self-test passed: the kernel ran the helper and read the enforce node as 1; ${text(t.state)}; core_pattern put back, planted files removed`
+        : `self-test failed: the helper left ${t.read || "nothing"}; ${text(t.state)}`, { ok: t.ok, read: t.read, state: t.state.mode, ...t.state });
+      return t.ok ? 0 : 1;
+    }
+    if (mode === "self-test") {
+      throw new Error(`self-test is not supported on ${platformName(fw.platform)}`);
+    }
     if (mode === "status") {
       const state = await permissiveState(dev);
       r.out(PERMISSIVE_STATE_TEXT[state], { ok: true, state });
@@ -1038,8 +1075,8 @@ readingOptions(program.command("doctor").description("read-only check of this ma
           add("tinkerglass", true, s ? `${s.version} ${isHealthy(s) ? "healthy" : s.session.running ? "starting" : "not running"}` : "not installed");
           if (s) add("directories", !s.tree, s.tree ?? "all present, modes and labels as in the contract");
         }
-        if (t) add("stock UI service", t.stock_ui === "running" || t.session.running, `init.svc.dji_glasses=${t.stock_ui || "?"}${t.session.running ? " (session running)" : ""}`);
-        await detectOtherMods(g.device()).then((m) => {
+        if (t && !fw.headless) add("stock UI service", t.stock_ui === "running" || t.session.running, `init.svc.dji_glasses=${t.stock_ui || "?"}${t.session.running ? " (session running)" : ""}`);
+        await detectOtherMods(g.device(), fw.platform).then((m) => {
           const unread = m.unreadable.length ? `; unreadable: ${m.unreadable.join(", ")}` : "";
           if (m.blocking.length > 0) {
             const detail = m.blocking.map((f) => `${f.mod}:${f.path}`).join(", ");

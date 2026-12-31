@@ -164,6 +164,9 @@ export async function makeFlatPlan(plan: Plan, fw: FirmwareInfo): Promise<FlatPl
     if (!plan.files.some((f) => f.path === need))
       throw new Error(`flat /vendor plan needs ${need} in the bundle; build with --platform=${fw.platform} (a zv902 bundle has no N3 boot assets)`);
   }
+  // flat.index has no service lines, so the flat tgd would never start one: refuse, not drop
+  const served = plan.mods.filter((m) => m.manifest.service).map((m) => m.manifest.name);
+  if (served.length) throw new Error(`${served.join(", ")} run${served.length === 1 ? "s" : ""} a service, which the flat /vendor layout does not support`);
   const preloadSrc = preloadPaths(plan.index);
   if (preloadSrc[0] !== "lib/loader.so") throw new Error("plan index does not start its preload list with lib/loader.so");
   const preload = preloadSrc.map((src) => ({ src, dest: flatLibName(src, cfg) }));

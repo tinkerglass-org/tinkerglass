@@ -90,10 +90,32 @@ static int sdk_fits(const char *want, const char *have) {
     return 1;
 }
 
+static int known_record(const char *t) {
+    static const char *const names[] = {
+        "version", "id", "sdk", "file", "preload", "mod", "service", "dir", "boot_rc", "rc",
+#ifdef TG_FLAT
+        "layout", "data", "boot_so", "boot_script",
+#endif
+    };
+    for (size_t i = 0; i < sizeof names / sizeof names[0]; i++)
+        if (!strcmp(t, names[i])) return 1;
+    return 0;
+}
+
 #define FAIL(...) do { snprintf(err, (size_t)errlen, __VA_ARGS__); goto bad; } while (0)
 
+static int idx_parse(idx_t *x, const char *path, int strict, char *err, int errlen);
+
+int idx_read(idx_t *x, const char *path, char *err, int errlen) {
+    return idx_parse(x, path, 1, err, errlen);
+}
+
+int idx_peek(idx_t *x, const char *path, char *err, int errlen) {
+    return idx_parse(x, path, 0, err, errlen);
+}
+
 int idx_load(idx_t *x, const char *path, char *err, int errlen) {
-    if (idx_read(x, path, err, errlen) < 0) return -1;
+    if (idx_parse(x, path, 1, err, errlen) < 0) return -1;
     /* An install of a newer SDK is refused (this runtime cannot run it); one of an older SDK is not, since
      * a retained version comes back through here on a rollback and keeps the SDK it was built with. */
     if (!sdk_fits(x->sdk, TG_SDK_VERSION)) {
@@ -104,7 +126,7 @@ int idx_load(idx_t *x, const char *path, char *err, int errlen) {
     return 0;
 }
 
-int idx_read(idx_t *x, const char *path, char *err, int errlen) {
+static int idx_parse(idx_t *x, const char *path, int strict, char *err, int errlen) {
     memset(x, 0, sizeof *x);
     x->files = calloc(IDX_MAX_FILES, sizeof(idx_file));
     if (!x->files) { snprintf(err, (size_t)errlen, "out of memory"); return -1; }
@@ -122,8 +144,12 @@ int idx_read(idx_t *x, const char *path, char *err, int errlen) {
         char *tok[8], *save = NULL, *s;
         int nt = 0;
         for (s = strtok_r(line, " ", &save); s && nt < 8; s = strtok_r(NULL, " ", &save)) tok[nt++] = s;
-        if (s) FAIL("line %d: too many fields", lineno);
         if (!nt) continue;                      /* spaces only */
+        if (s) {
+            if (!have_header || known_record(tok[0])) FAIL("line %d: too many fields", lineno);
+            if (strict) FAIL("line %d: unknown record '%s'", lineno, tok[0]);
+            continue;                           /* a later version's record */
+        }
 
         if (!have_header) {
             if (nt != 2 || strcmp(tok[0], IDX_HEADER) || atoi(tok[1]) != IDX_FORMAT)
@@ -177,12 +203,18 @@ int idx_read(idx_t *x, const char *path, char *err, int errlen) {
             if (x->ndirs >= IDX_MAX_MODS || !tgc_valid_token(tok[1], IDX_TOKEN - 1) || tok[1][0] == '.')
                 FAIL("line %d: bad dir", lineno);
             snprintf(x->dirs[x->ndirs++], sizeof x->dirs[0], "%s", tok[1]);
+        } else if (!strcmp(t, "service") && nt == 3) {
+            if (x->nservices >= IDX_MAX_SERVICES) FAIL("too many services");
+            if (!tgc_valid_token(tok[1], IDX_TOKEN - 1) || !path_ok(tok[2])) FAIL("line %d: bad service", lineno);
+            idx_service *sv = &x->services[x->nservices++];
+            snprintf(sv->id, sizeof sv->id, "%s", tok[1]);
+            snprintf(sv->path, sizeof sv->path, "%s", tok[2]);
         } else if ((!strcmp(t, "boot_rc") || !strcmp(t, "rc")) && nt == 2) {
             if (x->rc[0]) FAIL("line %d: duplicate boot_rc", lineno);
             snprintf(x->rc, sizeof x->rc, "%s", tok[1]);
-        } else {
+        } else if (strict || known_record(t)) {
             FAIL("line %d: unknown record '%s'", lineno, t);
-        }
+        }                                       /* else a later version's record */
     }
     fclose(f);
     f = NULL;
@@ -198,6 +230,8 @@ int idx_read(idx_t *x, const char *path, char *err, int errlen) {
     for (int i = 0; i < x->npreload; i++)
         if (!idx_find(x, x->preload[i])) FAIL("preload %s not in files", x->preload[i]);
     if (!old && !idx_find(x, IDX_TGD)) FAIL("index lacks %s", IDX_TGD);
+    for (int i = 0; i < x->nservices; i++)
+        if (!idx_find(x, x->services[i].path)) FAIL("service %s not in files", x->services[i].path);
     if (x->rc[0] && !idx_find(x, x->rc)) FAIL("boot_rc %s not in files", x->rc);
     return 0;
 bad:

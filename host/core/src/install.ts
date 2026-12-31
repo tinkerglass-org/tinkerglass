@@ -41,6 +41,8 @@ export interface SessionOpts {
   reconnect?: Reconnect;
   /** the link in use changed (after `reconnect`) */
   reconnected?: (g: LinkGoggles) => void;
+  /** no dji_glasses UI (headless platform) */
+  headless?: boolean;
 }
 
 export interface InstallOpts extends SessionOpts {
@@ -272,14 +274,14 @@ export async function install(g0: LinkGoggles, bundle: Bundle, sel: Selection, o
     throw new Error("cannot install schema 3 mods without a known firmware version");
   for (const w of plan.warnings) log(`warning: ${w}`);
   await opts.preflight?.();
-  await assertNoOtherMods(c.g.device());
+  await assertNoOtherMods(c.g.device(), opts.firmware.platform);
   const before = await c.status();
 
   opts.step?.("prepare");
   // A running session switches to the new version after the commit, without the stock UI in
   // between (which tgd would have to let settle for ui_settle_s before starting the mods). The
   // USB switch (below) ends sessions started from the shell, so with it the session stops here.
-  const wantUsb = !!opts.usbSwitch && c.g.via === "adb" && !!before?.usb.enabled && !before.usb.active && !before.usb.restart;
+  const wantUsb = !!opts.usbSwitch && opts.firmware.usbMode && c.g.via === "adb" && !!before?.usb.enabled && !before.usb.active && !before.usb.restart;
   if (opts.usbSwitch && before?.usb.restart) log(USB_RESTART);
   const switching = canSwitch(before) && !wantUsb;
   if (before?.session.running && !switching) {
@@ -310,7 +312,7 @@ export async function install(g0: LinkGoggles, bundle: Bundle, sel: Selection, o
   // PC apps need the tinkerglass USB mode, which a boot start enters by itself; a host install
   // over ADB enters it here: the new files are in place and no session runs yet. A first install
   // has no setting before the commit (the mode is on by default): read it now.
-  if (before ? wantUsb : opts.usbSwitch && usbSwitchWanted(c.g, await c.status().catch(() => null)))
+  if (before ? wantUsb : opts.usbSwitch && opts.firmware.usbMode && usbSwitchWanted(c.g, await c.status().catch(() => null)))
     c.g = await enterUsbMode(c.g, { ...opts, reconnected: (n) => { c.g = n; opts.reconnected?.(n); } });
 
   opts.step?.("start");
@@ -335,10 +337,14 @@ export async function install(g0: LinkGoggles, bundle: Bundle, sel: Selection, o
   }
 
   opts.step?.("health");
-  log(`waiting for the health check (${device.limits.health_check_s} s after the UI started)…`);
+  log(opts.firmware.headless
+    ? `waiting for the health check (${device.limits.health_check_s} s)…`
+    : `waiting for the health check (${device.limits.health_check_s} s after the UI started)…`);
   const after = await waitHealthy(c.g, {
     log, timeoutMs: opts.healthTimeoutMs, progress: opts.session, running: opts.running,
-    notUi: switched ? oldUi : undefined, dir: plan.dir,
+    notUi: switched ? oldUi : undefined,
+    notStarted: opts.firmware.headless ? sessionView(before).started : undefined,
+    dir: plan.dir,
     reconnect: opts.reconnect && (() => c.relink("health check")),
   });
 
@@ -414,7 +420,7 @@ export function bootUnconfirmed(st: TgdStatus | null, arm: boolean): string | nu
 export async function uninstall(g: LinkGoggles, purge: boolean, o: SessionOpts): Promise<{ left: number | null; status: TgdStatus | null }> {
   const { log } = o;
   const c = new Conn(g, o);
-  log(`${purge ? "removing tinkerglass, its settings and data" : "removing tinkerglass (settings and data are kept)"}: this writes /vendor, do not switch the goggles off until it ends…`);
+  log(`${purge ? "removing tinkerglass, its settings and data" : "removing tinkerglass (settings and data are kept)"}: this writes /vendor, do not switch the ${o.headless ? "device" : "goggles"} off until it ends…`);
   if (g.via === "usb" && (await c.status().catch(() => null))?.session.running) await c.stop(log);
   let r;
   try {
@@ -423,7 +429,7 @@ export async function uninstall(g: LinkGoggles, purge: boolean, o: SessionOpts):
     if (e instanceof LinkError && e.code === Code.NOT_INSTALLED) { log("nothing installed"); return { left: null, status: await c.status().catch(() => null) }; }
     throw e;
   }
-  log(`${r.message}; the stock UI is running`);
+  log(o.headless ? r.message : `${r.message}; the stock UI is running`);
   const left = r.uninstalled?.left ?? null;
   if (left) log(`${left} old version(s) were still in use and stay on /vendor. They no longer run and are never started again; the next install deletes them.`);
   return { left, status: await c.status().catch(() => null) };
@@ -458,15 +464,21 @@ export async function startSession(g: LinkGoggles, o: SessionOpts): Promise<Sess
  * Waits for health like a start. */
 export async function reloadSession(g: LinkGoggles, o: SessionOpts, starting = startSession): Promise<SessionResult> {
   const s = await g.status();
-  const ui = sessionView(s).ui;
-  if (!s?.session.running || !ui) return starting(g, o);
+  const v = sessionView(s);
+  const headless = s?.session.info?.uiPid === 0;
+  if (!s?.session.running || (!v.ui && !headless)) return starting(g, o);
   const { log } = o;
   log("reloading the mods…");
   await g.link.reload();
   const c = new Conn(g, o);
   const after = await waitHealthy(g, {
-    log, timeoutMs: o.healthTimeoutMs, progress: o.session, running: o.running, notUi: ui,
+    log, timeoutMs: o.healthTimeoutMs, progress: o.session, running: o.running,
+    notUi: v.ui ?? undefined,
+    notStarted: headless ? v.started : undefined,
     reconnect: o.reconnect && (() => c.relink("health check")),
   });
-  return { ok: isHealthy(after) && sessionView(after).ui !== ui, status: after };
+  return {
+    ok: isHealthy(after) && (headless ? sessionView(after).started !== v.started : sessionView(after).ui !== v.ui),
+    status: after,
+  };
 }

@@ -6,9 +6,9 @@ import { copyFileSync, existsSync, globSync, mkdirSync, mkdtempSync, readdirSync
 import { homedir } from "node:os";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { BUNDLE_SCHEMA, bundleFileName, flatVariant, readBundle, sha256Hex, writeBundle, type BundleMeta, type BundleMod, type FileEntry, type Label } from "../../core/src/bundle.ts";
-import { flatLayoutOf, KNOWN_PLATFORMS, targetPlatform, type FlatInstallConfig } from "../../core/src/contract.ts";
+import { firmwareInfo, flatLayoutOf, KNOWN_PLATFORMS, targetPlatform, type FlatInstallConfig } from "../../core/src/contract.ts";
 import { composeLocalMods, type LocalModRelease } from "../../core/src/mod/compose.ts";
-import { dirName, isAlpha, isCore, modRoot, preloadPath, requiredIds, validateManifest, type BuildUnit, type Manifest } from "../../core/src/mod/manifest.ts";
+import { dirName, isAlpha, isCore, modRoot, preloadPath, requiredIds, supportsPlatform, validateManifest, type BuildUnit, type Manifest } from "../../core/src/mod/manifest.ts";
 import { modReleaseAsset, platformManifests, readModRelease, writeModRelease, type ModReleaseMeta, type PanelFile } from "../../core/src/mod/release.ts";
 import { ALLOWED_NEEDED } from "../../core/src/mod/elf.ts";
 import device from "../../../contract/device.json" with { type: "json" };
@@ -201,7 +201,9 @@ export function selectBuildMods(
   if (opts.coreOnly && (opts.only || opts.externalMod))
     throw new Error("--core-only cannot be combined with --only or an explicit mod");
   const platform = opts.platform ?? targetPlatform();
-  const discovered = discoverMods(root, platform);
+  const discovered = firmwareInfo(null, platform).headless
+    ? discoverMods(root, platform).filter(({ manifest }) => manifest.id === "core.link")
+    : discoverMods(root, platform);
   const readMods = (dirs: string[], kind: string) => {
     const ids = new Set<string>();
     return dirs.map((dir) => {
@@ -213,10 +215,21 @@ export function selectBuildMods(
     });
   };
   if (opts.coreOnly) return discovered;
-  const tracked = opts.externalMod ? [] : readMods(trackedBuildModDirs(root), "tracked");
-  const local = readMods(opts.externalMod ? modDirsAt([opts.externalMod]) : localBuildModDirs(root), "local");
+  const allTracked = opts.externalMod ? [] : readMods(trackedBuildModDirs(root), "tracked");
+  const allLocal = readMods(opts.externalMod ? modDirsAt([opts.externalMod]) : localBuildModDirs(root), "local");
+  const tracked = allTracked.filter(({ manifest }) => supportsPlatform(manifest, platform));
+  const local = allLocal.filter(({ manifest }) => !!opts.externalMod || supportsPlatform(manifest, platform));
   const overrides = new Set(local.map(({ manifest }) => manifest.id));
   const mods = [...tracked.filter(({ manifest }) => !overrides.has(manifest.id)), ...local];
+  if (opts.only?.length) {
+    const known = new Set([...allTracked, ...allLocal].map(({ manifest }) => manifest.id));
+    const surviving = new Map(mods.map(({ manifest }) => [manifest.id, manifest]));
+    for (const id of opts.only) {
+      const manifest = surviving.get(id);
+      if (manifest ? !supportsPlatform(manifest, platform) : known.has(id))
+        throw new Error(`${id}: does not support platform ${platform}`);
+    }
+  }
   return modsForBuild([...discovered, ...mods], { ...opts, localIds: local.map(({ manifest }) => manifest.id) });
 }
 

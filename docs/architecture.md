@@ -442,7 +442,11 @@ later version keeps three things compatible:
 - the bundle format: a newer host reads bundles of every version from that one on (`bundle.json`
   only gains fields, and the schema check accepts the older values);
 - state files (`state/`, `config/`, `run/`, the index): they only gain fields or lines, and none
-  changes its meaning, so an older version reads what a newer one left.
+  changes its meaning, so an older version reads what a newer one left. The index gains only new
+  record types, never fields of a known one: `tgd status` (so the host's server) skips a type it
+  does not know, while everything that acts on the index refuses it: commit, a session's start or
+  switch, reload and a rollback to that install (reinstall that version with `tg install` instead).
+  A new record stays out of the install id, which covers the `file` and `service` lines.
 
 An in-place switch restarts the UI and mods, not the session's `tgd`. Its old executable, like
 `tg-usbd` or a mod library still mapped by a child, must stay linked: ext4 refuses to remount
@@ -1047,7 +1051,8 @@ the video plane is not captured.
 
 The web app is a static site (SvelteKit, every page prerendered; `/app` runs in the browser
 only) with the mod bundles of the same build in it, one for each goggles model
-(`static/bundle/tinkerglass.zip` for the Goggles 3, `tinkerglass-zv300.zip` for the N3; copied in by
+(`static/bundle/tinkerglass.zip` for the Goggles 3, `tinkerglass-zv300.zip` for the N3,
+`tinkerglass-dt501.zip` for the SDR Transmission 2; copied in by
 `tg web` and CI). The app loads the one for the connected goggles, and every plan refuses a bundle
 built for another model. Rule: **the app and the bundle are one pair from one deploy**; a page never
 installs a bundle of another deploy, and a new app never meets an old bundle.

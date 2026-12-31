@@ -3,8 +3,11 @@ import { test } from "node:test";
 import type { Bundle, BundleMod } from "../src/bundle.ts";
 import { authorNames, isAlpha, isExperimental, modMaturity, supportsFirmware, validateManifest } from "../src/mod/manifest.ts";
 import { defaultSelection, makePlan, resolveSelection } from "../src/plan.ts";
-import { firmwareInfo } from "../src/contract.ts";
+import { sha256Hex } from "../src/bundle.ts";
+import { device, firmwareInfo } from "../src/contract.ts";
 import { install } from "../src/install.ts";
+import { readInstalledModsFrom } from "../src/mod/installed.ts";
+import type { TgdStatus } from "../src/tgd.ts";
 
 const mod = (id: string, extra: Record<string, unknown> = {}): BundleMod => ({
   manifest: validateManifest({
@@ -162,4 +165,77 @@ test("schema 2 retains legacy versions, authors, defaults and array conflicts", 
   assert.deepEqual(defaultSelection(b), ["alpha", "beta"]);
   assert.deepEqual(resolveSelection(b, ["alpha"], null).mods.map(({ manifest }) => manifest.id), ["alpha", "beta"]);
   assert.throws(() => resolveSelection(b, ["alpha", "gamma"], null), /alpha conflicts with gamma/);
+});
+
+test("service manifest validation and headless index emission for dt501", async () => {
+  assert.throws(() => mod("bad_svc", {
+    platforms: { dt501: "1.3.603" },
+    build: { bins: { helper: { src: ["helper.c"] } } },
+    service: { run: "missing" },
+  }), /service runs unknown binary missing/);
+
+  const svcBytes = new TextEncoder().encode("#!/bin/sh\n");
+  const svcMod: BundleMod = {
+    manifest: validateManifest({
+      schema: 3, sdk: "^1.0.0", id: "demo_svc", name: "Demo Service", version: "1.0.0",
+      platforms: { dt501: "1.3.603" }, summary: "test",
+      build: { bins: { daemon: { src: ["main.c"] } } },
+      service: { run: "daemon" },
+    }),
+    files: [{ path: "mods/demo_svc/bin/daemon", sha256: await sha256Hex(svcBytes), size: svcBytes.length, mode: "0755", label: "exec" }],
+  };
+  const b: Bundle = {
+    meta: { schema: 2, name: "tinkerglass", version: "0.5.0", sdk: "1.9.0", platform: "dt501", runtime: { files: [] }, mods: [svcMod] },
+    files: new Map([["mods/demo_svc/bin/daemon", svcBytes]]),
+    source: "local",
+  };
+  const plan = await makePlan(b, { mods: ["demo_svc"], bootStart: false }, "01.03.0603", "dt501");
+  assert.doesNotMatch(plan.index, /^headless /m);
+  assert.match(plan.index, /^service demo_svc mods\/demo_svc\/bin\/daemon$/m);
+
+  // readInstalledModsFrom must count service lines in the install id
+  const status = {
+    ok: true, installed: true, dir: plan.dir, version: plan.version,
+    mods: plan.mods.map((m) => ({ id: m.manifest.id, version: m.manifest.version, kind: "mod" as const })),
+  } as unknown as TgdStatus;
+  const installed = await readInstalledModsFrom(async () => status, async (path) => {
+    assert.equal(path, `${device.paths.vendor_root}/${plan.dir}/${device.files.index}`);
+    return plan.index;
+  });
+  assert.equal(installed?.dir, plan.dir);
+});
+
+test("service limit is enforced before install and service.run changes the install id", async () => {
+  const bytes = new TextEncoder().encode("#!/bin/sh\n");
+  const sha = await sha256Hex(bytes);
+  const makeSvc = (id: string, run: string, extraBins: string[] = []): BundleMod => ({
+    manifest: validateManifest({
+      schema: 3, sdk: "^1.0.0", id, name: id, version: "1.0.0",
+      platforms: { dt501: "1.3.603" }, summary: "test",
+      build: { bins: Object.fromEntries([run, ...extraBins].map((b) => [b, { src: ["main.c"] }])) },
+      service: { run },
+    }),
+    files: [run, ...extraBins].map((b) => ({ path: `mods/${id}/bin/${b}`, sha256: sha, size: bytes.length, mode: "0755" as const, label: "exec" as const })),
+  });
+  const many = Array.from({ length: device.limits.max_services + 1 }, (_, i) => makeSvc(`svc${i}`, `svc${i}`));
+  const manyBundle: Bundle = {
+    meta: { schema: 2, name: "tinkerglass", version: "0.5.0", sdk: "1.9.0", platform: "dt501", runtime: { files: [] }, mods: many },
+    files: new Map(many.flatMap((m) => m.files.map((f) => [f.path, bytes] as const))),
+    source: "local",
+  };
+  await assert.rejects(
+    makePlan(manyBundle, { mods: many.map((m) => m.manifest.id), bootStart: false }, "01.03.0603", "dt501"),
+    /supervises \d+ at most/,
+  );
+
+  const first = makeSvc("switcher", "one", ["two"]);
+  const second = makeSvc("switcher", "two", ["one"]);
+  const mk = (m: BundleMod): Bundle => ({
+    meta: { schema: 2, name: "tinkerglass", version: "0.5.0", sdk: "1.9.0", platform: "dt501", runtime: { files: [] }, mods: [m] },
+    files: new Map(m.files.map((f) => [f.path, bytes] as const)),
+    source: "local",
+  });
+  const p1 = await makePlan(mk(first), { mods: ["switcher"], bootStart: false }, "01.03.0603", "dt501");
+  const p2 = await makePlan(mk(second), { mods: ["switcher"], bootStart: false }, "01.03.0603", "dt501");
+  assert.notEqual(p1.dir, p2.dir);
 });

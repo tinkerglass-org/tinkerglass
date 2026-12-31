@@ -57,6 +57,7 @@
   let tab = $state<"mods" | "logs" | "more">(hash === "logs" || hash === "more" ? hash : "mods");
   let confirmRemove = $state(false);
   const fwOk = $derived(app.fw?.status === "supported");
+  const headless = $derived(!!app.fw?.headless || s?.session.info?.uiPid === 0);
 
   const openInstall = (screen: "install" | "marketplace") => {
     app.screen = screen;
@@ -103,9 +104,9 @@
             {#if phase === "lost"}The page lost its connection to the goggles (the cable, the USB port,
             or another program took them over). This page picks them up again by itself once
             they are back. If the goggles were switched off and on, click Reconnect.
-            {:else if phase === "running"}Find them in the goggles' menu{app.bootState === "on" ? ", now and after every power-on" : " until you switch the goggles off"}.
-            {:else if phase === "starting"}The goggles' menu is restarting with the mods.
-            {:else}The goggles show their normal menu. Start the mods to use them.{/if}
+            {:else if phase === "running"}{headless ? `Headless services are running${app.bootState === "on" ? ", now and after every power-on" : " until you switch the device off"}.` : `Find them in the goggles' menu${app.bootState === "on" ? ", now and after every power-on" : " until you switch the goggles off"}.`}
+            {:else if phase === "starting"}{headless ? "Starting headless services." : "The goggles' menu is restarting with the mods."}
+            {:else}{headless ? "No mods are running. Start them to run your headless services." : "The goggles show their normal menu. Start the mods to use them."}{/if}
           </p>
         </div>
       </div>
@@ -274,7 +275,7 @@
         <div class="row between">
           <div class="stack tight">
             <h3>Developer mode</h3>
-            <p class="muted small">A root terminal, the goggles' screen with remote buttons, raw status, experimental mods.</p>
+            <p class="muted small">{headless ? "A root terminal, raw status, experimental mods." : "A root terminal, the goggles' screen with remote buttons, raw status, experimental mods."}</p>
           </div>
           <label class="switch"><input type="checkbox" role="switch" checked={app.devMode} disabled={!!app.busy} onchange={(e) => app.setDevMode(e.currentTarget.checked)} /> <span class="small">{app.devMode ? "On" : "Off"}</span></label>
         </div>
@@ -284,7 +285,7 @@
       <SystemStats {info} />
       <div class="card danger-zone">
         <h3>Uninstall</h3>
-        <p class="muted small">Removes tinkerglass from the goggles and brings back their normal menu. Settings and pictures stay unless you remove them too.</p>
+        <p class="muted small">{headless ? "Removes tinkerglass from the device. Settings stay unless you remove them too." : "Removes tinkerglass from the goggles and brings back their normal menu. Settings and pictures stay unless you remove them too."}</p>
         {#if !confirmRemove}
           <div><button class="danger" onclick={() => (confirmRemove = true)} disabled={!!app.busy}><Icon name="trash" size={18} /> Uninstall…</button></div>
         {:else}

@@ -92,7 +92,8 @@
     <span class="small muted mono">tgd {app.status?.tgd} · {app.g?.via === "usb" ? "USB link" : app.dev?.label ?? "ADB"}</span>
   </div>
   <p class="small muted">Installs go to <code>/vendor/tinkerglass</code>, settings and data to
-    <code>/data/tinkerglass</code>. Sessions run in the stock UI's SELinux domain, permissive (connecting switches goggles that booted stock).
+    <code>/data/tinkerglass</code>.
+    {#if app.fw?.headless}Sessions run headless in the device's SELinux domain (<code>sel_services</code>) after switching SELinux permissive (<code>tg dev permissive on</code>).{:else}Sessions run in the stock UI's SELinux domain, permissive (connecting switches goggles that booted stock).{/if}
     <a href={resolve("/app/diagnostics")}>Diagnostics</a></p>
 
   <label class="check small">
@@ -134,10 +135,12 @@
     </div>
   {/if}
 
-  <details bind:open={remoteOpen}>
-    <summary>Remote (screen + buttons)</summary>
-    {#if remoteOpen}<Remote />{/if}
-  </details>
+  {#if !app.fw?.headless}
+    <details bind:open={remoteOpen}>
+      <summary>Remote (screen + buttons)</summary>
+      {#if remoteOpen}<Remote />{/if}
+    </details>
+  {/if}
 
   <details>
     <summary>Root terminal</summary>

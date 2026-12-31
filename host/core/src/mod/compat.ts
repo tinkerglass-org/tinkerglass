@@ -11,15 +11,16 @@ import { join, relative, sep } from "node:path";
 import { lte, major, satisfies, valid } from "semver";
 import { device, firmware, firmwareInfo, platformName, type FlatInstallConfig } from "../contract.ts";
 import { inspectElf, ALLOWED_NEEDED, EM_AARCH64, ET_DYN, type ElfInfo } from "./elf.ts";
-import { preloadPath, modRoot, supportsFirmware, validateManifest, type Manifest } from "./manifest.ts";
+import { preloadPath, modRoot, requiredIds, supportsFirmware, validateManifest, type Manifest } from "./manifest.ts";
 import { readModRelease } from "./release.ts";
 
-export type CompatTarget = "n3" | "g3";
+export const COMPAT_TARGETS = ["n3", "g3", "dt501"] as const;
+export type CompatTarget = (typeof COMPAT_TARGETS)[number];
 
 export interface CompatProfile {
   target: CompatTarget;
   name: string;
-  /** DJI platform ID, e.g. zv300 (N3) or zv902 (G3). */
+  /** DJI platform ID, e.g. zv300 (N3), zv902 (G3) or dt501 (SDR Transmission 2). */
   platform: string;
   /** Formal firmware version, e.g. 01.00.0900. */
   firmware: string;
@@ -29,6 +30,8 @@ export interface CompatProfile {
   enforcing: boolean;
   /** N3 flat layout: flat /vendor/tg_* files and data under /data/tinkerglass/current. */
   flatVendor: boolean;
+  /** No dji_glasses UI: tgd supervises core.link and mod services (dt501). */
+  headless: boolean;
   /** The tinkerglass USB mode is available on this target. */
   usbMode: boolean;
   bootStart: boolean;
@@ -50,6 +53,9 @@ const N3_PLATFORM: string = n3Platform;
 const n3Flat = platforms[N3_PLATFORM].install_flat;
 if (!n3Flat) throw new Error(`contract/firmware.json platform ${N3_PLATFORM} has no install_flat config`);
 const N3_FLAT: FlatInstallConfig = n3Flat;
+const dt501Platform = Object.keys(platforms).find((id) => id === "dt501");
+if (!dt501Platform) throw new Error("contract/firmware.json has no dt501 platform");
+const DT501_PLATFORM: string = dt501Platform;
 
 function platformFirmware(platform: string): string {
   const p = platforms[platform];
@@ -70,8 +76,8 @@ export function getCompatProfile(target: CompatTarget = "n3", firmwareVersion?: 
     const flatVendor = info.flat !== null;
     return {
       target, name: platformName(info.platform), platform: info.platform, firmware: fw, sdk: device.sdk,
-      enforcing: flatVendor, flatVendor,
-      usbMode: !flatVendor, bootStart: info.bootStart,
+      enforcing: flatVendor, flatVendor, headless: info.headless,
+      usbMode: info.usbMode, bootStart: info.bootStart,
       vendorRoot: info.flat?.data_current ?? device.paths.vendor_root,
       dataRoot: device.paths.data_root,
     };
@@ -85,12 +91,24 @@ export function getCompatProfile(target: CompatTarget = "n3", firmwareVersion?: 
     const flatVendor = info.flat !== null;
     return {
       target, name: platformName(info.platform), platform: info.platform, firmware: fw, sdk: device.sdk,
-      enforcing: flatVendor, flatVendor,
-      usbMode: !flatVendor, bootStart: info.bootStart,
+      enforcing: flatVendor, flatVendor, headless: info.headless,
+      usbMode: info.usbMode, bootStart: info.bootStart,
       vendorRoot: device.paths.vendor_root, dataRoot: device.paths.data_root,
     };
   }
-  throw new Error(`unknown compatibility target ${JSON.stringify(target)} (expected n3 or g3)`);
+  if (target === "dt501") {
+    const fw = firmwareVersion ?? platformFirmware(DT501_PLATFORM);
+    if (!Object.hasOwn(platforms[DT501_PLATFORM].firmware, fw))
+      throw new Error(`firmware ${fw} is not ${DT501_PLATFORM} (${platformName(DT501_PLATFORM)})`);
+    const info = firmwareInfo(fw, DT501_PLATFORM);
+    return {
+      target, name: platformName(info.platform), platform: info.platform, firmware: fw, sdk: device.sdk,
+      enforcing: false, flatVendor: false, headless: info.headless,
+      usbMode: info.usbMode, bootStart: info.bootStart,
+      vendorRoot: device.paths.vendor_root, dataRoot: device.paths.data_root,
+    };
+  }
+  throw new Error(`unknown compatibility target ${JSON.stringify(target)} (expected ${COMPAT_TARGETS.join(", ")})`);
 }
 
 export type CompatSeverity = "error" | "warning" | "info";
@@ -243,6 +261,8 @@ const HARDCODED_PATH = new RegExp([
   escapeRe(N3_FLAT.boot_so),
 ].join("|"));
 const SELINUX_TOKEN = new RegExp(`(?<!\\w)${escapeRe(device.paths.dev_mem)}(?!\\w)|\\bsetenforce\\b|\\/sys\\/fs\\/selinux|\\bselinux_state\\b|\\bruncon\\b|\\bsetcon\\s*\\(|\\bdevmem\\b`);
+const DEV_MEM_TOKEN = new RegExp(`(?<!\\w)${escapeRe(device.paths.dev_mem)}(?!\\w)|\\bselinux_state\\b|\\bdevmem\\b`);
+const HEADLESS_UNAVAILABLE_CORES = new Set(["core.display", "core.menu", "core.settings", "core.hub"]);
 const BOOT_TRIGGER = new RegExp(`\\b${escapeRe(device.init.payload_marker)}\\b|${escapeRe(device.files.cache_block)}`);
 const MUTATE_CALL = /\b(?:mkdir|mkdirat|symlink|symlinkat|link|linkat|unlink|unlinkat|rename|renameat|renameat2|chmod|fchmodat|chown|fchownat|lchown|mount|umount|umount2|chcon|lsetxattr|setxattr|removexattr)\s*\(/;
 const OPEN_CALL = /\b(?:open|openat|fopen|freopen|creat)\s*\(/;
@@ -478,6 +498,86 @@ const RULES: CompatRule[] = [
         if (findAscii(a.data, G3_PLATFORM_UP))
           out.push(issue("n3.g3-symbol", "warning", `built file contains a ${G3_PLATFORM_UP} (G3) symbol name; verify N3 (${N3_PLATFORM}) compatibility`,
             { file: a.path, hint: "add a fallback for the N3 symbol name or check dlsym at runtime" }));
+      return out;
+    },
+  },
+  {
+    id: "dt501.headless-ui",
+    title: "Goggles UI or preload feature on headless dt501",
+    description: "dt501 runs headless without dji_glasses, core.display, core.menu, core.settings or core.hub; only build.bins daemons supervised via service.run and core.link are available.",
+    severity: "error",
+    targets: ["dt501"],
+    check(ctx) {
+      const m = ctx.manifest;
+      const out: CompatIssue[] = [];
+      const hint = "use build.bins with service.run and depend on core.link only";
+      if (m.build?.preload)
+        out.push(issue("dt501.headless-ui", "error", "build.preload is unavailable on headless dt501 (no dji_glasses UI process)", { file: "mod.json", hint }));
+      if (m.menu?.length)
+        out.push(issue("dt501.headless-ui", "error", "menu entries are unavailable on headless dt501 (no goggles menu)", { file: "mod.json", hint }));
+      if (m.home !== undefined)
+        out.push(issue("dt501.headless-ui", "error", "home declarations are unavailable on headless dt501 (no goggles console)", { file: "mod.json", hint }));
+      if (m.page !== undefined)
+        out.push(issue("dt501.headless-ui", "error", "page declarations are unavailable on headless dt501 (no goggles console)", { file: "mod.json", hint }));
+      for (const req of requiredIds(m))
+        if (HEADLESS_UNAVAILABLE_CORES.has(req))
+          out.push(issue("dt501.headless-ui", "error", `requires "${req}", which is unavailable on headless dt501`, { file: "mod.json", hint }));
+      return out;
+    },
+  },
+  {
+    id: "dt501.usb-mode",
+    title: "Tinkerglass USB mode usage on dt501",
+    description: "The tinkerglass USB mode is unavailable on dt501 (UVC ADB via the touchscreen), so /dev/usb-ffs endpoints cannot be created or used.",
+    severity: "error",
+    targets: ["dt501"],
+    check(ctx) {
+      const out: CompatIssue[] = scanSources(ctx, USB_MODE_SOURCE).map((hit) =>
+        issue("dt501.usb-mode", "error", "tinkerglass USB mode is unavailable on dt501; /dev/usb-ffs cannot be used", {
+          file: hit.source.path, line: hit.line,
+          hint: "guard or disable USB-dependent code on dt501",
+        }));
+      for (const a of ctx.artifacts)
+        if (findAscii(a.data, "/dev/usb-ffs"))
+          out.push(issue("dt501.usb-mode", "error", "built file contains /dev/usb-ffs (tinkerglass USB mode is unavailable on dt501)", {
+            file: a.path, hint: "guard or disable USB-dependent code on dt501",
+          }));
+      return out;
+    },
+  },
+  {
+    id: "dt501.dev-mem",
+    title: "Kernel-memory / /dev/mem access on dt501",
+    description: "/dev/mem on dt501 serves only non-reserved RAM and cannot reach selinux_state.",
+    severity: "error",
+    targets: ["dt501"],
+    check(ctx) {
+      return scanSources(ctx, DEV_MEM_TOKEN).map((hit) =>
+        issue("dt501.dev-mem", "error", "/dev/mem on dt501 serves only non-reserved RAM and cannot reach selinux_state", {
+          file: hit.source.path, line: hit.line,
+          hint: "remove /dev/mem, devmem and selinux_state access; SELinux is switched from the host via tg dev permissive on",
+        }));
+    },
+  },
+  {
+    id: "dt501.g3-symbol",
+    title: "G3-specific symbol or name",
+    description: `Names containing ${G3_PLATFORM_UP}/${G3_PLATFORM} refer to Goggles 3 (${G3_PLATFORM}) resources or symbols; verify they exist (or have a fallback) on ${DT501_PLATFORM}.`,
+    severity: "warning",
+    targets: ["dt501"],
+    check(ctx) {
+      const out: CompatIssue[] = [];
+      for (const hit of scanSources(ctx, G3_SYMBOL)) {
+        const tokens = uniqueMatches(hit.text, new RegExp(G3_SYMBOL.source, "g"));
+        out.push(issue("dt501.g3-symbol", "warning", `G3-specific name ${tokens.map((t) => JSON.stringify(t)).join(", ")}; verify it exists or falls back on ${DT501_PLATFORM}`, {
+          file: hit.source.path, line: hit.line,
+          hint: `resolve the ${DT501_PLATFORM} symbol name or check the dlsym result and keep a working fallback`,
+        }));
+      }
+      for (const a of ctx.artifacts)
+        if (findAscii(a.data, G3_PLATFORM_UP))
+          out.push(issue("dt501.g3-symbol", "warning", `built file contains a ${G3_PLATFORM_UP} (G3) symbol name; verify ${DT501_PLATFORM} compatibility`,
+            { file: a.path, hint: `add a fallback for the ${DT501_PLATFORM} symbol name or check dlsym at runtime` }));
       return out;
     },
   },

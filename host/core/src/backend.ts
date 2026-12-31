@@ -67,9 +67,23 @@ const versionedBackend: Backend = {
   setClock: async (g, time) => { const t = time(); return g.link.setClock(t.utcMs, t.zoneMin); },
 };
 
+const versionedNoUsbBackend: Backend = {
+  ...versionedBackend,
+  usbMode: false,
+  install: (g, bundle, sel, opts) => install(g, bundle, sel, { ...opts, usbSwitch: false }),
+};
+
+const versionedHeadlessBackend: Backend = {
+  ...versionedNoUsbBackend,
+  uninstall: (g, purge, o) => uninstall(g, purge, { ...o, headless: true }),
+};
+
 /** The backend for this firmware; the versioned one while the firmware is not known. */
 export const backendOf = (fw: FirmwareInfo | null | undefined): Backend =>
-  fw?.installLayout === "vendor_flat" ? flatBackend(fw) : versionedBackend;
+  fw?.installLayout === "vendor_flat" ? flatBackend(fw)
+    : fw?.headless ? versionedHeadlessBackend
+      : fw?.usbMode === false ? versionedNoUsbBackend
+        : versionedBackend;
 
 /** Throws, naming the goggles, when they do not have what a command is about. */
 export function requirePart(fw: FirmwareInfo | null | undefined, part: keyof BackendParts, what: string): void {

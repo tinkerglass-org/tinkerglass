@@ -5,19 +5,20 @@ supported firmware. The [firmware contract](../contract/firmware.json) determine
 what this build supports. The O4 column describes [proposed support](https://github.com/oxyp1e/tinkerglass/blob/54580352ef7a42bbf03ff796253b9d0e5a184f7e/contract/firmware.json) for the
 **air unit**. Pairing goggles with an O4 aircraft does not change their platform.
 
-| Feature | Goggles 3 (`zv902`) | Goggles N3 (`zv300`) | O4 Air Unit (`za530`, proposed) |
-|---|---|---|---|
-| Firmware | `01.00.1600` supported | `01.00.0900` and `01.00.1500` supported | `01.00.0400` proposed, absent from this build |
-| Mod interface | Goggles menu and web app | Goggles menu and web app | Headless services, no goggles menu |
-| Wi-Fi and Bluetooth | Both present | Neither available to mods on the tested unit | Unverified |
-| Display | 1920 × 1080 per eye, up to 100 Hz | Single 1920 × 1080 LCD, up to 60 Hz | No local display |
-| Video output | Shared UI uses a 2048-byte NV12 stride at 1920 pixels | VOP 0, 256-byte row alignment, 2048-byte NV12 stride at 1920 pixels | No goggles video plane |
-| Sound | Piezo buzzer | Piezo buzzer, no speaker or headphone output observed | Unverified |
-| Head tracking | MCU attitude stream through the hub | MCU attitude stream through the hub, also without a drone | No headset |
-| SELinux during a session | Permissive | Permissive on `01.00.1500`, enforcing on `01.00.0900` | Separate domain policy proposed |
-| Install | Versioned directories under `/vendor/tinkerglass` | `01.00.1500`: versioned directories, as on the Goggles 3; `01.00.0900`: flat vendor files and `/data/tinkerglass/current` | Installation proposed |
-| Start at power-on | Optional | Optional, off after installation | Unavailable |
-| tinkerglass USB mode | Available | Available on `01.00.1500`, unavailable on `01.00.0900` | Unverified |
+| Feature | Goggles 3 (`zv902`) | Goggles N3 (`zv300`) | SDR Transmission 2 (`dt501`) | O4 Air Unit (`za530`, proposed) |
+|---|---|---|---|---|
+| Firmware | `01.00.1600` supported | `01.00.0900` and `01.00.1500` supported | `01.03.0603` (`10.00.03.58` / build `35728`) base support | `01.00.0400` proposed, absent from this build |
+| Mod interface | Goggles menu and web app | Goggles menu and web app | Headless services, no goggles menu | Headless services, no goggles menu |
+| Wi-Fi and Bluetooth | Both present | Neither available to mods on the tested unit | Unverified | Unverified |
+| Display | 1920 × 1080 per eye, up to 100 Hz | Single 1920 × 1080 LCD, up to 60 Hz | Touchscreen (`dt501_rx_gui`), no goggles UI hook | No local display |
+| Video output | Shared UI uses a 2048-byte NV12 stride at 1920 pixels | VOP 0, 256-byte row alignment, 2048-byte NV12 stride at 1920 pixels | No goggles video plane | No goggles video plane |
+| Sound | Piezo buzzer | Piezo buzzer, no speaker or headphone output observed | Unverified | Unverified |
+| Head tracking | MCU attitude stream through the hub | MCU attitude stream through the hub, also without a drone | No headset | No headset |
+| SELinux during a session | Permissive | Permissive on `01.00.1500`, enforcing on `01.00.0900` | `sel_services` session domain; enforcing until `tg dev permissive on` (the switch from the root shell: no `/dev/mem` there) | Separate domain policy proposed |
+| Install | Versioned directories under `/vendor/tinkerglass` | `01.00.1500`: versioned directories, as on the Goggles 3; `01.00.0900`: flat vendor files and `/data/tinkerglass/current` | Versioned directories under `/vendor/tinkerglass` | Installation proposed |
+| Start at power-on | Optional | Optional, off after installation | Unavailable (`TG_NO_BOOT_TRIGGER`) | Unavailable |
+| tinkerglass USB mode | Available | Available on `01.00.1500`, unavailable on `01.00.0900` | Unavailable (UVC ADB via touchscreen) | Unverified |
+| Stock `/vendor` root files | None | None | `ueventd.rc` (contract `stock_vendor_root`); the check for other mods skips it by name | — |
 
 On the N3, `01.00.0900` uses `dji_blackbox` to enable ADB and reach `dji_services`. `01.00.1500` rejects
 `dji_blackbox` commands (`status 0xd6`, a path whitelist); there the host enables root ADB

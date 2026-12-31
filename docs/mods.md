@@ -532,13 +532,13 @@ constraints (paths through `h->path()` or the TG_* variables, so it works on bot
 | `tg dev check [mod ...]` | check optional mods in this tree (`mods/*`) against N3 |
 | `tg dev check --dir=<mod checkout>` | check a standalone checkout: `mod.json` and its C/C++ sources (test directories are skipped) |
 | `tg dev check --release=<tinkerglass-mod.zip>` | check a built release archive: manifest plus ELF architecture, dependencies, exports and embedded SDK |
-| `tg dev check --target=g3 ...` | use the G3 profile instead of N3 (`--firmware=<version>` overrides its firmware version, e.g. `--firmware=01.00.0900` for the older N3 constraints) |
+| `tg dev check --target=g3\|dt501 ...` | use the G3 or SDR Transmission 2 (`dt501`) profile instead of N3 (`--firmware=<version>` overrides its firmware version, e.g. `--firmware=01.00.0900` for the older N3 constraints) |
 | `tg dev check --strict ...` | make warnings fail too; add `--json` for CI |
 | `tg dev check --list-rules` | print the rule catalogue |
 
 It is also a library in [`host/core/src/mod/compat.ts`](../host/core/src/mod/compat.ts):
 `checkModDir(dir, opts)`, `checkRelease(zip, opts)`, `checkManifest(manifest, opts)`,
-`getCompatProfile("n3" | "g3")` and `COMPAT_RULES`. A rule is an entry in `COMPAT_RULES` with a
+`getCompatProfile("n3" | "g3" | "dt501")` and `COMPAT_RULES`. A rule is an entry in `COMPAT_RULES` with a
 stable `id`, a `severity`, optional `targets` and `check(ctx)`, returning issues with a file/line
 where available. `contract/device.json` and `contract/firmware.json` remain the source of the
 paths, platform IDs and install layout the profile is built from.
@@ -558,6 +558,10 @@ Errors fail the check; warnings fail only with `--strict`:
 | `n3.data-exec` | warning on N3 `01.00.0900` | `exec*`/`system`/`popen`/`dlopen` together with a run/data/files path; `/data` is not executable by `dji_services` while SELinux is enforcing |
 | `n3.usb-mode` | error on N3 `01.00.0900` | `/dev/usb-ffs`, `sys.usb.config` or `TG_USB_*` (tinkerglass USB mode is unavailable on N3 `01.00.0900`; `01.00.1500` has it) |
 | `n3.g3-symbol` | warning | `ZV902`/`zv902` names that may not exist on N3 (`zv300`) |
+| `dt501.headless-ui` | error | `build.preload`, `menu`, `home`, `page`, or `requires` on `core.display`/`core.menu`/`core.settings`/`core.hub` (unavailable on headless `dt501`) |
+| `dt501.usb-mode` | error | `/dev/usb-ffs`, `sys.usb.config` or `TG_USB_*` (tinkerglass USB mode is unavailable on `dt501`) |
+| `dt501.dev-mem` | error | `/dev/mem`, `devmem` or `selinux_state` (on `dt501`, `/dev/mem` serves only non-reserved RAM) |
+| `dt501.g3-symbol` | warning | `ZV902`/`zv902` names that may not exist on `dt501` |
 | `artifact.missing` | error | a preload or binary declared in `build` is missing from a release |
 | `artifact.elf` | error | not a valid 64-bit AArch64 shared object/PIE ELF |
 | `artifact.elf-needed` | error | DT_NEEDED outside `libc.so`, `libdl.so`, `libm.so`, `liblog.so` |

@@ -39,6 +39,8 @@
 #define TG_PATH_SHELL "/system/bin/sh"
 #define TG_PATH_INPUT_DIR "/dev/input"
 #define TG_PATH_DEV_MEM "/dev/mem"
+#define TG_PATH_SELINUX_ENFORCE "/sys/fs/selinux/enforce"
+#define TG_PATH_CORE_PATTERN "/proc/sys/kernel/core_pattern"
 #define TG_PATH_LEGACY_DATA_ROOT "/data/vendor/tinkerglass"
 #define TG_PATH_ANALOG_DIR "/data/tinkerglass/data/analog"
 #define TG_PATH_RADIO_RESET "/sys/class/gpio/gpio0/value"
@@ -163,6 +165,7 @@
 #define TG_LIMIT_STOP_TIMEOUT_MS 5000
 #define TG_LIMIT_MAX_FILES 512
 #define TG_LIMIT_MAX_PATH 200
+#define TG_LIMIT_MAX_SERVICES 8
 #define TG_LIMIT_ARCHIVE_BYTES 33554432
 #define TG_LIMIT_SCREENCAP_SCALES_COUNT 3
 #define TG_LIMIT_SCREENCAP_SCALES { 1, 2, 4 }

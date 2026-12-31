@@ -122,7 +122,7 @@ export const flatBackend = (fw: FirmwareInfo): Backend => {
       opts.step?.("check");
       const plan = await makePlan(bundle, selection, fw.version, fw.platform);
       await opts.preflight?.();
-      await assertNoOtherMods(dev(c));
+      await assertNoOtherMods(dev(c), fw.platform);
       const before = await c.status();
       return withService(opts, "installing", async (run) => {
         opts.step?.("prepare");

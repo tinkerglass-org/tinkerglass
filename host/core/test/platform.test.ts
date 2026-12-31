@@ -203,3 +203,31 @@ test("a source's requires may name platforms; only those need the mod, and archi
   const plain = { ...source, requires: { network: "^0.3.0" } };
   assert.equal(validateManifest(plain), plain);
 });
+
+test("SDR Transmission 2 (dt501) resolves from eagle4_dt501, build and incremental", async () => {
+  assert.equal(detectPlatform("eagle4_dt501"), "dt501");
+  const sdr = firmwareInfo("01.03.0603", "dt501");
+  assert.equal(sdr.platform, "dt501");
+  assert.equal(sdr.status, "supported");
+  assert.equal(sdr.latest, "01.03.0603");
+  assert.equal(sdr.headless, true);
+  assert.equal(sdr.usbMode, false);
+  assert.equal(sdr.bootStart, false);
+  assert.equal(sdr.adbCmdId, null);
+  assert.deepEqual(sdr.scanCmdIds, []);
+  assert.deepEqual(sdr.selinuxState, []);
+  assert.match(sdr.adbManual ?? "", /UVC/);
+  assert.equal(firmwareFromBuild("10.00.03.58", "dt501"), "01.03.0603");
+  assert.equal(firmwareFromBuild("10.00.03.58", "zv902"), null);
+  assert.equal(firmwareFromIncremental("35728", "dt501"), "01.03.0603");
+  assert.equal(firmwareFromIncremental("35728", "zv300"), null);
+
+  const dev = mockDevice({ "ro.product.device": "eagle4_dt501", "ro.dji.build.version": "10.00.03.58" });
+  await connected(dev);
+  assert.deepEqual(
+    [dev.firmware?.platform, dev.firmware?.version, dev.firmware?.status, dev.firmware?.headless, dev.firmware?.bootStart],
+    ["dt501", "01.03.0603", "supported", true, false],
+  );
+  assert.equal(installsEnforcing(dev.firmware), false);
+  assert.match(stayedEnforcing(sdr), /tg dev permissive on/);
+});

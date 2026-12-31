@@ -49,7 +49,7 @@
     <strong>Making sure the mods stay up</strong>
     <span class="time" bind:this={time}>{left ? `about ${left} left` : "estimating…"}</span>
     <span class="bar-s"><span style="width: {Math.round(fraction * 100)}%"></span></span>
-    <span class="why">The buttons unlock when this is done. If a mod crashes before then, {app.op?.kind === "update" || app.op?.kind === "downgrade" ? "the previous version comes back by itself" : "the goggles go back to their normal menu"}.</span>
+    <span class="why">The buttons unlock when this is done. If a mod crashes before then, {app.op?.kind === "update" || app.op?.kind === "downgrade" ? "the previous version comes back by itself" : app.fw?.headless ? "the headless session stops" : "the goggles go back to their normal menu"}.</span>
   </div>
 {:else if tl && est}
   <div class="working card" class:compact aria-busy="true" bind:this={card}>
@@ -73,7 +73,7 @@
           <!-- the one dangerous write, in the line the caution always has: nothing appears to
                push the steps down (the compact card has no such line, so it gets a note) -->
           <p class="small caution" class:warn={est.writing} role={est.writing ? "status" : undefined}>
-            {#if est.writing}<strong>Writing to the goggles now.</strong> {WRITE_WARN}{:else}<span class="muted">Keep the goggles plugged in. Their screen goes dark for a moment while the menu restarts.</span>{/if}
+            {#if est.writing}<strong>Writing to the goggles now.</strong> {WRITE_WARN}{:else if app.fw?.headless}<span class="muted">Keep the device plugged in while the headless session starts.</span>{:else}<span class="muted">Keep the goggles plugged in. Their screen goes dark for a moment while the menu restarts.</span>{/if}
           </p>
         {/if}
       </div>

@@ -5,7 +5,7 @@
 import { readFileSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
 import {
-  COMPAT_RULES, checkModDir, checkRelease, discoverModDirs, getCompatProfile,
+  COMPAT_RULES, COMPAT_TARGETS, checkModDir, checkRelease, discoverModDirs, getCompatProfile,
   relativeModPath, type CompatReport, type CompatTarget,
 } from "../../core/src/mod/compat.ts";
 import { Option } from "commander";
@@ -44,11 +44,11 @@ function reportText(label: string, r: CompatReport): string {
 
 interface CheckOpts { dir?: string; release?: string; target: CompatTarget; firmware?: string; strict?: boolean; listRules?: boolean }
 
-dev.command("check").description("check mods for N3 (or G3) compatibility: manifest platform/SDK ranges, N3 source hazards and built ELF artifacts; static, no device or NDK needed")
+dev.command("check").description("check mods for N3, G3 or dt501 compatibility: manifest platform/SDK ranges, platform source hazards and built ELF artifacts; static, no device or NDK needed")
   .argument("[mod...]", "mods of this tree to check (default: all optional mods)")
   .addOption(new Option("--dir <checkout>", "check this mod checkout").conflicts("release"))
   .addOption(new Option("--release <zip>", "check this tinkerglass-mod.zip archive").conflicts("dir"))
-  .addOption(new Option("--target <target>", "compatibility profile").choices(["n3", "g3"]).default("n3"))
+  .addOption(new Option("--target <target>", "compatibility profile").choices([...COMPAT_TARGETS]).default("n3"))
   .option("--firmware <ver>", "firmware version of the profile, e.g. 01.00.0900")
   .option("--strict", "a warning fails too")
   .option("--list-rules", "list the compatibility rules and exit")
@@ -56,7 +56,7 @@ dev.command("check").description("check mods for N3 (or G3) compatibility: manif
     if (opts.listRules) {
       const rules = COMPAT_RULES.map((r) => ({
         id: r.id, title: r.title, description: r.description, severity: r.severity,
-        targets: r.targets ?? (["n3", "g3"] as CompatTarget[]),
+        targets: r.targets ?? [...COMPAT_TARGETS],
       }));
       out(rulesText(), { ok: true, rules });
       return 0;

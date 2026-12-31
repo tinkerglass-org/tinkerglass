@@ -35,10 +35,11 @@ static long core_tmo(const char *env, long dflt) {
 #define STOP_MS TG_LIMIT_HUB_STOP_MS
 #endif
 
-static void core_setup(tgd_core *c, const char *name, const char *file, int imu_stopper, int pass_dir,
-                       const char *version_dir, const idx_t *x) {
+static void core_setup(tgd_core *c, const char *name, const char *mod_id, const char *file,
+                       int imu_stopper, int pass_dir, const char *version_dir, const idx_t *x) {
     memset(c, 0, sizeof *c);
-    c->name = name;
+    snprintf(c->name, sizeof c->name, "%s", name);
+    if (mod_id) snprintf(c->mod_id, sizeof c->mod_id, "%s", mod_id);
     c->imu_stopper = imu_stopper;
     const char *base = strrchr(file, '/');
 #ifdef TG_FLAT
@@ -59,24 +60,52 @@ static void core_setup(tgd_core *c, const char *name, const char *file, int imu_
 }
 
 void cores_setup(tgd_cores *s, const char *version_dir, const idx_t *x) {
-    core_setup(&s->c[0], "hub", TG_FILE_HUB, 1, 0, version_dir, x);
+    memset(s, 0, sizeof *s);
+    core_setup(&s->c[0], "hub", NULL, TG_FILE_HUB, 1, 0, version_dir, x);
     /* the link reads the version's menu file (the apps it may start) */
-    core_setup(&s->c[1], "link", TG_FILE_LINK, 0, 1, version_dir, x);
+    core_setup(&s->c[1], "link", NULL, TG_FILE_LINK, 0, 1, version_dir, x);
 #ifdef TG_FLAT
     s->c[1].enabled = 0;     /* it serves the link interfaces of our USB mode, which the N3 does not have */
 #endif
+    s->n = 2;
+    for (int i = 0; i < x->nservices && s->n < TGD_CORES; i++) {
+        /* the hub and the link run above, with their arguments: a second copy would only fail */
+        if (!strcmp(x->services[i].path, TG_FILE_HUB) || !strcmp(x->services[i].path, TG_FILE_LINK)) {
+            tgc_log('W', "tgd", "%s: service %s is a core process; not started twice", x->services[i].id, x->services[i].path);
+            continue;
+        }
+        core_setup(&s->c[s->n], x->services[i].id, x->services[i].id, x->services[i].path,
+                   0, 0, version_dir, x);
+        s->n++;
+    }
 }
 
-static pid_t spawn(const char *path, const char *argv0, const char *arg) {
+static pid_t spawn(const tgd_core *c, const char *arg_override) {
+    const char *arg = arg_override ? arg_override : c->arg;
     pid_t pid = fork();
     if (pid != 0) return pid;
     signal(SIGTERM, SIG_DFL);
     signal(SIGPIPE, SIG_DFL);
     unsetenv("LD_PRELOAD");
+    if (c->mod_id[0]) {
+        const char *d = strncmp(c->mod_id, "core.", 5) == 0 ? c->mod_id + 5 : c->mod_id;
+        char run_root[TGC_PATH_MAX], run_dir[TGC_PATH_MAX], data_dir[TGC_PATH_MAX];
+        char conf[TGC_PATH_MAX], cfg[TGC_PATH_MAX];
+        tgc_path(run_root, sizeof run_root, TG_PATH_RUN);
+        tgc_join(run_dir, sizeof run_dir, TG_PATH_RUN, d);
+        tgc_join(data_dir, sizeof data_dir, TG_PATH_DATA, d);
+        snprintf(conf, sizeof conf, "%s.conf", c->mod_id);
+        tgc_join(cfg, sizeof cfg, TG_PATH_CONFIG, conf);
+        setenv("TG_MOD_ID", c->mod_id, 1);
+        setenv("TG_RUN_ROOT", run_root, 1);
+        setenv("TG_RUN_DIR", run_dir, 1);
+        setenv("TG_DATA_DIR", data_dir, 1);
+        setenv("TG_CONFIG_FILE", cfg, 1);
+    }
     /* never on tgd's stdout: that is the JSON channel of a foreground `tgd start` */
     int nul = open("/dev/null", O_RDWR);
     if (nul >= 0) { dup2(nul, 0); dup2(nul, 1); dup2(nul, 2); if (nul > 2) close(nul); }
-    execl(path, argv0, arg && *arg ? arg : (char *)NULL, (char *)NULL);
+    execl(c->path, c->argv0, arg && *arg ? arg : (char *)NULL, (char *)NULL);
     _exit(127);
 }
 
@@ -97,10 +126,11 @@ static void core_poll(tgd_core *c) {
         tgc_log('W', "tgd", "%s %s after %ld ms; restarting in %ld ms", c->name, why, ran, c->backoff_ms);
         c->backoff_ms = c->backoff_ms * 2 > TG_LIMIT_HUB_RESTART_MAX_MS ? TG_LIMIT_HUB_RESTART_MAX_MS : c->backoff_ms * 2;
         c->pid = 0;
+        c->term_at = 0;
         return;
     }
     if (now < c->next) return;
-    c->pid = spawn(c->path, c->argv0, c->arg);
+    c->pid = spawn(c, NULL);
     if (c->pid < 0) {
         tgc_log('E', "tgd", "%s: fork failed: %s", c->name, strerror(errno));
         c->pid = 0;
@@ -108,13 +138,14 @@ static void core_poll(tgd_core *c) {
         return;
     }
     c->started = now;
+    c->term_at = 0;
     tgc_log('I', "tgd", "%s started (pid %d)", c->name, (int)c->pid);
 }
 
 static void core_term(tgd_core *c) {
     if (!c->enabled && !c->pid) return;
     c->enabled = 0;                            /* no restarts from here on */
-    if (c->pid > 0) {
+    if (c->pid > 0 && !c->term_at) {
         kill(c->pid, SIGTERM);
         c->term_at = tgc_mono_ms();
     }
@@ -140,33 +171,84 @@ static void core_finish(tgd_core *c) {
         else
             tgc_log('I', "tgd", "%s stopped", c->name);
         c->pid = 0;
+        c->term_at = 0;
     }
     if (!c->imu_stopper) return;
     char p[TGC_PATH_MAX];
     tgc_join(p, sizeof p, TG_PATH_RUN, TG_FILE_HUB_IMU_ON);
     if (!tgc_exists(p) || !tgc_exists(c->path)) return;
     tgc_log('W', "tgd", "the hub left the MCU attitude stream marked on: running its stopper");
-    pid_t s = spawn(c->path, c->argv0, "-Z");
+    pid_t s = spawn(c, "-Z");
     if (s < 0) return;
     if (reap_by(s, tgc_mono_ms() + TG_LIMIT_HUB_STOPPER_MS))
         tgc_log('E', "tgd", "hub stopper hung, killed");
 }
 
 void cores_poll(tgd_cores *s) {
-    for (int i = 0; i < TGD_CORES; i++) core_poll(&s->c[i]);
+    for (int i = 0; i < s->n; i++) core_poll(&s->c[i]);
 }
 
 void cores_term_link(tgd_cores *s) { core_term(&s->c[1]); }
 
 /* The link first: it may be starting an app through the menu, which is about to stop. */
 void cores_term(tgd_cores *s) {
-    for (int i = TGD_CORES - 1; i >= 0; i--) core_term(&s->c[i]);
+    for (int i = s->n - 1; i >= 0; i--) core_term(&s->c[i]);
 }
 
 void cores_finish(tgd_cores *s) {
-    for (int i = TGD_CORES - 1; i >= 0; i--) core_finish(&s->c[i]);
+    for (int i = s->n - 1; i >= 0; i--) core_finish(&s->c[i]);
 }
 
-int cores_is_core(const char *base) {
-    return !strcmp(base, strrchr("/" TG_FILE_HUB, '/') + 1) || !strcmp(base, strrchr("/" TG_FILE_LINK, '/') + 1);
+void cores_restart_services(tgd_cores *s) {
+    int had[TGD_CORES] = {0};
+    for (int i = s->n - 1; i >= 2; i--) {
+        had[i] = s->c[i].enabled;
+        core_term(&s->c[i]);
+    }
+    for (int i = s->n - 1; i >= 2; i--) {
+        core_finish(&s->c[i]);
+        if (had[i]) {
+            s->c[i].enabled = 1;
+            s->c[i].next = 0;
+            s->c[i].term_at = 0;
+            s->c[i].backoff_ms = RESTART_MIN_MS;
+        }
+    }
+}
+
+/* Non-reaping liveness check: kill(pid, 0) succeeds for an unreaped zombie child,
+ * whereas waitid(WNOWAIT) reports an exited child without consuming its wait status. */
+static int core_alive(pid_t pid) {
+    if (pid <= 0 || kill(pid, 0) != 0) return 0;
+    siginfo_t si;
+    memset(&si, 0, sizeof si);
+    if (waitid(P_PID, (id_t)pid, &si, WEXITED | WNOHANG | WNOWAIT) != 0) return 0;
+    return si.si_pid == 0;
+}
+
+int cores_healthy(const tgd_cores *s, char *report, size_t n) {
+    int enabled = 0, ok = 1;
+    size_t off = (size_t)snprintf(report, n, "headless");
+    for (int i = 0; i < s->n; i++) {
+        const tgd_core *c = &s->c[i];
+        if (!c->enabled) continue;
+        enabled++;
+        int alive = core_alive(c->pid);
+        if (!alive) ok = 0;
+        if (off < n) off += (size_t)snprintf(report + off, n - off, " %s=%s", c->name, alive ? "running" : "down");
+    }
+    if (!enabled) {
+        if (off < n) snprintf(report + off, n - off, " (nothing to supervise)");
+        return 0;
+    }
+    return ok;
+}
+
+int cores_is_core(const tgd_cores *s, pid_t pid, const char *base) {
+    if (!strcmp(base, strrchr("/" TG_FILE_HUB, '/') + 1) || !strcmp(base, strrchr("/" TG_FILE_LINK, '/') + 1))
+        return 1;
+    /* match only the supervised PID: another process running the same executable (e.g. a menu entry) stops with stop_apps */
+    for (int i = 2; s && i < s->n; i++)
+        if (s->c[i].pid > 0 && s->c[i].pid == pid) return 1;
+    return 0;
 }

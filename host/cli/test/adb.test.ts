@@ -111,7 +111,7 @@ test("permissive lives under tg dev permissive with on/off/status and bundle opt
   assert.equal((await runCli("permissive")).code, 2);
   const help = await runCli("dev", "permissive", "--help");
   assert.equal(help.code, 0);
-  for (const token of ["on", "off", "status", "--serial", "--bundle", "--pr"]) {
+  for (const token of ["on", "off", "status", "self-test", "--serial", "--bundle", "--pr"]) {
     assert.ok(help.text.includes(token), `missing ${token} in:\n${help.text}`);
   }
   assert.equal((await runCli("dev", "permissive", "bogus")).code, 1);

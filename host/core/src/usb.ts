@@ -3,7 +3,7 @@
 // WebUSB client). Works with navigator.usb in the browser and with the `usb`
 // package's WebUSB implementation in Node. Sends the firmware's known cmd_id
 // only; the 0x60–0x6F scan of unknown commands needs allowScan (Developer mode).
-import { detectPlatform, device as contract, firmwareInfo, targetPlatform, type FirmwareInfo, type BlackboxConfig } from "./contract.ts";
+import { detectPlatform, device as contract, firmwareInfo, platformName, targetPlatform, type FirmwareInfo, type BlackboxConfig } from "./contract.ts";
 import { DUML_PORTS, enablePlan, parseHandshake, type DumlPort } from "./duml.ts";
 import {
   BLACKBOX_REJECTED, BlackboxRejected, blackboxStatusExchange, makeBlackboxServiceRunner,
@@ -439,7 +439,9 @@ async function enableOverWms(
 ): Promise<number> {
   if (fw.adbCmdId === null) {
     await closeQuietly(d);
-    throw new Error(`enabling ADB over DUML is not supported on ${fw.platform}`);
+    throw new Error(fw.adbManual
+      ? `enabling ADB over DUML is not supported on ${platformName(fw.platform)}: enable ${fw.adbManual}`
+      : `enabling ADB over DUML is not supported on ${fw.platform}`);
   }
 
   const plan = enablePlan(fw.adbCmdId, opts.allowScan ? fw.scanCmdIds : []);

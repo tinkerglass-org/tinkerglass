@@ -398,3 +398,86 @@ test("repo optional mods report the expected N3 findings", () => {
   assert.equal(background.ok, true, JSON.stringify(background.issues));
   assert.deepEqual(ruleIds(background), []);
 });
+
+test("dt501 compatibility profile comes from the contract", () => {
+  const dt = getCompatProfile("dt501");
+  assert.equal(dt.platform, "dt501");
+  assert.equal(dt.firmware, "01.03.0603");
+  assert.equal(dt.enforcing, false);
+  assert.equal(dt.flatVendor, false);
+  assert.equal(dt.headless, true);
+  assert.equal(dt.usbMode, false);
+  assert.equal(dt.bootStart, false);
+  assert.throws(() => getCompatProfile("dt501", "01.00.0900"), /not dt501/);
+  assert.ok(COMPAT_RULES.some((r) => r.id === "dt501.headless-ui" && r.severity === "error"));
+});
+
+test("dt501 rules accept a headless service mod and flag UI, USB, /dev/mem and G3 symbols", async () => {
+  const svcManifest = (extra: Record<string, unknown> = {}): Manifest => validateManifest({
+    schema: 3, sdk: "^1.0.0", id: "demo_svc", name: "Demo Service", version: "1.0.0", summary: "test",
+    platforms: { dt501: "1.3.603" },
+    requires: { "core.link": "^1.0.0" },
+    build: { bins: { svc: { src: ["svc.c"] } } },
+    service: { run: "svc" },
+    ...extra,
+  });
+
+  const clean = checkManifest(svcManifest(), { target: "dt501" });
+  assert.equal(clean.ok, true, JSON.stringify(clean.issues));
+  assert.deepEqual(ruleIds(clean), []);
+
+  const uiManifest = svcManifest({
+    requires: { "core.menu": "^1.0.0", "core.hub": "^1.0.0" },
+    build: { preload: { src: ["main.c"] }, bins: { svc: { src: ["svc.c"] } } },
+    menu: [{ label: "Demo", run: "svc" }],
+    home: { glyph: "settings", idle: "Off" },
+    page: { status: true },
+  });
+  const uiReport = checkManifest(uiManifest, { target: "dt501" });
+  assert.equal(uiReport.ok, false);
+  const uiIssues = byRule(uiReport, "dt501.headless-ui");
+  assert.equal(uiIssues.length, 6);
+  assert.ok(uiIssues.every((i) => i.file === "mod.json" && i.severity === "error"));
+
+  const dir = mkdtempSync(join(tmpdir(), "tg-compat-dt501-"));
+  try {
+    writeFileSync(join(dir, "mod.json"), JSON.stringify(svcManifest()));
+    writeFileSync(join(dir, "svc.c"), [
+      "#include <fcntl.h>",
+      "const char *g3 = \"ZV902Resources_GetBackgroundExternalBitmap\";",
+      "int main(void) {",
+      "  int a = open(\"/dev/usb-ffs/tgv/ep1\", O_RDWR);",
+      "  int b = open(\"/dev/mem\", O_RDONLY);",
+      "  return a + b;",
+      "}",
+    ].join("\n"));
+    const srcReport = checkModDir(dir, { target: "dt501" });
+    assert.equal(srcReport.ok, false);
+    assert.equal(byRule(srcReport, "dt501.usb-mode").length, 1);
+    assert.equal(byRule(srcReport, "dt501.dev-mem").length, 1);
+    assert.equal(byRule(srcReport, "dt501.g3-symbol").length, 1);
+    assert.ok(!srcReport.issues.some((i) => i.rule.startsWith("n3.")), "N3-only rules do not run for dt501");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+
+  const goodZip = await releaseZip(svcManifest(), [{ path: "mods/demo_svc/bin/svc", data: makeElf({ exports: {} }), mode: "0755", label: "exec" }]);
+  const goodRel = await checkRelease(goodZip, { target: "dt501" });
+  assert.equal(goodRel.ok, true, JSON.stringify(goodRel.issues));
+  assert.deepEqual(ruleIds(goodRel), ["check.source-scan-skipped"]);
+
+  const badBin = makeElf({ exports: { usb: "/dev/usb-ffs/tgv/ep1", g3: "ZV902Resources_GetBackgroundExternalBitmap" } });
+  const badZip = await releaseZip(svcManifest(), [{ path: "mods/demo_svc/bin/svc", data: badBin, mode: "0755", label: "exec" }]);
+  const badRel = await checkRelease(badZip, { target: "dt501" });
+  assert.equal(badRel.ok, false);
+  assert.ok(byRule(badRel, "dt501.usb-mode").some((i) => i.file === "mods/demo_svc/bin/svc"));
+  assert.ok(byRule(badRel, "dt501.g3-symbol").some((i) => i.file === "mods/demo_svc/bin/svc"));
+
+  const legacyHub = validateManifest({
+    schema: 2, id: "legacy_hub", name: "Legacy Hub", version: "1.0.0", summary: "test",
+    requires: ["core.hub"], build: { bins: { svc: { src: ["svc.c"] } } },
+  });
+  const legacyReport = checkManifest(legacyHub, { target: "dt501" });
+  assert.equal(legacyReport.ok, false);
+  assert.ok(byRule(legacyReport, "dt501.headless-ui").some((i) => /requires "core\.hub"/.test(i.message)));
+});

@@ -204,6 +204,10 @@ int tgd_arm(int on, char *err, size_t n) {
         tgc_log('I', "tgd", "boot start disarmed");
         return 0;
     }
+#ifdef TG_NO_BOOT_TRIGGER
+    snprintf(err, n, "start at power-on is not supported on this platform");
+    return -1;
+#endif
     char rc[TGC_PATH_MAX];
     P(rc, TG_PATH_BOOT_RC);
     if (!tgc_exists(rc)) { snprintf(err, n, "boot start is not installed (%s is missing): reinstall", TG_PATH_BOOT_RC); return -1; }
@@ -255,6 +259,9 @@ static int stock_wait_ms(void) {
  * within a few seconds */
 int tgd_stop_to_stock(void) {
     if (tgd_session_stop(TGD_STOP_WAIT_MS) < 0) return -1;
+#ifdef TG_HEADLESS
+    return 0;
+#endif
     char st[32];
     plat_service_state(TG_INIT_UI_SERVICE, st, sizeof st);
     if (strcmp(st, "running")) plat_service(TG_INIT_UI_SERVICE, 1);
@@ -270,7 +277,11 @@ static int cmd_stop(void) {
     int was = tgc_session_running(), rc = tgd_stop_to_stock();
     if (rc < 0) return tgd_fail("session did not stop");
     if (rc > 0) { tgd_fail("stopped, but the stock UI does not run (init did not start it)"); return 3; }
+#ifdef TG_HEADLESS
+    return ok(was ? "stopped" : "no session was running");
+#else
     return ok(was ? "stopped; the stock UI is back" : "no session was running");
+#endif
 }
 
 /* ---- power: the session reboots or powers off, a shell may not ----------------------------- */

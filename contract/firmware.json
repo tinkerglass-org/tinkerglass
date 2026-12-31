@@ -118,6 +118,51 @@
           "boot_start_note": "the stock upgrade_test saved-command hook in /cache/upgrade_test, as on the Goggles 3, with a second rc that loads the permissive policy ($comment_selinux)"
         }
       }
+    },
+    "dt501": {
+      "name": "DJI SDR Transmission 2",
+      "short": "SDR2",
+      "latest": "01.03.0603",
+      "headless": true,
+      "usb_mode": false,
+      "stock_vendor_root": ["ueventd.rc"],
+      "adb_manual": "Settings -> USB mode -> UVC / webcam on the touchscreen",
+      "$comment_selinux": "/dev/mem serves only non-reserved RAM here, so selinux_state is out of reach and the switch to permissive is selinux_switch's (verified on a live unit, fw 01.03.0603, 2026-12-24).",
+      "selinux_state": [],
+      "selinux_switch": {
+        "method": "core_pattern",
+        "$comment": "From the root ADB shell (su:s0, which may not write selinux_enforce): a FIFO in a new directory under flow_dir whose file name is a shell line, then a restart of service; the daemon's start-up scan runs system(\"rm -rf <dir>/<name>\") on the FIFO as sel_services, which may write core_pattern (device.json paths). What it writes is a helper line that the kernel runs as u:r:kernel:s0 at the next crash: the only writer of selinux_enforce. Runtime only: a reboot enforces again. su writes the payload, the core_pattern snapshot and the helper's input to stage_dir; helper is toybox for dd and cp (its setenforce needs /proc, which the kernel domain may not read).",
+        "service": "dji_blackbox_v2",
+        "flow_dir": "/blackbox/system/data_flow_folder",
+        "stage_dir": "/factory_data/camera",
+        "helper": "/system/bin/toybox",
+        "payload_wait_ms": 20000
+      },
+      "adb_cmd_id": null,
+      "scan_cmd_ids": [],
+      "labels": {
+        "exec": "u:object_r:sel_services_exec:s0"
+      },
+      "init": {
+        "session_domain": "u:r:sel_services:s0",
+        "ui_service": "dt501_rx_gui"
+      },
+      "paths": {
+        "radio_reset": "/sys/class/gpio/gpio84/value",
+        "radio_power_1": "/sys/class/gpio/gpio6/value",
+        "radio_usb_switch": "/sys/class/gpio/gpio113/value",
+        "radio_console": "/dev/ttyS3",
+        "radio_firmware_set": "/vendor/modem_firmware/sparrow2/dt501_rx"
+      },
+      "firmware": {
+        "01.03.0603": {
+          "status": "supported",
+          "build": "10.00.03.58",
+          "incremental": "35728",
+          "boot_start": false,
+          "boot_start_note": "boot start on Eagle4 (DT501) is not yet validated on hardware"
+        }
+      }
     }
   }
 }
