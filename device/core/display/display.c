@@ -381,12 +381,16 @@ static void lease_line(char *b, size_t n) {
     if (fd >= 0) { ssize_t r = pread(fd, b, n - 1, 0); if (r > 0) b[r] = 0; close(fd); }
 }
 
+#define LEASE_LINE 512          /* docs/mods.md: a line is shorter */
+static aircraft_last g_aircraft_last;
+
 /* The lease: -1 when no app holds it, else its GUI alpha (0..255); its keys go to g_claim.
  * A line is "<pid> [alpha=N] [keys=C,C...] [aircraft=close]"; anything else in it is ignored. */
 static int lease_read(void) {
     if (!lock_held(g_hide, "gui_hide")) return -1;
-    char b[160];
+    char b[LEASE_LINE];
     lease_line(b, sizeof b);
+    if (b[0]) aircraft_seen(&g_aircraft_last, b);
     int alpha = 0;
     const char *a = strstr(b, "alpha=");
     if (a) { alpha = atoi(a + 6); if (alpha < 0) alpha = 0; if (alpha > 255) alpha = 255; }
@@ -409,12 +413,11 @@ static int lease_read(void) {
 /* ---- an aircraft connects (aircraft.h) ------------------------------------- */
 
 static void aircraft_coming(void) {
-    if (!lock_held(g_hide, NULL)) return;       /* NULL: the worker removes stale files */
-    char b[160];
-    lease_line(b, sizeof b);
+    char b[LEASE_LINE] = "";
+    if (lock_held(g_hide, NULL)) lease_line(b, sizeof b);       /* NULL: the worker removes stale files */
     pid_t pid;
     int ms;
-    switch (aircraft_clear(b, TG_LIMIT_AIRCRAFT_WAIT_MS, &pid, &ms)) {
+    switch (aircraft_clear(b, &g_aircraft_last, TG_LIMIT_AIRCRAFT_CLOSING_MS, TG_LIMIT_AIRCRAFT_WAIT_MS, &pid, &ms)) {
     case 1: TG_LOG(H, TG_INFO, "aircraft: the app in front (pid %d) ended after %d ms", (int)pid, ms); break;
     case 0: TG_LOG(H, TG_WARN, "aircraft: the app in front (pid %d) still runs after %d ms, the picture may stay black", (int)pid, ms); break;
     case -1: TG_LOG(H, TG_WARN, "aircraft: the app in front (pid %d) cannot be asked to end: %s", (int)pid, strerror(errno)); break;

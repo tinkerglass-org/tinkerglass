@@ -72,5 +72,30 @@ test("an app that shows the UI goes on, unless its line asks to be closed", asyn
 test("a line without a pid, or with one no app can have, asks nobody; an app already gone is not waited for", () => {
   for (const line of ["", "\n", "alpha=0", "0\n", "1\n", "-1\n"])
     assert.match(execFileSync(BIN, [line, "300"], { encoding: "utf8" }), /^-2 0 0$/m, JSON.stringify(line));
-  assert.match(execFileSync(BIN, ["4194303 alpha=0", "300"], { encoding: "utf8" }), /^1 4194303 \d$/m);
+  assert.match(execFileSync(BIN, ["2147483647 alpha=0", "300"], { encoding: "utf8" }), /^1 2147483647 \d$/m);
+});
+
+test("an app that gave up its lease just now is waited for, but not asked", async () => {
+  // SIGTERM would end this one at once, with the wait far below 400 ms
+  const app = spawn("sh", ["-c", "echo ready; exec sleep 0.6 >&-"], { stdio: ["ignore", "pipe", "inherit"] });
+  const exited = once(app, "exit");
+  await once(app.stdout!, "data");
+  const { stdout } = await promisify(execFile)(BIN, ["", "2000", `${app.pid} alpha=0`, "0"]);
+  const [result, pid, ms] = stdout.trim().split(" ").map(Number);
+  assert.deepEqual([result, pid], [1, app.pid]);
+  assert.ok(ms >= 400 && ms < 1500, stdout);
+  assert.deepEqual(await exited, [0, null]);
+});
+
+test("without a lease, nobody is waited for when the last app let go long ago, showed the UI or has ended", async () => {
+  const app = spawn("sleep", ["60"], { stdio: "ignore" });
+  const exited = once(app, "exit");
+  try {
+    for (const last of [[`${app.pid} alpha=0`, "1500"], [`${app.pid} alpha=255`, "0"], ["2147483647 alpha=0", "0"]])
+      assert.match(execFileSync(BIN, ["", "300", ...last], { encoding: "utf8" }), /^-2 0 0$/m, last.join());
+    assert.equal(app.exitCode ?? app.signalCode, null);
+  } finally {
+    app.kill("SIGKILL");
+    await exited;
+  }
 });

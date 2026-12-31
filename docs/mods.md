@@ -849,7 +849,7 @@ Services: `menu` (`tg_menu_api`: add/remove entries with a callback) and `displa
 (`tg_display_api`: frame count, GUI plane, whether the GUI is hidden). An app that shows its own
 picture on a video plane takes the GUI lease: create and `flock(LOCK_EX)` the file
 `$TG_RUN_ROOT/display/gui_hide` and keep it locked while showing (see the PC Display bridge).
-Its one line is `<pid> [alpha=N] [keys=C,C...] [aircraft=close]`, rewritten in place (same length) when it changes:
+Its one line is `<pid> [alpha=N] [keys=C,C...] [aircraft=close]`, shorter than 512 bytes and rewritten in place (same length) when it changes:
 
 - `alpha=0` (the default): the UI is hidden and gets no buttons; the app reads them itself.
 - `alpha` 1–254: the UI is shown at that opacity, as a whole layer, over the app's picture.
@@ -863,7 +863,8 @@ Its one line is `<pid> [alpha=N] [keys=C,C...] [aircraft=close]`, rewritten in p
 When an aircraft connects, DJI asks for the video plane once; if an app still holds it, the picture
 stays black until the aircraft reconnects. So `core.display` sends SIGTERM to the lease's `<pid>`
 while the UI is hidden (alpha 0) and holds DJI's request until that process is gone, at most
-`limits.aircraft_wait_ms`. End on SIGTERM without delay (`tg_ui` apps do: `tg_ui_key` returns
+`limits.aircraft_wait_ms`. An app that gave up its lease in the last `limits.aircraft_closing_ms` is
+waited for too, without a signal, as it may still hold the plane. End on SIGTERM without delay (`tg_ui` apps do: `tg_ui_key` returns
 `TG_UI_EXIT`), and write the pid of the process that holds the plane. An app that shows the UI over
 its picture (alpha above 0) and holds the video plane, or covers it, adds `aircraft=close` to its line.
 

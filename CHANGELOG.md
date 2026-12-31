@@ -114,10 +114,10 @@ Newest first.
 
 ### core.display 1.3.0
 
-- An aircraft that connects while an app is in front gets its picture: the app that hides DJI's UI is asked to end
-  (SIGTERM), and DJI's request for the video plane waits until it is gone, at most 2 s. Before, the picture stayed black
-  until the aircraft reconnected. An app that shows the UI over its picture asks for the same with `aircraft=close` in its
-  lease ([docs/mods.md](docs/mods.md)).
+- When an aircraft connects while an app hides DJI's UI, the app is asked to end (SIGTERM) and DJI's request for the
+  video plane waits until it is gone, at most 2 s; an app that is just closing is waited for too. Before, the picture stayed black until the aircraft
+  reconnected; it still can if the app does not end in time. An app that shows the UI over its picture goes on, and may
+  cover the aircraft's, unless its lease says `aircraft=close` ([docs/mods.md](docs/mods.md)).
 
 ### core.display 1.2.0
 

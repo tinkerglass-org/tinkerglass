@@ -5,7 +5,8 @@
  * dji_media_server then asks for the video plane once, 25 to 100 ms later (measured on a Goggles N3).
  * While an app holds the plane it fails, and the picture stays black until the aircraft reconnects.
  * So the UI's call waits here while the app is asked to end (SIGTERM, as tgd's stop does), for at
- * most limits.aircraft_wait_ms.
+ * most limits.aircraft_wait_ms. An app that is closing by itself gives up its lease before the plane
+ * (tg_ui and PC Display do), so one that did so just now is waited for too.
  *
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
@@ -53,18 +54,36 @@ static inline int aircraft_gone(pid_t pid) {
            (state == 'Z' || state == 'X') && threads <= 1;
 }
 
-/* Asks the lease's app to end and waits for it. *ms: how long that took. 1 it is gone, 0 it still runs,
- * -1 it could not be asked (errno), -2 no app has to go. */
-static inline int aircraft_clear(const char *line, int wait_ms, pid_t *pid, int *ms) {
+static inline long long aircraft_now(void) {
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return t.tv_sec * 1000LL + t.tv_nsec / 1000000;
+}
+
+/* The app that last had to go (0: none) and when it last held the lease; one thread writes, another reads. */
+typedef struct { pid_t pid; long long at; } aircraft_last;
+
+static inline void aircraft_seen(aircraft_last *l, const char *line) {
+    __atomic_store_n(&l->at, aircraft_now(), __ATOMIC_RELAXED);
+    __atomic_store_n(&l->pid, aircraft_holder(line), __ATOMIC_RELEASE);
+}
+
+/* Asks the lease's app to end and waits for it; without a lease (an empty line), waits for the last one's app if it
+ * held it within closing_ms (short: later the pid may be another process, or the app goes on without the plane).
+ * *ms: how long that took. 1 it is gone, 0 it still runs, -1 it could not be asked (errno), -2 no app has to go. */
+static inline int aircraft_clear(const char *line, aircraft_last *l, int closing_ms, int wait_ms, pid_t *pid, int *ms) {
+    const long long start = aircraft_now();
     *ms = 0;
-    if (!(*pid = aircraft_holder(line))) return -2;
-    if (kill(*pid, SIGTERM) != 0 && errno != ESRCH) return -1;
-    struct timespec a, b;
-    clock_gettime(CLOCK_MONOTONIC, &a);
+    if (*line) {
+        if (!(*pid = aircraft_holder(line))) return -2;
+        if (kill(*pid, SIGTERM) != 0 && errno != ESRCH) return -1;
+    } else {
+        *pid = __atomic_load_n(&l->pid, __ATOMIC_ACQUIRE);
+        if (!*pid || start - __atomic_load_n(&l->at, __ATOMIC_RELAXED) > closing_ms || aircraft_gone(*pid)) { *pid = 0; return -2; }
+    }
     for (;; usleep(5000)) {
         const int gone = aircraft_gone(*pid);
-        clock_gettime(CLOCK_MONOTONIC, &b);
-        *ms = (int)((b.tv_sec - a.tv_sec) * 1000 + (b.tv_nsec - a.tv_nsec) / 1000000);
+        *ms = (int)(aircraft_now() - start);
         if (gone || *ms >= wait_ms) return gone;
     }
 }
