@@ -17,6 +17,7 @@
 #if TG_RECEIVER_LAYOUT == 2
 #include "view/load.h"
 #include "pigeon/transport.h"
+#include "pigeon/stage.h"
 #define TG_PIGEON_PHASE_NEON 1
 #include "view/pigeon_stream.h"
 #include "view/pigeon_repeat.h"
@@ -202,22 +203,19 @@ static int sends(int ms) {
 
 /* ---- tmpfs staging: the script requires tmpfs for safety (power cycle = stock) ---- */
 
-/* Check whether `path` is the exact mountpoint of a tmpfs.
- * Match format: "tmpfs <path> tmpfs " — same as pigeon_ondevice.sh line 74. */
 static int is_path_tmpfs(const char *path) {
     struct statfs fs;
     if (statfs(path, &fs) || fs.f_type != 0x01021994 /* TMPFS_MAGIC */) return 0;
     FILE *f = fopen("/proc/mounts", "r");
     if (!f) return 0;
-    char expect[256];
-    int n = snprintf(expect, sizeof expect, "tmpfs %s tmpfs ", path);
-    if (n < 0 || (size_t)n >= sizeof expect) { fclose(f); return 0; }
-    char line[512];
-    int yes = 0;
-    while (fgets(line, sizeof line, f))
-        if (strncmp(line, expect, (size_t)n) == 0) { yes = 1; break; }
+    int ok = pigeon_mount_ok(f, path);
     fclose(f);
-    return yes;
+    return ok;
+}
+
+const char *pigeon_stage_problem(void) {
+    if (!is_path_tmpfs(PIGEON_STAGE)) return "dedicated writable executable receiver tmpfs missing";
+    return pigeon_files_problem(PIGEON_STAGE);
 }
 
 /* ---- load.h: the die, started on-device if staged ---- */

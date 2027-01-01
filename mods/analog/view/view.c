@@ -909,7 +909,13 @@ int main(int argc, char **argv) {
         _exit(display_test(PIC_W, PIC_H, &g_exit));
 #endif
     if (argc == 3 && !strcmp(argv[1], "serve")) return service(TG_PATH_ANALOG_DIR, "/proc/self/exe", argv[2], &g_exit);
-    if (argc == 3 && !strcmp(argv[1], "load")) return radio_load(argv[2], &g_exit) < 0 ? (radio_stock(1), 1) : 0;
+    if (argc == 3 && !strcmp(argv[1], "load")) {
+#if TG_RECEIVER_LAYOUT == 2
+        const char *problem = pigeon_stage_problem();
+        if (problem) { fprintf(stderr, "Pigeon staging unavailable: %s\n", problem); return 1; }
+#endif
+        return radio_load(argv[2], &g_exit) < 0 ? (radio_stock(1), 1) : 0;
+    }
     if (argc == 2 && !strcmp(argv[1], "stock")) return gfsk_back(), radio_stock(1) < 0;
     if (argc >= 3 && !strcmp(argv[1], "scan")) {
         const int r = scan(argv[2], argc > 3 && !strcmp(argv[3], "common"), &g_exit);

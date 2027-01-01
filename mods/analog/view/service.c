@@ -234,6 +234,16 @@ int service(const char *dir, const char *self, const char *hook, volatile int *s
                 forget_mode();
                 break;
             }
+#if TG_RECEIVER_LAYOUT == 2
+            /* Before taking ownership, probing USB or scheduling a stock restore.
+             * An incomplete stage cannot recover by restarting the radio. */
+            const char *problem = pigeon_stage_problem();
+            if (problem) {
+                say("Pigeon staging unavailable: %s", problem);
+                rc = 1;
+                break;
+            }
+#endif
             if (ours() < 0) { say("%s: %s", F.radio, strerror(errno)); rc = 1; break; }
             taken = 1;
             analog_settings_t set;

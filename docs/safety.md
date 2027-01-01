@@ -190,6 +190,20 @@ or permission to launch. Missing storage evidence or a failed check gives
 a nonzero exit. Budget separately for memory, logs and filesystem overhead.
 The planner does not connect to a device or test permissions on hardware.
 
+For an offline staging rehearsal, append `--archive APP.tar` to the
+planner command. A passing model can produce a local archive containing
+one version, its index, empty runtime directories and an empty Pigeon
+directory. It never publishes a current link, carries receiver firmware,
+or launches a program on the goggles. Synthetic storage is useful for
+this fixture only. Never extract it over the live data tree. File modes,
+ownership, labels and access on a real target need separate validation.
+
+The G2 Analog service now checks receiver publication and mount flags
+before a fresh radio claim. An incomplete stage cannot initiate a load
+or a stock-radio restart. Sessions that already own the radio still
+follow the existing recovery path. The mock test exercises both cases.
+This change has not been tested on hardware.
+
 Keep boot start off. Before considering automatic startup, validate a
 manual session, clean stop, independent recovery to DJI Home and repeated
 cold starts. Any later persistent installation must be separately tested

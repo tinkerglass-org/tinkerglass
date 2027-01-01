@@ -9,6 +9,9 @@
 #ifndef ANALOG_LOAD_H
 #define ANALOG_LOAD_H
 
+/* G2 only. NULL once the staged receiver is available to this process. */
+const char *pigeon_stage_problem(void);
+
 /* Restarts the radio with the hook (several seconds). 0, or -1 (also when *stop becomes nonzero): then
  * the radio is to be restarted stock. */
 int radio_load(const char *hook, const volatile int *stop);
