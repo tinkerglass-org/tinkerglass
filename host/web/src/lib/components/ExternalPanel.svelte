@@ -1,6 +1,24 @@
+<script module lang="ts">
+  // Shared by the page's panels: one history entry holds Back for all of them, and one panel asks.
+  /** the mods whose panel has a stream open: leaving the page would end it */
+  const streams = new Set<string>();
+  /** the page is the tab's first: Back has nowhere to go */
+  let firstPage = false;
+  /** the streams' history entry is being added: page.state does not show it yet, or only just */
+  let holding = false;
+  /** the user chose to leave: nothing asks again */
+  let leaving = false;
+  /** the mods with unsaved settings (Overview): leaving loses them too, and one question is enough */
+  export const lost = $state<{ settings: string[] }>({ settings: [] });
+  /** a panel's question is the one for this navigation. The app's own buttons (goto) are deliberate: no question. */
+  export const streamAsks = (type: string): boolean => leaving || streams.size > 0 && type !== "goto";
+</script>
+
 <script lang="ts">
   import { onDestroy, onMount } from "svelte";
+  import { beforeNavigate, goto } from "$app/navigation";
   import { asset } from "$app/paths";
+  import { page } from "$app/state";
   import { dataPath } from "#core/goggles.ts";
   import { sha256Hex } from "#core/bundle.ts";
   import { device } from "#core/contract.ts";
@@ -24,6 +42,11 @@
   let height = $state(480);
   let measured = $state(false);
   let restartConfirm = $state(false);
+  /** the streams' history entry was entered: leaving it is Back */
+  let entered = false;
+  /** goes on to where the user was heading, while the question shows */
+  let leave = $state<(() => void) | null>(null);
+  let leaveDialog: HTMLDialogElement | undefined = $state();
   let restartDecision: ((approved: boolean) => void) | null = null;
   let cancelRestartButton: HTMLButtonElement | undefined = $state();
   let host: PanelHost | null = null;
@@ -200,6 +223,9 @@
         const goggles = current(); idle();
         const stream = await goggles.link.openStream(mod.id, pid);
         try { current(); } catch (e) { await stream.close(); throw e; }
+        streams.add(mod.id);
+        void stream.ended.then(released);      // the goggles can end it too, not only the panel
+        void holdBack();
         return stream;
       },
       startCapture: async (opts) => {
@@ -267,6 +293,69 @@
     void open();
     return () => window.removeEventListener("message", resize);
   });
+  // Leaving the page ends the panel's stream, and a mouse's Back button leaves it easily: ask first.
+  // The panel cannot (its sandbox shows no dialogs). While a stream is open the page has a history
+  // entry of its own (shallow, same URL), so Back ends up here and not outside the app. The question
+  // is a dialog of the page, not confirm(): that one stops the page, and with it the reads the goggles
+  // wait for (they end a stream after 2 s). Closing the tab, a reload and a typed address leave only
+  // the browser's own box, which has both faults: its text is fixed and it stops the page.
+  async function holdBack() {
+    if (holding || page.state.panelStream) return;
+    holding = true;
+    try { await goto(page.url.href, { shallow: true, state: { panelStream: true } }); }
+    finally { holding = false; }
+    firstPage = history.length === 2;
+    if (!streams.size && page.state.panelStream) history.back();   // the stream ended meanwhile
+  }
+  function released() {
+    streams.delete(mod.id);
+    leaveDialog?.close();
+    if (streams.size) return;
+    leaving = false;
+    entered = false;
+    // the installer's page takes the entry's place (Overview): Back now would cancel its navigation
+    const installing = app.screen === "install" || app.screen === "marketplace";
+    if (!holding && !installing && page.state.panelStream) history.back();
+  }
+  const asks = () => !leaving && [...streams][0] === mod.id;
+  function ask(go: () => void) {
+    leave = go;
+    if (leaveDialog && !leaveDialog.open) leaveDialog.showModal();
+  }
+  function answered() {
+    const go = leaveDialog?.returnValue === "leave" ? leave : null;
+    if (leaveDialog) leaveDialog.returnValue = "";
+    leave = null;
+    if (go && streams.size) { leaving = true; go(); }
+  }
+  $effect(() => {
+    if (page.state.panelStream) { entered = true; return; }
+    if (!entered || page.state.modDetails) return;
+    entered = false;
+    if (!asks()) return;
+    void holdBack();
+    if (!firstPage) ask(() => history.go(-2));
+  });
+  beforeNavigate((nav) => {
+    const to = nav.to?.url, delta = nav.type === "popstate" ? nav.delta : 0;
+    if (!asks() || !streamAsks(nav.type)) return;
+    const path = (u?: URL) => u?.pathname.replace(/\/$/, "");
+    if (!nav.willUnload && path(to) === path(nav.from?.url)) {
+      // a link to this very page ("App" in the header) would only take the entry's state, which looks like Back
+      if (nav.type === "link" && !to?.hash) nav.cancel();
+      return;
+    }
+    nav.cancel();                       // for "leave" this is the browser's box
+    if (nav.type === "leave" || !to) return;
+    // The desktop app opens other sites in the system browser and the page stays: nothing to ask. Not
+    // left to the link itself: SvelteKit would wait for the page to unload and call no hook until then.
+    if (desktopBridge() && to.origin !== location.origin) { window.open(to.href); return; }
+    ask(() => {
+      if (delta) history.go(delta);
+      else if (nav.willUnload) location.href = to.href;
+      else void goto(to, { replaceState: true });    // in place of the stream's entry
+    });
+  });
   onDestroy(() => {
     destroyed = true;
     if (import.meta.hot) import.meta.hot.off("tg:panel-changed", panelChanged);
@@ -274,6 +363,17 @@
   });
 </script>
 
+<dialog bind:this={leaveDialog} class="card" aria-labelledby="leave-title" onclose={answered}>
+  <form method="dialog" class="stack">
+    <h3 id="leave-title">Leave this page?</h3>
+    <p>{release?.manifest.name ?? mod.id} is still connected to the goggles. Leaving this page stops it{lost.settings.length
+      ? `, and your changes to the settings of ${lost.settings.join(", ")} will be lost` : ""}.</p>
+    <div class="row">
+      <button value="stay">Stay</button>
+      <button class="primary" value="leave">Leave and stop</button>
+    </div>
+  </form>
+</dialog>
 <div class="stack tight">
   {#if loading || (html !== null && !measured)}
     <p class="small muted" role="status">Loading panel…</p>
@@ -297,6 +397,10 @@
 
 <style>
   .tight { gap: 8px; position: relative; }
+  dialog { margin: auto; width: min(420px, calc(100% - 32px)); color: inherit; box-shadow: var(--shadow-lg); }
+  dialog:not([open]) { display: none; }   /* .card sets a display */
+  dialog::backdrop { background: color-mix(in srgb, var(--bg) 60%, rgb(0 0 0 / 0.35)); }
+  dialog h3, dialog p { margin: 0; }
   iframe { width: 100%; border: 0; display: block; }
   /* laid out at a realistic size but out of flow until the first height arrives, so the page doesn't jump */
   iframe.pending { position: absolute; visibility: hidden; pointer-events: none; }

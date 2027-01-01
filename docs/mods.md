@@ -280,7 +280,8 @@ Builds flatten source asset globs, so use `assets/<basename>` for installed asse
 `restart()` and `requestRestart()` ask the host to confirm before reloading the goggles' UI;
 `requestRestart()` returns `false` if cancelled. Configuration keys,
 data slots and menu entries are limited to the mod's manifest;
-data and stream payloads have size limits; a panel has one stream at a time, to its own mod. Close
+data and stream payloads have size limits; a panel has one stream at a time, to its own mod. While it is
+open, the app asks before Back or a link leaves the page; the panel need not. Close
 the client when finished. See [panel.ts](../device/sdk/panel.ts) for types.
 Any panel can call `readFile(path)` to read an absolute device path, bounded by the platform's archive
 limit (`limits.archive_bytes`, 32 MiB). This exposes device files to panel code without confirmation; install panels you trust.
