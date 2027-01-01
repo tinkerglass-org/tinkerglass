@@ -24,6 +24,19 @@ for (const [standard, height] of [["ntsc", "240"], ["pal", "288"]] as const) {
       execFileSync(decode, [height, mode, invert], { input, encoding: "utf8", timeout: 10000 });
     const result = run("0");
     assert.match(result, /discarded=0/);
+    // Displace about one phase sample in 32. Its two adjacent steps
+    // change in opposite directions, with no lasting phase offset.
+    let seed = 1493721, previous = 0;
+    const clicks = input.map(step => {
+      seed ^= seed << 13;
+      seed ^= seed >>> 17;
+      seed ^= seed << 5;
+      const error = (seed & 255) < 8 ? (seed >>> 8) & 255 : 0;
+      const changed = step + error - previous;
+      previous = error;
+      return changed;
+    });
+    execFileSync(decode, [height, "0", "0", "impulses"], { input: clicks, timeout: 10000 });
     for (const tint of ["grey", "opposite"]) {
       const bars = execFileSync(signal, [standard, tint], { maxBuffer: limit });
       const checked = execFileSync(decode, [height, "0", "0", tint], { input: bars, encoding: "utf8", timeout: 10000 });
@@ -183,8 +196,14 @@ test("experimental NTSC replay recovers fresh fields, colour and moving corner s
   const cut = Buffer.concat([osd.subarray(0, 730000), Buffer.alloc(900000)]);
   assert.equal(replay(cut).length, size, "discard the field with a silent lower section");
   const restart = Buffer.concat([osd.subarray(0, 1110000), Buffer.alloc(2000000), osd.subarray(0, 1400000)]);
-  const restarted = spawnSync(exe, [], { input: restart, encoding: "utf8", timeout: 10000 });
-  assert.equal(restarted.status, 0, restarted.stderr);
-  assert.match(restarted.stderr, /fields=6 ready=2 discarded=1 expirations=1/);
-  assert.deepEqual([...restarted.stderr.matchAll(/streak=(\d+)/g)].map(m => Number(m[1])), [1, 2, 3, 1, 2, 3]);
+  const restarted = spawnSync(exe, ["--nv12"], { input: restart, timeout: 10000, maxBuffer: 8 * size });
+  const log = restarted.stderr.toString();
+  assert.equal(restarted.status, 0, log);
+  assert.match(log, /fields=7 ready=3 discarded=1 expirations=1/);
+  assert.deepEqual([...log.matchAll(/streak=(\d+)/g)].map(m => Number(m[1])), [1, 2, 3, 1, 2, 3, 3]);
+  // Recover the fourth field before the recording ends. The timer
+  // restarts dark and changes on the third field in each segment.
+  assert.equal(restarted.stdout.length, 7 * size);
+  assert.deepEqual(Array.from({ length: 7 }, (_, i) => restarted.stdout[i * size + 72 * width + 1315] > 125),
+    [false, false, true, false, false, true, true]);
 });

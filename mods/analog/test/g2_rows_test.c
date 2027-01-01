@@ -9,6 +9,7 @@ static pr_encoder e;
 static pr_receiver r;
 static unsigned packets, drop, mode, seq, best, run;
 static int hue = 1;
+static int impulses;
 static int expected; /* -1 = unlabelled recording, 0 = negative control */
 
 static int field(void *ctx, const uint8_t *p, unsigned n) {
@@ -19,6 +20,19 @@ static int field(void *ctx, const uint8_t *p, unsigned n) {
     if (expected < 0) return 0;
     assert(expected && n == (unsigned)expected*PR_WIDTH*3/2);
     assert(r.height == (unsigned)expected);
+    if (impulses) {
+        /* A single line can contain a click. Check whole patches of the
+         * grey and white bars and both chroma signs on every field. */
+        int g = 0, w = 0, cb = 0, cr = 0;
+        for (int y = 40; y < 100; y++) for (int x = 120; x < 160; x++) {
+            g += p[2*y*PR_WIDTH+x];
+            w += p[2*y*PR_WIDTH+x+300];
+            cb += p[(expected+y)*PR_WIDTH+2*x];
+            cr += p[(expected+y)*PR_WIDTH+2*x+1];
+        }
+        assert(w-g > 60*2400 && g > 60*2400 && cb < 118*2400 && cr > 138*2400);
+        return 0;
+    }
     /* Inspect actual pixels, so a free-running decoder cannot pass. */
     const uint8_t *y = p+80*PR_WIDTH, *uv = p+(expected+40)*PR_WIDTH;
     int grey = 0, white = 0, u = 0, v = 0;
@@ -63,6 +77,7 @@ int main(int argc, char **argv) {
     if (argc == 5) {
         if (!strcmp(argv[4], "grey")) hue = 0;
         else if (!strcmp(argv[4], "opposite")) hue = -1;
+        else if (!strcmp(argv[4], "impulses")) impulses = 1;
         else return 2;
     }
     expected = atoi(argv[1]);
@@ -76,6 +91,7 @@ int main(int argc, char **argv) {
     while ((n = fread(buf, 1, 1 + ((++j*8791u) % sizeof buf), stdin))) {
         if (mode == 5 && !gap && packets >= drop) {
             pr_gap(&e, (unsigned)n);
+            assert(!e.demod.ph_pend_n && e.demod.ph_prev == e.phase);
             gap = 1;
             continue;
         }
@@ -88,7 +104,7 @@ int main(int argc, char **argv) {
     assert(!ferror(stdin) && !pr_flush(&e) && mode != 4);
     unsigned rejected = r.discarded;
     if (expected > 0) {
-        assert(best >= 5);
+        assert(best >= (impulses ? 3u : 5u));
         if (mode == 6) assert(!rejected && r.repaired == 1 && r.repaired_pairs == 3);
         else assert(mode ? rejected >= 1 : rejected == 0);
     } else if (!expected) assert(!r.complete);

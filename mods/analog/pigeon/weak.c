@@ -9,7 +9,7 @@
 #include <math.h>
 #include "weak_overlap.h"
 #include "weak.h"
-/* Window is just under three fields. Advance about 128 lines at a time.
+/* Window is just under three fields. Search every 128 lines until lock.
  * The overlap detector allows three tiles of jitter and eight quiet tiles. */
 enum { N = 768, W = 753000, HOP = 124956, HOLD = OV_LAG + (OV_QUIET + 3) * OV_TILE, TILE = OV_TILE };
 /* Nominal samples per line at 227.5 cycles per line. */
@@ -292,11 +292,21 @@ int pr_weak_feed(pr_weak *s, const int8_t *in, unsigned count) {
             s->pos += n;
             s->laglen -= n;
             if (s->nbuf == W) {
+                const uint64_t prior = s->last;
                 probe(s);
                 if (s->failed) return -1;
-                memmove(s->window, s->window + HOP, W - HOP);
-                s->nbuf -= HOP;
-                s->base += HOP;
+                /* last marks the first active line. Probe after the next
+                 * field's 240 lines. Six extra lines cover window padding,
+                 * line rounding and drift. A miss resumes normal search. */
+                unsigned hop = HOP;
+                if (s->last != prior) {
+                    const uint64_t target = s->last + (uint64_t)((262.5 + 240 + 6) * L);
+                    const uint64_t end = s->base + W;
+                    if (target > end && target - end < W) hop = (unsigned)(target - end);
+                }
+                memmove(s->window, s->window + hop, W - hop);
+                s->nbuf -= hop;
+                s->base += hop;
             }
         }
         if (s->pos >= HOLD) {

@@ -47,6 +47,9 @@ static void line(void *ctx, unsigned y) {
 void pr_init(pr_encoder *e, int invert, pr_sink out, void *ctx) {
     memset(e, 0, sizeof *e);
     fm_cvbs_init(&e->demod, PIGEON_RATE, 1);
+    /* Match the FM viewer. A single phase error usually makes two
+     * opposite steps. Filtering them together preserves the sync tip. */
+    e->demod.despike = CVBS_CLICK_IMPULSES;
     e->demod.invert_fm = !!invert;
     e->demod.row_context = e;
     e->demod.row_sink = line;
@@ -56,6 +59,14 @@ void pr_init(pr_encoder *e, int invert, pr_sink out, void *ctx) {
         e->src[i] = (2*i+1)*CVBS_OUT_W/(2*PR_WIDTH);
 }
 
+static void skip_steps(pr_encoder *e, unsigned n) {
+    e->first_h = 0;
+    fm_cvbs_skip(&e->demod, n);
+    /* The impulse filter can leave a group of phases pending. skip
+     * discarded them, so start the next difference at the accumulator. */
+    e->demod.ph_prev = e->phase;
+}
+
 int pr_flush(pr_encoder *e) {
     const unsigned n = e->pending;
     if (e->failed) return -1;
@@ -63,8 +74,7 @@ int pr_flush(pr_encoder *e) {
     e->pending = 0;
     if (pigeon_repeated(&e->hist, e->steps, n)) {
         e->stale += n;
-        e->first_h = 0;
-        fm_cvbs_skip(&e->demod, n);
+        skip_steps(e, n);
     } else {
         e->phase = pigeon_phase(e->phase, e->steps, e->ph, n);
         fm_cvbs_process_phase8(&e->demod, e->ph, n);
@@ -74,9 +84,8 @@ int pr_flush(pr_encoder *e) {
 
 void pr_gap(pr_encoder *e, unsigned n) {
     if (!n || pr_flush(e)) return;
-    e->first_h = 0;
     e->hist.at = e->hist.ready = 0;
-    fm_cvbs_skip(&e->demod, n);
+    skip_steps(e, n);
 }
 
 int pr_feed(pr_encoder *e, const int8_t *in, unsigned count) {
