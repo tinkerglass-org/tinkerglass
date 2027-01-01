@@ -193,6 +193,12 @@ static void *scaler(void *arg) {
     for (;;) {
         pthread_mutex_lock(&P.mu);
         while (P.taken == P.begun && !P.quit) pthread_cond_wait(&P.cv, &P.mu);
+#if TG_RECEIVER_LAYOUT == 2
+        if (!P.quit && __atomic_load_n(&row_active, __ATOMIC_ACQUIRE)) {
+            row_select(now_us());
+            if (P.taken == P.begun) { pthread_mutex_unlock(&P.mu); continue; }
+        }
+#endif
         const int quit = P.quit;
         const unsigned i = P.taken % FIELDS;
         pthread_mutex_unlock(&P.mu);
@@ -730,10 +736,12 @@ static void trace_g2(int mhz, int locking, unsigned n, unsigned ok, unsigned all
     }
     fprintf(stderr, "g2_trace us=%llu mhz=%d fields=%u clear=%u total_lines=%u on_time_pct=%u noise_pct=%u acquiring=%d link=%d video=%d "
                     "attempt_total=%u accepted_total=%u recycled_total=%u inferred_drop_total=%u "
-                    "push_error_total=%u mem_sync_error_total=%u vertical=%d samples=%llu discarded=%llu overruns=%u transport=%s\n",
+                    "push_error_total=%u mem_sync_error_total=%u vertical=%d samples=%llu discarded=%llu overruns=%u superseded_total=%u expired_total=%u transport=%s\n",
             (unsigned long long)now_us(), mhz, n, ok, all, kept, pct, locking, link, video,
             ds.pushed, ds.accepted, ds.shown, ds.dropped, ds.errors, ds.sync_errors, vertical,
-            (unsigned long long)received, (unsigned long long)discarded, rs.overruns, rows ? "PRW1" : "FM-S8");
+            (unsigned long long)received, (unsigned long long)discarded, rs.overruns,
+            __atomic_load_n(&row_superseded, __ATOMIC_RELAXED),
+            __atomic_load_n(&row_expired, __ATOMIC_RELAXED), rows ? "PRW1" : "FM-S8");
     last_packed = packed;
     last_lost = lost;
 }
@@ -969,8 +977,11 @@ int main(int argc, char **argv) {
     pace_init(&G.p, skew_now(&g_skew));
     pace_window(&G.p, ((TG_SCREEN_H - g_height) / 2) & ~1, g_height);
     if ((G.on = g_chase && screen_timing(&h, &v) == 0)) { G.p.h = h; G.p.v = v; }
-    if (pthread_create(&pa, NULL, pacer, NULL) != 0) goto out;
-    pacing = 1;
+    /* Without a timing source the pacer can only wake up and go back to sleep. */
+    if (TG_RECEIVER_LAYOUT != 2 || G.on) {
+        if (pthread_create(&pa, NULL, pacer, NULL) != 0) goto out;
+        pacing = 1;
+    }
     if (pthread_create(&th, NULL, scaler, NULL) != 0) goto out;
     scaling = 1;
     if (later_start() < 0) goto out;
@@ -1085,10 +1096,10 @@ int main(int argc, char **argv) {
                 settings_apply(&set, &D.despike, &D.steady_black, &g_calm, &g_lowpass, &D.flywheel, &g_hold_lost);
             }
             later_call(LATER_READ, settings_fetch);
-            if (!file && !fixed_flags && set.wide != wide) { flight_log("bandwidth set to %s MHz: the picture starts again", set.wide ? "20" : "10"); rc = VIEW_RESTART; break; }
+            if (!file && !phase_only() && !fixed_flags && set.wide != wide) { flight_log("bandwidth set to %s MHz: the picture starts again", set.wide ? "20" : "10"); rc = VIEW_RESTART; break; }
             if (!file && set.shape != shape) { flight_log("picture shape set to %s: the picture starts again", shape_name(set.shape)); rc = VIEW_RESTART; break; }
-            if (!file && !fixed_flags && set.combine != combine) { flight_log("antennas: %s, the picture starts again", set.combine == 2 ? "all four combined" : set.combine ? "two combined" : "the best one"); rc = VIEW_RESTART; break; }
-            if (!file && !fixed_flags && set.combine == 2 && set.cp_offload != cp_off) { flight_log("CP offload %s: the picture starts again", set.cp_offload ? "on" : "off"); rc = VIEW_RESTART; break; }
+            if (!file && !phase_only() && !fixed_flags && set.combine != combine) { flight_log("antennas: %s, the picture starts again", set.combine == 2 ? "all four combined" : set.combine ? "two combined" : "the best one"); rc = VIEW_RESTART; break; }
+            if (!file && !phase_only() && !fixed_flags && set.combine == 2 && set.cp_offload != cp_off) { flight_log("CP offload %s: the picture starts again", set.cp_offload ? "on" : "off"); rc = VIEW_RESTART; break; }
         }
         if (g_status && !rows) flight_report(mhz, t, start);
     }

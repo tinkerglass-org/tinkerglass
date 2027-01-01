@@ -138,12 +138,17 @@ static void probe(pr_weak *s) {
     if (b < 10) return;
     double step = 227.5 * rate / (fc + hz);
     if (step < 975 || step > 977) return;
-    h = score_h(s, x, step, &k);
-    b = score_b(s, x, step, k, &hz);
+    /* Only repeated identical calculations are skipped. The burst and
+     * line phase have already been evaluated at the nominal line period. */
+    if (step != L) {
+        h = score_h(s, x, step, &k);
+        b = score_b(s, x, step, k, &hz);
+    }
     if (b < 12 || h < .04) return;
-    step = 227.5 * rate / (fc + hz);
-    if (step < 975 || step > 977) return;
-    if (score_h(s, x, step, &k) < .04) return;
+    const double refined = 227.5 * rate / (fc + hz);
+    if (refined < 975 || refined > 977) return;
+    if (refined != step && score_h(s, x, refined, &k) < .04) return;
+    step = refined;
     /* At 977 samples per line even the last half-line plus phase fits. */
     _Static_assert(977 * N + 976 <= W, "timing search bounds");
     double q[2 * N] = {0}, pulse[2 * N], slit[2 * N];

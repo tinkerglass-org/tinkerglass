@@ -8,6 +8,27 @@
 static pr_receiver row_rx;
 static pr_video row_video;
 static uint64_t row_arrival;
+static unsigned row_superseded, row_expired;
+
+/* Scaler only, with P.mu held, before taking ownership of a slot. PRW1
+ * publishes complete fields. During a backlog use the latest one, including
+ * an expiry blank. Never advance past an unfinished field or reuse a slot
+ * already being scaled. */
+static inline void row_select(uint64_t now) {
+    unsigned skipped = 0, expired = 0;
+    while (P.begun != P.taken) {
+        unsigned i = P.taken % FIELDS;
+        if (P.state[i] != SHOW) break;
+        if (P.begun - P.taken > 1 && P.state[(P.taken + 1) % FIELDS] == SHOW) {
+            ++skipped;
+        } else if (P.clear[i] && now >= P.f[i].t_us && now - P.f[i].t_us >= 100000) {
+            ++expired;
+        } else break;
+        ++P.taken;
+    }
+    if (skipped) __atomic_fetch_add(&row_superseded, skipped, __ATOMIC_RELAXED);
+    if (expired) __atomic_fetch_add(&row_expired, expired, __ATOMIC_RELAXED);
+}
 
 /* One producer. Reserve the next unused slot without holding the mutex
  * while expanding NV12. The scaler can only see it after publication. */

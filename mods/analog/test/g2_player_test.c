@@ -61,7 +61,40 @@ static unsigned consume(int height) {
     return 1;
 }
 
+static void backlog(void) {
+    /* Consumer paused for two NTSC field periods, including a ring boundary. */
+    P.taken = FIELDS - 1;
+    P.begun = P.taken + FIELDS;
+    for (unsigned j = 0; j < FIELDS; j++) {
+        unsigned i = (P.taken + j) % FIELDS;
+        P.state[i] = SHOW;
+        P.clear[i] = 1;
+        P.f[i].t_us = 1000000 + 16683 * j;
+    }
+    row_select(1033400);
+    assert(P.taken == P.begun - 1 && row_superseded == 2);
+    assert(P.f[P.taken % FIELDS].t_us == 1033366 && !row_expired);
+    row_select(1133365);
+    assert(P.taken == P.begun - 1);
+    row_select(1133366);
+    assert(P.taken == P.begun && row_expired == 1);
+
+    /* A queued blank supersedes stale pictures but never expires itself. */
+    unsigned i = P.taken % FIELDS, next = (P.taken + 1) % FIELDS;
+    P.begun += 2;
+    P.clear[next] = 0;
+    P.state[i] = GROWING;
+    row_select(2000000);
+    assert(P.begun - P.taken == 2);
+    P.state[i] = SHOW;
+    row_select(2000000);
+    assert(P.taken == P.begun - 1 && !P.clear[P.taken % FIELDS]);
+    assert(row_superseded == 3 && row_expired == 1);
+    P.begun = P.taken = 0;
+}
+
 int main(int argc, char **argv) {
+    backlog();
     assert(argc == 2);
     int h = atoi(argv[1]);
     static int8_t input[92160];
