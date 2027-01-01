@@ -177,12 +177,12 @@ static const char *shape_name(int shape) {
     return shape == PIC_SHAPE_169 ? "16:9" : shape == PIC_SHAPE_2X ? "Native 2x" : "4:3";
 }
 
-static void show_black(void) {
+static int show_black(void) {
     screen_buf_t *b = screen_get();
-    if (!b) return;
+    if (!b) return -1;
     memset(b->y, 16, (size_t)b->stride * g_height);
     memset(b->uv, 128, (size_t)b->stride * g_height / 2);
-    screen_push(b);
+    return screen_push(b);
 }
 
 static void *scaler(void *arg) {
@@ -197,6 +197,13 @@ static void *scaler(void *arg) {
         if (!P.quit && __atomic_load_n(&row_active, __ATOMIC_ACQUIRE)) {
             row_select(now_us());
             if (P.taken == P.begun) { pthread_mutex_unlock(&P.mu); continue; }
+            const int blank = row_blank(show_black);
+            if (blank) {
+                pthread_mutex_unlock(&P.mu);
+                calm.h = 0;  /* don't blend the old picture into the next signal */
+                if (blank < 0) usleep(10000);
+                continue;
+            }
         }
 #endif
         const int quit = P.quit;

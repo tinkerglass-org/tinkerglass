@@ -84,7 +84,15 @@ static void expansion(unsigned h) {
     }
 }
 
+static int blank_calls;
+static int push_blank(void) {
+    assert(!pthread_mutex_trylock(&P.mu));
+    assert(!pthread_mutex_unlock(&P.mu));
+    return ++blank_calls == 3 ? 0 : -1;
+}
+
 static void backlog(void) {
+    pthread_mutex_lock(&P.mu);
     /* Consumer paused for two NTSC field periods, including a ring boundary. */
     P.taken = FIELDS - 1;
     P.begun = P.taken + FIELDS;
@@ -113,7 +121,23 @@ static void backlog(void) {
     row_select(2000000);
     assert(P.taken == P.begun - 1 && !P.clear[P.taken % FIELDS]);
     assert(row_superseded == 3 && row_expired == 1);
+    /* No free display buffer, a rejected push, then success. */
+    assert(row_blank(push_blank) < 0 && P.taken == P.begun - 1);
+    assert(row_blank(push_blank) < 0 && P.taken == P.begun - 1);
+    assert(row_blank(push_blank) == 1 && P.taken == P.begun);
+    assert(!row_blank(push_blank) && blank_calls == 3);
+
+    /* A fresh picture beats a pending retry. */
+    P.clear[P.begun++ % FIELDS] = 0;
+    assert(row_blank(push_blank) < 0);
+    unsigned fresh = P.begun++ % FIELDS;
+    P.clear[fresh] = 1;
+    P.f[fresh].t_us = 2100000;
+    row_select(2100010);
+    assert(P.taken == P.begun-1 && P.taken % FIELDS == fresh);
+    assert(!row_blank(push_blank) && blank_calls == 4);
     P.begun = P.taken = 0;
+    pthread_mutex_unlock(&P.mu);
 }
 
 int main(int argc, char **argv) {

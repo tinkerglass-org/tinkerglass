@@ -30,6 +30,19 @@ static inline void row_select(uint64_t now) {
     if (expired) __atomic_fetch_add(&row_expired, expired, __ATOMIC_RELAXED);
 }
 
+/* Scaler only, with P.mu held. Keep an expiry blank until the display
+ * accepts it or a newer picture supersedes it. Keep ownership of the
+ * slot while the display runs, without blocking the producer. */
+static inline int row_blank(int (*push)(void)) {
+    const unsigned i = P.taken % FIELDS;
+    if (P.taken == P.begun || P.state[i] != SHOW || P.clear[i]) return 0;
+    pthread_mutex_unlock(&P.mu);
+    const int ok = push() == 0;
+    pthread_mutex_lock(&P.mu);
+    if (ok) ++P.taken;
+    return ok ? 1 : -1;
+}
+
 /* One producer. Reserve the next unused slot without holding the mutex
  * while expanding NV12. The scaler can only see it after publication. */
 static int row_picture(void *ctx, const uint8_t *p, unsigned n) {
