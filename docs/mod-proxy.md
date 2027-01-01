@@ -49,7 +49,8 @@ responses use `cache-control: no-store`; errors are `{ "error": msg }`.
 
 `<forge>` is the host. `<path>` is owner plus repository. The literal segment `-` ends it, so any repository name is
 unambiguous. Routes remain host-keyed so other adapters can be added later; only `github.com` is supported now.
-`<tag>` is a stable SemVer tag (optional `v`, at most 64 characters). `latest` is not accepted as a tag.
+`<tag>` is a SemVer tag (optional `v`, at most 64 characters). Only stable tags are accepted by default.
+`latest` is not accepted as a tag.
 Tagged announcements require a tag in the release path; latest announcements use the separate `/-/latest` route.
 The former `POST /repos/<forge>/<path>[?tag=<tag>]` is removed.
 
@@ -82,7 +83,7 @@ The three listing routes read the cache only, including yanked variants. An unkn
 headers as GET, without a body.
 
 Stars and download counts are also cache-only. Stars are null until a valid GitHub count is recorded.
-Mod downloads sum all variants for that repository and mod ID, including yanked variants, across all cached releases or
+Mod downloads sum all variants for that repository and mod ID, including yanked variants, across visible releases or
 for one tag. Unknown repositories, tags and mods return 404.
 
 Archive responses carry `application/zip`, `etag: "sha256-<digest>"` (`If-None-Match` gives 304), `x-mod-tag` (the
@@ -110,8 +111,9 @@ the image content type, size, SHA-256 ETag and the same cache policy; matching `
 
 ### Data
 
-- **Repo:** repository `url`, `releases[]` (newest first).
+- **Repo:** repository `url`, `releases[]` (stable releases first, then prereleases, newest first within each group).
 - **Release:** `tag`, `releaseId`, `mods` (an object mapping manifest mod IDs to arrays of variants).
+  Only prereleases carry `"prerelease": true`.
 - **Variant:** `assetId`, `sha256`, `size`, `manifest` (the archive's `mod.json`), `yanked?`.
   Variants are sorted by digest. Downloads and attestations are available from their separate routes.
 - **Images:** stored per variant and release, addressed by that variant's zero-based `manifest.images` index.
@@ -156,8 +158,25 @@ the proxy does not select variants or verify that the requesting device is compa
   hints. Without a GitHub-reported digest the IDs must match and the archive is downloaded again to compare; if that
   download fails transiently, the cached archive is served.
 - Repository moves are rejected; select the new repository explicitly.
-- Prereleases and drafts are rejected.
+- Drafts are always rejected. GitHub's prerelease flag must agree with the SemVer tag.
 - Yanked variants answer 410 and stay listed, marked. Announcement still indexes the release.
+
+### Prereleases
+
+For a development proxy, set `{"allowPrereleases": true}` and announce an explicit tag such as
+`POST /repos/github.com/owner/repo/-/releases/v1.2.3-pr.42`. Mark the release as a prerelease on GitHub and
+use `1.2.3-pr.42` in each archive's manifest. Use a new tag for each changed build. The proxy pins the
+archives on first fetch just as it does for stable releases.
+
+Every client of that proxy can see prereleases in `GET /repos`. Use a dedicated development proxy until
+the clients can select previews explicitly and their planners can install them. The `/-/latest` response
+and Discord announcements always exclude prereleases.
+
+Replace or remove installed previews before turning the option off. A planner that needs to fetch
+the pinned tag again cannot keep that mod once the proxy hides the release and rejects its tag.
+The archives stay on disk. With a `cache:delete` token you can still delete a hidden prerelease,
+mod, variant or its attestations by tag. Purge the CDN's cached listings and archives if the
+change must take effect immediately.
 
 ## Storage and caching
 
@@ -214,6 +233,7 @@ database per variant and changed through the admin API; `yanked` is not a config
 | Key | Default |
 |---|---|
 | `refreshSeconds` | 3600; integer from 0 to 2147483 seconds between star refreshes, 0 turns the refresh off |
+| `allowPrereleases` | `false`. Set to `true` to cache and list [prereleases](#prereleases) by explicit tag |
 | `maxArchiveBytes` | `device.limits.archive_bytes` (also the maximum) |
 | `adminPublicKey` | unset disables cache deletes, yank changes and token uploads (404), not uploads of verifying bundles; Ed25519 public key PEM; `TG_PROXY_ADMIN_PUBLIC_KEY` or `TG_PROXY_ADMIN_PUBLIC_KEY_FILE` (path to the PEM) also work, not both |
 | `requestsPerMinute` | 5; positive integer, per client IP |

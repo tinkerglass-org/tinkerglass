@@ -1,5 +1,5 @@
 import proxyContract from "../../../contract/mod-proxy.json" with { type: "json" };
-import { isModArchiveName } from "../../core/src/mod/release.ts";
+import { isModArchiveName, releaseTagKind } from "../../core/src/mod/release.ts";
 import { ModRepositoryError, requireGitHubModTopic } from "../../core/src/mod/source.ts";
 import { MAX_BUNDLE_BYTES } from "./attest.ts";
 import { checkUrl, httpGet, ProxyError, type Fetched } from "./http.ts";
@@ -17,6 +17,7 @@ export interface ForgeAsset {
 
 export interface ForgeRelease {
   tag: string;
+  prerelease: boolean;
   releaseId: number;
   assets: ForgeAsset[];
   /** from the repository object fetched anyway; absent when GitHub sent no valid count */
@@ -37,6 +38,7 @@ export interface Forge {
 
 export interface ForgeContext {
   fetch: typeof fetch;
+  allowPrereleases?: boolean;
   signal: AbortSignal;
   timeoutMs: number;
   env: Record<string, string | undefined>;
@@ -117,7 +119,11 @@ export function makeForge(ctx: ForgeContext): Forge {
         throw new ProxyError(502, "invalid release identity");
       if (releasePath[1].toLowerCase() !== path)
         throw new ProxyError(422, "repository moved; select the new source explicitly");
-      if (r.draft || r.prerelease) throw new ProxyError(422, "release is not stable");
+      if (r.draft || (r.prerelease && (!ctx.allowPrereleases || tag === undefined)))
+        throw new ProxyError(422, "release is not stable");
+      // Installers recognize prereleases by the manifest version, which must match the tag.
+      if (releaseTagKind(r.tag_name) !== (r.prerelease ? "prerelease" : "stable"))
+        throw new ProxyError(422, "expected a SemVer tag matching the release's prerelease flag");
       const found = r.assets.filter((a) => record(a) && typeof a.name === "string" && isModArchiveName(a.name));
       if (!found.length) throw new ProxyError(422, "release has no tinkerglass mod archives");
       if (found.length > proxyContract.limits.release_archives) throw new ProxyError(422, "too many mod archives");
@@ -138,7 +144,7 @@ export function makeForge(ctx: ForgeContext): Forge {
       });
       const stars = starsOf(repository);
       return {
-        tag: r.tag_name, releaseId: r.id, assets, ...(stars !== undefined ? { stars } : {}),
+        tag: r.tag_name, prerelease: r.prerelease, releaseId: r.id, assets, ...(stars !== undefined ? { stars } : {}),
       };
     },
     async stars(path) {
