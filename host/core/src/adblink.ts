@@ -2,11 +2,11 @@
 // (`tinkerglass_link --socket <name>`, in the temp folder) and speaks the same frames on its
 // abstract socket (adb forward, or WebADB's own socket) as on the USB mode's control interfaces.
 // The server is always the host's version, so there is no protocol to match; it works with
-// nothing installed, a broken install or an older one. It makes SELinux permissive before it
-// serves, and refuses with `enforcing` (exit 3) when that does not take. Where only a patched
-// policy can do that (the Goggles N3) the host switches first (permissive.ts).
+// nothing installed, a broken install or an older one.
+// G2 checks the existing SELinux state without changing it. Other models request permissive
+// mode before serving. The server refuses with "enforcing" (exit 3) when unavailable.
 import type { Bundle } from "./bundle.ts";
-import { device } from "./contract.ts";
+import { device, firmware, type FirmwareInfo } from "./contract.ts";
 import { pushFile, shOk, shq, type Device } from "./device.ts";
 import { ControlLink, type Role } from "./link.ts";
 import { makePermissive, permissiveState } from "./permissive.ts";
@@ -24,8 +24,10 @@ export function serverOf(bundle: Bundle): Server {
   return { data, sha256: entry.sha256 };
 }
 
-/** Where a server lives on the goggles: one folder per build, so hosts of other versions keep theirs. */
-export const serverPath = (sha256: string) => `${device.paths.tmp}/host-${sha256.slice(0, 16)}/tinkerglass_link`;
+/** A G2 first install cannot assume the app tree exists. Keep server builds separate. */
+export const serverPath = (sha256: string, fw?: FirmwareInfo) => fw?.platform === firmware.g2.platform
+  ? `${device.paths.shell_tmp}/tinkerglass_link-${sha256.slice(0, 16)}`
+  : `${device.paths.tmp}/host-${sha256.slice(0, 16)}/tinkerglass_link`;
 
 const hex = (n: number) => [...crypto.getRandomValues(new Uint8Array(n))].map((b) => b.toString(16).padStart(2, "0")).join("");
 
@@ -35,8 +37,14 @@ const hex = (n: number) => [...crypto.getRandomValues(new Uint8Array(n))].map((b
  *  so nothing else of ours is written there before it runs. */
 export async function connectAdb(dev: Device, server: Server, role: Role, client: string, log: (s: string) => void = () => {}): Promise<ControlLink> {
   if (!dev.connectServer) throw new Error(`${dev.label}: cannot reach a server on the goggles`);
-  if (dev.firmware?.policy && (await permissiveState(dev)) !== "permissive") await makePermissive(dev, log);
-  const bin = serverPath(server.sha256);
+  if (dev.firmware?.platform === firmware.g2.platform) {
+    if (!dev.firmware.platformSupported || dev.firmware.status !== "supported" || dev.firmware.installLayout !== "data")
+      throw new Error("G2 has no verified data-only runtime for this build");
+    const state = await dev.sh("getenforce");
+    if (state.code !== 0 || state.out.trim() !== "Permissive")
+      throw new Error("G2 runtime unavailable or enforcing. No server uploaded or security settings changed.");
+  } else if (dev.firmware?.policy && (await permissiveState(dev)) !== "permissive") await makePermissive(dev, log);
+  const bin = serverPath(server.sha256, dev.firmware);
   // checked, not just found: a damaged copy (a full disk, someone's test) would fail every read
   // until the next boot empties the folder
   const have = (await dev.sh(`[ -x ${shq(bin)} ] && sha256sum ${shq(bin)}`)).out.trim().split(/\s+/)[0];

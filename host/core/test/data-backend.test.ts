@@ -417,3 +417,99 @@ test("a G2 bundle with the other models’ current path cannot start an upload",
   assert.equal(link.boots.length, 0);
   assert.equal(link.startCalls, 0);
 });
+
+const manual = firmwareInfo("01.15.0000", "zv900");
+function manualFixture() {
+  const link = new FakeDataLink();
+  link.state = { ...emptyStatus(), build: { current: manual.build + "|display", installed: null }, boot_trigger: false };
+  const g = new LinkGoggles(link as unknown as ControlLink, "adb", manual);
+  const backend = backendOf(manual);
+  const run = async (version = "0.5.0") => backend.install(g, await g2Bundle(version),
+    { mods: ["demo"], bootStart: true }, baseOpts([], { firmware: manual }));
+  return { link, run, backend, g };
+}
+
+test("G2 01.15 retains the installed version across a new client session with boot start off", async () => {
+  const { link, run, backend, g } = manualFixture();
+  assert.equal(manual.bootStart, false);
+  await assert.rejects(backend.setBootMode(g, "on", { log() {} }), /Manual launch only/);
+  const result = await run();
+  assert.equal(result.ok, true, result.error);
+  assert.equal(result.plan.bootStart, false);
+  assert.deepEqual(link.boots, []);
+  assert.deepEqual(link.settles.map(s => s.arm), [false]);
+  await link.stop();
+  const after = await new LinkGoggles(link as unknown as ControlLink, "adb", manual).status();
+  assert.equal(after?.dir, result.plan.dir);
+  assert.equal(after?.armed, false);
+  assert.equal(after?.session.running, false);
+  assert.equal(after?.boot_trigger, false);
+});
+
+test("manual G2 refuses stale, unknown or armed boot state even without an installed version", async () => {
+  for (const change of [{ armed: true }, { boot_trigger: true }, { boot_trigger: null },
+                        { build: { current: G2.build!, installed: null } }]) {
+    const { link, run } = manualFixture();
+    Object.assign(link.state, change);
+    await assert.rejects(run(), /G2 (manual installation|build)/);
+    assert.equal(link.stages.size, 0);
+    assert.equal(link.commits.length + link.startCalls + link.boots.length, 0);
+  }
+});
+
+test("manual G2 discards incomplete uploads and stops if state changes before commit", async () => {
+  for (const mode of ["cut", "changed", "armed"]) {
+    const { link, run } = manualFixture();
+    const write = link.writeFile.bind(link);
+    link.writeFile = async (path, data) => {
+      await write(path, data);
+      if (mode === "cut") throw new Error("interrupted upload");
+      if (mode === "armed") link.state.armed = true;
+      else Object.assign(link.state, { installed: true, dir: "vother" });
+    };
+    await assert.rejects(run(), /interrupted upload|changed during upload|boot start off/);
+    assert.equal(link.stages.size, 0);
+    assert.equal(link.commits.length + link.startCalls + link.settles.length, 0);
+  }
+});
+
+test("manual G2 never launches or settles after an uncertain commit", async () => {
+  for (const mode of ["cut", "wrong dir", "bad receipt", "trigger"]) {
+    const { link, run } = manualFixture();
+    const commit = link.commit.bind(link);
+    link.commit = async stage => {
+      const receipt = await commit(stage);
+      if (mode === "cut") throw new Error("lost commit acknowledgement");
+      if (mode === "wrong dir") link.state.dir = "vother";
+      if (mode === "bad receipt") receipt.committed.installId = "";
+      if (mode === "trigger") link.state.boot_trigger = true;
+      return receipt;
+    };
+    await assert.rejects(run(), /lost commit|receipt mismatch|not current|boot start off/);
+    assert.equal(link.commits.length, 1);
+    assert.equal(link.startCalls + link.settles.length + link.boots.length, 0);
+    assert.equal(link.state.armed, false);
+  }
+});
+
+test("manual G2 rolls an unhealthy update back without arming either version", async () => {
+  const { link, run } = manualFixture();
+  const old = await run();
+  assert.ok(old.ok);
+  link.unhealthy.add("0.6.0");
+  const result = await run("0.6.0");
+  assert.equal(result.rolledBack, true, result.error);
+  assert.equal(link.state.dir, old.plan.dir);
+  assert.equal(link.state.armed, false);
+  assert.deepEqual(link.settles.map(s => s.arm), [false]);
+});
+
+test("manual G2 preserves the recovery version when boot state changes before settlement", async () => {
+  const { link, g, backend, run } = manualFixture();
+  assert.ok((await run()).ok);
+  const result = await backend.install(g, await g2Bundle("0.6.0"), { mods: ["demo"], bootStart: false },
+    baseOpts([], { firmware: manual, step: (step: string) => { if (step === "finish") link.state.armed = true; } }));
+  assert.equal(result.ok, false);
+  assert.match(result.error ?? "", /boot start off/);
+  assert.equal(link.settles.length, 1, "only the first install settled");
+});

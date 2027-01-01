@@ -11,11 +11,11 @@
 import { checkRuntimeLayout, requireBundleFor, type Bundle } from "./bundle.ts";
 import { failedStarts } from "./bootstart.ts";
 import type { FirmwareInfo } from "./contract.ts";
-import { device } from "./contract.ts";
+import { device, firmware } from "./contract.ts";
 import { sleep } from "./device.ts";
 import type { LinkGoggles } from "./goggles.ts";
 import { BootMode as LinkBootMode, Code, LinkError, UsbAction, type OnProgress, type UsbState } from "./link.ts";
-import { isHealthy, suspect, type TgdStatus } from "./tgd.ts";
+import { fromLink, isHealthy, suspect, type TgdStatus } from "./tgd.ts";
 import { makePlan, resolveSelection, type Plan, type Selection } from "./plan.ts";
 import { assertNoOtherMods } from "./other-mods.ts";
 import { readUnitPolicy } from "./permissive.ts";
@@ -262,15 +262,33 @@ export function bootTurnedOff(before: TgdStatus | null, now: TgdStatus | null, o
   return opts.bootStartWanted?.() === false || !!before?.armed && !now?.armed;
 }
 
+// The public status() maps a clean first install to null. The raw report
+// still has the build and boot state, including a possible orphaned trigger.
+async function manualG2Status(g: LinkGoggles, fw: FirmwareInfo): Promise<TgdStatus> {
+  const { tgdStatus } = await g.link.status();
+  if (!tgdStatus) throw new Error("missing G2 install status");
+  const st = fromLink(tgdStatus);
+  if (!fw.build || fw.status !== "supported" || !fw.platformSupported ||
+      st.build.current.split("|")[0].trim() !== fw.build)
+    throw new Error("G2 build does not match the selected manual installation");
+  if (st.armed !== false || st.boot_trigger !== false)
+    throw new Error("G2 manual installation requires confirmed boot start off and no active trigger");
+  if (st.index_error || (st.installed && !st.dir))
+    throw new Error("G2 current version is unreadable, cannot establish a rollback target");
+  return st;
+}
+
 export async function install(g0: LinkGoggles, bundle: Bundle, sel: Selection, opts: InstallOpts): Promise<InstallResult> {
   const { log } = opts;
   const c = new Conn(g0, opts);
+  const manualG2 = opts.firmware.platform === firmware.g2.platform && !opts.firmware.bootStart;
   opts.step?.("check");
   // boot start only where the contract knows a boot trigger; the rc itself is
   // installed either way and is inert until armed
   const bootStart = sel.bootStart && opts.firmware.bootStart;
   if (sel.bootStart && !opts.firmware.bootStart)
-    log(`this firmware has no known boot trigger (${opts.firmware.bootStartNote ?? "untested"}); installing without boot start`);
+    log(manualG2 ? "manual G2 install, leaving start at power-on off"
+      : `this firmware has no known boot trigger (${opts.firmware.bootStartNote ?? "untested"}); installing without boot start`);
   // refuse wrong-platform bundles and incompatible mods before touching the goggles
   requireBundleFor(bundle, opts.firmware.platform);
   checkRuntimeLayout(opts.firmware.platform, bundle.files);
@@ -281,9 +299,10 @@ export async function install(g0: LinkGoggles, bundle: Bundle, sel: Selection, o
   if (opts.firmware.version === null && plan.mods.some((mod) => mod.manifest.schema === 3))
     throw new Error("cannot install schema 3 mods without a known firmware version");
   for (const w of plan.warnings) log(`warning: ${w}`);
+  if (manualG2 && opts.preflight) await manualG2Status(c.g, opts.firmware);
   await opts.preflight?.();
   await assertNoOtherMods(c.g.device());
-  const before = await c.status();
+  const before = manualG2 ? await manualG2Status(c.g, opts.firmware) : await c.status();
 
   opts.step?.("prepare");
   // A running session switches to the new version after the commit, without the stock UI in
@@ -302,6 +321,16 @@ export async function install(g0: LinkGoggles, bundle: Bundle, sel: Selection, o
   opts.step?.("upload");
   log(`uploading ${plan.files.length} files…`);
   const stage = await upload(c.g, plan, opts);
+  if (manualG2) {
+    try {
+      const now = await manualG2Status(c.g, opts.firmware);
+      if (now.dir !== before?.dir) throw new Error("G2 current version changed during upload");
+    } catch (e) {
+      // No commit request has been made. Discard only our stage on this link.
+      if (!c.g.link.lost) await c.g.link.discard(stage).catch(() => log("unused G2 upload stage could not be discarded"));
+      throw e;
+    }
+  }
 
   opts.step?.("commit");
   log(`${opts.writeNote ?? "installing: writing /vendor"} (do not switch the goggles off until this step ends)…`);
@@ -312,6 +341,12 @@ export async function install(g0: LinkGoggles, bundle: Bundle, sel: Selection, o
     const error = `${commit.message}; not starting, settling or reverting it`;
     log(error);
     return { ok: false, plan, status: await c.status().catch(() => null), rolledBack: false, error };
+  }
+  if (manualG2) {
+    if (dir !== plan.dir || !/^[0-9a-f]{32}$/.test(installId))
+      throw new Error("G2 commit receipt mismatch, stopped before launch");
+    const current = await manualG2Status(c.g, opts.firmware);
+    if (current.dir !== dir) throw new Error("G2 committed version not current, stopped before launch");
   }
   opts.written?.();
   log(commit.message);
@@ -370,6 +405,11 @@ export async function install(g0: LinkGoggles, bundle: Bundle, sel: Selection, o
     // start at power-on may have been turned off while the check ran (turning it on waits for it)
     let arm = false, settled: string;
     try {
+      if (manualG2) {
+        const current = await manualG2Status(await c.live(), opts.firmware);
+        if (current.dir !== dir || current.session.info?.dir !== dir || !isHealthy(current))
+          throw new Error("G2 session no longer confirms the committed version");
+      }
       arm = plan.bootStart && !bootTurnedOff(before, await c.status(), opts);
       if (plan.bootStart && !arm) log("start at power-on was turned off during the install: leaving it off");
       settled = await (await c.live()).link.settle(dir, installId, arm, opts.detail);
@@ -379,8 +419,8 @@ export async function install(g0: LinkGoggles, bundle: Bundle, sel: Selection, o
       return { ok: false, plan, status: await c.status().catch(() => null), rolledBack: false, error };
     }
     log(settled);
-    const st = await c.status();
-    const unconfirmed = bootUnconfirmed(st, arm);
+    const st = manualG2 ? await manualG2Status(await c.live(), opts.firmware) : await c.status();
+    const unconfirmed = manualG2 && st?.dir !== dir ? "current G2 version changed during settlement" : bootUnconfirmed(st, arm);
     if (unconfirmed) {
       const error = `${plan.dir} started healthy but was not settled: ${unconfirmed}`;
       log(error);

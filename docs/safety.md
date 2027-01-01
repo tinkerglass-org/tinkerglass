@@ -154,6 +154,29 @@ not started. The one write that could stop a boot is damage to `/vendor` during 
 (first-stage init loads the SELinux policy from `/vendor/etc/selinux`), which is why rw windows
 stay short and verified.
 
+## Goggles 2 manual installation and recovery
+
+On G2 01.15.0000 keep start at power-on off. Installing under `/data/tinkerglass`
+retains files on userdata, so this is a persistent write. A later launch requires
+an explicit request. Keep receiver firmware volatile and out of the install.
+
+The G2 ADB client checks build support and the existing security state before
+sending a server to shell temporary storage. The data-only server independently
+refuses an enforcing or unreadable state without changing it. For manual installs
+check the supervisor's raw boot status even when there is no current version.
+Stop on an unknown trigger, an armed install, or a different build.
+
+Check the current version again after staging. A missing commit reply is an
+uncertain result. Do not replay the commit. Reconnect and inspect the selected
+version and retained previous version first. Only settle a confirmed healthy
+session with its matching receipt and boot start off.
+
+An interruption after publication can leave the new version selected. Returning
+to the prior app requires a verified rollback while it is still retained. Leaving
+startup off keeps the app out of the normal boot path. This does not prove physical
+power-loss recovery. Verify stock startup and removal on hardware before considering
+any automatic launch.
+
 ## Goggles 2 packaging and RAM rehearsals
 
 G2 uses the data layout. The builder and installer check the supervisor's

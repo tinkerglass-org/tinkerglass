@@ -85,7 +85,7 @@ test("the server is pushed when missing or damaged, and used as it is when intac
   assert.equal(g.pushes, 3, "not executable: pushed again");
 });
 
-test("an unsupported Goggles 2 build is refused before any push or server; a verified one switches SELinux first and keeps its server in /data/local/tmp", async () => {
+test("an unsupported Goggles 2 build is refused before any push or server; a verified one checks SELinux first and keeps its server in /data/local/tmp", async () => {
   const data = Uint8Array.from({ length: 512 }, (_, i) => i & 0xff);
   const server = { data, sha256: sha(data) };
   const unsupported = new Goggles() as Goggles & { firmware?: FirmwareInfo };
@@ -101,8 +101,20 @@ test("an unsupported Goggles 2 build is refused before any push or server; a ver
   const bin = serverPath(server.sha256, verified.firmware);
   assert.equal(bin, `${device.paths.shell_tmp}/tinkerglass_link-${server.sha256.slice(0, 16)}`);
   assert.ok(!bin.startsWith(device.paths.tmp), "the data tree need not exist before the first install");
-  assert.ok(verified.commands[0].startsWith("getenforce"), "the G2 SELinux switch runs before any push or server");
+  assert.ok(verified.commands[0].startsWith("getenforce"), "the G2 SELinux check runs before any push or server");
   assert.equal(verified.pushes, 1);
   assert.ok(verified.started[0].startsWith(`'${bin}' --socket `), verified.started[0]);
   assert.ok(verified.files.has(bin));
+});
+
+test("G2 refuses enforcing or unreadable state before sending the server", async () => {
+  const data = new Uint8Array(16);
+  for (const result of [{ code: 0, out: "Enforcing" }, { code: 1, out: "Permission denied" },
+                        { code: 0, out: "" }, { code: 1, out: "Permissive" }]) {
+    const g = Object.assign(new Goggles(), { firmware: g2FirmwareInfoFromBuild("10.00.81.98") });
+    g.sh = async cmd => { g.commands.push(cmd); return result; };
+    await assert.rejects(connectAdb(g, { data, sha256: sha(data) }, Role.CLI, "test"), /runtime unavailable/);
+    assert.deepEqual(g.commands, ["getenforce"]);
+    assert.equal(g.pushes + g.started.length, 0);
+  }
 });
