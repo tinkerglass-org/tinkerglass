@@ -7,7 +7,7 @@ import type { InstalledMods } from "../../core/src/mod/installed.ts";
 import type { KnownMod } from "../../core/src/mod/proxy.ts";
 import { availableUpdates, builtInMods, coreModules, catalogChoices, catalogReleases, compatibleManifest, compatibleReleases, defaultUpdates, filterMods, hasLocalUpdate, INSTALLED_LOCAL_VERSION, localChange, localChangeText, isInstalledRelease, isLegacyMod, isSameLocalBuild, isUntrustedItem, LOCAL_VERSION, localCheckoutSha256, marketplaceSelection, needsReplacement, mergeRepositories, modSelectionKey, modVariantKey, replacedOwner, repositoryOptions, sourceLabel, spdxLicenseUrl, versionOptions, fitsPlatforms, onPlatforms, platformOptions, releaseForPlatform, type ListedMod, picturedRelease } from "../src/lib/mod-catalog.ts";
 import { changeAction, platformAction, reviewWarnings } from "../src/lib/mod-review.ts";
-import { loadModDetails, type ModDetailsTarget } from "../src/lib/mod-details.ts";
+import { loadModDetails, modRepositories, type ModDetailsTarget } from "../src/lib/mod-details.ts";
 import { highlightJson } from "../src/lib/json-highlight.ts";
 
 function manifest(id: string, version: string, extra: object = {}) {
@@ -380,6 +380,28 @@ test("catalog and details preserve same-tag variant digests", async () => {
   const otherDetails = await loadModDetails({ kind: "remote", source: source.url, tag: first.tag, sha256: other.sha256 }, multi);
   assert.equal(otherDetails.id, "beta");
   assert.deepEqual(otherDetails.versions?.map((version) => version.sha256), [other.sha256]);
+});
+
+test("mod details offer the newest compatible release of each repository with the mod ID", () => {
+  const release = (url: string, version: string, sha: string, id = "alpha", extra: object = {}): KnownMod => {
+    const item = manifest(id, version, extra);
+    return { source: modSource(url), tag: `v${version}`, sha256: sha.repeat(64), id, name: id, version, summary: item.summary,
+      manifest: item, stars: null, downloads: null };
+  };
+  const original = "https://github.com/owner/example", fork = "https://github.com/someone/example";
+  const newer = { platforms: { zv902: "^2.0.0" } };
+  const old = release(original, "1.0.0", "a"), incompatible = release(original, "2.0.0", "b", "alpha", newer);
+  const others = [
+    release(fork, "1.1.0", "c"), release(fork, "1.2.0", "d"), { ...release(fork, "1.3.0", "e"), yanked: "broken" },
+    release("https://github.com/other/beta", "1.0.0", "f", "beta"),
+    release("https://github.com/future/example", "3.0.0", "0", "alpha", newer),
+  ];
+  const offered = (mods: KnownMod[], shown: KnownMod) =>
+    modRepositories(mods, shown, "zv902", "1.0.1600").map((item) => `${item.source.url}@${item.tag}`).sort();
+  assert.deepEqual(offered([old, incompatible, ...others], old), [`${original}@v1.0.0`, `${fork}@v1.2.0`]);
+  assert.deepEqual(offered([incompatible, ...others], incompatible), [`${original}@v2.0.0`, `${fork}@v1.2.0`],
+    "the shown repository stays listed without a compatible release");
+  assert.deepEqual(offered([], old), [`${original}@v1.0.0`]);
 });
 
 test("mod details resolve the exact source, checkout, or installed version", async () => {

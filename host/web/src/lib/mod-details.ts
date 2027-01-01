@@ -74,6 +74,19 @@ export async function loadModDetails(target: ModDetailsTarget, deps: {
   } : {}), ...(trust ? { trust } : {}) };
 }
 
+export type ModRepository = Pick<KnownMod, "source" | "id" | "tag" | "sha256">;
+
+/** The newest compatible release of a mod ID in each repository that has one (forks keep the ID). The shown release's
+ *  repository is always among them. */
+export function modRepositories(
+  mods: KnownMod[], shown: ModRepository, platform: string, firmware: string, sdk = device.sdk,
+): ModRepository[] {
+  const newest = new Map<string, ModRepository>();
+  for (const mod of [...compatibleReleases(mods.filter(({ id }) => id === shown.id), platform, firmware, true, sdk), shown])
+    if (!newest.has(mod.source.url)) newest.set(mod.source.url, mod);
+  return [...newest.values()];
+}
+
 /** Route parameters are untrusted: accept only what a link to a canonical source can produce. */
 function checkTarget(target: ModDetailsTarget): void {
   if (target.kind === "remote") {
