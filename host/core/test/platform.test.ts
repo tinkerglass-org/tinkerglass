@@ -207,6 +207,32 @@ test("a source's requires may name platforms; only those need the mod, and archi
   assert.equal(validateManifest(plain), plain);
 });
 
+test("platform-specific settings are resolved in source only, before checking when", () => {
+  const shared = { type: "bool", label: "Shared", default: true };
+  const radio = { ...shared, label: "Radio" };
+  const only = { ...radio, platforms: ["zv902"] };
+  const source = {
+    schema: 3, sdk: "^1.0.0", id: "demo", name: "Demo", version: "1.0.0", summary: "test",
+    platforms: { zv902: "1.0.1600", zv900: "1.15.0" }, build: { preload: { src: ["main.c"] } },
+    config: { shared, radio: only },
+  };
+  const g2 = validateManifest(source, "mod.json", "zv900");
+  const g3 = validateManifest(source, "mod.json", "zv902");
+  assert.deepEqual(validateManifest(g2).config, { shared });
+  assert.deepEqual(validateManifest(g3).config, { shared, radio });
+  assert.deepEqual(source.config.radio.platforms, ["zv902"]);
+  const single = { ...source, config: { radio: only } };
+  assert.ok(!("config" in validateManifest(single, "mod.json", "zv900")));
+  assert.throws(() => validateManifest(source), /schema 3 source/);
+  const build = (platforms: string[]) => validateManifest({ ...source, config: { radio: { ...radio, platforms } } }, "mod.json", "zv900");
+  assert.throws(() => build(["zv902", "zv99"]), /names platform zv99/);
+  assert.throws(() => build([]));
+  assert.throws(() => build(["zv902", "zv902"]));
+  const dangling = { ...source, config: { ...source.config, shared: { ...shared, when: { radio: true } } } };
+  assert.throws(() => validateManifest(dangling, "mod.json", "zv900"), /when needs/);
+  assert.doesNotThrow(() => validateManifest(dangling, "mod.json", "zv902"));
+});
+
 test("Goggles 2 (zv900) is a known data-only platform with explicit build support", () => {
   assert.ok(KNOWN_PLATFORMS.includes("zv900"));
   assert.equal(detectPlatform("zv900"), "zv900");

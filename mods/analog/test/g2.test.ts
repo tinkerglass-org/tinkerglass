@@ -2,8 +2,22 @@
 import { test } from "node:test";
 import { execFileSync } from "node:child_process";
 import { join } from "node:path";
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpDir } from "../../../host/leftovers.ts";
+import assert from "node:assert/strict";
+import { validateManifest } from "../../../host/core/src/mod/manifest.ts";
+
+test("G2 analog offers manual search and leaves Sparrow controls on Goggles 3", () => {
+  const source = JSON.parse(readFileSync("mods/analog/mod.json", "utf8"));
+  const config = (platform: string) => validateManifest(validateManifest(source, "mod.json", platform)).config!;
+  const g2 = config("zv900"), g3 = config("zv902");
+  for (const key of ["bandwidth", "antennas", "channel_filter", "cp_offload", "search_on_open"]) {
+    assert.ok(!(key in g2) && key in g3, key);
+  }
+  for (const key of ["picture_shape", "hud_side", "hud_size", "hud_vpos", "temporal_filter"]) {
+    assert.ok(key in g2 && key in g3, key);
+  }
+});
 
 test("G2 queue, display pattern, acquisition and phase conversion", { skip: process.arch !== "arm64" || process.platform === "win32" }, () => {
   const dir = tmpDir("tg-g2-frame-");

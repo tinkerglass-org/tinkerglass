@@ -180,12 +180,31 @@ function requiresFor(m: Manifest, platform: string | undefined, fail: (msg: stri
   return x;
 }
 
+/** Resolve source-only field lists before checking page limits and references in `when`.
+ *  Both the console and the web form consume the same plain config. */
+function configFor(m: Manifest, platform: string | undefined, fail: (msg: string) => never): Manifest {
+  const fields = m.config as Record<string, ConfigField & { platforms?: string[] }> | undefined;
+  if (!fields || !Object.values(fields).some(f => f.platforms)) return m;
+  if (m.schema !== 3 || platform === undefined) return fail("config platforms require a schema 3 source built for one platform");
+  const config: Record<string, ConfigField> = Object.create(null);
+  for (const [key, { platforms, ...field }] of Object.entries(fields)) {
+    for (const id of platforms ?? []) {
+      if (!Object.hasOwn(m.platforms, id)) fail(`config ${key} names platform ${id}, which platforms does not list`);
+    }
+    if (!platforms || platforms.includes(platform)) config[key] = field;
+  }
+  const result: Manifest = { ...m };
+  if (Object.keys(config).length) result.config = { ...config };
+  else delete result.config;
+  return result;
+}
+
 /** Throws with a readable message when the manifest is invalid. `platform`: for a mod's source, the
- *  platform it is read for (requiresFor); left out for a bundle, an archive or an installed mod. */
+ *  platform it is read for, left out for a bundle, an archive or an installed mod. */
 export function validateManifest(m: unknown, where = "mod.json", platform?: string): Manifest {
   const fail = (msg: string): never => { throw new Error(`${where}: ${msg}`); };
   validateModSchema(m, where);
-  const x = requiresFor(m, platform, fail);
+  const x = configFor(requiresFor(m, platform, fail), platform, fail);
   // installed as manifests/<id>.json and sent whole in one control-link answer (get_manifest)
   const size = new TextEncoder().encode(JSON.stringify(x)).length;
   if (size > device.limits.mod_manifest_max)
