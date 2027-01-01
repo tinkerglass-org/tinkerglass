@@ -61,19 +61,11 @@ static void first_in_line(int prio) {
 static volatile int g_exit;
 static void on_signal(int s) { (void)s; g_exit = 1; }
 
-/* ---- decoder → scaler: fields that are still growing ---- */
-#define FIELDS 3
-static struct {
-    pthread_mutex_t mu; pthread_cond_t cv;
-    field_t f[FIELDS];
-    unsigned begun, taken;      /* fields started by the decoder / finished by the scaler */
-    int lines[FIELDS];          /* decoded so far */
-    double sent[FIELDS];        /* when the last of them was complete on the air, but for the radio's constant delay */
-    int state[FIELDS];          /* GROWING, SHOW, or DROP */
-    int clear[FIELDS];          /* SHOW: a clear picture */
-    int quit;
-} P = { .mu = PTHREAD_MUTEX_INITIALIZER, .cv = PTHREAD_COND_INITIALIZER };
-enum { GROWING, SHOW, DROP };
+#include "field_queue.h"
+#if TG_RECEIVER_LAYOUT == 2
+#include "../pigeon/player.h"
+static int row_active, row_sync;
+#endif
 
 static struct { unsigned shown, no_buffer, late; uint64_t lat_sum, lat_max, scale_us; } g_out;
 
@@ -710,10 +702,84 @@ static void hud_sample(hud_in_t *in) {
     in->sync = hud_lines(&lines, __atomic_load_n(&g_kept, __ATOMIC_RELAXED));
     in->phase_only = phase_only();
     in->signal_db = w && !in->phase_only ? signal_db((int)(w & 0xffffu), (int)(w >> 16 & 255u) - 128) : 0;
+#if TG_RECEIVER_LAYOUT == 2
+    if (__atomic_load_n(&row_active, __ATOMIC_ACQUIRE)) {
+        in->video = __atomic_load_n(&g_video, __ATOMIC_RELAXED);
+        in->sync = __atomic_load_n(&row_sync, __ATOMIC_RELAXED);
+    }
+#endif
     in->four = in->ants == 0x0fu;                   /* IQ8X4 carries all four */
     in->channel = g_name;
     in->bars_beside = g_width < TG_SCREEN_W;         /* black bars beside a 4:3 picture */
 }
+
+#if TG_RECEIVER_LAYOUT == 2
+static void trace_g2(int mhz, int locking, unsigned n, unsigned ok, unsigned all, unsigned kept,
+                     unsigned pct, int link, int video, int vertical, int rows) {
+    /* Bench trace: always on for G2. Cycle callbacks return buffers and do not prove visibility. */
+    screen_stats_t ds;
+    screen_stats(&ds);
+    radio_stats_t rs = {0};
+    if (!g_file) radio_stats(&rs);
+    static uint64_t last_packed, last_lost;
+    uint64_t packed = rows ? row_rx.samples : rs.packed, lost = rows ? row_rx.repeated : rs.ring_lost;
+    uint64_t received = packed - last_packed, discarded = lost - last_lost;
+    if (rows) { /* Sender marker counters are 32-bit and wrap during long sessions. */
+        received = (uint32_t)received;
+        discarded = (uint32_t)discarded;
+    }
+    fprintf(stderr, "g2_trace us=%llu mhz=%d fields=%u clear=%u total_lines=%u on_time_pct=%u noise_pct=%u acquiring=%d link=%d video=%d "
+                    "attempt_total=%u accepted_total=%u recycled_total=%u inferred_drop_total=%u "
+                    "push_error_total=%u mem_sync_error_total=%u vertical=%d samples=%llu discarded=%llu overruns=%u transport=%s\n",
+            (unsigned long long)now_us(), mhz, n, ok, all, kept, pct, locking, link, video,
+            ds.pushed, ds.accepted, ds.shown, ds.dropped, ds.errors, ds.sync_errors, vertical,
+            (unsigned long long)received, (unsigned long long)discarded, rs.overruns, rows ? "PRW1" : "FM-S8");
+    last_packed = packed;
+    last_lost = lost;
+}
+
+static int receive_rows(void) {
+    radio_frame_t *r = radio_next(20);
+    if (r) {
+        int ok = row_feed(r, now_us());
+        radio_done();
+        if (!ok) return -1;
+    } else {
+        radio_stats_t st;
+        radio_stats(&st);
+        if (st.failed) return -1;
+    }
+    __atomic_store_n(&g_video, row_tick(now_us()), __ATOMIC_RELAXED);
+    return 0;
+}
+
+static void row_status(int mhz, int acquiring) {
+    static uint32_t lines, on_time, complete;
+    uint32_t total = row_rx.lines - lines, hits = row_rx.on_time - on_time;
+    unsigned sync = total && hits <= total && total < 100000 ? 100u * hits / total : 0;
+    int video = __atomic_load_n(&g_video, __ATOMIC_RELAXED);
+    __atomic_store_n(&row_sync, sync, __ATOMIC_RELAXED);
+    unsigned fields = row_rx.complete - complete;
+    trace_g2(mhz, acquiring, fields, fields, total, sync, 0, video, video, !!(row_rx.locked & 2), 1);
+    lines = row_rx.lines;
+    on_time = row_rx.on_time;
+    complete = row_rx.complete;
+    if (!g_status) return;
+    static int was = -1, same;
+    const int battery = hud_battery_known();
+    const int now = video | (row_video.height == 288) << 1 | battery << 2;
+    if (!acquiring && now == was && ++same < 3) return;
+    char t[512];
+    snprintf(t, sizeof t, "state=viewing\nlink=%d\nvideo=%d\nchannel=%s\nfreq_mhz=%d\n"
+             "standard=%s\nhud_battery=%d\ntransport=PRW1\nbatches=%u\nbatch_gaps=%u\n"
+             "complete=%u\ndiscarded=%u\nlines=%u\nsync=%u\nsamples=%u\nrepeated=%u\n"
+             "vsyncs=%u\nsource_pairs=%u\nsource_lock=%u\n",
+             video, video, g_name, mhz, !video ? "unknown" : row_video.height == 288 ? "PAL" : "NTSC",
+             battery, row_rx.batches, row_rx.holes, row_rx.complete, row_rx.discarded,
+             sync, sync, row_rx.samples, row_rx.repeated, row_rx.vertical, row_rx.pairs, row_rx.locked);
+    if (later(LATER_STATUS, g_status, t)) { was = now; same = 0; }
+}
+#endif
 
 static void status(int mhz, int locking) {
     static unsigned fields, synced, lines, on_time, line_ctr;
@@ -734,22 +800,7 @@ static void status(int mhz, int locking) {
     const int video = phase_only() ? video_phase_next(&vp, &sec, locking, D.v_locked) : video_next(&v, &sec, locking);
     const int link = (!phase_only() || (D.v_locked && n)) && video_link(&sec, locking);
 #if TG_RECEIVER_LAYOUT == 2
-    /* Bench trace: always on for G2. Cycle callbacks return buffers and do not prove visibility. */
-    {
-        screen_stats_t ds;
-        screen_stats(&ds);
-        static uint64_t last_packed, last_lost;
-        radio_stats_t rs = {0};
-        if (!g_file) radio_stats(&rs);
-        fprintf(stderr, "g2_trace us=%llu mhz=%d fields=%u clear=%u total_lines=%u on_time_pct=%u noise_pct=%u acquiring=%d link=%d video=%d "
-                        "attempt_total=%u accepted_total=%u recycled_total=%u inferred_drop_total=%u "
-                        "push_error_total=%u mem_sync_error_total=%u vertical=%d samples=%llu discarded=%llu overruns=%u\n",
-                (unsigned long long)now_us(), mhz, n, ok, all, kept, pct, locking, link, video,
-                ds.pushed, ds.accepted, ds.shown, ds.dropped, ds.errors, ds.sync_errors, D.v_locked,
-                (unsigned long long)(rs.packed - last_packed), (unsigned long long)(rs.ring_lost - last_lost), rs.overruns);
-        last_packed = rs.packed;
-        last_lost = rs.ring_lost;
-    }
+    trace_g2(mhz, locking, n, ok, all, kept, pct, link, video, D.v_locked, 0);
 #endif
     const int battery = hud_battery_known();
     __atomic_store_n(&g_video, video, __ATOMIC_RELAXED);
@@ -947,31 +998,77 @@ int main(int argc, char **argv) {
 
     const uint64_t start = now_us();
     uint64_t last = start;
-    field_begin();
+    int rows = 0;
+#if TG_RECEIVER_LAYOUT == 2
+    if (!file) {
+        if (radio_pigeon_rows() < 0 && radio_next(500)) radio_done();
+        rows = radio_pigeon_rows();
+        if (rows < 0) { fprintf(stderr, "radio: Pigeon format unknown\n"); goto out; }
+        if (rows) {
+            /* Eight queued sender batches plus USB completions may outlast
+             * the wall-clock warmup. Wait for 90 ms of checked source time. */
+            const uint64_t until = now_us() + 2000000;
+            while (!g_exit && now_us() < until && row_rx.batches < 16) {
+                radio_frame_t *r = radio_next(100);
+                if (!r) continue;
+                unsigned n = r->u.h.n;
+                if (r->u.h.fmt == RADIO_FMT_ROWS && n <= sizeof r->u.bytes - sizeof r->u.h)
+                    pr_receive(&row_rx, r->u.bytes + sizeof r->u.h, n, NULL, NULL);
+                radio_done();
+            }
+            if (row_rx.batches < 16 || row_rx.holes) {
+                fprintf(stderr, "radio: PRW1 marker warmup failed\n");
+                goto out;
+            }
+            __atomic_store_n(&row_active, 1, __ATOMIC_RELEASE);
+            pthread_mutex_lock(&G.mu);
+            G.on = 0;
+            pthread_mutex_unlock(&G.mu);
+            flight_log("Pigeon PRW1, complete fields");
+        }
+    }
+#endif
     first_in_line(5);
-    if (pthread_create(&cl, NULL, cleaner, NULL) != 0) goto out;
-    cleaning = 1;
+    if (!rows) {
+        field_begin();
+        if (pthread_create(&cl, NULL, cleaner, NULL) != 0) goto out;
+        cleaning = 1;
+    }
     rc = 0;
     while (!g_exit && (!secs || now_us() - start < (uint64_t)secs * 1000000u)) {
-        struct timespec ts;
-        clock_gettime(CLOCK_REALTIME, &ts);
-        ts.tv_sec++;
-        pthread_mutex_lock(&C.mu);
-        while (C.wr == C.rd && !C.end) if (pthread_cond_timedwait(&C.cv, &C.mu, &ts) != 0) break;
-        const int have = C.wr != C.rd, end = C.end;
-        pthread_mutex_unlock(&C.mu);
-        if (have) {
-            decode(&C.b[C.rd % BLOCKS]);
+#if TG_RECEIVER_LAYOUT == 2
+        if (rows) {
+            if (receive_rows() < 0) { fprintf(stderr, "PRW1 stream broke\n"); rc = 1; break; }
+        } else
+#endif
+        {
+            struct timespec ts;
+            clock_gettime(CLOCK_REALTIME, &ts);
+            ts.tv_sec++;
             pthread_mutex_lock(&C.mu);
-            C.rd++;
-            pthread_cond_broadcast(&C.cv);
+            while (C.wr == C.rd && !C.end) if (pthread_cond_timedwait(&C.cv, &C.mu, &ts) != 0) break;
+            const int have = C.wr != C.rd, end = C.end;
             pthread_mutex_unlock(&C.mu);
-        } else if (end) { fprintf(stderr, "the stream broke\n"); rc = 1; break; }
+            if (have) {
+                decode(&C.b[C.rd % BLOCKS]);
+                pthread_mutex_lock(&C.mu);
+                C.rd++;
+                pthread_cond_broadcast(&C.cv);
+                pthread_mutex_unlock(&C.mu);
+            } else if (end) { fprintf(stderr, "the stream broke\n"); rc = 1; break; }
+        }
         const uint64_t t = now_us();
-        if (!g_status && t - last >= 2000000) { report((t - last) / 1e6); last = t; }
+        if (!g_status && !rows && t - last >= 2000000) { report((t - last) / 1e6); last = t; }
         const int acquiring = video_acquiring(phase_only(), g_fields, t - start);
-        if (g_status && t - last >= (acquiring ? 250000 : 1000000)) {
-            status(mhz, acquiring); clock_keep(); last = t;
+        if ((g_status || rows) && t - last >= (acquiring ? 250000 : 1000000)) {
+            last = t;
+#if TG_RECEIVER_LAYOUT == 2
+            if (rows) {
+                row_status(mhz, acquiring);
+                if (!g_status) continue;
+            } else
+#endif
+            { status(mhz, acquiring); clock_keep(); }
             /* the filters change at once; another bandwidth, antennas, shape or offload start again, which the service does */
             const int wide = set.wide, combine = set.combine, shape = set.shape, cp_off = set.cp_offload;
             if (__atomic_load_n(&g_set_read, __ATOMIC_ACQUIRE)) {
@@ -985,7 +1082,7 @@ int main(int argc, char **argv) {
             if (!file && !fixed_flags && set.combine != combine) { flight_log("antennas: %s, the picture starts again", set.combine == 2 ? "all four combined" : set.combine ? "two combined" : "the best one"); rc = VIEW_RESTART; break; }
             if (!file && !fixed_flags && set.combine == 2 && set.cp_offload != cp_off) { flight_log("CP offload %s: the picture starts again", set.cp_offload ? "on" : "off"); rc = VIEW_RESTART; break; }
         }
-        if (g_status) flight_report(mhz, t, start);
+        if (g_status && !rows) flight_report(mhz, t, start);
     }
 out:
     if (cleaning) {

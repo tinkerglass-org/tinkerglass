@@ -38,8 +38,9 @@ static inline int pr_fresh(const pr_video *v, uint64_t now) {
     return v->streak && now >= v->last && now - v->last < 100000;
 }
 static inline int pr_track(pr_video *v, unsigned h, uint32_t id, uint64_t now) {
-    if (pr_fresh(v, now) && v->id == id && v->height == h) return 0;
-    if (v->height != h || v->id + 1u != id || !pr_fresh(v, now) || now - v->last > 50000)
+    if (v->id == id && v->height == h) return 0;
+    /* At 4 MB/s a complete PAL field can arrive 77 ms after the last. */
+    if (v->height != h || v->id + 1u != id || !pr_fresh(v, now))
         v->streak = 0;
     v->id = id;
     v->last = now;

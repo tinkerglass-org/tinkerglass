@@ -6,6 +6,7 @@
 #undef main
 #undef TG_RECEIVER_LAYOUT
 #define TG_RECEIVER_LAYOUT 2
+#include "../pigeon/receiver.c"
 #include "../view/scan.c"
 #include "../view/pigeon_stream.h"
 static enum { PICTURE, CLIPPED, CARRIER, NOISE, SHORT, LINES_ONLY, DROPPED, DEAF, RECORDING } stimulus;

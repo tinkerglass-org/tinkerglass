@@ -9,8 +9,8 @@ mkdir -p "$out"
 src=mods/analog
 flags=(-O3 -mcpu=cortex-a7 -marm -mfloat-abi=softfp -mfpu=neon-vfpv4
        -ffp-contract=off -fno-math-errno -ffreestanding -fno-builtin -ffunction-sections
-       -fdata-sections -DCVBS_ROW_SINK -DCVBS_OUT_YUV)
-uv run --offline python -I - "$sdr/pigeon_iq_tx.c" <<'PY' |
+       -fdata-sections -DCVBS_ROW_SINK -DTG_RECEIVER_LAYOUT=2 -DCVBS_OUT_YUV)
+python3 -I - "$sdr/pigeon_iq_tx.c" <<'PY' |
 from pathlib import Path
 import sys
 s = Path(sys.argv[1]).read_text()

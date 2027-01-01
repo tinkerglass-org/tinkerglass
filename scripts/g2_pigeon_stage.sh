@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # g2_pigeon_stage.sh — Build volatile Pigeon images + push all artifacts to G2.
-# A pre-existing, dedicated RAM filesystem is mandatory. Never create a
-# staging directory or backup on persistent storage. A path check cannot
-# guarantee that the mount or the device stays the same across ADB calls.
+# --check-ram reads only. --prepare-ram requests a temporary mount over
+# an existing directory and exits. Stage separately, adding --rows for PRW1.
+# The default sender remains raw FM. Both modes require an empty RAM mount.
 # Usage:
 #   ./scripts/g2_pigeon_stage.sh --vendor-dir ~/Developer/g2-firmware-archive/pull/vendor/modem_firmware/pigeon/pigeon
 #   ./scripts/g2_pigeon_stage.sh --freq 5658 --serial 987654321ABCDEF --vendor-dir ...
@@ -17,6 +17,7 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 PRODUCT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
+# shellcheck source=scripts/g2_pigeon_stock.sh
 source "$SCRIPT_DIR/g2_pigeon_stock.sh"
 ODJI_DIR="$PRODUCT_DIR/../sources/repos/opendji"
 BENCH="$PRODUCT_DIR/out/g2-bench"
@@ -28,7 +29,15 @@ FREQ_MHZ="${TG_FREQ:-5658}"
 RECEIPT="$BENCH/last-stage.sha256"
 STAGE_DEVICE="/data/tinkerglass/pigeon"
 VENDOR_DIR="${TG_PIGEON_VENDOR_DIR:-}"
+# Limit the size of the remote command for older ADB transports.
+RAM_BODY=$(sed -e '/^[[:space:]]*#/d' -e 's/^[[:space:]]*//' "$SCRIPT_DIR/g2_pigeon_ram.sh")
+[ -n "$RAM_BODY" ] || exit 1
 MODE="stage"
+ROWS=0
+mode() {
+    [ "$MODE" = stage ] || { echo "Choose one staging action." >&2; exit 2; }
+    MODE="$1"
+}
 LOCK_5G8="--lock-5g8-search"
 
 adb_cmd() {
@@ -41,66 +50,51 @@ adb_sh() { adb_cmd shell "$@"; }
 
 while [ $# -gt 0 ]; do
     case "$1" in
-        --verify)      MODE="verify"; shift ;;
-        --verify-running) MODE="running"; shift ;;
+        --check-ram) mode check; shift ;;
+        --prepare-ram) mode prepare; shift ;;
+        --rows) ROWS=1; shift ;;
+        --verify) mode verify; shift ;;
+        --verify-running) mode running; shift ;;
         --freq)        FREQ_MHZ="$2"; shift 2 ;;
         --serial)      SERIAL="$2"; shift 2 ;;
         --vendor-dir)  VENDOR_DIR="$2"; shift 2 ;;
         --lock-5g8)    LOCK_5G8="--lock-5g8-search"; shift ;;
         --no-lock-5g8) LOCK_5G8=""; shift ;;
-        *) echo "Usage: $0 --vendor-dir <path> [--freq MHz] [--serial SERIAL] [--lock-5g8|--no-lock-5g8] [--verify|--verify-running]" >&2; exit 1 ;;
+        *) echo "Usage: $0 --vendor-dir <path> [--freq MHz] [--serial SERIAL] [--lock-5g8|--no-lock-5g8] [--rows] [--check-ram|--prepare-ram|--verify|--verify-running]" >&2; exit 1 ;;
     esac
 done
 
-require_g2() {
-    local dev
-    dev=$(adb_sh "getprop ro.product.device" 2>/dev/null | tr -d '\r')
-    if [ "$dev" != "e3t_zv900" ]; then
-        echo "ERROR: device='$dev', expected e3t_zv900 (Goggles 2). Refusing." >&2
-        exit 1
-    fi
-}
-
-
-# Check a positive marker as older shell transports can lose exit status.
-# Reject a missing, shadowed or aliased mount and linked output files.
-check_stage() {
-    local mode="$1" marker
-    require_g2
-    marker=$(adb_sh "
-        stage='$STAGE_DEVICE'
-        cd \"\$stage\" && [ \"\$(pwd -P)\" = \"\$stage\" ] || exit 1
-        count=0
-        while read -r src path kind rest; do
-            case \"\$path\" in
-                \"\$stage\") [ \"\$kind\" = tmpfs ] || exit 1; count=\$((count+1)) ;;
-                \"\$stage\"/*) exit 1 ;;
-            esac
-        done < /proc/mounts
-        [ \"\$count\" = 1 ] || exit 1
-        for f in normal_volatile.img cp_volatile.img info_volatile.img die_probe pigeon_adb pigeon_iq_tx pigeon_ondevice.sh receiver.sha256; do
-            [ ! -L \"\$f\" ] || exit 1
-            if [ '$mode' = complete ] || [ -e \"\$f\" ]; then
-                [ -f \"\$f\" ] && [ -s \"\$f\" ] || exit 1
-            fi
-        done
-        echo stage-checked
-    " | tr -d '\r') || return 1
-    [ "$marker" = stage-checked ]
+# ADB shell -T keeps stdin binary. Require positive replies even if the
+# transport loses the remote exit status. Never push to an absolute path.
+ram_action() {
+    adb_cmd shell -T "stage='$STAGE_DEVICE'
+action='$1'
+${2:-}
+$RAM_BODY" | tr -d '\r'
 }
 check_stage_or_stop() {
-    if ! check_stage "$1"; then
-        echo "ERROR: cannot verify dedicated tmpfs and safe $1 staging files. Stopping." >&2
+    local marker
+    marker=$(ram_action "$1" </dev/null) && [ "$marker" = stage-checked ] || {
+        echo "ERROR: cannot verify dedicated RAM stage. Stopping." >&2
         exit 1
-    fi
+    }
 }
+if [ "$MODE" = check ] || [ "$MODE" = prepare ]; then
+    check_stage_or_stop "$MODE"
+    # Some builds isolate each ADB shell in a different mount namespace.
+    if [ "$MODE" = prepare ]; then check_stage_or_stop check; fi
+    echo "G2 RAM stage mounted in the ADB shell. Runtime access unverified."
+    exit 0
+fi
 
 verify_files() {
     local expected actual
-    check_stage_or_stop complete
     [ -s "$1" ] || { echo "Missing Mac staging receipt: $1" >&2; exit 1; }
     expected=$(cat "$1")
-    actual=$(adb_sh "cd '$STAGE_DEVICE' && busybox sha256sum pigeon_iq_tx cp_volatile.img receiver.sha256 pigeon_ondevice.sh normal_volatile.img info_volatile.img die_probe pigeon_adb" | tr -d '\r')
+    actual=$(ram_action verify </dev/null)
+    if (( ROWS )); then
+        python3 -I "$SCRIPT_DIR/g2_pigeon_pair.py" --verify-rows-receipt "$1"
+    fi
     if [ "$actual" != "$expected" ]; then
         echo "Stage differs from the local build or SHA-256 unavailable. Running identity unknown." >&2
         exit 1
@@ -116,14 +110,13 @@ if [ "$MODE" != "stage" ]; then
     fi
     verify_files "$RECEIPT"
     if [ "$MODE" = running ]; then
-        require_g2
-        reply=$(adb_sh "/system/bin/sh '$STAGE_DEVICE/pigeon_ondevice.sh' --verify-running" | tr -d '\r')
+        reply=$(ram_action running </dev/null)
         printf '%s\n' "$reply"
         [[ "${reply##*$'\n'}" = PIGEON_SENDER_MATCH ]] || exit 1
     fi
     exit 0
 fi
-check_stage_or_stop existing
+check_stage_or_stop empty
 
 # Require vendor-dir for staging
 if [ -z "$VENDOR_DIR" ]; then
@@ -134,6 +127,11 @@ stock=$(g2_check_stock "$VENDOR_DIR") || exit 1
 
 # Always rebuild die-side tools to prevent stale binaries after branch changes
 SDR_DIR=$(bash "$SCRIPT_DIR/g2_pigeon_build.sh")
+SENDER="$SDR_DIR/pigeon_iq_tx"
+if (( ROWS )); then
+    OPENDJI_SDR="$SDR_DIR" bash "$SCRIPT_DIR/g2_build_row_sender.sh" "$SDR_DIR"
+    SENDER="$SDR_DIR/pigeon_iq_tx_rows"
+fi
 DIE_USB_DIR="$SDR_DIR/die-usb"
 OUT_IMGS="$SDR_DIR/images"
 [ -f "$DIE_USB_DIR/die_probe" ] || { echo "ERROR: die_probe not built" >&2; exit 1; }
@@ -155,9 +153,10 @@ uv run --with cryptography python3 "$PIGEON_TOOLS/pigeon_patch_analog.py" \
 for f in normal_adb_plain.img cp_analog_plain.img info_plain.img; do
     [ -f "$OUT_IMGS/$f" ] || { echo "ERROR: $OUT_IMGS/$f not produced" >&2; exit 1; }
 done
-echo "  Built: $(ls -lh "$OUT_IMGS"/*.img | awk '{print $NF, $5}' | tr '\n' ' ')"
 
-python3 -I "$SCRIPT_DIR/g2_pigeon_pair.py" "$SDR_DIR" --cp "$OUT_IMGS/cp_analog_plain.img" --receipt > "$OUT_IMGS/receiver.sha256"
+pair=("$SDR_DIR" --cp "$OUT_IMGS/cp_analog_plain.img" --receipt)
+if (( ROWS )); then pair+=(--rows); fi
+python3 -I "$SCRIPT_DIR/g2_pigeon_pair.py" "${pair[@]}" > "$OUT_IMGS/receiver.sha256"
 # Keep an independent copy on the Mac. Compare against device reads, never a receipt read back from the device.
 {
     cat "$OUT_IMGS/receiver.sha256"
@@ -173,33 +172,25 @@ python3 -I "$SCRIPT_DIR/g2_pigeon_pair.py" "$SDR_DIR" --cp "$OUT_IMGS/cp_analog_
     done
 } > "$OUT_IMGS/stage.sha256"
 
-# Step 2: Verify target is G2
-echo "[2/4] Connecting to Goggles 2..."
-require_g2
-
-# Step 3: Never proceed on a fallback storage path.
-echo "[3/4] Rechecking the RAM filesystem..."
-check_stage_or_stop existing
-
+echo "[2/4] Packing the eight reviewed files..."
+payload="$OUT_IMGS/payload"
+mkdir "$payload"
+cp "$OUT_IMGS/normal_adb_plain.img" "$payload/normal_volatile.img"
+cp "$OUT_IMGS/cp_analog_plain.img" "$payload/cp_volatile.img"
+cp "$OUT_IMGS/info_plain.img" "$payload/info_volatile.img"
+cp "$DIE_USB_DIR/die_probe" "$SDR_DIR/pigeon_adb" "$OUT_IMGS/receiver.sha256" "$payload/"
+cp "$SENDER" "$payload/pigeon_iq_tx"
+cp "$SCRIPT_DIR/g2_pigeon_ondevice.sh" "$payload/pigeon_ondevice.sh"
+archive="$OUT_IMGS/stage.tar"
+(cd "$payload" && COPYFILE_DISABLE=1 tar --format=ustar -cf "$archive" ./*)
+need=$(( $(wc -c < "$archive") / 1024 + 1024 ))
+expected=$(cat "$OUT_IMGS/stage.sha256")
+[[ "$expected" != *"'"* ]] || exit 1
+echo "[3/4] Rechecking G2 stock and streaming into verified RAM..."
 g2_check_stock "$VENDOR_DIR" "$stock" >/dev/null || exit 1
-
-# Push volatile images (renamed to match pigeon_ondevice.sh expectations)
-adb_cmd push "$OUT_IMGS/normal_adb_plain.img" "$STAGE_DEVICE/normal_volatile.img" >/dev/null
-adb_cmd push "$OUT_IMGS/cp_analog_plain.img"  "$STAGE_DEVICE/cp_volatile.img" >/dev/null
-adb_cmd push "$OUT_IMGS/info_plain.img"        "$STAGE_DEVICE/info_volatile.img" >/dev/null
-
-# Push binaries
-adb_cmd push "$DIE_USB_DIR/die_probe"  "$STAGE_DEVICE/die_probe" >/dev/null
-adb_cmd push "$SDR_DIR/pigeon_adb"     "$STAGE_DEVICE/pigeon_adb" >/dev/null
-adb_cmd push "$SDR_DIR/pigeon_iq_tx"   "$STAGE_DEVICE/pigeon_iq_tx" >/dev/null
-
-# Push on-device bringup script
-adb_cmd push "$SCRIPT_DIR/g2_pigeon_ondevice.sh" "$STAGE_DEVICE/pigeon_ondevice.sh" >/dev/null
-
-adb_cmd push "$OUT_IMGS/receiver.sha256" "$STAGE_DEVICE/receiver.sha256" >/dev/null
-
-# Set permissions
-adb_sh "chmod 755 '$STAGE_DEVICE/die_probe' '$STAGE_DEVICE/pigeon_adb' '$STAGE_DEVICE/pigeon_iq_tx' '$STAGE_DEVICE/pigeon_ondevice.sh'"
+reply=$(ram_action upload "need=$need
+expected='$expected'" < "$archive")
+[ "$reply" = stage-published ] || { echo "No RAM publication confirmation." >&2; exit 1; }
 
 # Step 4: Verify
 echo "[4/4] Verifying staged artifacts..."

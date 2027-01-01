@@ -7,6 +7,10 @@
 #include <stdint.h>
 #include "iq_pack.h"
 
+/* Local tag for a PRW1 transport fragment. Its length is bytes, never phase samples. */
+#define RADIO_FMT_ROWS 0x0eu
+int radio_pigeon_rows(void);            /* G2 only: -1 pending, 0 FM, 1 rows */
+
 #define RADIO_RATE      15360000u
 #define RADIO_FRAME_2   16384u          /* two antennas (IQP_FMT_PH8X2), 8182 samples, or four combined on the radio (IQP_FMT_IQ8_MRC4), 8176, 0.53 ms like a phase frame */
 #define RADIO_FRAME_MAX 32768u          /* four antennas (IQP_FMT_IQ8X4): 3966 samples (31 KiB: a frame of the radio pool's whole 32 KiB lost 78 %); half that took 7500 frames a second,

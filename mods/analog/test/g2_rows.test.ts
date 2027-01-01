@@ -50,3 +50,14 @@ test("Pigeon batch writer, fragmented PRW1, idle, stale picture and G2 scaler in
   const input = Buffer.concat(["ntsc", "pal"].map(kind => execFileSync(signal, [kind], { maxBuffer: limit })));
   execFileSync(exe, { input, timeout: 10000 });
 });
+
+test("PRW1 scan, queue, paced PAL/NTSC scaling, expiry, recovery and silence", () => {
+  const exe = join(dir, "player");
+  execFileSync("cc", ["-std=gnu11", "-O2", "-ffp-contract=off", "-DCVBS_OUT_YUV", "-DCVBS_ROW_SINK", "-DTG_RECEIVER_LAYOUT=2",
+    "test/g2_player_test.c", "pigeon/encoder.c", "pigeon/sender.c", "pigeon/receiver.c",
+    "pigeon/transport.c", "view/fm_cvbs_demod.c", "view/picture.c", "-lm", "-lpthread", "-o", exe], { cwd: root });
+  for (const [kind, height] of [["ntsc", "240"], ["pal", "288"], ["idle", "0"]] as const) {
+    const input = kind === "idle" ? Buffer.alloc(3840000) : execFileSync(signal, [kind], { maxBuffer: limit });
+    execFileSync(exe, [height], { input, timeout: 10000 });
+  }
+});

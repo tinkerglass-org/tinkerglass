@@ -39,6 +39,55 @@ const unsigned short SCAN_MHZ[SCAN_BANDS][8] = {
 typedef struct { int mhz, gain, tried, candidate; double level; } spot_t;
 
 #if TG_RECEIVER_LAYOUT == 2
+#include "../pigeon/rows.h"
+typedef struct {
+    pr_receiver rx;
+    unsigned streak, height;
+    uint32_t field;
+} row_scan_t;
+
+static int scan_field(void *ctx, const uint8_t *p, unsigned n) {
+    (void)p; (void)n;
+    row_scan_t *s = ctx;
+    if (s->height != s->rx.height || s->field + 1u != s->rx.field) s->streak = 0;
+    s->height = s->rx.height;
+    s->field = s->rx.field;
+    ++s->streak;
+    return 0;
+}
+
+/* One checked marker per 6 ms of source time, even in silence. Flush at
+ * least 90 ms after tune, then measure 120 ms without borrowing old rows.
+ * Take ownership of the first frame. The caller stops the radio. */
+static int scan_rows(radio_frame_t *f, const volatile int *stop, double *score) {
+    static row_scan_t s;
+    memset(&s, 0, sizeof s);
+    uint32_t lines = 0, timely = 0, vertical = 0, samples = 0;
+    unsigned start = 0;
+    for (unsigned reads = 0; f; ++reads) {
+        unsigned n = f->u.h.n;
+        int valid = f->u.h.fmt == RADIO_FMT_ROWS && n && n <= sizeof f->u.bytes - sizeof f->u.h;
+        if (valid) pr_receive(&s.rx, f->u.bytes + sizeof f->u.h, n, start ? scan_field : NULL, &s);
+        radio_done();
+        if (!valid || *stop || s.rx.holes || reads >= 2048) break;
+        if (!start && s.rx.batches >= 16) {
+            start = s.rx.batches;
+            lines = s.rx.lines;
+            timely = s.rx.on_time;
+            vertical = s.rx.vertical;
+            samples = s.rx.samples;
+        } else if (start && s.rx.batches - start >= 20) {
+            unsigned count = s.rx.lines - lines, good = s.rx.on_time - timely;
+            if (s.rx.samples - samples != (s.rx.batches - start) * 92160u || good > count) break;
+            *score = count ? 100.0 * good / count : 0;
+            return *score >= 50 && (s.rx.locked & 3) == 3 &&
+                   s.rx.vertical - vertical >= 2 && s.streak >= 3;
+        }
+        f = radio_next(300);
+    }
+    return -1;
+}
+
 /* A peak of the FM discriminator is a frequency excursion, not signal power.
  * Discard queued data after tuning. Require line timing in two successive
  * windows so that a short remnant of the last channel cannot win. */
@@ -54,6 +103,11 @@ static int phase_video(int mhz, const volatile int *stop, double *score) {
     while (!*stop && halves < 2) {
         radio_frame_t *f = radio_next(300);
         if (!f) break;
+        if (f->u.h.fmt == RADIO_FMT_ROWS) {
+            int result = scan_rows(f, stop, score);
+            radio_stop();
+            return result;
+        }
         const unsigned n = f->u.h.n;
         if (!n || n > sizeof f->u.bytes - sizeof f->u.h || f->u.h.fmt != IQP_FMT_PHASE8) {
             radio_done();

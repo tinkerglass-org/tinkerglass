@@ -22,7 +22,8 @@ def write_exe(path, body):
 
 
 with tempfile.TemporaryDirectory() as tmp:
-    root = Path(tmp)
+    root = Path(tmp).resolve()
+    tmp = str(root)
     s = root / "scripts"
     s.mkdir()
     for name in ("g2_pigeon_stage.sh", "g2_pigeon_ondevice.sh", "g2_pigeon_stock.sh"):
@@ -39,6 +40,8 @@ with tempfile.TemporaryDirectory() as tmp:
     for name, data in files.items():
         i = pair.index(f'"{name}": "') + len(f'"{name}": "')
         pair = pair[:i] + sha256(data).hexdigest() + pair[i+64:]
+    i = pair.index('ROWS_HASH = "') + len('ROWS_HASH = "')
+    pair = pair[:i] + sha256(b"rows").hexdigest() + pair[i+64:]
     script = s/"g2_pigeon_pair.py"
     script.write_text(pair)
     cp = root/"cp.img"
@@ -54,26 +57,61 @@ with tempfile.TemporaryDirectory() as tmp:
         (root/n).write_text(n)
     stage = root/"stage"
     stage.mkdir()
-    write_exe(s/"g2_pigeon_build.sh", 'echo "$FIXTURE/out/g2-bench/fixture"')
-    write_exe(root/"uv", '''d="$FIXTURE/out/g2-bench/fixture/images"
+    mounts = root/"mounts"
+    good_mount = f"tmpfs {stage} tmpfs rw,nosuid,nodev 0 0\n"
+    mounts.write_text("")
+    launcher = s/"g2_pigeon_stage.sh"
+    launcher.write_text(launcher.read_text().replace("/data/tinkerglass/pigeon", str(stage)))
+    guard = (SOURCE/"g2_pigeon_ram.sh").read_text().replace("/proc/mounts", str(mounts))
+    (s/"g2_pigeon_ram.sh").write_text(guard.replace("/system/bin/sh ./pigeon_ondevice.sh --verify-running", 'echo "${REPLY:-missing}"'))
+    write_exe(s/"g2_build_row_sender.sh", 'printf %s "${ROW_BIN:-rows}" > "$1/pigeon_iq_tx_rows"')
+    write_exe(root/"getprop", 'echo "${MODEL:-e3t_zv900}"')
+    write_exe(root/"mount", '''
+[ "$*" = "-t tmpfs -o size=64m,mode=0755,nosuid,nodev tmpfs ." ]
+[ -z "${DENY:-}" ] || exit 1
+echo "tmpfs $PWD tmpfs rw,nosuid,nodev 0 0" > "$FIXTURE/mounts"
+''')
+    write_exe(root/"busybox", '''
+app=$1
+shift
+case "$app" in
+    stat) echo "${TYPE:-1021994}" ;;
+    sha256sum) shasum -a 256 "$@" ;;
+    df) echo "tmpfs 65536 0 ${FREE:-65536} 0% ." ;;
+    tar) tar "$@"; if [ -n "${CORRUPT:-}" ]; then echo bad > pigeon_iq_tx; fi ;;
+    ls|awk) exec "$app" "$@" ;;
+    *) exit 98 ;;
+esac
+''')
+    write_exe(s/"g2_pigeon_build.sh", '''
+build="$FIXTURE/out/g2-bench/fixture"
+next=$(mktemp -d "$FIXTURE/out/g2-bench/test.XXXXXX")
+cp -R "$build/." "$next/"
+echo "$next"
+''')
+    write_exe(root/"uv", '''while [ "$1" != --out-dir ]; do shift; done; d=$2
 cp "$FIXTURE/cp.img" "$d/cp_analog_plain.img"
 cp "$FIXTURE/normal.img" "$d/normal_adb_plain.img"
 cp "$FIXTURE/info.img" "$d/info_plain.img"
 ''')
     write_exe(root/"adb", '''cd "$FIXTURE/stage"
 case "$1" in
-  push) cp "$2" "./${3##*/}" ;;
   shell) case "$2" in
     *ro.build.version.incremental*)
         cd "$FIXTURE"
         echo "${STOCK_BUILD:-39158}"
         shasum -a 256 normal.img cp.img info.img
         if [ -n "${EXTRA:-}" ]; then echo extra; fi ;;
-    *getprop*) echo "${MODEL:-e3t_zv900}" ;;
-    *stage-checked*) echo "${STAGE_RESULT:-stage-checked}" ;;
-    *sha256sum*) shasum -a 256 ${2##*sha256sum } ;;
-    *verify-running*) echo "${REPLY:-missing}" ;;
-    chmod*) : ;;
+    *"getprop ro.product.device") echo "${MODEL:-e3t_zv900}" ;;
+    -T)
+        case "$3" in
+            *"action='check'"*)
+                if [ -n "${VANISH:-}" ]; then : > "$FIXTURE/mounts"; fi ;;
+            *"action='upload'"*)
+                if [ -n "${SWAP:-}" ]; then export TYPE=ef53; fi
+                if [ -n "${TRUNCATE:-}" ]; then head -c 16 | /bin/sh -c "$3"; exit; fi ;;
+        esac
+        exec /bin/sh -c "$3" ;;
     *) exit 90 ;;
   esac ;;
   *) exit 91 ;;
@@ -82,7 +120,28 @@ esac
     env = dict(FIXTURE=tmp, ADB=str(root/"adb"), PATH=tmp+":"+os.environ["PATH"], TG_SERIAL="")
     cmd = ("bash", str(s/"g2_pigeon_stage.sh"))
     run(*cmd, "--vendor-dir", tmp, MODEL="e3t_zv902", ok=False, **env)
-    run(*cmd, "--vendor-dir", tmp, STAGE_RESULT="missing", ok=False, **env)
+    run(*cmd, "--check-ram", ok=False, **env)
+    run(*cmd, "--prepare-ram", MODEL="e3t_zv902", ok=False, **env)
+    run(*cmd, "--prepare-ram", DENY="1", ok=False, **env)
+    run(*cmd, "--prepare-ram", "--verify", ok=False, **env)
+    run(*cmd, "--prepare-ram", VANISH="1", ok=False, **env)
+    assert not mounts.read_text()
+    run(*cmd, "--prepare-ram", **env)
+    run(*cmd, "--check-ram", **env)
+    assert mounts.read_text() == good_mount
+    for case in [good_mount*2, good_mount.replace("rw,", "rw,noexec,"), good_mount.replace("rw,", "ro,"),
+                 good_mount.replace("tmpfs", "ext4"), good_mount+good_mount.replace(str(stage), str(stage/"child"))]:
+        mounts.write_text(case)
+        run(*cmd, "--prepare-ram", ok=False, **env)
+        assert mounts.read_text() == case
+    mounts.write_text(good_mount)
+    (stage/"pigeon_iq_tx").symlink_to(root/"normal.img")
+    run(*cmd, "--vendor-dir", tmp, ok=False, **env)
+    (stage/"pigeon_iq_tx").unlink()
+    assert (root/"normal.img").read_text() == "normal.img"
+    for bad in [{"FREE":"1"}, {"SWAP":"1"}, {"TYPE":"ef53"}, {"ROW_BIN":"other"}]:
+        run(*cmd, "--vendor-dir", tmp, "--rows", ok=False, **bad, **env)
+        assert not list(stage.iterdir())
     run(*cmd, "--vendor-dir", tmp, EXTRA="1", ok=False, **env)
     wrong = root / "mixed"
     wrong.mkdir()
@@ -91,7 +150,19 @@ esac
     (wrong / "cp.img").write_bytes(b"mismatched")
     run(*cmd, "--vendor-dir", str(wrong), ok=False, **env)
     assert not list(stage.iterdir())
+    for bad in [{"CORRUPT":"1"}, {"TRUNCATE":"1"}]:
+        run(*cmd, "--vendor-dir", tmp, ok=False, **bad, **env)
+        assert not (stage/"receiver.sha256").exists()
+        assert (stage/".incoming").is_dir()
+        shutil.rmtree(stage/".incoming")
+    run(*cmd, "--vendor-dir", tmp, "--rows", **env)
+    assert (stage/"pigeon_iq_tx").read_bytes() == b"rows"
+    run(*cmd, "--rows", "--verify", **env)
+    run(*cmd, "--vendor-dir", tmp, ok=False, **env)
+    stage.rename(root/"previous")
+    stage.mkdir()
     run(*cmd, "--vendor-dir", tmp, **env)
+    run(*cmd, "--rows", "--verify", ok=False, **env)
     run(*cmd, "--verify", STOCK_BUILD="6165", ok=False, **env)
     run(*cmd, "--verify", **env)
     run(*cmd, "--verify-running", ok=False, **env)

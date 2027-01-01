@@ -9,7 +9,7 @@
  * The transport (interface, endpoint, the stream's format) is that of LAP87/OpenDJI sdr/pigeon_sdr_daemon.c, MIT License,
  * Copyright (c) 2026 LAP87 (view/LICENSE.OpenDJI).
  *
- * The die sends FM-S8 (frequency, not amplitude), so there is no direct signal level.
+ * Neither FM-S8 (frequency) nor PRW1 (decoded rows) measures signal level.
  * A digital shift tier has no calibrated mapping to receiver gain in dB.
  * The NF side file requests a tune. Only video sync proves reception. */
 #include "gen/tg_analog_contract.h"
@@ -32,6 +32,7 @@
 #include <stdlib.h>
 #include <signal.h>
 #include <sys/syscall.h>
+#include <sys/vfs.h>
 #include <sys/wait.h>
 #include <string.h>
 #include <sys/ioctl.h>
@@ -204,6 +205,8 @@ static int sends(int ms) {
 /* Check whether `path` is the exact mountpoint of a tmpfs.
  * Match format: "tmpfs <path> tmpfs " — same as pigeon_ondevice.sh line 74. */
 static int is_path_tmpfs(const char *path) {
+    struct statfs fs;
+    if (statfs(path, &fs) || fs.f_type != 0x01021994 /* TMPFS_MAGIC */) return 0;
     FILE *f = fopen("/proc/mounts", "r");
     if (!f) return 0;
     char expect[256];
@@ -435,6 +438,7 @@ static void deliver(unsigned kind, const uint8_t *p, unsigned n) {
     }
     radio_frame_t *f = &R.ring[R.wr % RING];
     memset(&f->u.h, 0, sizeof f->u.h);
+    f->u.h.fmt = RADIO_FMT_ROWS;
     f->u.h.n = (uint16_t)n;
     memcpy(f->u.bytes + sizeof f->u.h, p, n);
     f->t_us = now_us();
