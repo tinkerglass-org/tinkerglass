@@ -804,9 +804,10 @@ static void status(int mhz, int locking) {
 #endif
     const int battery = hud_battery_known();
     __atomic_store_n(&g_video, video, __ATOMIC_RELAXED);
-    const int db = phase_only() ? 0 : signal_db(peak, gain);
-    snprintf(t, sizeof t, "state=viewing\nlink=%d\nvideo=%d\nnoise=%u\nsync=%u\nlines=%u\nsignal_db=%d\nchannel=%s\nfreq_mhz=%d\nstandard=%s\nhud_battery=%d\n",
-             link, video, pct, n ? 100 * ok / n : 0, kept, db, g_name, mhz,
+    char level[32] = "transport=FM-S8\n";
+    if (!phase_only()) snprintf(level, sizeof level, "signal_db=%d\n", signal_db(peak, gain));
+    snprintf(t, sizeof t, "state=viewing\nlink=%d\nvideo=%d\nnoise=%u\nsync=%u\nlines=%u\n%schannel=%s\nfreq_mhz=%d\nstandard=%s\nhud_battery=%d\n",
+             link, video, pct, n ? 100 * ok / n : 0, kept, level, g_name, mhz,
              D.out_h == 288 ? "PAL" : "NTSC", battery);
     /* It is on flash: at once when something changed, else every 3 s (the service waits 6) */
     static int was = -1, same;
@@ -982,8 +983,9 @@ int main(int argc, char **argv) {
     __atomic_store_n(&g_mrc4_dc, (flags & IQP_F_BW(15)) == IQP_F_BW(5) ? 3 : 2, __ATOMIC_RELAXED);
     g_flags = flags;
     if (!file && g_status) hud_start(hud_sample, TG_PATH_CONFIG "/" SETTINGS_FILE);   /* before first_in_line: not real-time */
-    if (!file && g_status) flight_log("picture starts: %s, %d MHz, %s MHz wide, gain %d, %s", g_name, mhz, (flags & IQP_F_BW(15)) == IQP_F_BW(5) ? "20" : "10", g_gain, shape_name(set.shape));
-    if (!file && g_status && (flags & (IQP_F_COMBINE | IQP_F_FOUR)))
+    if (phase_only() && g_status) flight_log("picture starts: %s, %d MHz, Pigeon, %s", g_name, mhz, shape_name(set.shape));
+    else if (!file && g_status) flight_log("picture starts: %s, %d MHz, %s MHz wide, gain %d, %s", g_name, mhz, (flags & IQP_F_BW(15)) == IQP_F_BW(5) ? "20" : "10", g_gain, shape_name(set.shape));
+    if (!file && !phase_only() && g_status && (flags & (IQP_F_COMBINE | IQP_F_FOUR)))
         flight_log("antennas: %s combined%s", (flags & IQP_F_FOUR) ? "all four" : "the best two",
                    (flags & IQP_F_CP_OFFLOAD) ? " (CP offload)" : "");
     if (!file && radio_start(antennas, flags) < 0) goto out;

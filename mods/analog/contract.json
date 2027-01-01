@@ -7,7 +7,9 @@
       "zv300": 1,
       "zv900": 2
     },
-    "fixed_mhz": 5658
+    "fixed_mhz": 5658,
+    "$search": "G2 channel budget while the service holds the search lock, allowing six seconds for tuning and two for measurement.",
+    "search_channel_ms": 8000
   },
   "path": {
     "$comment": "G2 Pigeon die staging directory. Used by capture_pigeon.c for the NF readiness flag.",

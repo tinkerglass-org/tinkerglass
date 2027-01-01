@@ -10,7 +10,7 @@
 #include "../view/fm_cvbs_demod.h"
 #include "../view/pigeon_stream.h"
 #include "../view/pigeon_repeat.h"
-#define NAME "Prism"
+#define NAME "TinkerGlass"
 #endif
 static fm_cvbs_demod_t d;
 int main(int argc, char **argv) {

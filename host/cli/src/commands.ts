@@ -48,7 +48,8 @@ import { modReader, modSelection, updateReader, modSourceOptions, modVariantOpti
 import { changeConfig, ConfigRefused, networkProblems } from "./config-cmd.ts";
 import { connectCliUsb, openCliGoggles } from "./usblink.ts";
 import { pickGoggles, usbSerialFor } from "./usbpick.ts";
-import { statusText, terminalStyle } from "./status.ts";
+import { platformUnsupported, requireSupportedPlatform } from "../../core/src/selinux.ts";
+import { dataLayoutText, statusText, terminalStyle } from "./status.ts";
 import { DUML_PORTS } from "../../core/src/duml.ts";
 import { clockOffset, describeOffset, formatWall, formatZone, hostZoneMin, parseWall, readClock, setClock, wholeHours, zoneAtWall, type ClockReading } from "../../core/src/clock.ts";
 
@@ -113,8 +114,9 @@ function hostServer(opts: BundleOpts, fw: FirmwareInfo) {
 /** The goggles through the control protocol over ADB: the host's own server, run from the goggles'
  *  temp folder (once SELinux is permissive; it refuses where that does not take). */
 async function adbGoggles(opts: BundleOpts, dev: AdbDevice): Promise<LinkGoggles> {
+  requireSupportedPlatform(dev.firmware);
   const { server, version } = await hostServer(opts, deviceFirmware(dev));
-  return new LinkGoggles(await connectAdb(dev, server, Role.CLI, `tg ${version}`, (line) => process.stderr.write(`${line}\n`)), "adb");
+  return new LinkGoggles(await connectAdb(dev, server, Role.CLI, `tg ${version}`, (line) => process.stderr.write(`${line}\n`)), "adb", dev.firmware);
 }
 
 /** The firmware a status' build identity is of. */
@@ -127,10 +129,30 @@ const buildFirmware = (build: string): FirmwareInfo => {
  *  command runs per process. */
 let adbGoggles_: AdbDevice | null = null;
 
+/** Plain G2 status and doctor must not need an upload. An explicit bundle can
+ * provide the full status only if the build and current runtime both allow it. */
+class G2Inspection extends Error {
+  readonly dev: AdbDevice;
+  readonly mode: string;
+  constructor(dev: AdbDevice, mode: string) {
+    super(!dev.firmware.platformSupported ? platformUnsupported(dev.firmware)
+      : "G2 read-only inspection. Installation and session state have not been checked.");
+    this.dev = dev;
+    this.mode = mode;
+  }
+}
+
+async function inspectG2(dev: AdbDevice, bundle: boolean) {
+  const state = await dev.sh("getenforce");
+  const mode = state.code === 0 && /^(Permissive|Enforcing)$/.test(state.out.trim())
+    ? state.out.trim().toLowerCase() : "unreadable";
+  if (!bundle || !dev.firmware.platformSupported || mode !== "permissive") throw new G2Inspection(dev, mode);
+}
+
 /** Every device command: a USB link interface first (the lowest free one), falling back to ADB
  *  with the host's own server (same rule as the web app). `--adb`, `--serial=S` or
  *  $ANDROID_SERIAL forces ADB (USB picks the first goggles it finds, not the named ones). */
-async function linked(o: DeviceOpts & BundleOpts, opts?: { forceAdb?: boolean }): Promise<{
+async function linked(o: DeviceOpts & BundleOpts, opts?: { forceAdb?: boolean; inspectG2?: boolean }): Promise<{
   g: LinkGoggles;
   reconnect: Reconnect;
   firmware: (s: TgdStatus | null) => FirmwareInfo;
@@ -148,6 +170,8 @@ async function linked(o: DeviceOpts & BundleOpts, opts?: { forceAdb?: boolean })
     connectAdb: async () => {
       const dev = await connectDevice(o.serial);
       lastDev = adbGoggles_ = dev;
+      if (opts?.inspectG2 && backendOf(dev.firmware).kind === "data")
+        await inspectG2(dev, !!o.bundle);
       return adbGoggles(o, dev);
     },
   });
@@ -167,7 +191,7 @@ interface GogglesRun {
 export async function withGoggles<T>(
   r: Run<DeviceOpts & BundleOpts>,
   run: (l: GogglesRun) => Promise<T>,
-  opts?: { forceAdb?: boolean },
+  opts?: { forceAdb?: boolean; inspectG2?: boolean },
 ): Promise<T> {
   const { g, reconnect, firmware: fw } = await linked(r.opts, opts);
   let live = g;
@@ -236,7 +260,17 @@ readingOptions(program.command("status").description("what is installed and runn
     if (snapshot) for (const m of s?.mods ?? []) m.local = local.has(m.id);
     r.out(statusText(s, fw(s), terminalStyle()), { ok: true, installed: !!s, status: s, suspect: suspect(s) });
     return 0;
-  }, { forceAdb: !!(r.opts.pr || r.opts.bundle) }))));
+  }, { forceAdb: !!(r.opts.pr || r.opts.bundle), inspectG2: true }).catch((e: unknown) => {
+    if (!(e instanceof G2Inspection)) throw e;
+    const { platform, build, version, status, platformSupported, bootStart, installLayout } = e.dev.firmware;
+    r.out(`${platformName(platform)} ${version ?? "unknown"} (build ${build ?? "unknown"}, ${status})\n` +
+      `SELinux ${e.mode}\n${e.message}`, {
+        ok: true, readOnly: true, installed: platformSupported ? null : false, installationKnown: false, status: null,
+        firmware: { platform, build, version, status, platformSupported, bootStart, installLayout },
+        selinux: e.mode, reason: e.message,
+      });
+    return 0;
+  }))));
 
 deviceOptions(mod.command("installed").description("show installed mod release identities, legacy and incompatible mods"))
   .action(act<DeviceOpts>(async (r) => {
@@ -823,7 +857,8 @@ deviceOptions(program.command("clock").description("the goggles' clock next to t
  *  installed schema; a change that is not live reloads the session, or starts one. */
 async function config(c: Run<DeviceOpts & BundleOpts>, mod: string, values: Record<string, string>) {
   return withGoggles(c, async ({ g, firmware, o }) => {
-    const r = await changeConfig(g, mod === NETWORK_ID ? installedNetworkId((await g.status())?.mods) : mod, values);
+    const settings = `${backendOf(g.firmware).currentDir}/${device.files.settings}`;
+    const r = await changeConfig(g, mod === NETWORK_ID ? installedNetworkId((await g.status())?.mods) : mod, values, settings);
     if (r.reload) {
       const fw = firmware(await g.status()), s = await backendOf(fw).reload(g, o(c.out));
       if (!s.ok) throw new Error("the mods did not come back after the reload (tg logs)");
@@ -1006,8 +1041,22 @@ readingOptions(program.command("doctor").description("read-only check of this ma
         : `${duml.service || "none"}; ${DRIVER_HELP}`}`);
     }
     // a USB link interface first, else ADB with the host's server
-    const conn = await linked(a.opts, { forceAdb: !!(a.opts.pr || a.opts.bundle) })
-      .catch((e: Error) => { add("goggles", false, e.message); return null; });
+    const conn = await linked(a.opts, { forceAdb: !!(a.opts.pr || a.opts.bundle), inspectG2: true })
+      .catch(async (e: Error) => {
+        if (!(e instanceof G2Inspection)) { add("goggles", false, e.message); return null; }
+        const fw = e.dev.firmware, build = fw.build ?? "unknown";
+        add("goggles", true, "ADB (read-only)");
+        add("firmware", fw.platformSupported, `${fw.version ?? "unknown"} (${fw.platform}, build ${build}, ${fw.status})`);
+        add("selinux", fw.platformSupported && e.mode === "permissive", fw.platformSupported ? e.mode
+          : `${e.mode} (not switched: no verified Goggles 2 build/switch in this build)`);
+        add("mods", false, fw.platformSupported ? e.message
+          : `not supported on ${platformName(fw.platform)} build ${build} in this build; nothing was changed`);
+        const space = await e.dev.sh("df -k /data");
+        add("free space", space.code === 0 && !!space.out.trim(), space.out.trim() || "unreadable");
+        const ui = await e.dev.sh(`getprop init.svc.${device.init.ui_service}`);
+        add("stock UI service", ui.code === 0 && ui.out.trim() === "running", `init.svc.${device.init.ui_service}=${ui.out.trim() || "?"}`);
+        return null;
+      });
     if (conn) {
       const { g, firmware: fwOf } = conn;
       try {
@@ -1015,11 +1064,14 @@ readingOptions(program.command("doctor").description("read-only check of this ma
         const t = await g.link.status().then((r) => fromLink(r.tgdStatus!), (e: Error) => { add("control protocol", false, e.message); return null; });
         const s = t && (t.installed || t.index_error) ? t : t ? null : undefined;
         const fw = fwOf(t);
-        add("firmware", fw.status === "supported", `${fw.version ?? "unknown"} (${fw.platform}, ${fw.status}${fw.latest ? `; latest ${fw.latest}` : ""})`);
+        const data = backendOf(fw).kind === "data";
+        const build = data && fw.build ? `, build ${fw.build}` : "";
+        add("firmware", fw.status === "supported", `${fw.version ?? "unknown"} (${fw.platform}, ${fw.status}${fw.latest ? `; latest ${fw.latest}` : ""}${build})`);
         add("selinux", true, "permissive");
-        if (t) add("/vendor read-only", t.vendor_ro === true, t.vendor_ro === null ? "?" : t.vendor_ro ? "ro" : "rw");
+        if (data) add("install", true, dataLayoutText);
+        else if (t) add("/vendor read-only", t.vendor_ro === true, t.vendor_ro === null ? "?" : t.vendor_ro ? "ro" : "rw");
         await g.link.diskUsage().then((mounts) => {
-          const df = ["/vendor", "/data"].map((p) => mounts.find((m) => m.path === p)).filter((m) => !!m)
+          const df = (data ? ["/data"] : ["/vendor", "/data"]).map((p) => mounts.find((m) => m.path === p)).filter((m) => !!m)
             .map((m) => `${m.device} ${m.totalKb} ${m.usedKb} ${m.availKb} ${m.totalKb ? Math.ceil(m.usedKb * 100 / m.totalKb) : 0}% ${m.path}`);
           add("free space", true, df.join(" "));
         }, (e: Error) => add("free space", false, e.message));

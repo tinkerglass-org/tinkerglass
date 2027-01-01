@@ -10,8 +10,8 @@
  *   already analog         the channel list, through the menu's launch
  *                          request, exactly as a tap starts an app
  *   a channel remembered   tune it at once: one set-mode line, no UI
- *   nothing remembered     search (all, or common per scan_bands) + the
- *                          list, which waits out the search with feedback
+ *   nothing remembered     G2 opens the channel list directly. Other receivers
+ *                          search first (all, or common per scan_bands).
  *
  * The analog radio is a separate process (view/service.c): everything here is
  * its command files, the same protocol channels.c shows (see that file for the
@@ -37,6 +37,7 @@
 #include <unistd.h>
 
 #include "files_lock.h"
+#include "gen/tg_analog_contract.h"
 #include "tg.h"
 #include "tg_request.h"
 #include "tg_status.h"
@@ -109,8 +110,8 @@ static entry_act_t decide(const char *conf, int flying, long enter_age_ms)
     econf_t c;
     conf_load(&c, conf);
     if (c.mode) return E_LIST;
-    if (c.locked) return E_TUNE;
-    return E_SEARCH;
+    if (c.locked && (TG_RECEIVER_LAYOUT != 2 || c.freq)) return E_TUNE;
+    return TG_RECEIVER_LAYOUT == 2 ? E_LIST : E_SEARCH;
 }
 
 /* What the service is needed for, when none runs. `last`: the last command
@@ -125,6 +126,7 @@ static service_act_t decide_service(const char *last, int ours, int flying, cons
     if (!strncmp(last, "set-mode digital", 16) && !ours) return S_DROP;   /* it is digital */
     if (last[0]) return S_START;
     if (!ours) return S_NOTHING;
+    if (TG_RECEIVER_LAYOUT == 2) return S_START; /* restore a prior owner's radio without retuning */
     return c.mode && c.locked ? S_RESUME : S_START;   /* without a command it puts the radio back */
 }
 
@@ -187,8 +189,9 @@ static int home_text(char *out, size_t n, const char *self, const char *conf, co
         if (kv_int(status, "video", 1)) {
             const char *std = kv_find(status, "standard");
             tone = GREEN;
-            snprintf(detail, sizeof detail, "%.*s  \xc2\xb7  %d dB", std ? (int)strcspn(std, "\n") : 0, std ? std : "",
-                     kv_int(status, "signal_db", 0));
+            const int phase = TG_RECEIVER_LAYOUT == 2;
+            snprintf(detail, sizeof detail, "%.*s  \xc2\xb7  %d%s", std ? (int)strcspn(std, "\n") : 0, std ? std : "",
+                     kv_int(status, phase ? "lines" : "signal_db", 0), phase ? "% sync" : " dB");
         } else {
             tone = AMBER;
             snprintf(detail, sizeof detail, "No video");
@@ -290,7 +293,7 @@ static int entry_step(void)
         return -1;
     case E_LIST:
         if (launch_app(g_launch, NULL) == 0) {
-            TG_LOG(H, TG_INFO, "entry: already analog, the channel list");
+            TG_LOG(H, TG_INFO, "entry: the channel list");
             return 0;
         }
         TG_LOG(H, TG_WARN, "entry: the launch request could not be written");
@@ -484,7 +487,7 @@ static int was_analog(econf_t *c)
 }
 
 /* Commands from before this UI are stale unless a service still works on them;
- * the goggles come up analog again when that is how they were left. */
+ * on G2 keep the saved channel but wait for an explicit user selection. */
 static void service_resume(void)
 {
     char line[64];
@@ -492,6 +495,10 @@ static void service_resume(void)
     if (service_runs()) return;
     unlink(g_cmd);
     if (!was_analog(&c)) return;
+    if (TG_RECEIVER_LAYOUT == 2) {
+        conf_set_mode(g_conf, "0");
+        return;
+    }
     tune_cmd(line, sizeof line, &c);
     if (cmd_append(g_cmd, line) == 0) TG_LOG(H, TG_INFO, "analog was on last: %s", line);
 }
@@ -515,7 +522,9 @@ static void *worker(void *arg)
 {
     econf_t c;
     (void)arg;
-    if (was_analog(&c)) g_coming = (START_AFTER_S + 5) * 1000 / POLL_MS;
+    /* Drop stale G2 commands before the startup wait, never a new tap during it. */
+    if (TG_RECEIVER_LAYOUT == 2) service_resume();
+    else if (was_analog(&c)) g_coming = (START_AFTER_S + 5) * 1000 / POLL_MS;
     /* The stock service starts the radio itself at this time; taking it away
      * in the middle only costs another start, but there is no hurry either. */
     for (int i = 0; i < START_AFTER_S * 4; i++) {
@@ -524,7 +533,7 @@ static void *worker(void *arg)
         home_step();
         usleep(POLL_MS * 1000);
     }
-    service_resume();
+    if (TG_RECEIVER_LAYOUT != 2) service_resume();
     for (;;) {
         flying_step();
         leave_step();

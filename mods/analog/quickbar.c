@@ -34,6 +34,7 @@
 #include "tg_ui.h"
 #include "tg_request.h"
 #include "files_lock.h"
+#include "gen/tg_analog_contract.h"
 #include "tgc.h"
 
 #define CONFIRM_MS 5000
@@ -173,7 +174,7 @@ static void load_status(state_t *s)
     if (!s->has_status) { s->link = s->video = 0; return; }
     s->link = kv_int(t, "link", 0);
     s->video = kv_int(t, "video", 0);
-    s->sync = kv_int(t, "sync", 0);
+    s->sync = kv_int(t, TG_RECEIVER_LAYOUT == 2 ? "lines" : "sync", 0);
     s->signal_db = kv_int(t, "signal_db", -120);
     const char *st = kv_find(t, "standard");
     snprintf(s->standard, sizeof s->standard, "%.*s", st ? (int)strcspn(st, "\n") : 0, st ? st : "");
@@ -321,10 +322,12 @@ static void draw(tg_ui *ui, const state_t *s, int focus, const char *search_note
     /* the signal: its level, and green with a picture, amber with a carrier only */
     char sig[16], cap[32];
     const uint32_t col = s->video ? C_GOOD : s->link ? C_PENDING : C_DIM;
-    if (s->has_status && s->link) snprintf(sig, sizeof sig, "%d", s->signal_db);
+    const int phase = TG_RECEIVER_LAYOUT == 2;
+    if (s->has_status && s->link) snprintf(sig, sizeof sig, "%d", phase ? s->sync : s->signal_db);
     else snprintf(sig, sizeof sig, "--");
-    snprintf(cap, sizeof cap, s->has_status && s->link && s->standard[0] ? "SIGNAL · %s" : "SIGNAL", s->standard);
-    tile(ui, T_SIGNAL, 0, cap, sig, s->has_status && s->link ? "dB" : NULL, s->link ? C_VALUE : C_DIM, 0, 56, 0);
+    const int standard = s->has_status && s->link && s->standard[0];
+    snprintf(cap, sizeof cap, "%s%s%s", phase ? "SYNC" : "SIGNAL", standard ? " · " : "", standard ? s->standard : "");
+    tile(ui, T_SIGNAL, 0, cap, sig, s->has_status && s->link ? (phase ? "%" : "dB") : NULL, s->link ? C_VALUE : C_DIM, 0, 56, 0);
     const int level = !s->link ? 0 : s->sync >= 90 ? 5 : s->sync >= 70 ? 4 : s->sync >= 45 ? 3 : s->sync >= 20 ? 2 : 1;
     bars(ui, tile_x(T_SIGNAL) + 16, BAR_Y + PAD + TILE_H - BARS_LIFT, level, col);
     tg_ui_present(ui);

@@ -4,6 +4,7 @@
 
 #define TG_RECEIVER_LAYOUT 1
 #define TG_RECEIVER_FIXED_MHZ 5658
+#define TG_RECEIVER_SEARCH_CHANNEL_MS 8000
 
 #define TG_PATH_PIGEON_STAGE "/data/tinkerglass/pigeon"
 

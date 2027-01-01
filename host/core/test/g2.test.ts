@@ -1,7 +1,7 @@
 // Goggles 2 stock-mode DUML root-ADB flow: pure packets, frame splitting and contract lookups.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { g2FirmwareInfo, g2FirmwareInfoFromBuild, g2Root } from "../src/contract.ts";
+import { g2FirmwareInfoFromBuild, g2Root } from "../src/contract.ts";
 import { CMD_TYPE_REPLY, frame, makePkt, takeFrames } from "../src/duml.ts";
 import {
   g2RootSteps, g2SetSsidPacket, g2VersionPacket, isG2Ignored, isG2Reply, looksLikeG2Identity,
@@ -35,8 +35,8 @@ test("Goggles 2 packets match the stock-mode protocol and gate on V01.05", () =>
   assert.throws(() => g2RootSteps(bytes("bad'name")), /cannot be restored safely/);
   assert.throws(() => g2SetSsidPacket(1, new Uint8Array(0)), /network name/);
 
-  assert.equal(g2FirmwareInfo(70).version, "01.05.0000");
-  assert.equal(g2FirmwareInfo(81).version, "01.14.0000");
+  assert.equal(g2FirmwareInfoFromBuild(g2Root.builds["70"].build).version, "01.05.0000");
+  assert.equal(g2FirmwareInfoFromBuild(g2Root.builds["81"].build).version, "01.14.0000");
   assert.equal(g2FirmwareInfoFromBuild("10.00.81.84").version, "01.12.0000");
   assert.equal(g2FirmwareInfoFromBuild("10.00.81.84|ignored").version, "01.12.0000");
   assert.equal(g2FirmwareInfoFromBuild("unknown").version, null);
@@ -168,24 +168,13 @@ function g2Opts(log: string[] = [], confirm = async () => true) {
   return { log: (s: string) => log.push(s), confirmFirmware: confirm, pause: async () => {} };
 }
 
-test("Goggles 2 V01.05 creates the marker through the network name and restores it", async () => {
+test("an unsupported G2 cannot reach confirmation or read the network name", async () => {
   const usb = new FakeG2Usb();
-  const logs: string[] = [];
-  const out = await enableG2InStock(usb as unknown as USBDevice, { iface: 4, epOut: 4, epIn: 5 }, g2Opts(logs));
+  const opts = { ...g2Opts(), confirmFirmware: async () => assert.fail("unverified runtime") };
+  await assert.rejects(enableG2InStock(usb as unknown as USBDevice, { iface: 4, epOut: 4, epIn: 5 }, opts),
+    /firmware is not supported.*Nothing was written/);
   usb.close();
-  assert.equal(out.matched, true);
-  assert.equal(out.result?.needsPowerCycle, true);
-  assert.equal(out.result?.platform, "zv900");
-  assert.equal(out.result?.firmware.version, "01.05.0000");
-  assert.equal(usb.writes.length, 6);
-  const names = usb.writes.filter((w) => w[10] === 8 && w[9] === 7);
-  assert.equal(names.length, 3);
-  const namePayload = (w: Uint8Array) => Array.from(w.slice(11, w.length - 2));
-  assert.deepEqual(namePayload(names[0]), [26, ...bytes("'\ntouch /data/enable_uvc\n'")]);
-  assert.deepEqual(namePayload(names[1]), [8, ...bytes("'\nsync\n'")]);
-  assert.deepEqual(namePayload(names[2]), [14, ...bytes("DJI-ZV900-0000")]);
-  assert.equal(new TextDecoder().decode(usb.name), "DJI-ZV900-0000");
-  assert.ok(logs.some((l) => l.includes("restored and confirmed")));
+  assert.equal(usb.writes.length, 1, "only the version request was sent");
 });
 
 test("newer Goggles 2 firmware is refused before any network-name write", async () => {
@@ -204,32 +193,17 @@ test("newer Goggles 2 firmware is refused before any network-name write", async 
   assert.equal(unknown.writes.length, 1, "only the version request was sent");
 });
 
-test("an unreadable or unsafe network name aborts before writing", async () => {
-  const usb = new FakeG2Usb();
-  usb.name = bytes("it's mine");
-  await assert.rejects(enableG2InStock(usb as unknown as USBDevice, { iface: 4, epOut: 4, epIn: 5 }, g2Opts()),
-    /contains a quote or a line break.*nothing was written/);
-  usb.close();
-  assert.equal(usb.writes.length, 2, "version and SSID read only");
-});
-
-test("declining the firmware gate stops before any network-name write", async () => {
-  const usb = new FakeG2Usb();
-  await assert.rejects(
-    enableG2InStock(usb as unknown as USBDevice, { iface: 4, epOut: 4, epIn: 5 }, g2Opts([], async () => false)),
-    /stopped before enabling ADB/,
-  );
-  usb.close();
-  assert.equal(usb.writes.length, 2, "version and SSID read only");
-});
-
-test("if the original name cannot be confirmed after restoring it, the flow fails", async () => {
-  const usb = new FakeG2Usb();
-  usb.failRestore = true;
-  await assert.rejects(enableG2InStock(usb as unknown as USBDevice, { iface: 4, epOut: 4, epIn: 5 }, g2Opts()),
-    /could not be confirmed after restoring/);
-  usb.close();
-  assert.equal(usb.writes.length, 6, "all writes including restore and confirm were tried");
+test("G2 settings stay untouched regardless of the stored name or approval", async () => {
+  for (const name of ["", "it's mine", "mine"]) for (const approve of [false, true]) {
+    const usb = new FakeG2Usb();
+    usb.name = bytes(name);
+    const opts = { ...g2Opts(), confirmFirmware: async () => approve };
+    await assert.rejects(enableG2InStock(usb as unknown as USBDevice, { iface: 4, epOut: 4, epIn: 5 }, opts),
+      /firmware is not supported/);
+    usb.close();
+    assert.equal(usb.writes.length, 1);
+    assert.deepEqual(usb.name, bytes(name));
+  }
 });
 
 test("no version answer means this is not a Goggles 2 stock-mode flow", async () => {
@@ -241,19 +215,13 @@ test("no version answer means this is not a Goggles 2 stock-mode flow", async ()
   assert.equal(usb.writes.length, 1);
 });
 
-test("enableAdb falls back from a G2 identity XML and never sends the G3 ADB command", async () => {
+test("a G2 identity never falls through to a different model on refusal", async () => {
   const usbDev = new FakeG2Usb();
-  let confirmed = false;
-  const result = await enableAdb({} as USB, {
+  await assert.rejects(enableAdb({} as USB, {
     log: () => {},
     pick: async () => usbDev as unknown as USBDevice,
-    confirmFirmware: async (fw) => { confirmed = fw.platform === "zv900" && fw.version === "01.05.0000"; return true; },
+    confirmFirmware: async () => true,
     pause: async () => {},
-  });
-  assert.equal(result.needsPowerCycle, true);
-  assert.equal(result.platform, "zv900");
-  assert.equal(confirmed, true);
-  assert.ok(!usbDev.writes.some((w) => w[9] === 7 && w[10] === 100), "no Goggles 3 ADB-enable packet");
-  const { frames } = takeFrames(new Uint8Array(usbDev.writes.flatMap((w) => Array.from(w))));
-  assert.ok(frames.some((f) => f.cmdSet === 7 && f.cmdId === 8), "the G2 SSID writes ran");
+  }), /firmware is not supported/);
+  assert.ok(!usbDev.writes.some(w => w[9] === 7 && (w[10] === 8 || w[10] === 100)));
 });

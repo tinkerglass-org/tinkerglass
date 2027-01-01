@@ -1,7 +1,7 @@
 // The human answer of `tg status`: sections of labelled rows, what needs attention last. Colour only where asked for.
 import { backendOf } from "../../core/src/backend.ts";
 import { failedStarts } from "../../core/src/bootstart.ts";
-import { firmwareListText, oldFirmwareNote, type FirmwareInfo } from "../../core/src/contract.ts";
+import { device, firmwareListText, oldFirmwareNote, type FirmwareInfo } from "../../core/src/contract.ts";
 import { isHealthy, suspect, type TgdStatus } from "../../core/src/tgd.ts";
 
 export interface StatusStyle {
@@ -22,6 +22,8 @@ export const terminalStyle = (): StatusStyle => ({
 
 type Tone = "ok" | "warn" | "bad" | "off";
 
+export const dataLayoutText = `data-only under ${device.paths.data_root} (no /vendor writes)`;
+
 export function statusText(s: TgdStatus | null, fw: FirmwareInfo, style: StatusStyle = {}): string {
   const width = Math.min(Math.max(style.width ?? 100, 60), 120);
   const paint = (code: string, text: string) => (style.color ? `\x1b[${code}m${text}\x1b[0m` : text);
@@ -40,8 +42,9 @@ export function statusText(s: TgdStatus | null, fw: FirmwareInfo, style: StatusS
   };
   const vendor = (v: boolean | null) => v === null ? tag("warn", "unknown") : v ? tag("ok", "read-only") : tag("bad", "READ-WRITE");
   const supported = fw.supported.length ? `; supported: ${firmwareListText(fw.supported)}` : "";
+  const data = backendOf(fw).kind === "data";
   const firmware = fw.status === "supported"
-    ? tag("ok", `${fw.version ?? "unknown"}  supported`)
+    ? tag("ok", `${fw.version ?? "unknown"}  supported${data && fw.build ? `  build ${fw.build}` : ""}`)
     : tag("warn", `${fw.version ?? "unknown"}  ${fw.status}${supported}`);
 
   const oldFirmware = oldFirmwareNote(fw);
@@ -51,7 +54,8 @@ export function statusText(s: TgdStatus | null, fw: FirmwareInfo, style: StatusS
     section("Goggles");
     row("model", fw.platform);
     row("firmware", firmware);
-    if (s) row("/vendor", vendor(s.vendor_ro));
+    if (data) row("install", dataLayoutText);
+    else if (s) row("/vendor", vendor(s.vendor_ro));
     if (s?.index_error) row("index", s.index_error);
     if (oldFirmware) lines.push("", oldFirmware);
     return lines.join("\n");
@@ -76,7 +80,8 @@ export function statusText(s: TgdStatus | null, fw: FirmwareInfo, style: StatusS
   row("model", fw.platform);
   row("firmware", firmware);
   if (s.battery) row("battery", `${s.battery.soc} %${s.battery.charging ? "  charging" : ""}  ${(s.battery.temp_c10 / 10).toFixed(1)} °C`);
-  row("/vendor", vendor(s.vendor_ro));
+  if (data) row("install", dataLayoutText);
+  else row("/vendor", vendor(s.vendor_ro));
   if (backendOf(fw).usbMode)
     row("USB mode", tag(s.usb.active ? "ok" : "off", `${s.usb.enabled ? "on" : "off"} at boot start, ${s.usb.active ? "active now" : "not active now"}`));
 
@@ -85,7 +90,10 @@ export function statusText(s: TgdStatus | null, fw: FirmwareInfo, style: StatusS
   const health = s.session.health;
   if (s.session.running && health) row("modules", `${health.loaded}/${health.expected} loaded; ${health.frames} frames in ${health.seconds} s`);
   row("stock UI", s.stock_ui || "?");
-  if (!s.armed) row("boot start", s.boot_start_installed ? tag("off", "installed, not armed") : tag("off", "off"));
+  if (data && !fw.bootStart)
+    row("boot start", s.armed || s.boot_trigger ? tag("bad", "unexpected start setting")
+      : s.boot_trigger == null ? tag("warn", "manual only, trigger unreadable") : tag("off", "manual only"));
+  else if (!s.armed) row("boot start", s.boot_start_installed ? tag("off", "installed, not armed") : tag("off", "off"));
   else {
     const notes = [
       ...(s.boot_trigger === false ? ["NO TRIGGER planted: tg boot on"] : []),

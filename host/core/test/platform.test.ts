@@ -3,7 +3,7 @@ import { test } from "node:test";
 import type { Bundle, BundleMod } from "../src/bundle.ts";
 import {
   detectPlatform, device, firmwareFromBuild, firmwareFromIncremental, firmwareInfo, KNOWN_PLATFORMS,
-  g2BuildSupported, g2FirmwareInfo, g2FirmwareInfoFromBuild, g2Root, tgdPath, versionRoot,
+  g2BuildSupported, g2FirmwareInfoFromBuild, g2Root,
 } from "../src/contract.ts";
 import type { Device, ShellResult } from "../src/device.ts";
 import type { LinkGoggles } from "../src/goggles.ts";
@@ -207,7 +207,7 @@ test("a source's requires may name platforms; only those need the mod, and archi
   assert.equal(validateManifest(plain), plain);
 });
 
-test("Goggles 2 (zv900) is a known data-only platform with only its verified build supported", () => {
+test("Goggles 2 (zv900) is a known data-only platform with explicit build support", () => {
   assert.ok(KNOWN_PLATFORMS.includes("zv900"));
   assert.equal(detectPlatform("zv900"), "zv900");
   assert.equal(detectPlatform("e3t_zv900"), "zv900");
@@ -216,12 +216,12 @@ test("Goggles 2 (zv900) is a known data-only platform with only its verified bui
   assert.equal(fw.platform, "zv900");
   assert.equal(fw.version, "01.12.0000");
   assert.equal(fw.status, "supported");
-  assert.equal(fw.latest, "01.12.0000");
+  assert.equal(fw.latest, "01.15.0000");
   assert.equal(fw.build, "10.00.81.84");
   assert.equal(fw.installLayout, "data");
   assert.equal(fw.platformSupported, true);
   assert.equal(fw.bootStart, true);
-  assert.equal(fw.flat, null);
+  assert.equal(backendOf(fw).kind, "data");
   assert.deepEqual(fw.selinuxState, []);
   assert.equal(fw.adbCmdId, null);
   assert.deepEqual(fw.scanCmdIds, []);
@@ -252,16 +252,27 @@ test("Goggles 2 (zv900) is a known data-only platform with only its verified bui
   assert.equal(unknown.version, null);
   assert.equal(unknown.status, "unknown");
   assert.equal(unknown.platformSupported, false);
-  assert.equal(g2FirmwareInfo(70).version, "01.05.0000");
-  assert.equal(g2FirmwareInfo(81).version, "01.14.0000");
-  assert.equal(g2FirmwareInfo(null).platformSupported, false);
+  assert.equal(g2FirmwareInfoFromBuild(g2Root.builds["70"].build).version, "01.05.0000");
+  assert.equal(g2FirmwareInfoFromBuild(g2Root.builds["81"].build).version, "01.14.0000");
+  assert.equal(g2FirmwareInfoFromBuild("").platformSupported, false);
+  const manual = g2FirmwareInfoFromBuild("10.00.81.98|display");
+  assert.deepEqual([manual.version, manual.build, manual.status, manual.platformSupported, manual.bootStart],
+    ["01.15.0000", "10.00.81.98", "supported", true, false]);
+  for (const bad of ["10.00.81.98 extra", "81", "constructor", "Permission denied"]) {
+    const unidentified = g2FirmwareInfoFromBuild(bad);
+    assert.equal(unidentified.build, null);
+    assert.equal(unidentified.platformSupported, false);
+    assert.equal(unidentified.bootStart, false);
+  }
 
   assert.equal(g2Root.platform, "zv900");
   assert.equal(g2Root.selinux.builds["10.00.81.84"].address, "0x12c85b4");
-  assert.equal(versionRoot(fw), "/data/tinkerglass");
-  assert.equal(tgdPath(fw), "/data/tinkerglass/current/bin/tgd");
-  assert.equal(versionRoot(firmwareInfo("01.00.1600", "zv902")), "/vendor/tinkerglass");
-  assert.equal(tgdPath(firmwareInfo("01.00.1600", "zv902")), "/vendor/tinkerglass/current/bin/tgd");
-  assert.equal(versionRoot(firmwareInfo("01.00.0900", "zv300")), "/data/tinkerglass/current");
-  assert.equal(tgdPath(firmwareInfo("01.00.0900", "zv300")), "/vendor/tg_tgd");
+  assert.deepEqual(backendOf(fw).ownPaths, ["/data/tinkerglass"]);
+  assert.equal(`${backendOf(fw).currentDir}/${device.files.tgd}`, "/data/tinkerglass/current/bin/tgd");
+  for (const [version, platform] of [["01.00.1600", "zv902"], ["01.00.0900", "zv300"]]) {
+    const backend = backendOf(firmwareInfo(version, platform));
+    assert.equal(backend.kind, "versioned");
+    assert.deepEqual(backend.ownPaths, ["/vendor/tinkerglass", "/data/tinkerglass"]);
+    assert.equal(`${backend.currentDir}/${device.files.tgd}`, "/vendor/tinkerglass/current/bin/tgd");
+  }
 });

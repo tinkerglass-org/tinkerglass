@@ -293,6 +293,11 @@ export async function enableG2InStock(d: USBDevice, pipe: Pipe, opts: Pick<Enabl
       throw new Error(`${g2Root.name} firmware ${label} cannot be rooted by the V01.05 SSID procedure; it needs V01.05 (build field ${g2Root.duml.root_build}). Nothing was written.`);
     }
 
+    // A numeric stock build alone cannot authorize any changes, even with
+    // generic confirmation. Stop before requesting the owner's network name.
+    if (!fw.platformSupported || fw.status !== "supported")
+      throw new Error("Goggles 2 firmware is not supported for this operation. Nothing was written.");
+
     const [gSet, gId] = g2Root.duml.get_ssid;
     const ssidSeq = 0x6102;
     const rGet = await ask(g2GetSsidPacket(ssidSeq), g2Root.duml.wireless_target, gSet, gId, ssidSeq, g2Root.window_ms);

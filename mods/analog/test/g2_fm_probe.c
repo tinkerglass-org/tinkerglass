@@ -2,9 +2,20 @@
 /* Standalone G2 receiver diagnostic. Run only from a private tmpfs directory
  * with analog_view stopped and the receive-only Pigeon sender already running.
  * Keeps the last three 250 ms FM windows and a 6 ms snapshot per second
- * throughout the run in RAM. Create "done" to stop after a complete window. */
+ * throughout the run in RAM. Create "done" to stop after a complete window.
+ * start_us and end_us mark first/last nonempty USB completion on the G2
+ * monotonic clock, not the RF sample clock. See g2_fm_verify.py. */
+#ifdef G2_PROBE_FIXTURE
+#include "../view/pigeon_stream.h"
+#include <fcntl.h>
+#include <stdio.h>
+#include <string.h>
+#include <time.h>
+#include <unistd.h>
+#else
 #include "../capture_pigeon.c"
 #include <sys/vfs.h>
+#endif
 #include <sys/mman.h>
 
 #define WINDOW (PIGEON_RATE / 4u)
@@ -17,17 +28,35 @@ static int count;
 static size_t filled;
 static uint64_t started, next;
 static int collecting;
+static uint32_t checksum;
+
+/* A rolling slot can change during collection on the host. Check the whole
+ * copy, not just the timeline prefix. Bound the sums between reductions. */
+static uint32_t adler(uint32_t sum, const unsigned char *p, size_t n) {
+    uint32_t a = sum & 65535u, b = sum >> 16;
+    while (n) {
+        size_t chunk = n < 4096 ? n : 4096;
+        n -= chunk;
+        while (chunk--) { a += *p++; b += a; }
+        a %= 65521u;
+        b %= 65521u;
+    }
+    return (b << 16) | a;
+}
 
 static int sample(const unsigned char *p, size_t n, uint64_t now) {
+    if (!n) return 0;
     if (!collecting && now >= next) {
         next = now + 1000000;
         collecting = 1;
         started = now;
         filled = 0;
+        checksum = 1;
     }
     if (!collecting) return 0;
     if (n > WINDOW - filled) n = WINDOW - filled;
     memcpy(out + filled, p, n);
+    checksum = adler(checksum, out + filled, n);
     filled += n;
     if (filled == WINDOW) {
         char filename[24];
@@ -37,8 +66,9 @@ static int sample(const unsigned char *p, size_t n, uint64_t now) {
         munmap(out, WINDOW);
         out = NULL;
         collecting = 0;
-        printf("saved %s at %ld %u bytes in %llu us snapshot=%d\n", filename, (long)time(NULL), WINDOW,
-               (unsigned long long)(now-started), count-1);
+        printf("saved %s at %ld %u bytes in %llu us snapshot=%d start_us=%llu end_us=%llu adler32=%08x\n",
+               filename, (long)time(NULL), WINDOW, (unsigned long long)(now-started), count-1,
+               (unsigned long long)started, (unsigned long long)now, (unsigned)checksum);
     }
     return 0;
 }
@@ -50,6 +80,7 @@ static int prepare(void) {
     close(fd);
     return out == MAP_FAILED ? -1 : 0;
 }
+#ifndef G2_PROBE_FIXTURE
 int main(void) {
     struct statfs fs;
     setbuf(stdout, NULL);
@@ -107,3 +138,4 @@ int main(void) {
     printf("probe ended rc=%d\n",rc);
     return rc;
 }
+#endif

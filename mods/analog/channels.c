@@ -14,7 +14,7 @@
  *   analog.cmd        appended: "set-mode analog band R ch 5 freq 5806",
  *                     "set-mode digital", "search all|common"
  *
- * The page opens on its first row, Search again. Below it only the channels
+ * G2 opens on a channel and searches on request. Otherwise the page opens on Search again. Below it only the channels
  * that had video in the last search, strongest first, and the remembered
  * channel; "All channels" at the end adds the rest on request.
  *
@@ -43,6 +43,7 @@
 #include <unistd.h>
 
 #include "tg_ui.h"
+#include "gen/tg_analog_contract.h"
 #include "files_lock.h"
 #include "tgc.h"
 
@@ -187,6 +188,9 @@ static int scan_load(scan_t *out, const char *text)
         e.rms = fixed2(tok[4]);
         if (nt >= 10) { int r3 = fixed2(tok[5]); if (r3 > e.rms) e.rms = r3; }
         e.phase = !strcmp(tok[nt - 2], "NA");
+#if TG_RECEIVER_LAYOUT == 2
+        if (!e.phase || e.rms > 10000 || (e.band == 4 && !e.ch && e.freq != TG_RECEIVER_FIXED_MHZ)) continue;
+#endif
         e.dbm = atoi(tok[nt - 2]);
         if (e.dbm < -120) e.dbm = -120;
         if (e.dbm > 0) e.dbm = 0;
@@ -247,6 +251,22 @@ static void list_build(list_t *l, const scan_t *sc, const conf_t *c, int expande
         if (sc->e[i].hit) l->row[l->n++] = sc->e[i];
         else l->more++;
     }
+#if TG_RECEIVER_LAYOUT == 2
+    /* Let the pilot tune R1 even before a scan. A measured miss retains its
+     * sync score and a shortcut alone must never count as a hit. */
+    int have = 0;
+    for (int i = 0; i < l->n; i++) have |= l->row[i].freq == TG_RECEIVER_FIXED_MHZ;
+    if (!have) {
+        ent_t direct = { .band = 4, .ch = 0, .freq = TG_RECEIVER_FIXED_MHZ, .unseen = 1 };
+        for (int i = 0; i < sc->n; i++) if (sc->e[i].freq == direct.freq) {
+            direct = sc->e[i];
+            skip[i] = 1;
+            l->more--;
+            break;
+        }
+        if (l->n + l->more < SCAN_MAX + 1) l->row[l->n++] = direct;
+    }
+#endif
     if (!expanded) return;
     for (int i = 0; i < sc->n; i++)
         if (!skip[i] && !sc->e[i].hit) l->row[l->n++] = sc->e[i];
@@ -258,7 +278,7 @@ static void list_build(list_t *l, const scan_t *sc, const conf_t *c, int expande
  * the radio from it. */
 static int search_on_open(int enabled, const conf_t *c, int picture, int armed, const scan_t *sc, long age_s)
 {
-    if (armed) return 0;
+    if (armed || TG_RECEIVER_LAYOUT == 2) return 0;
     if (!enabled || !c->mode) return !c->locked && !c->mode && sc->n == 0;
     if (picture) return 0;
     if (sc->n == 0 || sc->hits == 0) return 1;
@@ -289,7 +309,8 @@ static void draw(tg_ui *ui, const conf_t *c, const scan_t *sc, const list_t *l, 
         items[n++] = (tg_ui_item){ .label = "Searching", .value = search_detail, .kind = TG_ITEM_LIVE, .icon = TG_ICON_SIGNAL,
                                    .level = v->searching % 5, .dot = TG_UI_DOT_AMBER };
     } else {
-        snprintf(search_detail, sizeof search_detail, "%s  ·  about 13 s", v->picture ? "Stops the picture" : scope);
+        snprintf(search_detail, sizeof search_detail, "%s  ·  %s", v->picture ? "Stops the picture" : scope,
+                 TG_RECEIVER_LAYOUT == 2 ? "May take minutes" : "about 13 s");
         items[n++] = (tg_ui_item){ .label = sc->n ? "Search again" : "Search", .detail = search_detail, .kind = TG_ITEM_ACTION };
     }
     items[n++] = (tg_ui_item){ .label = l->n ? "CHANNELS" : sc->n ? "No video found" : "No channels yet",
@@ -327,11 +348,27 @@ static void draw(tg_ui *ui, const conf_t *c, const scan_t *sc, const list_t *l, 
     tg_ui_present(ui);
 }
 
+/* Only extend the startup deadline for an active G2 search. A stale
+ * status file without a service must not keep the pilot waiting. */
+static int search_active(const char *dir, int common, int64_t elapsed)
+{
+    if (TG_RECEIVER_LAYOUT != 2) return 0;
+    if (elapsed > SEARCH_WAIT_MS + (common ? 40 : SCAN_MAX) * TG_RECEIVER_SEARCH_CHANNEL_MS) return 0;
+    char path[TGC_PATH_MAX], status[64];
+    if (tgc_read(tgc_join(path, sizeof path, dir, "analog.status"), status, sizeof status) < 0 ||
+        strncmp(status, "state=searching\n", 16)) return 0;
+    int fd = open(tgc_join(path, sizeof path, dir, "service.lock"), O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return 0;
+    int busy = flock(fd, LOCK_SH | LOCK_NB) < 0 && errno == EWOULDBLOCK;
+    close(fd);
+    return busy;
+}
+
 /* Wait for the radio to replace scan-results.txt (it writes the new file by
  * rename), with the seconds elapsed on the search row: a search is long enough that
  * the user needs to see it moving. EXIT (a stop) or BACK aborts.
- * 0 done or timed out, -1 aborted. */
-static int wait_search(tg_ui *ui, const char *scan_p, const conf_t *c, const scan_t *sc, const list_t *l, int picture)
+ * On G2 a timeout also aborts, so old results cannot stand in for a fresh search. */
+static int wait_search(tg_ui *ui, const char *dir, const char *scan_p, const conf_t *c, const scan_t *sc, const list_t *l, int picture)
 {
     struct stat before;
     if (stat(scan_p, &before) != 0) memset(&before, 0, sizeof before);
@@ -350,7 +387,8 @@ static int wait_search(tg_ui *ui, const char *scan_p, const conf_t *c, const sca
             (now.st_ino != before.st_ino || now.st_mtime != before.st_mtime ||
              now.st_size != before.st_size))
             return 0;
-        if (tgc_mono_ms() - t0 > SEARCH_WAIT_MS) return 0;   /* keep the previous results */
+        if (gone > SEARCH_WAIT_MS && !search_active(dir, c->scan_bands, gone))
+            return TG_RECEIVER_LAYOUT == 2 ? -1 : 0;
     }
 }
 
@@ -407,7 +445,7 @@ int main(int argc, char **argv)
     list_t list;
     int expanded = 0;
     list_build(&list, &sc, &c, expanded);
-    int sel = 0;               /* the search, so that another one is one OK away */
+    int sel = TG_RECEIVER_LAYOUT == 2 && list.n ? 1 : 0;
 
     int searched = 0;          /* a search ran (or the entry ran one for us): leaving re-sends the mode */
     int64_t confirm_until = 0; /* on air, the second OK must land before this */
@@ -417,7 +455,7 @@ int main(int argc, char **argv)
 
     if (entry_search) {
         searched = 1;
-        if (wait_search(ui, scan_p, &c, &sc, &list, picture) == 0) {
+        if (wait_search(ui, dir, scan_p, &c, &sc, &list, picture) == 0) {
             n = tgc_read(scan_p, text, sizeof text);
             scan_load(&sc, n >= 0 ? text : "");
             list_build(&list, &sc, &c, expanded);
@@ -434,7 +472,7 @@ int main(int argc, char **argv)
             if (cmd_append(cmd_p, line) == 0) {
                 searched = 1;
                 tgc_log('I', "analog", "search %s on open", c.scan_bands ? "common" : "all");
-                wait_search(ui, scan_p, &c, &sc, &list, picture);
+                wait_search(ui, dir, scan_p, &c, &sc, &list, picture);
                 n = tgc_read(scan_p, text, sizeof text);
                 scan_load(&sc, n >= 0 ? text : "");
                 list_build(&list, &sc, &c, expanded);
@@ -473,7 +511,7 @@ int main(int argc, char **argv)
                 if (cmd_append(cmd_p, line) == 0) {
                     searched = 1;
                     tgc_log('I', "analog", "search %s requested", what);
-                    if (wait_search(ui, scan_p, &c, &sc, &list, picture) < 0) break;
+                    if (wait_search(ui, dir, scan_p, &c, &sc, &list, picture) < 0) break;
                     n = tgc_read(scan_p, text, sizeof text);
                     scan_load(&sc, n >= 0 ? text : "");
                     list_build(&list, &sc, &c, expanded);

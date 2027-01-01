@@ -4,7 +4,7 @@
 # ///
 """Measure long exact repeats in Pigeon FM-S8 and replay their positions on clean video.
 
-uv run g2_stream_audit.py --control ntsc.s8 --decoder ./prism-replay \
+uv run g2_stream_audit.py --control ntsc.s8 --decoder ./tg-replay \
     --decoder ./opendji-replay capture/*.s8
 The control preserves sample count. USB stalls, missing time and RF noise are
 not simulated. A lag here is measured in delivered samples, not wall time.

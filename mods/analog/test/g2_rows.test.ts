@@ -61,3 +61,23 @@ test("PRW1 scan, queue, paced PAL/NTSC scaling, expiry, recovery and silence", (
     execFileSync(exe, [height], { input, timeout: 10000 });
   }
 });
+
+test("line timing checks the next block independently and never counts a field", () => {
+  const exe = join(dir, "line-probe"), block = 3 * 23040;
+  execFileSync("cc", ["-std=c11", "-O2", "test/g2_line_probe.c", "-lm", "-o", exe], { cwd: root });
+  const probe = (input: Buffer) => execFileSync(exe, { input, encoding: "utf8", timeout: 10000 })
+    .trim().split("\n").slice(1).map(row => row.split(","));
+  for (const kind of ["ntsc", "pal"]) {
+    const input = execFileSync(signal, [kind], { maxBuffer: limit });
+    const rows = probe(input);
+    assert.equal(rows.length, 2 * Math.floor(input.length / (2 * block)));
+    for (const [i, [offset, standard, , , , held]] of rows.entries()) {
+      assert.equal(Number(offset), Math.floor(i / 2) * 2 * block);
+      assert.ok(standard === kind ? Number(held) > .6 : Number(held) < .25);
+    }
+    const one = Buffer.concat([input.subarray(0, block), Buffer.alloc(block)]);
+    const result = probe(one).find(row => row[1] === kind)!;
+    assert.ok(Number(result[4]) > .6 && Math.abs(Number(result[5])) < 1e-8);
+  }
+  assert.throws(() => probe(Buffer.alloc(2 * block - 1)));
+});

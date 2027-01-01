@@ -43,6 +43,14 @@ export async function connectAdb(dev: Device, server: Server, role: Role, client
     const state = await dev.sh("getenforce");
     if (state.code !== 0 || state.out.trim() !== "Permissive")
       throw new Error("G2 runtime unavailable or enforcing. No server uploaded or security settings changed.");
+    // A serial can be shared by G2 and G3. Recheck the actual device, never only the
+    // earlier model hint or a fallback product name, even if a cached server exists.
+    const product = await dev.sh("getprop ro.product.device");
+    if (product.code !== 0 || product.out.trim() !== firmware.g2.product)
+      throw new Error("G2 device identity missing or changed. Refusing the control server.");
+    const build = await dev.sh("getprop ro.dji.build.version");
+    if (build.code !== 0 || !dev.firmware.build || build.out.trim() !== dev.firmware.build)
+      throw new Error("G2 build missing or changed. Refusing the control server.");
   } else if (dev.firmware?.policy && (await permissiveState(dev)) !== "permissive") await makePermissive(dev, log);
   const bin = serverPath(server.sha256, dev.firmware);
   // checked, not just found: a damaged copy (a full disk, someone's test) would fail every read

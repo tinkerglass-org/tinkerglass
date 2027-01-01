@@ -172,9 +172,9 @@
     },
     "zv900": {
       "name": "DJI Goggles 2",
-      "latest": "01.12.0000",
+      "latest": "01.15.0000",
       "install": "data",
-      "$comment_install": "Goggles 2 has a data-only runtime: no /vendor writes or remounts and no boot.rc. Versions live under /data/tinkerglass with /data/tinkerglass/current as the current symlink; boot start uses the /cache/upgrade_test saved-command hook and a build-gated SELinux switch. Builds 10.00.81.84 (01.12.0000) and 10.00.81.98 (01.15.0000) have verified runtimes. USB mode and the control link are unavailable; core.hub serves the GFLY IMU.",
+      "$comment_install": "Goggles 2 uses the data-only layout under /data/tinkerglass. A known build identifies the package target only. Runtime access and recovery on 01.15 remain unverified.",
       "$comment_selinux": "Goggles 2 uses a 32-bit selinux_enforcing word instead of the selinux_state byte layout of Goggles 3; the build-scoped addresses live under g2.selinux.builds.",
       "selinux_state": [],
       "$comment_adb": "The Goggles 3 DUML ADB command does not work on zv900; ADB uses the Goggles 2 stock-mode procedure (g2), not a WMS command.",
@@ -185,7 +185,7 @@
           "status": "supported",
           "build": "10.00.81.84",
           "boot_start": true,
-          "boot_start_note": "the build-gated SELinux switch and the stock /cache/upgrade_test saved-command hook start the data-only runtime from /data/tinkerglass/current; boot start stays off until `tg boot on`."
+          "boot_start_note": "The data-only runtime under /data/tinkerglass stays inactive on startup unless boot start is armed with tg boot on."
         },
         "01.15.0000": {
           "status": "supported",

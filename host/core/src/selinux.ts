@@ -127,7 +127,7 @@ export async function connected(dev: Device, platformHint?: string | null): Prom
 /** Goggles whose host wrote flat files (N3 on 01.00.0900) don't switch; the server runs under
  *  install: vendor_flat). */
 export const installsEnforcing = (fw: FirmwareInfo | null | undefined): boolean =>
-  !!fw?.flat;
+  fw?.installLayout === "vendor_flat";
 
 /** The mode after a switch. Right after it the shell's answers can get lost for a few seconds
  *  (the ADB shell's writes to adbd's socket were refused under enforcing), so look again before

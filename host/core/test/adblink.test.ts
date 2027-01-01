@@ -16,8 +16,12 @@ class Goggles implements Device {
   pushes = 0;
   started: string[] = [];
   commands: string[] = [];
+  product = { code: 0, out: "e3t_zv900" };
+  build = { code: 0, out: "10.00.81.84" };
   async sh(cmd: string): Promise<ShellResult> {
     this.commands.push(cmd);
+    if (cmd === "getprop ro.product.device") return this.product;
+    if (cmd === "getprop ro.dji.build.version") return this.build;
     if (cmd.startsWith("getenforce")) return { out: "Permissive\n", code: 0 };
     let m = /^\[ -x '([^']+)' \] && sha256sum '([^']+)'$/.exec(cmd);
     if (m) {
@@ -116,5 +120,24 @@ test("G2 refuses enforcing or unreadable state before sending the server", async
     await assert.rejects(connectAdb(g, { data, sha256: sha(data) }, Role.CLI, "test"), /runtime unavailable/);
     assert.deepEqual(g.commands, ["getenforce"]);
     assert.equal(g.pushes + g.started.length, 0);
+  }
+});
+
+test("G2 verifies the device and exact build again before touching a cached or new server", async () => {
+  const data = new Uint8Array(16), server = { data, sha256: sha(data) };
+  for (const override of [
+    { product: { code: 0, out: "e3t_zv902" } },
+    { product: { code: 1, out: "e3t_zv900" } },
+    { product: { code: 0, out: "" } },
+    { build: { code: 0, out: "10.00.81.84" } },
+    { build: { code: 1, out: "10.00.81.98" } },
+  ]) {
+    for (const cached of [false, true]) {
+      const g = Object.assign(new Goggles(), { firmware: g2FirmwareInfoFromBuild("10.00.81.98") }, override);
+      if (cached) g.files.set(serverPath(server.sha256, g.firmware), { data, mode: 0o755 });
+      await assert.rejects(connectAdb(g, server, Role.CLI, "test"), /missing or changed/);
+      assert.equal(g.pushes + g.started.length, 0);
+      assert.ok(g.commands.every(c => c === "getenforce" || c.startsWith("getprop ")));
+    }
   }
 });

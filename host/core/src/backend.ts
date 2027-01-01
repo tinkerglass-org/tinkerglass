@@ -61,7 +61,7 @@ const versionedBackend: Backend = {
 
 /** The backend for this firmware. */
 export const backendOf = (fw: FirmwareInfo | null | undefined): Backend =>
-  fw?.installLayout === "data" ? dataBackend(fw)
+  fw?.installLayout === "data" ? dataBackend(fw, versionedBackend)
   : versionedBackend;
 
 /** Throws, naming the goggles, when they do not have what a command is about. */

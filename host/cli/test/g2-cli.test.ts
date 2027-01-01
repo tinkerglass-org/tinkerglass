@@ -12,7 +12,7 @@ import { device } from "../../core/src/contract.ts";
 
 const ROOT = fileURLToPath(new URL("../../..", import.meta.url));
 
-function fakeAdb(dir: string, opts: { build: string; link?: boolean }): string {
+function fakeAdb(dir: string, opts: { build: string; link?: boolean; mode?: "Enforcing" | "Permissive" | "Permission denied" }): string {
   const logFile = join(dir, "adb.log");
   const linkScript = join(dir, "fake-link.mjs");
   if (opts.link) {
@@ -108,7 +108,7 @@ if [ "$1" = shell ]; then
     *getprop*ro.product.name*) printf 'e3t_zv900\\n__tg_rc=0\\n'; exit 0 ;;
     *getprop*ro.dji.build.version*) printf '%s\\n__tg_rc=0\\n' "$FAKE_G2_BUILD"; exit 0 ;;
     *getprop*init.svc.dji_glasses*) printf 'running\\n__tg_rc=0\\n'; exit 0 ;;
-    *getenforce*) printf 'Permissive\\n__tg_rc=0\\n'; exit 0 ;;
+    *getenforce*) printf '${opts.mode ?? "Permissive"}\\n__tg_rc=0\\n'; exit 0 ;;
     *"df -k /data"*) printf 'x /data ext4 100 50 50 50%% /data\\n__tg_rc=0\\n'; exit 0 ;;
     *grep*\\ /data\\ *) printf '/dev/block/x /data ext4 ro 0 0\\n__tg_rc=0\\n'; exit 0 ;;
     *) printf '__tg_rc=0\\n'; exit 0 ;;
@@ -147,7 +147,7 @@ function run(adb: string, args: string[], dir: string, extra: NodeJS.ProcessEnv 
 test("an unsupported Goggles 2 build is read-only: status and doctor work over ADB, no server is started", { skip: process.platform === "win32" }, () => {
   const dir = mkdtempSync(join(tmpdir(), "tg-g2-readonly-"));
   try {
-    const adb = fakeAdb(dir, { build: "10.00.81.97" });
+    const adb = fakeAdb(dir, { build: "10.00.81.97", mode: "Enforcing" });
     const status = run(adb, ["status", "--json"], dir, { FAKE_G2_BUILD: "10.00.81.97" });
     assert.equal(status.status, 0, status.stdout + status.stderr);
     const s = JSON.parse(status.stdout) as { installed: boolean; readOnly: boolean; firmware: { platform: string; version: string; build: string; platformSupported: boolean } };
@@ -167,7 +167,7 @@ test("an unsupported Goggles 2 build is read-only: status and doctor work over A
     assert.match(check("free space")?.detail ?? "", /\/data/);
     assert.match(check("stock UI service")?.detail ?? "", /init\.svc\.dji_glasses=running/);
     const log = readFileSync(join(dir, "adb.log"), "utf8");
-    assert.doesNotMatch(log, /shell -T|forward/);
+    assert.doesNotMatch(log, /shell -T|forward|push |chmod |mkdir | devmem |setenforce/);
 
     const config = run(adb, ["config", "sounds", "--json"], dir, { FAKE_G2_BUILD: "10.00.81.97" });
     assert.equal(config.status, 1);
@@ -228,5 +228,27 @@ test("a verified Goggles 2 build uses its zv900 bundle, reports the data layout 
     assert.equal(changed.status, 0, changed.stdout + changed.stderr);
     assert.match(readFileSync(stateFile, "utf8"), /"sound":"On"/);
 
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("manual G2 plain diagnostics stay read-only and a denied state also blocks an explicit bundle", { skip: process.platform === "win32" }, async () => {
+  const dir = mkdtempSync(join(tmpdir(), "tg-g2-inspect-"));
+  try {
+    const build = "10.00.81.98", env = { FAKE_G2_BUILD: build };
+    const bundle = await g2Bundle(dir);
+    for (const mode of ["Permissive", "Permission denied"] as const) {
+      const adb = fakeAdb(dir, { build, mode });
+      const options = mode === "Permissive" ? [] : ["--bundle", bundle];
+      const status = run(adb, ["status", "--json", ...options], dir, env);
+      assert.equal(status.status, 0, status.stdout + status.stderr);
+      const s = JSON.parse(status.stdout);
+      assert.deepEqual([s.readOnly, s.installationKnown, s.status, s.firmware.version, s.firmware.bootStart],
+        [true, false, null, "01.15.0000", false]);
+      assert.equal(s.selinux, mode === "Permissive" ? "permissive" : "unreadable");
+      const doctor = run(adb, ["doctor", "--json", ...options], dir, env);
+      assert.equal(doctor.status, 0, doctor.stdout + doctor.stderr);
+      assert.match(doctor.stdout, /ADB \(read-only\)/);
+    }
+    assert.doesNotMatch(readFileSync(join(dir, "adb.log"), "utf8"), /shell -T|forward|push |chmod |mkdir | devmem |setenforce/);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });

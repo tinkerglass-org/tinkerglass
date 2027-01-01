@@ -91,7 +91,7 @@ class FakeG2Usb {
   }
 }
 
-test("tg adb asks --yes for Goggles 2 V01.05 and prints the power-cycle message", async () => {
+test("tg adb refuses unsupported Goggles 2 V01.05 without changing settings even with confirmation", async () => {
   const hook = registerHooks({
     resolve(specifier, context, next) {
       if (specifier === "usb") return {
@@ -109,19 +109,15 @@ test("tg adb asks --yes for Goggles 2 V01.05 and prints the power-cycle message"
   });
   const fx = globalThis as unknown as { __fakeG2?: FakeG2Usb };
   try {
-    fx.__fakeG2 = new FakeG2Usb();
-    const declined: string[] = [];
-    const code1 = await main(["adb", "--serial=g2"], (text) => { declined.push(text); });
-    assert.equal(code1, 1);
-    assert.ok(declined.some((t) => /DJI Goggles 2 01\.05\.0000 \(zv900\): this briefly changes the Wi-Fi network name .*needs a power-cycle afterwards; pass --yes to continue/.test(t)), declined.join("\n"));
-    assert.equal(fx.__fakeG2.writes.filter((w) => w[9] === 7 && w[10] === 8).length, 0, "no network-name write before --yes");
-
-    fx.__fakeG2 = new FakeG2Usb();
-    const accepted: string[] = [];
-    const code2 = await main(["adb", "--serial=g2", "--yes"], (text) => { accepted.push(text); });
-    assert.equal(code2, 0, accepted.join("\n"));
-    assert.ok(accepted.some((t) => t.includes("root ADB prepared for DJI Goggles 2 01.05.0000; power the goggles off and on, then connect again")), accepted.join("\n"));
-    assert.equal(fx.__fakeG2.writes.filter((w) => w[9] === 7 && w[10] === 8).length, 3, "inject, flush and restore were sent");
+    for (const args of [[], ["--yes"]]) {
+      fx.__fakeG2 = new FakeG2Usb();
+      const output: string[] = [];
+      const code = await main(["adb", "--serial=g2", ...args], text => { output.push(text); });
+      assert.equal(code, 1, output.join("\n"));
+      assert.match(output.join("\n"), /firmware is not supported/);
+      assert.equal(fx.__fakeG2.writes.filter(w => w[9] === 7 && w[10] === 8).length, 0,
+        "confirmation cannot authorize an unsupported firmware");
+    }
   } finally {
     hook.deregister();
     delete fx.__fakeG2;

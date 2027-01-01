@@ -237,6 +237,8 @@ export function firmwareInfo(version: string | null, platform: string = targetPl
 /** What to tell the owner of goggles on a supported firmware older than the platform's latest; null on
  *  any other: an unsupported one has its own warning. */
 export function oldFirmwareNote(fw: FirmwareInfo): string | null {
+  // G2 versions have different launch capabilities. A newer version is not an upgrade recommendation.
+  if (fw.platform === g2Root.platform) return null;
   if (fw.status !== "supported" || !fw.version || !fw.latest || fw.version >= fw.latest) return null;
   return `Firmware ${fw.version} still works with this version of tinkerglass, but new updates will focus on ` +
     `firmware ${fw.latest}. Update the goggles' firmware to get all of them.`;
@@ -266,6 +268,8 @@ export const INTERACTIVE_SHELL = `ENV=/dev/null PS1='tg:$PWD # ' exec ${device.p
 export function firmwareFromBuild(build: string, platform: string = targetPlatform()): string | null {
   const head = build.split("|")[0].trim();
   if (!head) return null;
+  if (platform === g2Root.platform && Object.hasOwn(g2Root.android_builds, head))
+    return g2Root.android_builds[head];
   const fw = platforms[platform]?.firmware;
   if (!fw) return null;
   for (const [formal, e] of Object.entries(fw))
@@ -276,8 +280,15 @@ export function firmwareFromBuild(build: string, platform: string = targetPlatfo
 /** Goggles 2: firmware info resolved from the Android build string (the DUML version handshake
  *  may not have run). Returns a FirmwareInfo with the build and installLayout fields set. */
 export function g2FirmwareInfoFromBuild(build: string): FirmwareInfo {
-  const version = firmwareFromBuild(build, "zv900");
-  return firmwareInfo(version, "zv900");
+  const raw = build.split("|")[0].trim();
+  const version = firmwareFromBuild(raw, g2Root.platform);
+  const fw = firmwareInfo(version, g2Root.platform);
+  // The identification table includes versions without a supported runtime. A label must
+  // never authorize a different build, even if two builds map to the same formal release.
+  if (fw.platformSupported && fw.build === raw && fw.status === "supported") return fw;
+  return { ...fw, build: /^\d+(?:\.\d+){3}$/.test(raw) ? raw : null,
+    status: version ? "untested" : "unknown", platformSupported: false, bootStart: false,
+    bootStartNote: "Read-only identification only." };
 }
 
 /** Formal version from ro.build.version.incremental, used when ro.dji.build.version is not yet

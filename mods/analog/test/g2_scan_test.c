@@ -4,6 +4,7 @@
 #define main colour_test_main
 #include "colour_test.c"
 #undef main
+#include "../gen/tg_analog_contract.h"
 #undef TG_RECEIVER_LAYOUT
 #define TG_RECEIVER_LAYOUT 2
 #include "../pigeon/receiver.c"
@@ -18,9 +19,13 @@ static double angle;
 static int tuned, starts, stops, pending;
 static FILE *recording;
 static uint8_t phase;
-int radio_open(void) { return 0; }
+int radio_open(void) { tuned = 0; return 0; }
 void radio_close(void) { assert(starts == stops && !pending); }
-int radio_tune(int mhz) { tuned = mhz; return mhz == 5658 && stimulus != DEAF ? 0 : -1; }
+int radio_tune(int mhz) {
+    if (!tuned) assert(mhz == 5658);
+    tuned = mhz;
+    return mhz == 5658 && stimulus != DEAF ? 0 : -1;
+}
 int radio_start(int antennas, uint32_t flags) {
     assert(tuned == 5658 && antennas == RADIO_ALL && flags == RADIO_FLAGS);
     arrival = (pigeon_clock_t){0};

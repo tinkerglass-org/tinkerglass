@@ -209,7 +209,15 @@ int scan(const char *path, int common, const volatile int *stop) {
         }
     int measured = 0;
 #if TG_RECEIVER_LAYOUT == 2
-    /* A fixed-frequency receiver can reject every tune until its own channel. */
+#ifdef TG_RECEIVER_FIXED_MHZ
+    /* Probe the nominal channel before a long sweep. Tuning can take seconds. */
+    for (int i = 1; i < n; i++) if (s[i].mhz == TG_RECEIVER_FIXED_MHZ) {
+        spot_t first = s[i];
+        memmove(s + 1, s, (size_t)i * sizeof *s);
+        s[0] = first;
+        break;
+    }
+#endif
     for (int i = 0; i < n && !*stop; i++) {
         int video_lock = phase_video(s[i].mhz, stop, &s[i].level);
         if (video_lock < 0) { s[i].level = -1; continue; }
