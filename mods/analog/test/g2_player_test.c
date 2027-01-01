@@ -61,6 +61,29 @@ static unsigned consume(int height) {
     return 1;
 }
 
+/* Compare every output sample with the scalar centre rule, including the
+ * final chroma pair on the final line of an unaligned source. */
+static void expansion(unsigned h) {
+    static field_t f;
+    static uint8_t raw[1 + PR_WIDTH * FIELD_H * 3 / 2];
+    uint8_t *p = raw + 1;
+    unsigned seed = 1023;
+    for (unsigned i = 0; i < PR_WIDTH * h * 3 / 2; ++i) {
+        seed = seed * 1664525u + 1013904223u;
+        p[i] = seed >> 24;
+    }
+    pr_expand(&f, p, h, 1122);
+    assert(f.t_us == 1122 && f.h == (int)h);
+    for (unsigned l = 0; l < h; ++l) {
+        for (unsigned x = 0; x < FIELD_W; ++x)
+            assert(f.y[l][x] == p[l*PR_WIDTH + (2*x+1)*PR_WIDTH/(2*FIELD_W)]);
+        for (unsigned x = 0; x < FIELD_W/2; ++x) {
+            unsigned i = (h+l/2)*PR_WIDTH + 2*((2*x+1)*PR_WIDTH/(2*FIELD_W));
+            assert(f.c[0][l][x] == p[i] && f.c[1][l][x] == p[i+1]);
+        }
+    }
+}
+
 static void backlog(void) {
     /* Consumer paused for two NTSC field periods, including a ring boundary. */
     P.taken = FIELDS - 1;
@@ -94,6 +117,8 @@ static void backlog(void) {
 }
 
 int main(int argc, char **argv) {
+    expansion(240);
+    expansion(288);
     backlog();
     assert(argc == 2);
     int h = atoi(argv[1]);
