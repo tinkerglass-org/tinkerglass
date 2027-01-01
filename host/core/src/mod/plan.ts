@@ -1,5 +1,5 @@
 import { sha256Hex, type Bundle, type BundleMod, type FileEntry } from "../bundle.ts";
-import { device, g2Root, targetPlatform } from "../contract.ts";
+import { dataLayout, device, targetPlatform } from "../contract.ts";
 import type { GitHubRelease } from "../github-mod.ts";
 import { isCore } from "./manifest.ts";
 import { releaseIdentity, verifyModReleaseIdentity, type ModReleaseIdentity } from "./identity.ts";
@@ -142,7 +142,7 @@ function installedIdentity(mod: InstalledMod): NonNullable<MarketplaceChange["fr
 function validatePlatform(platform: Bundle): void {
   if (platform.meta.mods.some((mod) => !isCore(mod.manifest.id)))
     throw new Error("marketplace requires a core-only platform bundle");
-  const dataOnly = platform.meta.platform === g2Root.platform;
+  const dataOnly = dataLayout(platform.meta.platform ?? device.platform);
   for (const [path, mode, label] of [
     [device.files.tgd, "0755", "exec"],
     ...(dataOnly ? [] : [[device.files.usbd, "0755", "exec"]] as const),

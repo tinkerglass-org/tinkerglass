@@ -7,6 +7,7 @@ export { device, firmware };
 export type FirmwareStatus = "supported" | "untested" | "unknown";
 
 interface FirmwareEntry {
+  install?: "vendor_flat";
   status: string;
   build?: string;
   incremental?: string;
@@ -46,6 +47,7 @@ export interface SelinuxPolicyConfig {
 }
 
 interface PlatformFirmware {
+  install?: "data";
   legacy_flat?: { vendor_prefix: string; data_current: string };
   name?: string;
   /** the badge of the mods page, e.g. "G3" */
@@ -122,6 +124,13 @@ export function g2BuildSupported(build: string | null | undefined): boolean {
 
 /** Platform IDs declared in contract/firmware.json (e.g. "zv902", "zv300", "zv900"). */
 export const KNOWN_PLATFORMS: readonly string[] = Object.keys(platforms);
+
+/** Build and install must agree on where a version lives. */
+export function dataLayout(platform: string): boolean {
+  const data = platforms[platform]?.install === "data";
+  if (platform === firmware.g2.platform && !data) throw new Error("missing G2 data layout in firmware contract");
+  return data;
+}
 
 /** The platform this build targets: TG_PLATFORM when set (a build for another platform), else
  *  contract/device.json's platform. The host still detects the connected device's platform; this is
@@ -200,7 +209,7 @@ export function firmwareInfo(version: string | null, platform: string = targetPl
   const p = platforms[platform];
   const e = version ? p?.firmware[version] : undefined;
   const flat = e?.install === "vendor_flat";
-  const data = p?.install === "data";
+  const data = dataLayout(platform);
   const build = e?.build ?? null;
   const installLayout: FirmwareInfo["installLayout"] = flat ? "vendor_flat" : data ? "data" : "versioned";
   return {

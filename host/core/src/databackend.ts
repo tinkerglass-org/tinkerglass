@@ -3,7 +3,7 @@
 // start go through the control protocol (LinkGoggles) like the versioned layout; the host's server
 // over ADB is the transport. A first install with Sounds defaults it to Off / Apply to all when no
 // sounds.conf exists yet, as on the old data-only runtime.
-import type { Backend, HostOpts } from "./backend.ts";
+import type { Backend } from "./backend.ts";
 import { device, platformName, type FirmwareInfo } from "./contract.ts";
 import { Code, LinkError } from "./link.ts";
 import { install, reloadSession, setBootMode, startSession, type BootMode, type InstallOpts, type SessionOpts } from "./install.ts";
@@ -59,7 +59,7 @@ export const dataBackend = (fw: FirmwareInfo): Backend => {
       return setBootMode(g, mode, o.detail);
     },
 
-    async uninstall(g, purge, o: SessionOpts & HostOpts) {
+    async uninstall(g, purge, o: SessionOpts) {
       const { log } = o;
       log(`${purge ? "removing tinkerglass, its settings and data" : "removing tinkerglass (settings and data are kept)"}: removing versions under /data/tinkerglass (no /vendor writes)…`);
       let r;

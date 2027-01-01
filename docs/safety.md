@@ -154,6 +154,38 @@ not started. The one write that could stop a boot is damage to `/vendor` during 
 (first-stage init loads the SELinux policy from `/vendor/etc/selinux`), which is why rw windows
 stay short and verified.
 
+## Goggles 2 packaging and RAM rehearsals
+
+G2 uses the data layout. The builder and installer check the supervisor's
+compiled current path and require a loader. They reject packages that
+include the vendor boot.rc or USB daemon. This consistency
+check cannot authenticate a binary. Ordinary installs under the data root
+can survive power loss. **Do not use the installer for a RAM-only test.**
+The native commit path rejects a tmpfs install root. A denied mount must
+stop the test without falling back to writing the underlying directory.
+
+Run the following offline from the repository to check an Analog plan.
+
+```sh
+node --import tsx scripts/g2_ram_plan.mjs BUNDLE.zip 01.15.0000 STORAGE.json
+```
+
+Supply byte counts `receiverBytes` for the payload and `receiverStageBytes`
+for the staging archive including the helper's reserve. Each row of
+`paths` has an absolute `path`, shared filesystem ID `storage`, filesystem
+type `fs`, free bytes `available`, and boolean `writable` and `executable`
+in the actual runtime context. Start with an empty array to list required
+paths. Missing evidence or insufficient capacity yields a nonzero exit.
+Success only checks the selected files, index and supplied storage model.
+Budget separately for working memory, logs and filesystem overhead.
+This tool does not connect to a device or establish launcher support.
+
+Keep boot start off. Before considering automatic startup, validate a
+manual session, clean stop, independent recovery to DJI Home and repeated
+cold starts. Any later persistent installation must be separately tested
+for rollback without a Mac and bounded failure handling. Keep Pigeon
+runtime changes volatile across boots.
+
 ## Validated vs. not yet validated
 
 Hardware results are on fw 01.00.1600. `contract/firmware.json` also lists 01.00.0900 and

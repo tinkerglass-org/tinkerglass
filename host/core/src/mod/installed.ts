@@ -1,5 +1,5 @@
 import { sha256Hex, type FileEntry } from "../bundle.ts";
-import { device, legacyFlatDir } from "../contract.ts";
+import { device, legacyFlatDir, type FirmwareInfo } from "../contract.ts";
 import type { LinkGoggles } from "../goggles.ts";
 import type { GitHubRelease } from "../github-mod.ts";
 import { validateManifest, type Manifest } from "./manifest.ts";
@@ -54,6 +54,7 @@ const knownSource = (value: unknown): string | undefined => {
 };
 
 export interface InstalledMods {
+  rootBase?: string;
   dir: string;
   version: string;
   mods: InstalledMod[];
@@ -68,8 +69,8 @@ export function installedFrom(mods: readonly InstalledMod[] | undefined, source:
 }
 
 /** Where an installed file is on the goggles. */
-export function installedPath(snapshot: Pick<InstalledMods, "dir">, path: string): string {
-  return `${device.paths.vendor_root}/${snapshot.dir}/${path}`;
+export function installedPath(snapshot: Pick<InstalledMods, "dir" | "rootBase">, path: string): string {
+  return `${snapshot.rootBase ?? device.paths.vendor_root}/${snapshot.dir}/${path}`;
 }
 
 function sameInstall(a: TgdStatus | null, b: TgdStatus | null): boolean {
@@ -79,13 +80,13 @@ function sameInstall(a: TgdStatus | null, b: TgdStatus | null): boolean {
 }
 
 /** Read the indexed release identities of the current installed set. Legacy mods have no release identity. */
-export async function readInstalledMods(g: LinkGoggles): Promise<InstalledMods | null> {
+export async function readInstalledMods(g: LinkGoggles, fw?: FirmwareInfo | null): Promise<InstalledMods | null> {
   return readInstalledModsFrom(() => g.status(), async (path, limit) => {
     const bytes = await g.link.readWhole(path, limit + 1);
     if (!bytes) throw new Error(`installed file missing: ${path}`);
     if (bytes.length > limit) throw new Error(`installed file exceeds size limit: ${path}`);
     return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
-  });
+  }, (fw ?? g.firmware)?.installLayout === "data" ? device.paths.data_root : device.paths.vendor_root);
 }
 
 /** What an install over an older flat one (Goggles N3) does not keep, as a warning for the review;
@@ -104,6 +105,7 @@ export async function flatInstallWarning(g: LinkGoggles, platform: string | unde
 export async function readInstalledModsFrom(
   readStatus: () => Promise<TgdStatus | null>,
   readText: (path: string, limit: number) => Promise<string>,
+  rootBase = device.paths.vendor_root,
 ): Promise<InstalledMods | null> {
   const bounded = async (path: string, limit: number): Promise<string> => {
     const text = await readText(path, limit);
@@ -117,7 +119,8 @@ export async function readInstalledModsFrom(
   if (!current.dir || !/^v[A-Za-z0-9._+-]{1,63}-[0-9a-f]{8}$/.test(current.dir) ||
       !current.version || !Array.isArray(current.mods))
     throw new Error("invalid installed status");
-  const root = `${device.paths.vendor_root}/${current.dir}`;
+  if (rootBase !== device.paths.vendor_root && rootBase !== device.paths.data_root) throw new Error("invalid version root");
+  const root = `${rootBase}/${current.dir}`;
   const index = await bounded(`${root}/${device.files.index}`, (device.limits.max_files + 256) * 1024);
   const files = new Map<string, { hash: string; size: number; mode: string; label: string }>();
   const indexMods: { id: string; version: string; kind: string }[] = [];
@@ -301,7 +304,7 @@ export async function readInstalledModsFrom(
     }
   }
   if (!sameInstall(current, await readStatus())) throw new Error("installed set changed while reading");
-  return { dir: current.dir, version: current.version, mods };
+  return { dir: current.dir, version: current.version, mods, ...(rootBase === device.paths.data_root ? { rootBase } : {}) };
 }
 
 /** Read only the indexed panel files, without downloading the release or device binaries. */

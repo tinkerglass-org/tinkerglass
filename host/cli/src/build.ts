@@ -5,10 +5,10 @@ import { execFileSync } from "node:child_process";
 import { copyFileSync, existsSync, globSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
-import { BUNDLE_SCHEMA, bundleFileName, readBundle, sha256Hex, writeBundle, type BundleMeta, type BundleMod, type FileEntry, type Label } from "../../core/src/bundle.ts";
-import { KNOWN_PLATFORMS, targetPlatform } from "../../core/src/contract.ts";
+import { BUNDLE_SCHEMA, bundleFileName, checkRuntimeLayout, readBundle, sha256Hex, writeBundle, type BundleMeta, type BundleMod, type FileEntry, type Label } from "../../core/src/bundle.ts";
+import { dataLayout, KNOWN_PLATFORMS, targetPlatform } from "../../core/src/contract.ts";
 import { composeLocalMods, type LocalModRelease } from "../../core/src/mod/compose.ts";
-import { dirName, isAlpha, isCore, modRoot, preloadPath, requiredIds, validateManifest, type BuildUnit, type Manifest } from "../../core/src/mod/manifest.ts";
+import { dirName, isAlpha, isCore, modRoot, preloadPath, requiredIds, supportsPlatform, validateManifest, type BuildUnit, type Manifest } from "../../core/src/mod/manifest.ts";
 import { modReleaseAsset, platformManifests, readModRelease, writeModRelease, type ModReleaseMeta, type PanelFile } from "../../core/src/mod/release.ts";
 import { ALLOWED_NEEDED } from "../../core/src/mod/elf.ts";
 import device from "../../../contract/device.json" with { type: "json" };
@@ -154,10 +154,13 @@ export function discoverMods(root: string, platform = targetPlatform()): { dir: 
  * carried mod requires comes with it, or the bundle could not be installed. */
 export function modsForBuild<T extends { manifest: Manifest }>(
   mods: T[],
-  opts: { only?: string[]; experimental?: boolean; localIds?: string[] } = {},
+  opts: { only?: string[]; experimental?: boolean; platform?: string; localIds?: string[] } = {},
 ): T[] {
-  const byId = new Map(mods.map((m) => [m.manifest.id, m.manifest]));
-  const carried = new Set( mods.filter(({ manifest }) =>
+  const platform = opts.platform ?? targetPlatform();
+  const candidates = mods.filter(({ manifest }) =>
+    manifest.schema !== 3 || !manifest.platforms || supportsPlatform(manifest, platform));
+  const byId = new Map(candidates.map((m) => [m.manifest.id, m.manifest]));
+  const carried = new Set(candidates.filter(({ manifest }) =>
     (isCore(manifest.id) || !isAlpha(manifest) || !!opts.experimental ||
       !!opts.only?.includes(manifest.id) || !!opts.localIds?.includes(manifest.id)) &&
     (!opts.only || isCore(manifest.id) || opts.only.includes(manifest.id))).map((m) => m.manifest.id));
@@ -166,7 +169,7 @@ export function modsForBuild<T extends { manifest: Manifest }>(
     for (const r of m ? requiredIds(m) : []) if (!carried.has(r)) { carried.add(r); add(r); }
   };
   for (const id of [...carried]) add(id);
-  return mods.filter((m) => carried.has(m.manifest.id));
+  return candidates.filter((m) => carried.has(m.manifest.id));
 }
 
 function modDirsAt(paths: string[], allowEmpty = false): string[] {
@@ -206,7 +209,7 @@ export function selectBuildMods(
     throw new Error("--core-only cannot be combined with --only or an explicit mod");
   const platform = opts.platform ?? targetPlatform();
   const discovered = discoverMods(root, platform);
-  if (opts.coreOnly) return discovered;
+  if (opts.coreOnly) return modsForBuild(discovered, { platform });
   const ids = new Set<string>();
   const local = (opts.externalMod ? modDirsAt([opts.externalMod]) : localBuildModDirs(root)).map((dir) => {
     const manifest = validateManifest(JSON.parse(readFileSync(join(dir, "mod.json"), "utf8")), dir, platform);
@@ -405,14 +408,15 @@ async function buildIn(root: string, out: string, work: string, opts: BuildOpts)
   const tgdUnit = { cflags: ["-I", pb, "-I", join(root, "device/core/link/gen")], libs: ["dl"] };
   compile("exe", device.files.tgd, [...tgdSources(root), join(common, "tgc.c")], tgdUnit);
   compile("lib", device.files.loader, [join(root, "device/runtime/loader/loader.c"), join(common, "tgc.c")], { libs: ["dl"] });
-  compile("exe", device.files.usbd, [join(root, "device/runtime/usbd/usbd.c"), join(common, "tgc.c")]);
+  const dataOnly = dataLayout(targetPlatform());
+  if (!dataOnly) compile("exe", device.files.usbd, [join(root, "device/runtime/usbd/usbd.c"), join(common, "tgc.c")]);
   const bootRc = (rel: string, src: string, check: (text: string) => void) => {
     check(readFileSync(join(root, src), "utf8"));
     mkdirSync(dirname(join(stage, rel)), { recursive: true });
     copyFileSync(join(root, src), join(stage, rel));
     files.set(rel, { local: join(stage, rel), mode: "0644", label: "file" });
   };
-  bootRc(device.files.boot_rc, "device/runtime/boot/boot.rc", checkBootRc);
+  if (!dataOnly) bootRc(device.files.boot_rc, "device/runtime/boot/boot.rc", checkBootRc);
   // UI toolkit fonts (device/lib/ui, pre-rendered atlases), next to the runtime, with their licence
   for (const f of readdirSync(join(root, "device/lib/ui/font")).filter((n) => n.endsWith(".tgf") || n === "OFL.txt").sort()) {
     const rel = `${device.files.ui_fonts}/${f}`;
@@ -551,6 +555,7 @@ async function buildIn(root: string, out: string, work: string, opts: BuildOpts)
       data = composed.files;
     }
   }
+  checkRuntimeLayout(targetPlatform(), data);
   const zip = writeBundle(meta, data);
   const zipPath = join(out, bundleFileName(targetPlatform(), version));
   writeWhole(zipPath, zip);

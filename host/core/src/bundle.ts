@@ -1,6 +1,6 @@
 // Bundle: one zip with bundle.json and files/<install path>. The official
 // release, PR builds and local builds all use it. Works in Node and browsers.
-import { device, KNOWN_PLATFORMS, platformName } from "./contract.ts";
+import { dataLayout, device, KNOWN_PLATFORMS, platformName } from "./contract.ts";
 import { strFromU8, strToU8, unzipSync, zipSync } from "fflate";
 import { valid } from "semver";
 import { validateManifest, type Manifest } from "./mod/manifest.ts";
@@ -101,4 +101,18 @@ export const bundleFileName = (platform: string, version?: string): string =>
 export function requireBundleFor(bundle: Bundle, platform: string): void {
   if (bundle.meta.platform && bundle.meta.platform !== platform)
     throw new Error(`this tinkerglass build is for ${platformName(bundle.meta.platform)}, the goggles are ${platformName(platform)}`);
+}
+
+/** Catch stale platform headers and mixed runtimes, even on a correctly
+ * named zip. Path literals are a build consistency check, not provenance. */
+export function checkRuntimeLayout(platform: string, files: ReadonlyMap<string, Uint8Array>): void {
+  if (!dataLayout(platform)) return;
+  for (const f of [device.files.boot_rc, device.files.usbd]) {
+    if (files.has(f)) throw new Error(`unexpected ${f} in a data-only bundle`);
+  }
+  const tgd = files.get(device.files.tgd);
+  if (!tgd || !files.get(device.files.loader)?.length) throw new Error("incomplete data-only runtime");
+  const strings = new TextDecoder("utf-8", { fatal: false }).decode(tgd).split("\0");
+  if (!strings.includes(device.paths.data_current) || strings.includes(device.paths.current))
+    throw new Error("supervisor does not match the data-only layout");
 }

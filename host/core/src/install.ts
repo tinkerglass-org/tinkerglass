@@ -8,7 +8,7 @@
 // when tgd changed), health, finish (settle, or revert to the previous version).
 //
 // This is the versioned layout (Goggles 3 and N3); hosts come here through backend.ts.
-import { requireBundleFor, type Bundle } from "./bundle.ts";
+import { checkRuntimeLayout, requireBundleFor, type Bundle } from "./bundle.ts";
 import { failedStarts } from "./bootstart.ts";
 import type { FirmwareInfo } from "./contract.ts";
 import { device } from "./contract.ts";
@@ -273,6 +273,7 @@ export async function install(g0: LinkGoggles, bundle: Bundle, sel: Selection, o
     log(`this firmware has no known boot trigger (${opts.firmware.bootStartNote ?? "untested"}); installing without boot start`);
   // refuse wrong-platform bundles and incompatible mods before touching the goggles
   requireBundleFor(bundle, opts.firmware.platform);
+  checkRuntimeLayout(opts.firmware.platform, bundle.files);
   resolveSelection(bundle, sel.mods, opts.firmware.version, opts.firmware.platform);
   // this unit's own policy, patched: what makes it permissive at power-on
   const policy = opts.firmware.policy ? (await readUnitPolicy(c.g.device())).patched : undefined;

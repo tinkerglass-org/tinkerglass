@@ -222,7 +222,7 @@ async function g2Bundle(version = "0.5.0", mods = ["sounds", "demo"]): Promise<B
     return { path, sha256: await sha256Hex(enc(data)), size: enc(data).length, mode, label };
   };
   const runtime = [
-    await entry(device.files.tgd, `tgd ${version}`, "exec", "0755"),
+    await entry(device.files.tgd, `tgd ${version}\0${device.paths.data_current}\0`, "exec", "0755"),
     await entry(device.files.loader, "loader", "lib", "0644"),
   ];
   const modEntries = mods.map((id) => ({
@@ -400,4 +400,20 @@ test("installed mods are read under /data/tinkerglass on the data layout", async
   (g as unknown as { firmware?: FirmwareInfo }).firmware = G2;
   const fallback = await readInstalledMods(g);
   assert.equal(fallback?.rootBase, "/data/tinkerglass");
+});
+
+
+test("a G2 bundle with the other models’ current path cannot start an upload", async () => {
+  const { g, link } = goggles();
+  const b = await g2Bundle();
+  const data = enc(`tgd\0${device.paths.current}\0`);
+  b.files.set(device.files.tgd, data);
+  const entry = b.meta.runtime.files.find(e => e.path === device.files.tgd)!;
+  entry.size = data.length;
+  entry.sha256 = await sha256Hex(data);
+  await assert.rejects(G2_BACKEND.install(g, b, { mods: ["demo"], bootStart: false }, baseOpts([])), /supervisor/);
+  assert.equal(link.stages.size, 0);
+  assert.equal(link.commits.length, 0);
+  assert.equal(link.boots.length, 0);
+  assert.equal(link.startCalls, 0);
 });
