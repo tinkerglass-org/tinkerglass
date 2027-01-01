@@ -1,13 +1,13 @@
 <script lang="ts">
-  import { untrack } from "svelte";
+  import { tick, untrack } from "svelte";
   import { resolve } from "$app/paths";
   import { goto } from "$app/navigation";
   import AuthorLinks from "./AuthorLinks.svelte";
   import { platformName, targetPlatform } from "#core/contract.ts";
   import { app, localMods } from "#web/app.svelte.ts";
-  import { modVariantKey, safeModLink, spdxLicenseUrl, versionOptions } from "#web/mod-catalog.ts";
-  import { loadModDetails, type ModDetails, type ModDetailsTarget } from "#web/mod-details.ts";
-  import { listKnownMods, proxiedArchiveUrl, proxiedImageUrls, trustOf } from "#web/mod-proxy.ts";
+  import { modVariantKey, repositoryOptions, safeModLink, spdxLicenseUrl, versionOptions } from "#web/mod-catalog.ts";
+  import { loadModDetails, modRepositories, type ModDetails, type ModDetailsTarget } from "#web/mod-details.ts";
+  import { listKnownMods, proxiedArchiveUrl, proxiedImageUrls, trustOf, type KnownMod } from "#web/mod-proxy.ts";
   import ImageCarousel from "#web/components/ImageCarousel.svelte";
   import ErrorNote from "#web/components/ErrorNote.svelte";
   import ModFacts from "#web/components/ModFacts.svelte";
@@ -18,7 +18,7 @@
 
   // `ontarget`: shown in a dialog over the page: another release replaces the target there instead of
   // opening its page, and the dialog has no back link or page title. `picker` false: the dialog has its own choice
-  // of versions
+  // of versions and repositories
   let { target, ontarget, picker = true, onmanifest, pictures = [] }: {
     target: ModDetailsTarget; ontarget?: (target: ModDetailsTarget) => void; picker?: boolean;
     /** the dialog names the mod in its header */
@@ -39,6 +39,13 @@
       host: new URL(source.url).hostname, owner: source.owner, repo: source.repo, tag,
     })}?mod=${encodeURIComponent(id)}&sha256=${sha256}`, { replace: true });
   };
+  let pickerBox = $state<HTMLElement>();
+  /** the dropdown in use: it is disabled while the chosen release loads, which takes its focus */
+  let used: "repository" | "version" | undefined;
+  function choose(name: "repository" | "version", source: NonNullable<ModDetails["source"]>, id: string, release: { tag: string; sha256: string }) {
+    used = name;
+    showRelease(source, id, release.tag, release.sha256);
+  }
   const manifest = $derived(detail?.manifest);
   const licenseUrl = $derived(
     manifest?.license ? spdxLicenseUrl(manifest.license) : null,
@@ -50,6 +57,17 @@
     return options.some((option) => option.value === current)
       ? options : [{ value: current, label: `${detail.tag} (not compatible)`, disabled: true }, ...options];
   });
+  // forks are mostly untrusted: only Developer mode offers them here, where nothing is installed
+  let marketplace = $state.raw<KnownMod[]>([]);
+  const offersForks = $derived(picker && target.kind === "remote" && app.devMode);
+  $effect(() => {
+    // the details read their own repository only; without the whole list they just offer no others
+    if (offersForks) listKnownMods().then((mods) => { marketplace = mods; }, () => {});
+  });
+  const repositories = $derived(offersForks && detail?.source && detail.id && detail.tag && detail.digest
+    ? modRepositories(marketplace, { source: detail.source, id: detail.id, tag: detail.tag, sha256: detail.digest },
+      app.fw?.platform ?? targetPlatform(), app.fw?.version ?? "", app.bundle?.meta.sdk)
+    : []);
   const homepage = $derived(safeModLink(manifest?.links?.homepage));
   const settings = $derived([...new Set(Object.values(manifest?.config ?? {}).map(({ label }) => label))].join(", "));
   const relations = $derived(([["Needs", manifest?.requires], ["Can't be with", manifest?.conflicts]] as const).map(([title, field]) => ({ title,
@@ -71,7 +89,8 @@
     let active = true;
     loading = true;
     error = "";
-    detail = null;
+    // another release of the mod shown replaces it once read, without an empty page in between
+    untrack(() => { if (current.kind !== "remote" || !current.id || detail?.id !== current.id) detail = null; });
     untrack(() => loadModDetails(current, {
       locals: localMods,
       platform: app.fw?.platform ?? targetPlatform(),
@@ -95,7 +114,14 @@
         },
       )
       .finally(() => {
-        if (active) loading = false;
+        if (!active) return;
+        loading = false;
+        const name = used;
+        used = undefined;
+        if (name) void tick().then(() => {
+          if (!document.activeElement || document.activeElement === document.body || document.activeElement instanceof HTMLDialogElement)
+            pickerBox?.querySelector<HTMLElement>(`[name="${name}"]`)?.focus({ preventScroll: true });
+        });
       });
     return () => {
       active = false;
@@ -111,14 +137,25 @@
   >{/if}
 </svelte:head>
 
-{#snippet versionPicker()}
-  {#if picker && detail?.source && detail.tag && detail.digest && detail.versions?.length}
-        <div class="version-box"><VersionSelect options={versionChoices} value={modVariantKey({ tag: detail.tag, sha256: detail.digest })} onchange={(value) => {
-          if (!detail?.source) return;
-          const selected = detail.versions?.find((version) => modVariantKey(version) === value);
-          if (!selected) return;
-          showRelease(detail.source, detail.id ?? detail.manifest.id, selected.tag, selected.sha256);
-        }} /></div>
+{#snippet pickers()}
+  {@const source = detail?.source}
+  {@const id = detail?.id ?? manifest?.id}
+  {@const versioned = picker && detail?.tag && detail.digest && detail.versions?.length}
+  {#if source && id && (repositories.length > 1 || versioned)}
+    <div class="pickers" class:single={repositories.length < 2 || !versioned} bind:this={pickerBox}>
+      {#if repositories.length > 1}
+        <VersionSelect label="Repository" name="repository" options={repositoryOptions(repositories, id)} value={source.url} disabled={loading} onchange={(url) => {
+          const selected = repositories.find((item) => item.source.url === url);
+          if (selected) choose("repository", selected.source, id, selected);
+        }} />
+      {/if}
+      {#if versioned && detail?.tag && detail.digest}
+        <VersionSelect options={versionChoices} value={modVariantKey({ tag: detail.tag, sha256: detail.digest })} disabled={loading} onchange={(value) => {
+          const selected = detail?.versions?.find((version) => modVariantKey(version) === value);
+          if (selected) choose("version", source, id, selected);
+        }} />
+      {/if}
+    </div>
   {/if}
 {/snippet}
 {#snippet completeManifest()}
@@ -138,13 +175,13 @@
     {/if}
 {/snippet}
 
-<section class:stack={!ontarget} class:wrap={!ontarget} class:page={!ontarget}>
+<section aria-busy={loading} class:stack={!ontarget} class:wrap={!ontarget} class:page={!ontarget}>
   {#if !ontarget}<div>
     <a href={installed ? resolve("/app") : resolve("/mods")}>
       ← {installed ? "Back to app" : "All mods"}
     </a>
   </div>{/if}
-  {#if loading}
+  {#if loading && !detail}
     <p role="status" class="muted" class:wait={!!ontarget}>Loading mod details…</p>
   {:else if error}
     <div class:wait={!!ontarget}><ErrorNote title="Could not load the mod" text={error} onretry={() => retry++} /></div>
@@ -160,7 +197,7 @@
         <div class="about">
           <ModFacts {manifest} source={detail.source} tag={detail.tag} stars={detail.stars} downloads={detail.downloads} attestations={detail.attestations} trust={detail.trust} local={detail.local} plain />
           <p class="lead">{manifest.summary}</p>
-          {@render versionPicker()}
+          {@render pickers()}
           {#if detail.yanked !== undefined}<p class="note warn" role="alert">Yanked{detail.yanked ? `: ${detail.yanked}` : ""}</p>{/if}
         </div>
         {#if settings}<section><h3>What you can set</h3><p class="muted">{settings}</p></section>{/if}
@@ -202,7 +239,7 @@
         {#if manifest.authors?.length}<p class="muted byline">by <AuthorLinks authors={manifest.authors} /></p>{/if}
       </div>
       <p class="lead">{manifest.summary}</p>
-      {@render versionPicker()}
+      {@render pickers()}
       <ModFacts {manifest} source={detail.source} tag={detail.tag} stars={detail.stars} downloads={detail.downloads} attestations={detail.attestations} trust={detail.trust} local={detail.local} />
       {#if detail.yanked !== undefined}<p class="note warn" role="alert">
           Yanked{detail.yanked ? `: ${detail.yanked}` : ""}
@@ -358,7 +395,19 @@
     font-size: 1.08rem;
   }
   .screenshots { overflow: hidden; border-radius: var(--r-sm); }
-  .version-box { max-width: 280px; }
+  /* one control of one or two cells; the gap over the background is the line between them */
+  .pickers { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(240px, 100%), 1fr)); gap: 1px;
+    overflow: hidden; border: 1px solid var(--line-strong); border-radius: var(--r-sm); background: var(--line-strong); transition: opacity 0.15s; }
+  .pickers.single { max-width: 320px; }
+  [aria-busy="true"] .pickers { opacity: 0.6; }
+  .pickers :global(.version) { display: block; background: var(--surface-2); }
+  .pickers :global(.head) { position: absolute; inset: 9px auto auto 14px; min-height: 0; color: var(--muted); font-size: 12px; font-weight: 600; pointer-events: none; }
+  .pickers :global(select) { display: block; width: 100%; min-width: 0; height: 58px; padding: 26px 40px 8px 14px; border: 0; border-radius: 0;
+    background-color: transparent; font-size: 14.5px; font-weight: 600; cursor: pointer; }
+  @media (pointer: coarse), (max-width: 600px) { .pickers :global(select) { font-size: 16px; } }
+  .pickers :global(select:hover:not(:disabled)) { background-color: var(--accent-soft); }
+  .pickers :global(select:focus-visible) { outline: 2px solid var(--accent); outline-offset: -2px; border-radius: var(--r-sm); }
+  .pickers :global(select:disabled) { opacity: 1; color: inherit; cursor: progress; }
   .title { display: grid; gap: 4px; }
   .title h1, .byline { margin: 0; }
   .byline { font-size: 13px; }

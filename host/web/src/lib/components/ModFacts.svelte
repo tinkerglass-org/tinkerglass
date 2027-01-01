@@ -46,7 +46,11 @@
   .fact.bad { background: var(--bad-soft); color: var(--bad); }
   .plain { gap: 4px 14px; color: var(--muted); font-size: 13.5px; font-weight: 600; }
   .plain .fact { padding: 1px 8px; font-size: inherit; font-weight: 650; }
-  .plain .fact.link { min-width: 0; min-height: 0; padding: 0; background: none; font-weight: 600; }
+  .plain .fact.link { padding: 0; background: none; font-weight: 600; }
+  /* as tall as the tags beside it, also where app.css makes links 44 px: the area to tap stays that tall */
+  .fact.link { position: relative; min-width: 0; min-height: 0; }
+  .fact.link::after { content: ""; position: absolute; inset: 50% 0 auto; height: 44px; transform: translateY(-50%); }
+  @media (pointer: fine) and (min-width: 601px) { .fact.link::after { content: none; } }
   .link { color: var(--accent); text-decoration: none; }
   .link:hover { text-decoration: underline; }
 </style>
