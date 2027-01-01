@@ -88,6 +88,25 @@ int main(void) {
         hud_battery_look(&b, g_log); CHECK(b.pct == 48);
     }
 
+    /* No amplitude or antenna telemetry. Even stale four-input data must stay hidden. */
+    {
+        hud_shown_t prev = { .weak = 1, .low = HUD_LOW };
+        hud_in_t phase = { .phase_only = 1, .video = 1, .sync = 97, .ants = 15, .four = 1,
+                           .power = {1, 1, 1, 1}, .signal_db = -72, .channel = "R1" };
+        g3h_params_t q;
+        char label[16];
+        for (int i = 0; i < HUD_LOW + 1; i++) hud_params(&phase, &d, &prev, &q);
+        CHECK(!q.shown && !q.used && !prev.weak && q.quality == 3);
+        CHECK(!strcmp(g3h_reading(&q, label), "SYNC") && !strcmp(label, "97%"));
+        phase.ants = phase.four = 0;
+        phase.sync = 100;
+        hud_params(&phase, &d, &prev, &q);
+        CHECK(!q.shown && !q.used && !strcmp(g3h_reading(&q, label), "SYNC") && !strcmp(label, "100%"));
+        phase.video = 0;
+        hud_params(&phase, &d, &prev, &q);
+        CHECK(!strcmp(g3h_reading(&q, label), "SYNC") && !strcmp(label, "NO SIG"));
+    }
+
     /* the best one: it is lit beside its neighbour */
     const unsigned A2 = 1u << G3H_A2, A3 = 1u << G3H_A3, R0 = 1u << G3H_R0, R1 = 1u << G3H_R1;
     hud_shown_t shown = { 0 };
@@ -161,10 +180,10 @@ int main(void) {
     }
 
     /* every size, side (Left / Right / Center), and vertical position (Bottom / Middle / Top): on screen, inside the buffers */
-    for (int beside = 0; beside < 2; beside++) for (int four = 0; four < 2; four++)
+    for (int beside = 0; beside < 2; beside++) for (int source = 0; source < 3; source++)
         for (int size = 0; size < G3H_SIZE_COUNT; size++) for (int side = G3H_SIDE_LEFT; side <= G3H_SIDE_CENTER; side++)
             for (int vpos = G3H_VPOS_BOTTOM; vpos <= G3H_VPOS_TOP; vpos++) {
-                in = (hud_in_t){ .ants = four ? 15 : 4, .four = four, .power = { 1, 1, 1, 1 }, .bars_beside = beside,
+                in = (hud_in_t){ .phase_only = source == 2, .ants = source ? 15 : 4, .four = source == 1, .power = { 1, 1, 1, 1 }, .bars_beside = beside,
                                  .video = 1, .sync = 95, .signal_db = -40, .channel = "R8", .batt_pct = 87, .batt_charging = vpos == G3H_VPOS_TOP };
                 d.hud_side = side; d.hud_vpos = vpos; d.hud_size = size;
                 hud_params(&in, &d, &shown, &p);

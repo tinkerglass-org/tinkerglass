@@ -8,6 +8,7 @@
 static pr_encoder e;
 static pr_receiver r;
 static unsigned packets, drop, mode, seq, best, run;
+static int hue = 1;
 static int expected; /* -1 = unlabelled recording, 0 = negative control */
 
 static int field(void *ctx, const uint8_t *p, unsigned n) {
@@ -26,7 +27,12 @@ static int field(void *ctx, const uint8_t *p, unsigned n) {
         u += uv[2*x]; v += uv[2*x+1];
     }
     assert(white-grey > 40*60 && grey > 40*60);
-    assert(abs(u-128*40)+abs(v-128*40) > 40*10);
+    /* NV12 Cb then Cr. Counted fields alone cannot catch swapped chroma or
+     * a decoder that adds colour to grey while a reference burst is present. */
+    u -= 128*40;
+    v -= 128*40;
+    if (!hue) assert(abs(u) < 40*3 && abs(v) < 40*3);
+    else assert(hue*u < -40*10 && hue*v > 40*10);
     return 0;
 }
 
@@ -53,7 +59,12 @@ static int pair(void *ctx, const uint8_t *p, unsigned n) {
 }
 
 int main(int argc, char **argv) {
-    if (argc != 4) return 2;
+    if (argc != 4 && argc != 5) return 2;
+    if (argc == 5) {
+        if (!strcmp(argv[4], "grey")) hue = 0;
+        else if (!strcmp(argv[4], "opposite")) hue = -1;
+        else return 2;
+    }
     expected = atoi(argv[1]);
     mode = (unsigned)atoi(argv[2]);
     r.repair = mode >= 6;

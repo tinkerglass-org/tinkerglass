@@ -72,6 +72,18 @@ void hud_params(const hud_in_t *in, const analog_settings_t *set, hud_shown_t *s
     out->is_4_3 = in->bars_beside;
     out->batt_pct = in->batt_pct;
     out->batt_charging = in->batt_charging ? 1 : 0;
+    snprintf(out->channel, sizeof out->channel, "%.2s", in->channel ? in->channel : "");
+    /* the colour from the lines on time: 98 % with a good picture, 80 to 95 at the edge of range, 55 to 73 where it tears */
+    settle(&shown->sync, in->sync, 5);
+    out->quality = shown->sync >= 80 ? 3 : shown->sync >= 60 ? 2 : 1;
+    out->phase_only = in->phase_only;
+    out->cvbs_ok = in->video;
+    if (in->phase_only) {
+        /* No antenna mask, gain or power in a phase-only stream. */
+        out->sync_pct = in->video ? in->sync : 0;
+        shown->low = shown->weak = 0;
+        return;
+    }
     float max = 0;
     int best = 0;
     for (int a = 0; a < 4; a++) {
@@ -81,11 +93,7 @@ void hud_params(const hud_in_t *in, const analog_settings_t *set, hud_shown_t *s
     /* always rows for two: the pair in use, or the one in use and its neighbour */
     const unsigned u = out->used, a23 = 1u << G3H_A2 | 1u << G3H_A3, r01 = 1u << G3H_R0 | 1u << G3H_R1;
     out->shown = in->four ? a23 | r01 : u & (u - 1u) ? u : u & r01 ? r01 : a23;
-    snprintf(out->channel, sizeof out->channel, "%.2s", in->channel ? in->channel : "");
-    /* the colour from the lines on time: 98 % with a good picture, 80 to 95 at the edge of range, 55 to 73 where it tears */
-    settle(&shown->sync, in->sync, 5);
-    out->quality = shown->sync >= 80 ? 3 : shown->sync >= 60 ? 2 : 1;
-    if (!(out->cvbs_ok = in->video)) {              /* NO SIG: no level, no bars */
+    if (!in->video) {
         shown->low = shown->weak = 0;
         return;
     }

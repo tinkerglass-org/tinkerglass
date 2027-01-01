@@ -44,6 +44,7 @@ typedef struct {
     int      cvbs_ok;           /* 0: NO SIG, in red and without the rows */
     char     channel[3];        /* "R6" */
     int32_t  sig_db;
+    int      phase_only, sync_pct;  /* line timing only when no amplitude is available */
     int      batt_pct;          /* 0..100 goggles battery, or -1 if unavailable */
     int      batt_charging;     /* 1 while charging */
 } g3h_params_t;
@@ -317,6 +318,7 @@ static const uint8_t *g3h_glyph_strokes(char ch, float *out_adv)
     static const uint8_t G_T[] = { P(0,0),P(8,0), BRK, P(4,0),P(4,12), END };
     static const uint8_t G_U[] = { P(0,0),P(0,10),P(2,12),P(6,12),P(8,10),P(8,0), END };
     static const uint8_t G_X[] = { P(0,0),P(8,12), BRK, P(8,0),P(0,12), END };
+    static const uint8_t G_Y[] = { P(0,0),P(4,6),P(8,0), BRK, P(4,6),P(4,12), END };
     static const uint8_t G_d[] = { P(7,0),P(7,12), BRK, P(7,6),P(5,4),P(2,4),P(0,6),P(0,10),P(2,12),P(5,12),P(7,10), END };
     static const uint8_t G_m[] = { P(0,12),P(0,4), BRK, P(0,6),P(2,4),P(4,6),P(4,12), BRK, P(4,6),P(6,4),P(8,6),P(8,12), END };
     static const uint8_t G_MIN[] = { P(1,6),P(7,6), END };
@@ -362,6 +364,7 @@ static const uint8_t *g3h_glyph_strokes(char ch, float *out_adv)
     case 'T': return G_T;
     case 'U': return G_U;
     case 'X': return G_X;
+    case 'Y': return G_Y;
     case 'd': *out_adv = 9.8f; return G_d;
     case 'm': *out_adv = 11.2f; return G_m;
     case '-': *out_adv = 8.4f; return G_MIN;
@@ -567,7 +570,7 @@ static uint32_t g3h_accent_rgb(int quality, int cvbs_ok, int combined)
     return combined ? 0x34f5a4u : 0x38e0ffu;
 }
 
-static void g3h_fmt_batt(int pct, char out[8])
+static void g3h_fmt_percent(int pct, char out[8])
 {
     if (pct < 0) { out[0] = '-'; out[1] = '-'; out[2] = '%'; out[3] = '\0'; return; }
     if (pct > 100) pct = 100;
@@ -583,7 +586,7 @@ static void g3h_fmt_batt(int pct, char out[8])
 static void g3h_draw_battery(uint32_t *buf, int w, int h, float cx, float y, float k, int pct, int charging)
 {
     char s[8];
-    g3h_fmt_batt(pct, s);
+    g3h_fmt_percent(pct, s);
     const uint32_t col = charging ? 0x34f5a4u : pct >= 0 && pct <= 15 ? 0xff5252u : pct >= 0 && pct <= 25 ? 0xffbe3bu : 0xffffffu;
     const float th = 20.0f * k, bw = 28.0f * k, bh = 16.0f * k, nub = 3.5f * k, gap = 8.0f * k;
     const float tw = g3h_measure_text(s, th);
@@ -621,21 +624,33 @@ static void g3h_draw_ant(uint32_t *buf, int w, int h, const g3h_params_t *p, int
                          on && p->cvbs_ok ? p->bars[ant] : 0, acc, on ? 1.0f : 0.34f);
 }
 
+static int g3h_combined(const g3h_params_t *p)
+{
+    return (p->used & (p->used - 1u)) != 0;
+}
+
+static const char *g3h_reading(const g3h_params_t *p, char text[16])
+{
+    if (!p->cvbs_ok) strcpy(text, "NO SIG");
+    else if (p->phase_only) g3h_fmt_percent(p->sync_pct, text);
+    else g3h_fmt_db(p->sig_db, text);
+    return p->phase_only ? "SYNC" : g3h_combined(p) ? "MRC" : "AUTO";
+}
+
 /* The sprite for these parameters, drawn only when they differ from the last ones */
 static void g3h_update_cache(g3h_cache_t *c, const g3h_params_t *p)
 {
     if (p->side == G3H_SIDE_OFF) { c->main_valid = 0; return; }
     if (c->main_valid && memcmp(&c->last_main, p, sizeof *p) == 0) return;
 
-    int rows[G3H_ANTS], n = 0, used = 0;
+    int rows[G3H_ANTS], n = 0;
     for (int a = 0; a < G3H_ANTS; a++) {
         if (p->cvbs_ok && (p->shown >> a & 1u)) rows[n++] = a;      /* no picture: the bars would be empty */
-        used += (int)(p->used >> a & 1u);
     }
-    const uint32_t acc = g3h_accent_rgb(p->quality, p->cvbs_ok, used > 1), hi = 0xffffffu, lo = 0xe2f0fau;
-    const char *mtag = used > 1 ? "MRC" : "AUTO";
-    char db_s[16] = "NO SIG";
-    if (p->cvbs_ok) g3h_fmt_db(p->sig_db, db_s);
+    const int combined = g3h_combined(p);
+    const uint32_t acc = g3h_accent_rgb(p->quality, p->cvbs_ok, combined), hi = 0xffffffu, lo = 0xe2f0fau;
+    char db_s[16];
+    const char *mtag = g3h_reading(p, db_s);
     const int size = p->size >= 0 && p->size < G3H_SIZE_COUNT ? p->size : G3H_SIZE_MEDIUM;
     uint32_t *const fg = c->fg_tmp;
     int W, H;
@@ -656,7 +671,7 @@ static void g3h_update_cache(g3h_cache_t *c, const g3h_params_t *p)
         memset(fg, 0, (size_t)W * (size_t)H * 4u);
         g3h_draw_rot_rrect(fg, W, H, (float)W * 0.5f, (float)H * 0.5f, (float)W * 0.5f - 4.0f * k,
                            (float)H * 0.5f - 4.0f * k, 12.0f * k, 1.0f, 0.0f, 0x050a10u, 0.54f);
-        g3h_draw_design4_goggles(fg, W, H, 16.0f * k, 4.0f * k, 48.0f * k, p->used, used > 1, acc, hi);
+        g3h_draw_design4_goggles(fg, W, H, 16.0f * k, 4.0f * k, 48.0f * k, p->used, combined, acc, hi);
         g3h_draw_text(fg, W, H, 72.0f * k, 21.0f * k, mtag, 13.0f * k, 1.25f * k, acc, 0.96f);
         g3h_draw_capsule(fg, W, H, 124.0f * k, 14.0f * k, 124.0f * k, 42.0f * k, 0.8f * k, hi, 0.22f);
         for (int i = 0; i < n; i++) {
@@ -679,12 +694,12 @@ static void g3h_update_cache(g3h_cache_t *c, const g3h_params_t *p)
         /* In the right bar DJI has the recording's time (y 410 to 450) and its messages (y 678 to 842, "No video signal"
          * too): without a picture the panel is short, and no larger than fits beside that one. */
         const int right = p->side == G3H_SIDE_RIGHT;
-        const float k = right && !n && SCALE[size] > 1.0f ? 1.0f : SCALE[size], foot = (n ? 144.0f + 30.0f * (float)n : 134.0f) * k;
+        const float k = right && !p->cvbs_ok && SCALE[size] > 1.0f ? 1.0f : SCALE[size], foot = (n ? 144.0f + 30.0f * (float)n : 134.0f) * k;
         W = (int)(198.0f * k + 0.5f);
         H = (int)(foot + 92.0f * k + 0.5f);
         memset(fg, 0, (size_t)W * (size_t)H * 4u);
         const float icon_w = 100.0f * k, mid = (float)W * 0.5f;
-        g3h_draw_design4_goggles(fg, W, H, mid - icon_w * 0.5f, 10.0f * k, icon_w, p->used, used > 1, acc, hi);
+        g3h_draw_design4_goggles(fg, W, H, mid - icon_w * 0.5f, 10.0f * k, icon_w, p->used, combined, acc, hi);
         g3h_draw_text(fg, W, H, mid - g3h_measure_text(mtag, 14.5f * k) * 0.5f, 110.0f * k, mtag, 14.5f * k, 1.30f * k, acc, 0.96f);
         for (int i = 0; i < n; i++) g3h_draw_ant(fg, W, H, p, rows[i], mid - 59.0f * k, (144.0f + 30.0f * (float)i) * k, k, acc);
         g3h_draw_text(fg, W, H, mid - g3h_measure_text(p->channel, 23.0f * k) * 0.5f, foot + 4.0f * k, p->channel, 23.0f * k, 1.95f * k, hi, 1.0f);
@@ -693,7 +708,7 @@ static void g3h_update_cache(g3h_cache_t *c, const g3h_params_t *p)
         c->main_x = p->side == G3H_SIDE_LEFT ? (240 - W) / 2 : 1680 + (240 - W) / 2;
         if (p->vpos == G3H_VPOS_TOP) c->main_y = right && H > 410 - 48 ? (H < 410 ? 410 - H : 0) : 48;
         else if (p->vpos == G3H_VPOS_MIDDLE) c->main_y = right ? 455 : (1080 - H) / 2;
-        else c->main_y = right && !n ? 846 : 1080 - H - 36;
+        else c->main_y = right && !p->cvbs_ok ? 846 : 1080 - H - 36;
     } else {
         static const float SCALE[G3H_SIZE_COUNT] = { 0.82f, 1.00f, 1.18f, 1.32f };
         const float k = SCALE[size], col = 112.0f * k, x = 14.0f * k + col * (float)((n + 1) / 2);
@@ -707,7 +722,7 @@ static void g3h_update_cache(g3h_cache_t *c, const g3h_params_t *p)
         g3h_draw_poly(fg, W, H, pill, 4, 0x050a10u, 0.56f, acc, 0.55f, 0.65f * k);
         g3h_draw_text(fg, W, H, px + 4.5f * k, 20.5f * k, mtag, 11.5f * k, 1.05f * k, acc, 1.0f);
         g3h_draw_text(fg, W, H, x, 44.5f * k, db_s, 13.0f * k, 1.15f * k, lo, 0.90f);
-        g3h_draw_design4_goggles(fg, W, H, x + 122.0f * k, 6.0f * k, 66.0f * k, p->used, used > 1, acc, hi);
+        g3h_draw_design4_goggles(fg, W, H, x + 122.0f * k, 6.0f * k, 66.0f * k, p->used, combined, acc, hi);
         g3h_draw_battery(fg, W, H, x + 252.0f * k, 26.0f * k, k, p->batt_pct, p->batt_charging);
         c->main_x = p->side == G3H_SIDE_LEFT ? 52 : 1868 - W;
         c->main_y = p->vpos == G3H_VPOS_TOP ? 40 : p->vpos == G3H_VPOS_MIDDLE ? (1080 - H) / 2 : 1044 - H;

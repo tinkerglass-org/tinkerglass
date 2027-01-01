@@ -24,6 +24,11 @@ for (const [standard, height] of [["ntsc", "240"], ["pal", "288"]] as const) {
       execFileSync(decode, [height, mode, invert], { input, encoding: "utf8", timeout: 10000 });
     const result = run("0");
     assert.match(result, /discarded=0/);
+    for (const tint of ["grey", "opposite"]) {
+      const bars = execFileSync(signal, [standard, tint], { maxBuffer: limit });
+      const checked = execFileSync(decode, [height, "0", "0", tint], { input: bars, encoding: "utf8", timeout: 10000 });
+      assert.match(checked, /discarded=0/);
+    }
     for (const mode of ["1", "2", "3", "4", "5", "6", "7"]) run(mode);
     for (let i = 0; i < input.length; ++i) input[i] = -input[i];
     assert.equal(run("0", "1"), result);
