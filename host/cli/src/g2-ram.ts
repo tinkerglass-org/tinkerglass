@@ -2,11 +2,13 @@
 // Offline only. No connection, mount, install, launch or boot changes.
 import { checkRuntimeLayout, readBundle, sha256Hex } from "../../core/src/bundle.ts";
 import { device, firmware, firmwareInfo } from "../../core/src/contract.ts";
+import { dirName } from "../../core/src/mod/manifest.ts";
 import { makePlan } from "../../core/src/plan.ts";
 
 const platform = firmware.g2.platform;
 export type RamPath = {
   path: string;
+  mount?: string;         // effective mount point in the runtime namespace
   storage: string;       // same filesystem must have the same ID
   fs: string;
   writable: boolean;
@@ -20,9 +22,20 @@ export interface RamInputs {
   paths: RamPath[];
 }
 
+/** Mirror tgd/tree.c, including mutable directories for every selected module. */
+export function runtimePaths(pigeon: string, ids: string[]) {
+  const { paths, tree } = device;
+  const key = (k: string) => paths[k as keyof typeof paths];
+  const names = ids.map(dirName);
+  return [...new Set([...tree.data_dirs.map(key), paths.tmp, paths.analog_dir,
+    ...tree.mod_dirs.flatMap(k => names.map(name => key(k) + "/" + name)),
+    ...tree.shared_dirs.filter(d => names.includes(d.split("/")[0])).map(d => paths.run + "/" + d),
+    pigeon])];
+}
+
 /** Observations must describe effective directories in the runtime's own
  * context. A parent mount or a shell permission does not prove either. */
-export function storageIssues(versionBytes: number, inputs: RamInputs): string[] {
+export function storageIssues(versionBytes: number, inputs: RamInputs, ids: string[] = []): string[] {
   const { pigeon, receiverBytes, receiverStageBytes, paths } = inputs;
   const roots = device.paths;
   if (!pigeon.startsWith(roots.data_root + "/") || pigeon.split("/").slice(1).some(s => !s || s === "." || s === ".."))
@@ -33,15 +46,21 @@ export function storageIssues(versionBytes: number, inputs: RamInputs): string[]
     throw new Error("missing receiver staging overhead");
   const issues: string[] = [];
   const volumes = new Map<string, { available: number; required: number }>();
-  for (const path of new Set([roots.data_root, roots.config, roots.data, roots.state, roots.log,
-                              roots.run, roots.run_ui, roots.tmp, roots.analog_dir, pigeon])) {
+  const app = paths.find(r => r.path === roots.data_root);
+  for (const path of runtimePaths(pigeon, ids)) {
     const rows = paths.filter(r => r.path === path);
     if (rows.length !== 1) { issues.push(`${path}: missing or ambiguous observation`); continue; }
     const r = rows[0];
     if (r.fs !== "tmpfs" || r.writable !== true) issues.push(`${path}: writable tmpfs unconfirmed`);
     if ((path === roots.data_root || path === pigeon) && r.executable !== true)
       issues.push(`${path}: execution unconfirmed`);
-    if (!r.storage || !Number.isSafeInteger(r.available) || r.available < 0) {
+    if (path === pigeon) {
+      if (r.mount !== pigeon || r.storage === app?.storage)
+        issues.push(path + ": dedicated receiver tmpfs unconfirmed");
+    } else if (r.storage !== app?.storage || r.mount !== roots.data_root) {
+      issues.push(path + ": outside the dedicated Tinker tmpfs");
+    }
+    if (typeof r.storage !== "string" || !r.storage.trim() || !Number.isSafeInteger(r.available) || r.available < 0) {
       issues.push(`${path}: unknown capacity`); continue;
     }
     const volume = volumes.get(r.storage) ?? { available: r.available, required: 0 };
@@ -56,7 +75,7 @@ export function storageIssues(versionBytes: number, inputs: RamInputs): string[]
 
 /** Use the production selector and index writer. Verify every file, including
  * generated manifests and settings, without staging a file on a device. */
-export async function rehearseG2(zip: Uint8Array, version: string, inputs: RamInputs) {
+export async function sessionFiles(zip: Uint8Array, version: string) {
   const bundle = await readBundle(zip, "local");
   if (bundle.meta.platform !== platform || firmwareInfo(version, platform).status !== "supported")
     throw new Error("expected a named G2 bundle and supported firmware");
@@ -70,17 +89,27 @@ export async function rehearseG2(zip: Uint8Array, version: string, inputs: RamIn
       throw new Error(`invalid staged content: ${f.path}`);
     tree.set(f.path, f.data);
   }
-  const versionBytes = [...tree.values()].reduce((size, data) => size + data.length, 0);
-  const viewer = tree.get("mods/analog/bin/analog_view");
-  if (!viewer || !new TextDecoder().decode(viewer).includes("PRW1"))
+
+  const program = "mods/analog/bin/analog_view";
+  const viewer = tree.get(program);
+  if (!viewer || !plan.files.some(f => f.path === program && f.entry.mode === "0755") ||
+      !new TextDecoder().decode(viewer).includes("PRW1"))
     throw new Error("missing row-capable analog viewer");
+  return { plan, tree, viewer, version };
+}
+
+export async function rehearseG2(files: Awaited<ReturnType<typeof sessionFiles>>, inputs: RamInputs) {
+  const { plan, tree, viewer, version } = files;
+  const versionBytes = [...tree.values()].reduce((size, data) => size + data.length, 0);
+  const mods = plan.mods.map(m => m.manifest.id);
   return {
-    bundle: bundle.meta.version, version, mods: plan.mods.map(m => m.manifest.id),
+    bundle: plan.version, version, mods, versionDir: plan.dir,
+    requiredPaths: runtimePaths(inputs.pigeon, mods),
     filesIncludingIndex: tree.size, versionBytes, receiverBytes: inputs.receiverBytes,
     minimumPayloadBytes: versionBytes + inputs.receiverBytes,
     minimumStagingBytes: versionBytes + inputs.receiverStageBytes,
     bootStart: plan.bootStart, viewerSha256: await sha256Hex(viewer),
-    warnings: plan.warnings, storageIssues: storageIssues(versionBytes, inputs),
+    warnings: plan.warnings, storageIssues: storageIssues(versionBytes, inputs, mods),
     scope: "Offline estimate only. Excludes working memory, logs, filesystem overhead and launcher support.",
   };
 }

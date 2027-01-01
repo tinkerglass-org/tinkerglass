@@ -586,6 +586,41 @@ static char *load_version(const idx_t *x, int *expected, tgd_cores *cores, char 
 
 static int g_ui_taken;   /* the stock UI was stopped for a modded one */
 
+#ifdef TG_LAYOUT_DATA
+/* Loading the preloads alone misses standalone programs such as the viewer.
+ * Check a single published version, including files used after the UI starts. */
+static int check_data_version(const idx_t *x, char *err, size_t n) {
+    char name[96], target[128], root[TGC_PATH_MAX], base[PATH_MAX], path[PATH_MAX], real[PATH_MAX];
+    struct stat st;
+    idx_dirname(x, name, sizeof name);
+    tgd_root_path(root, sizeof root);
+    if (tgd_current_dir(target, sizeof target) < 0 || strcmp(target, name) ||
+        lstat(root, &st) || !S_ISDIR(st.st_mode) || !realpath(root, base)) {
+        snprintf(err, n, "unexpected current version");
+        return -1;
+    }
+    for (int i = -1; i < x->nfiles; i++) {
+        const idx_file *f = i < 0 ? NULL : &x->files[i];
+        const char *rel = f ? f->path : TG_FILE_INDEX;
+        int len = snprintf(path, sizeof path, "%s/%s/%s", base, name, rel);
+        if (len < 0 || (size_t)len >= sizeof path || !realpath(path, real) || strcmp(path, real) ||
+            lstat(path, &st) || !S_ISREG(st.st_mode) ||
+            (f && (f->mode & 0111) && (!(st.st_mode & 0111) || access(path, X_OK)))) {
+            snprintf(err, n, "missing, linked or unusable: %s", rel);
+            return -1;
+        }
+        if (!f) continue;
+        char hex[65];
+        long long size;
+        if (st.st_size != f->size || tgc_sha256_file(path, hex, &size) || size != f->size || strcmp(hex, f->sha)) {
+            snprintf(err, n, "hash or size mismatch: %s", rel);
+            return -1;
+        }
+    }
+    return 0;
+}
+#endif
+
 static int session(int boot, int detach, int handover) {
     const char *mode = boot ? "boot" : "start";
     char p[TGC_PATH_MAX], err[300];
@@ -645,6 +680,12 @@ static int session(int boot, int detach, int handover) {
         tgc_log('E', "tgd", "%s: index: %s", mode, err);
         return boot ? 0 : tgd_fail("index: %s", err);
     }
+#ifdef TG_LAYOUT_DATA
+    if (!boot && tgd_in_ram_try() && check_data_version(&x, err, sizeof err) < 0) {
+        idx_free(&x);
+        return tgd_fail("start: %s", err);
+    }
+#endif
     if (boot && !tgd_layout_data() && !x.rc[0]) {
         idx_free(&x);
         tgc_log('I', "tgd", "boot: current version has no boot rc, leaving stock UI");
@@ -1010,6 +1051,12 @@ int cmd_check(void) {
     idx_t x;
     char err[300], cur[TGC_PATH_MAX], real[PATH_MAX], dir[96], f[PATH_MAX];
     if (tgd_load_current(&x, err, sizeof err) < 0) return tgd_fail("check: index: %s", err);
+#ifdef TG_LAYOUT_DATA
+    if (check_data_version(&x, err, sizeof err) < 0) {
+        idx_free(&x);
+        return tgd_fail("check: %s", err);
+    }
+#endif
     tgd_current_path(cur, sizeof cur);
     idx_dirname(&x, dir, sizeof dir);
     int rc = 0;

@@ -173,12 +173,22 @@ node --import tsx scripts/g2_ram_plan.mjs BUNDLE.zip 01.15.0000 STORAGE.json
 Supply byte counts `receiverBytes` for the payload and `receiverStageBytes`
 for the staging archive including the helper's reserve. Each row of
 `paths` has an absolute `path`, shared filesystem ID `storage`, filesystem
-type `fs`, free bytes `available`, and boolean `writable` and `executable`
+type `fs`, effective mount point `mount`, free bytes `available`, and boolean `writable` and `executable`
 in the actual runtime context. Start with an empty array to list required
-paths. Missing evidence or insufficient capacity yields a nonzero exit.
-Success only checks the selected files, index and supplied storage model.
-Budget separately for working memory, logs and filesystem overhead.
-This tool does not connect to a device or establish launcher support.
+paths, including the per-module data and run directories. For this test
+the Tinker root must be its own tmpfs. The receiver needs a separate
+dedicated tmpfs exactly at the Pigeon stage. A common volume fails the
+receiver's existing mount checks regardless of free space.
+
+The planner builds a host-only copy of the native check with cc and
+materializes the selected version in a disposable directory on the host.
+It runs no bundled code. G2 `tgd check` verifies the current version,
+indexed file paths, hashes, sizes and executable access. A manual launch
+from tmpfs repeats that check before preparing the data tree. The index
+is local consistency evidence only. Neither check establishes authenticity
+or permission to launch. Missing storage evidence or a failed check gives
+a nonzero exit. Budget separately for memory, logs and filesystem overhead.
+The planner does not connect to a device or test permissions on hardware.
 
 Keep boot start off. Before considering automatic startup, validate a
 manual session, clean stop, independent recovery to DJI Home and repeated
