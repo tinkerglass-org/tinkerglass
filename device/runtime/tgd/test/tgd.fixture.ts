@@ -237,7 +237,7 @@ export function session(r: Root, mode: "boot" | "start"): ChildProcess {
   // A boot session switches USB in a detached child that waits ~5 s for a tg-usbd no host test
   // runs and would outlive the test; the USB mode is off unless a test turns it on.
   const usb = join(r.dir, "data/tinkerglass/state/usb_mode");
-  if (mode === "boot" && existsSync(dirname(usb)) && !existsSync(usb)) writeFileSync(usb, "off\n");
+  if (mode === "boot" && r.layout !== "data" && existsSync(dirname(usb)) && !existsSync(usb)) writeFileSync(usb, "off\n");
   const c = spawn(r.bin ?? TGD, [mode], { env: r.env, stdio: "ignore" });
   sessions.push(c);
   return c;

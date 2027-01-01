@@ -195,7 +195,7 @@ int tgd_arm(int on, char *err, size_t n) {
     PJ(p, TG_PATH_STATE, TG_FILE_ARMED);
     if (!on) {
         int marker_error = unlink(p) < 0 && errno != ENOENT ? errno : 0;
-        int cache_error = boot_trigger_remove() < 0;
+        int cache_error = !tgd_layout_data() && boot_trigger_remove() < 0;
         if (marker_error) {
             snprintf(err, n, "cannot remove armed marker: %s%s", strerror(marker_error), cache_error ? "; /cache could not be cleaned" : "");
             return -1;
@@ -212,6 +212,8 @@ int tgd_arm(int on, char *err, size_t n) {
             snprintf(err, n, "boot start is not installed (no current %s): reinstall", TG_FILE_TGD);
             return -1;
         }
+        snprintf(err, n, "manual launch only on Goggles 2");
+        return -1;
     } else {
         char rc[TGC_PATH_MAX];
         P(rc, TG_PATH_BOOT_RC);

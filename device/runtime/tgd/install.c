@@ -509,6 +509,7 @@ int cmd_finalize(const char *expect, const char *id, int arm) {
     if (expect && strcmp(cur, expect)) return tgd_fail("current is %s, not %s: a later install replaced it", cur, expect);
     if (id && !read_receipt(cur, id, NULL)) return tgd_fail("a later install replaced it, or the install ID is missing");
     if (expect && !tgd_session_healthy(cur)) return tgd_fail("no healthy session running %s", cur);
+    if (arm > 0 && tgd_layout_data()) return tgd_fail("manual launch only on Goggles 2");
     if (id && save_receipt(id, cur, "") != 0) return tgd_fail("cannot mark the version healthy");
     if (!id && discard_receipt() < 0) return tgd_fail("cannot clear the pending install");
     if (vendor_rw() < 0) { vendor_ro(); return tgd_fail("cannot remount /vendor read-write"); }
@@ -604,11 +605,30 @@ int cmd_rollback(const char *from, const char *id, const char *to) {
 }
 
 /* Everything but busy versions and leftovers; the root itself when nothing stays. */
-static int rm_vendor_tree(const char *root, int *left) {
+static int rm_install_tree(const char *root, int *left, int keep_shared) {
     char cur[TGC_PATH_MAX];
     tgd_current_path(cur, sizeof cur);
     int fail = unlink(cur) < 0 && errno != ENOENT;
     if (prune_versions(NULL, NULL, PRUNE_VERSIONS, left) < 0) fail = 1;
+    if (keep_shared) {
+        /* Versions share a parent with settings, logs and mod state. Clear only
+         * install markers and scratch files, never follow a redirected state dir. */
+        const char *markers[] = { TG_FILE_ARMED, TG_FILE_ATTEMPTS, TG_FILE_BUILD, TG_FILE_INSTALL_ID };
+        char p[TGC_PATH_MAX];
+        tgc_path(p, sizeof p, TG_PATH_STATE);
+        struct stat st;
+        if (lstat(p, &st) < 0) {
+            if (errno != ENOENT) fail = 1;
+        } else if (!S_ISDIR(st.st_mode)) {
+            fail = 1;
+        } else {
+            for (size_t i = 0; i < sizeof markers / sizeof markers[0]; i++) {
+                tgc_join(p, sizeof p, TG_PATH_STATE, markers[i]);
+                if (unlink(p) < 0 && errno != ENOENT) fail = 1;
+            }
+        }
+        return fail ? -1 : 0;
+    }
     DIR *d = opendir(root);
     if (!d) return -1;
     struct dirent *e;
@@ -633,14 +653,17 @@ int cmd_uninstall(int purge) {
 
     /* the trigger goes first: whatever fails below, the next boot must not try
      * to load an rc that is on its way out */
-    int fail = boot_trigger_remove() < 0, ro_fail = 0, left = 0;
+    int data = tgd_layout_data();
+    int fail = !data && boot_trigger_remove() < 0, ro_fail = 0, left = 0;
     vendor_root(root, sizeof root);
     int r = check_root();
     if (r < 0) return tgd_fail("%s is not a directory", tgd_root_contract());
-    if (r == 0 || tgd_flat_install()) {
+    if (data) {
+        if (r == 0 && rm_install_tree(root, &left, !purge) < 0) fail = 1;
+    } else if (r == 0 || tgd_flat_install()) {
         if (vendor_rw() < 0) { vendor_ro(); return tgd_fail("cannot remount /vendor read-write"); }
         if (r == 0 && remove_rc() < 0) fail = 1;
-        if (r == 0 && rm_vendor_tree(root, &left) < 0) fail = 1;
+        if (r == 0 && rm_install_tree(root, &left, 0) < 0) fail = 1;
         remove_flat_install();
         ro_fail = vendor_ro() < 0;
         if (left) tgc_log('I', "tgd", "%d busy version(s) stay on /vendor until idle", left);
@@ -650,6 +673,7 @@ int cmd_uninstall(int purge) {
      * tgd may run from there: its inode stays) */
     const char *gone[] = { TG_PATH_STATE, TG_PATH_RUN, TG_PATH_TMP };
     for (size_t i = 0; i < sizeof gone / sizeof gone[0]; i++) {
+        if (data && !strcmp(gone[i], TG_PATH_STATE)) continue;
         char p[TGC_PATH_MAX];
         tgc_path(p, sizeof p, gone[i]);
         tgc_rm_rf(p);
@@ -661,19 +685,22 @@ int cmd_uninstall(int purge) {
         tgc_join(p, sizeof p, TG_PATH_DATA_ROOT, old[i]);
         tgc_rm_rf(p);
     }
-    if (purge) {
+    /* A data-layout purge already removed every idle entry. Recursing over
+     * that root a second time would also unlink versions still in use. */
+    if (purge && !data) {
         char p[TGC_PATH_MAX];
         tgc_path(p, sizeof p, TG_PATH_DATA_ROOT);
         tgc_rm_rf(p);
         tgc_path(p, sizeof p, TG_PATH_LEGACY_DATA_ROOT);
         tgc_rm_rf(p);
-    } else {
+    } else if (!purge) {
         tgc_log('I', "tgd", "uninstalled (config and data kept)");
     }
     if (fail) return tgd_fail("uninstall incomplete%s", ro_fail ? "; /vendor is NOT read-only" : "");
     if (ro_fail) return tgd_fail("uninstalled, but /vendor is NOT read-only");
     printf("removed%s", purge ? " with config and data" : "; config and data kept");
-    if (left) printf("; %d version(s) still in use stay on /vendor until idle (the next install deletes them)", left);
+    if (left) printf("; %d version(s) still in use stay on %s until idle (the next install deletes them)",
+                     left, data ? TG_PATH_DATA_ROOT : "/vendor");
     putchar('\n');
     return 0;
 }

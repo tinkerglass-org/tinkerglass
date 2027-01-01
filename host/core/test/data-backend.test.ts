@@ -22,7 +22,7 @@ const enc = (s: string) => new TextEncoder().encode(s);
 
 const emptyStatus = (): TgdStatus => ({
   ok: true, tgd: "0.5.0", installed: false,
-  other_versions: [], boot_start_installed: false, boot_trigger: true, armed: false, disabled: false,
+  other_versions: [], boot_start_installed: false, boot_trigger: false, armed: false, disabled: false,
   attempts: 0, attempts_max: 2, build: { current: "10.00.81.84", installed: null },
   last_boot: null, last_crash: null, session: { running: false, info: null, health: null },
   stock_ui: "running", vendor_ro: null, tree: null,
@@ -131,10 +131,10 @@ class FakeDataLink {
       .map((m) => ({ id: m[1], version: m[2], kind: m[3] as "mod" | "core" }));
     this.versions.set(dir, version);
     this.state = {
-      ...this.state, installed: true, version, dir, mods, boot_start_installed: true,
+      ...this.state, installed: true, version, dir, mods, boot_start_installed: false,
       other_versions: previous ? [previous] : [], index_error: undefined,
     };
-    return { committed: { dir, installId: "a".repeat(32), previous, bootStart: true }, message: `installed ${dir}`, code: Code.OK };
+    return { committed: { dir, installId: "a".repeat(32), previous, bootStart: false }, message: `installed ${dir}`, code: Code.OK };
   }
 
   async journal(text: string) { this.journals.push(text); }
@@ -290,20 +290,14 @@ test("a failed Sounds default only warns, and the install goes on", async () => 
   assert.match(logs.join("\n"), /warning: could not default Sounds to Off: the config writer refused/);
 });
 
-test("boot start is confirmed after settle; an unconfirmed arm is reported", async () => {
-  const refused = goggles();
-  refused.link.ignoreArm = true;
-  const r1 = await G2_BACKEND.install(refused.g, await g2Bundle(), { mods: [], bootStart: true }, baseOpts([]));
-  assert.equal(r1.ok, false);
-  assert.equal(r1.rolledBack, false);
-  assert.match(r1.error ?? "", /started healthy but was not settled: requested boot setting not confirmed/);
-  assert.deepEqual(refused.link.settles.map((s) => s.arm), [true]);
-  const ok = goggles();
-  const logs: string[] = [];
-  const r2 = await G2_BACKEND.install(ok.g, await g2Bundle(), { mods: [], bootStart: true }, baseOpts(logs));
-  assert.equal(r2.ok, true, r2.error);
-  assert.equal(r2.status?.armed, true);
-  assert.match(logs.join("\n"), /boot start armed/);
+test("G2 01.12 also settles with manual start even when the caller requests boot start", async () => {
+  const { link, g } = goggles();
+  const result = await G2_BACKEND.install(g, await g2Bundle(), { mods: [], bootStart: true }, baseOpts([]));
+  assert.equal(result.ok, true, result.error);
+  assert.equal(result.plan.bootStart, false);
+  assert.deepEqual(link.settles.map(s => s.arm), [false]);
+  assert.equal(result.status?.armed, false);
+  assert.deepEqual(link.boots, []);
 });
 
 test("an unhealthy update reverts to the previous version and starts it again", async () => {
@@ -323,7 +317,7 @@ test("an unhealthy update reverts to the previous version and starts it again", 
 
 test("start, reload and boot modes delegate to the link; a firmware without boot start refuses on", async () => {
   const { link, g } = goggles();
-  link.state = { ...emptyStatus(), installed: true, version: "0.5.0", dir: "v0.5.0-12345678", mods: [], boot_start_installed: true };
+  link.state = { ...emptyStatus(), installed: true, version: "0.5.0", dir: "v0.5.0-12345678", mods: [], boot_start_installed: false };
   const logs: string[] = [];
   const r1 = await G2_BACKEND.reload(g, { log: (s: string) => logs.push(s) });
   assert.equal(r1.ok, true);
@@ -335,9 +329,9 @@ test("start, reload and boot modes delegate to the link; a firmware without boot
   assert.equal(s.ok, true);
   assert.equal(link.startCalls, 2);
   const o = { log: (s: string) => logs.push(s) };
-  await G2_BACKEND.setBootMode(g, "on", o);
+  await assert.rejects(G2_BACKEND.setBootMode(g, "on", o), /Manual launch only/);
   await G2_BACKEND.setBootMode(g, "off", o);
-  assert.deepEqual(link.boots, [1, 2]);
+  assert.deepEqual(link.boots, [2]);
   const noBoot: FirmwareInfo = { ...G2, bootStart: false, bootStartNote: "no trigger here" };
   await assert.rejects(backendOf(noBoot).setBootMode(g, "on", o), /start at power-on is not possible on firmware 01\.12\.0000: no trigger here/);
   await backendOf(noBoot).setBootMode(g, "off", o);

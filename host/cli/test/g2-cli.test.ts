@@ -188,7 +188,7 @@ test("a verified Goggles 2 build uses its zv900 bundle, reports the data layout 
     writeFileSync(statusFile, JSON.stringify({
       tgd: "0.5.0", installed: true, version: "0.5.0", dir: "v0.5.0-12345678",
       mods: [{ id: "sounds", version: "1.0.0", kind: "mod" }], otherVersions: [], tree: "",
-      bootStartInstalled: true, bootTrigger: true, armed: false, disabled: false, attempts: 0, attemptsMax: 2,
+      bootStartInstalled: false, bootTrigger: false, armed: false, disabled: false, attempts: 0, attemptsMax: 2,
       usb: { enabled: false, active: false, restart: false }, build: { current: "10.00.81.84", installed: "10.00.81.84" },
       lastBoot: "", lastCrash: "", session: { running: false }, stockUi: "running",
     }));

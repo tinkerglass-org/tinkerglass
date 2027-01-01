@@ -184,8 +184,8 @@
         "01.12.0000": {
           "status": "supported",
           "build": "10.00.81.84",
-          "boot_start": true,
-          "boot_start_note": "The data-only runtime under /data/tinkerglass stays inactive on startup unless boot start is armed with tg boot on."
+          "boot_start": false,
+          "boot_start_note": "Manual launch only. Cold-boot recovery has not been validated on this G2 build."
         },
         "01.15.0000": {
           "status": "supported",

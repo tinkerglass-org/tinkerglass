@@ -234,8 +234,8 @@ void tgd_status_fill(tgd_status *st) {
         closedir(d);
     }
 
-    int boot_installed = tgd_layout_data();
-    if (!boot_installed) {
+    int boot_installed = 0;
+    if (!tgd_layout_data()) {
         P(p, TG_PATH_BOOT_RC);
         boot_installed = tgc_exists(p);
     }
@@ -271,7 +271,7 @@ void tgd_status_fill(tgd_status *st) {
         st->session.has_health = read_health(&st->session.health);
     }
     plat_service_state(TG_INIT_UI_SERVICE, st->stock_ui, sizeof st->stock_ui);
-    int ro = plat_is_ro(TG_PATH_VENDOR_MOUNT);
+    int ro = tgd_layout_data() ? -1 : plat_is_ro(TG_PATH_VENDOR_MOUNT);
     st->has_vendor_ro = ro == 0 || ro == 1;
     st->vendor_ro = ro == 1;
 }

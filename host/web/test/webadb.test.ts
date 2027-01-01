@@ -201,9 +201,9 @@ test("WebADB connects to Goggles 2 build 10.00.81.84: data-only firmware info, n
   assert.deepEqual(
     [dev.firmware?.platform, dev.firmware?.version, dev.firmware?.build, dev.firmware?.status,
       dev.firmware?.platformSupported, dev.firmware?.installLayout, dev.firmware?.bootStart],
-    ["zv900", "01.12.0000", "10.00.81.84", "supported", true, "data", true],
+    ["zv900", "01.12.0000", "10.00.81.84", "supported", true, "data", false],
   );
-  assert.match(dev.firmware?.bootStartNote ?? "", /data-only runtime under \/data\/tinkerglass.*boot start is armed/);
+  assert.match(dev.firmware?.bootStartNote ?? "", /Manual launch only/);
   assert.equal("permissive" in dev, false, "the Device contract has no permissive field");
   assert.equal(closed, 0, "the connection stays open");
   assert.ok(!calls.some((c) => /devmem|mount|runcon/.test(c)), "the server switches SELinux, not the web connection");

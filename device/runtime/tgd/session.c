@@ -622,6 +622,7 @@ static int check_data_version(const idx_t *x, char *err, size_t n) {
 #endif
 
 static int session(int boot, int detach, int handover) {
+    if (boot && tgd_layout_data()) return 0;  /* even a stale marker must leave the stock UI alone */
     const char *mode = boot ? "boot" : "start";
     char p[TGC_PATH_MAX], err[300];
 
@@ -653,7 +654,7 @@ static int session(int boot, int detach, int handover) {
         tgc_log('I', "tgd", "boot: started in %s, %s s after power-on", ctx[0] ? ctx : "unknown domain", up);
     }
     statef(p, sizeof p, TG_FILE_ARMED);
-    int armed = tgc_never_to_off() == 0 && tgc_exists(p);
+    int armed = !tgd_layout_data() && tgc_never_to_off() == 0 && tgc_exists(p);
     if (boot && !armed) {
         boot_trigger_remove();
         return 0;

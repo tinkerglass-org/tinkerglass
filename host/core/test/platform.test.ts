@@ -220,12 +220,12 @@ test("Goggles 2 (zv900) is a known data-only platform with explicit build suppor
   assert.equal(fw.build, "10.00.81.84");
   assert.equal(fw.installLayout, "data");
   assert.equal(fw.platformSupported, true);
-  assert.equal(fw.bootStart, true);
+  assert.equal(fw.bootStart, false);
   assert.equal(backendOf(fw).kind, "data");
   assert.deepEqual(fw.selinuxState, []);
   assert.equal(fw.adbCmdId, null);
   assert.deepEqual(fw.scanCmdIds, []);
-  assert.match(fw.bootStartNote ?? "", /tg boot on/);
+  assert.match(fw.bootStartNote ?? "", /Manual launch only/);
 
   assert.equal(firmwareFromBuild("10.00.81.84", "zv900"), "01.12.0000");
   assert.equal(firmwareFromBuild("10.00.81.84|display-id", "zv900"), "01.12.0000");
@@ -241,7 +241,7 @@ test("Goggles 2 (zv900) is a known data-only platform with explicit build suppor
   const verified = g2FirmwareInfoFromBuild("10.00.81.84");
   assert.deepEqual(
     [verified.platform, verified.version, verified.build, verified.status, verified.latest, verified.installLayout, verified.platformSupported, verified.bootStart],
-    ["zv900", "01.12.0000", "10.00.81.84", "supported", "01.15.0000", "data", true, true],
+    ["zv900", "01.12.0000", "10.00.81.84", "supported", "01.15.0000", "data", true, false],
   );
   const other = g2FirmwareInfoFromBuild("10.00.81.97");
   assert.deepEqual(
