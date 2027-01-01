@@ -13,7 +13,7 @@ cat > "$work/control.c" <<'C'
 #undef main
 int main(void) {
     for (int i=0; i<3840000; ++i)
-        putchar((unsigned char)(int8_t)lround(127*picture(i)/M_PI));
+        putchar((unsigned char)(int8_t)lround(127*video(i)/M_PI));
     return ferror(stdout);
 }
 C
@@ -22,5 +22,13 @@ cc -O2 -I"$here" "$work/control.c" -lm -o "$work/control"
 cc -O2 -DREFERENCE -I"$sdr" "$here/g2_fm_replay.c" "$sdr/fm_cvbs_demod.c" -lm -o "$work/OpenDJI"
 cc -O2 -DUNFILTERED "$here/g2_fm_replay.c" "$here/../view/fm_cvbs_demod.c" -lm -o "$work/Prism-raw"
 cc -O2 "$here/g2_fm_replay.c" "$here/../view/fm_cvbs_demod.c" -lm -o "$work/Prism"
+# Compare the captured video itself before isolating the effects of repeats
+# on a clean control. Each decoder checks both FM polarities.
+for clip in "$@"; do
+    for decoder in Prism-raw Prism OpenDJI; do
+        printf 'capture=%s/%s decoder=%s\n' "$(basename "$(dirname "$clip")")" "$(basename "$clip")" "$decoder"
+        "$work/$decoder" "$clip"
+    done
+done
 uv run --offline "$here/g2_stream_audit.py" --control "$work/ntsc.s8" \
     --decoder "$work/Prism-raw" --decoder "$work/Prism" --decoder "$work/OpenDJI" "$@"
