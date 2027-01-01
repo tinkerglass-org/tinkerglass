@@ -23,7 +23,7 @@ static int reference(carrier *t, const uint8_t *const rows[], const int offsets[
     }
     double re = 0, im = 0, porch = 0, tip = 0;
     int stable = 1;
-    double image_energy = 0, burst_energy = 0;
+    double image_re = 0, image_im = 0;
     for (int a = 0; a < ACTIVE; a += 20) {
         double u = 0, v = 0, energy = 0;
         for (int r = a; r < a + 20; r++) {
@@ -40,11 +40,14 @@ static int reference(carrier *t, const uint8_t *const rows[], const int offsets[
                 mx += (j & 1 ? -z : z) * t->c[j];
                 my += (j & 1 ? -z : z) * t->s[j];
             }
-            burst_energy += x * x + y * y;
-            image_energy += mx * mx + my * my;
             x /= 33;
             y /= 33;
             double c = cos(offsets[r] * omega), sn = -sin(offsets[r] * omega);
+            /* Coherently integrate the image too. Incoherent noise at
+             * the image frequency must not count towards burst strength. */
+            double parity = (offsets[r] & 1) ? -1.0 : 1.0;
+            image_re += parity * (mx * c - my * sn) / 33;
+            image_im += parity * (mx * sn + my * c) / 33;
             u += x * c - y * sn;
             v += x * sn + y * c;
             energy += x * x + y * y;
@@ -57,12 +60,18 @@ static int reference(carrier *t, const uint8_t *const rows[], const int offsets[
     }
     re /= ACTIVE;
     im /= ACTIVE;
-    t->mirror = image_energy > .25 * burst_energy;
+    image_re /= ACTIVE;
+    image_im /= ACTIVE;
+    double image_power = image_re * image_re + image_im * image_im;
     t->black = porch / (ACTIVE * 16);
     t->span = t->black - tip / (ACTIVE * 56);
     const double power = re * re + im * im;
     if (t->span < 14 || t->span > 60) return 0;
-    if (!stable || power < .011 * t->span * t->span || power > .14 * t->span * t->span) {
+    /* Interpolation splits burst power across the two carriers. Bound
+     * the image contribution so a stronger interferer cannot force colour. */
+    t->mirror = image_power > .25 * power && image_power <= power;
+    const double evidence = power + (t->mirror ? image_power : 0);
+    if (!stable || evidence < .011 * t->span * t->span || power > .14 * t->span * t->span) {
         t->ref = (phasor){0, 0};
         return 1;
     }

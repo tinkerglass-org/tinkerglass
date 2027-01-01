@@ -141,13 +141,20 @@ test("experimental NTSC replay recovers fresh fields, colour and moving corner s
   // Interpolating a half-rate input leaves a second carrier close to
   // the NTSC burst. Check colour variation inside a flat patch, not just
   // the mean hue. The original corner strokes must also survive.
-  const half = Buffer.alloc(osd.length);
-  for (let j = 0; j < osd.length; j += 2) {
-    const a = osd.readInt8(j), b = osd.readInt8((j + 2) % osd.length);
-    half.writeInt8(Math.round(a * .5), j);
-    half.writeInt8(Math.round((a + b) * .25), j + 1);
-  }
-  const interpolated = check(half, "osd");
+  // Each low-rate sample spans TWO phase increments. Dropping every
+  // other increment instead would overestimate the burst amplitude.
+  const interpolatedSteps = (source: Buffer) => {
+    const result = Buffer.alloc(source.length);
+    const step = (j: number) => (source.readInt8(j) + source.readInt8(j + 1)) / 2;
+    for (let j = 0; j < source.length; j += 2) {
+      const a = step(j), b = step((j + 2) % source.length);
+      result.writeInt8(Math.round(a), j);
+      result.writeInt8(Math.round((a + b) / 2), j + 1);
+    }
+    return result;
+  };
+  check(interpolatedSteps(fixture("ntsc", "faded")), "faded");
+  const interpolated = check(interpolatedSteps(osd), "osd");
   for (let f = 0; f < 13; ++f) {
     const at = f * size + pixels;
     for (let y = 90; y < 450; y += 5) for (let x = 220; x < 820; x += 6) {
