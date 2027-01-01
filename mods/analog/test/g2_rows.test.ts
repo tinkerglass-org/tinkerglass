@@ -81,3 +81,10 @@ test("line timing checks the next block independently and never counts a field",
   }
   assert.throws(() => probe(Buffer.alloc(2 * block - 1)));
 });
+
+test("every possible truncated PRW1 tail preserves the next complete field", () => {
+  const exe = join(dir, "resync");
+  execFileSync("cc", ["-std=c11", "-O2", "-DTG_RECEIVER_LAYOUT=2",
+    "test/g2_resync_test.c", "pigeon/receiver.c", "-o", exe], { cwd: root });
+  execFileSync(exe, { timeout: 20000 });
+});

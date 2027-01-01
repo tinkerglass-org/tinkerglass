@@ -15,6 +15,23 @@ static void interpolate(uint8_t *dst, unsigned rows) {
             *dst++ = ((rows+1-j)*before[x] + j*after[x] + (rows+1)/2)/(rows+1);
 }
 
+/* A truncated record can consume the next magic, including the first row
+ * of a good field. Retain its candidate suffix across USB fragments. Only a
+ * full record with valid geometry and checksum can reach the picture path. */
+static void resync(pr_receiver *r, unsigned n) {
+    const uint8_t *p = r->record;
+    ++r->discarded;
+    r->next = r->used = 0;
+    for (unsigned i = 1; i < n; ++i) {
+        unsigned left = n - i;
+        if (p[i] != 'P' || memcmp(p + i, "PRW1", left < 4 ? left : 4)) continue;
+        if (left >= PR_HEADER && !pr_geometry(p + i)) continue;
+        memmove(r->record, p + i, left);
+        r->used = left;
+        break;
+    }
+}
+
 void pr_receive(pr_receiver *r, const uint8_t *in, unsigned n, pr_sink out, void *ctx) {
     while (n) {
         uint8_t *p = r->record;
@@ -33,16 +50,12 @@ void pr_receive(pr_receiver *r, const uint8_t *in, unsigned n, pr_sink out, void
         const uint32_t f = pr_u32(p+4);
         const unsigned y = pr_u16(p+8), h = pr_u16(p+10);
         if (target == PR_HEADER) {
-            if (!pr_geometry(p)) {
-                r->used = r->next = 0;
-                ++r->discarded;
-            }
+            if (!pr_geometry(p)) resync(r, PR_HEADER);
             continue;
         }
         r->used = 0;
         if (pr_u16(p+14) != pr_check(p)) {
-            ++r->discarded;
-            r->next = 0;
+            resync(r, PR_RECORD);
             continue;
         }
         if (pr_idle(p)) {
