@@ -64,13 +64,26 @@ while [ $# -gt 0 ]; do
     esac
 done
 
-# ADB shell -T keeps stdin binary. Require positive replies even if the
-# transport loses the remote exit status. Never push to an absolute path.
+# G2 build 39158 has legacy adbd. Its shell only supports a PTY, which
+# can alter binary input. Never retry a partially completed upload.
+features=$(adb_cmd features) || { echo "Cannot query ADB transport." >&2; exit 1; }
+shell_v2=0
+if grep -qx shell_v2 <<<"$features"; then shell_v2=1; fi
 ram_action() {
-    adb_cmd shell -T "stage='$STAGE_DEVICE'
+    local body="stage='$STAGE_DEVICE'
 action='$1'
 ${2:-}
-$RAM_BODY" | tr -d '\r'
+$RAM_BODY"
+    if (( shell_v2 )); then
+        adb_cmd shell -T "$body" | tr -d '\r'
+    elif [ "$1" = upload ]; then
+        # The legacy input channel carries no reply. Confirm publication
+        # independently, then verify all eight hashes against the Mac.
+        adb_cmd exec-in "$body" || return 1
+        ram_action published </dev/null
+    else
+        adb_cmd exec-out "$body" | tr -d '\r'
+    fi
 }
 check_stage_or_stop() {
     local marker

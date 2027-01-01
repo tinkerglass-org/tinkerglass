@@ -96,6 +96,24 @@ cp "$FIXTURE/info.img" "$d/info_plain.img"
 ''')
     write_exe(root/"adb", '''cd "$FIXTURE/stage"
 case "$1" in
+    features)
+        if [ -z "${LEGACY:-}" ]; then echo shell_v2; fi
+        exit 0 ;;
+    exec-out|exec-in)
+        [ -n "${LEGACY:-}" ] || exit 92
+        [ "${#2}" -lt 4096 ] || exit 93
+        case "$2" in
+            *"action='upload'"*)
+                [ "$1" = exec-in ] || exit 94
+                # No remote response or exit status reaches the host.
+                /bin/sh -c "$2" >/dev/null 2>&1 || :
+                exit 0 ;;
+            *"action='published'"*) [ -z "${NO_REPLY:-}" ] || exit 0 ;;
+        esac
+        [ "$1" = exec-out ] || exit 95
+        exec /bin/sh -c "$2" ;;
+esac
+case "$1" in
   shell) case "$2" in
     *ro.build.version.incremental*)
         cd "$FIXTURE"
@@ -104,6 +122,7 @@ case "$1" in
         if [ -n "${EXTRA:-}" ]; then echo extra; fi ;;
     *"getprop ro.product.device") echo "${MODEL:-e3t_zv900}" ;;
     -T)
+        [ -z "${LEGACY:-}" ] || exit 96
         case "$3" in
             *"action='check'"*)
                 if [ -n "${VANISH:-}" ]; then : > "$FIXTURE/mounts"; fi ;;
@@ -123,6 +142,7 @@ esac
     run(*cmd, "--check-ram", ok=False, **env)
     run(*cmd, "--prepare-ram", MODEL="e3t_zv902", ok=False, **env)
     run(*cmd, "--prepare-ram", DENY="1", ok=False, **env)
+    run(*cmd, "--prepare-ram", LEGACY="1", DENY="1", ok=False, **env)
     run(*cmd, "--prepare-ram", "--verify", ok=False, **env)
     run(*cmd, "--prepare-ram", VANISH="1", ok=False, **env)
     assert not mounts.read_text()
@@ -155,7 +175,17 @@ esac
         assert not (stage/"receiver.sha256").exists()
         assert (stage/".incoming").is_dir()
         shutil.rmtree(stage/".incoming")
-    run(*cmd, "--vendor-dir", tmp, "--rows", **env)
+    # Legacy ADB must prove publication separately and still pass readback.
+    run(*cmd, "--check-ram", LEGACY="1", **env)
+    run(*cmd, "--vendor-dir", tmp, "--rows", LEGACY="1", NO_REPLY="1", ok=False, **env)
+    assert not (build.parent/"last-stage.sha256").exists()
+    assert (stage/"pigeon_iq_tx").read_bytes() == b"rows"
+    stage.rename(root/"unconfirmed")
+    stage.mkdir()
+    (root/"normal.img").write_bytes(bytes(range(256))*512)
+    run(*cmd, "--vendor-dir", tmp, "--rows", LEGACY="1", **env)
+    assert (stage/"normal_volatile.img").read_bytes() == (root/"normal.img").read_bytes()
+    run(*cmd, "--rows", "--verify", LEGACY="1", **env)
     assert (stage/"pigeon_iq_tx").read_bytes() == b"rows"
     run(*cmd, "--rows", "--verify", **env)
     run(*cmd, "--vendor-dir", tmp, ok=False, **env)
@@ -229,6 +259,7 @@ case "$1" in
 esac
 [ "$1" = -s ] && [ "$2" = fixture ] || exit 90
 shift 2
+if [ "$1" = features ]; then exec "$FIXTURE/adb" "$@"; fi
 case "$2" in
     *"g2_trace us="*)
         [ "${MODEL:-e3t_zv900}" = e3t_zv900 ] || exit 1

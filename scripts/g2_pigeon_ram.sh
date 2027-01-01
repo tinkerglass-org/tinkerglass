@@ -50,6 +50,16 @@ safe_files() {
 }
 case "$action" in
     check|prepare) echo stage-checked ;;
+    published)
+        # exec-in can return before the device finishes checking the tar.
+        tries=0
+        while [ ! -s receiver.sha256 ] || [ -d .incoming ]; do
+            [ "$tries" -lt 10 ] || fail_ram "no publication confirmation"
+            tries=$((tries + 1))
+            sleep 1
+        done
+        safe_files
+        echo stage-published ;;
     verify) safe_files; hash_files ;;
     running) safe_files; /system/bin/sh ./pigeon_ondevice.sh --verify-running ;;
     empty|upload)
