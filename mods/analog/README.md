@@ -7,11 +7,29 @@ to solder: **ANALOG** is one more aircraft in the stock Select Aircraft menu.
 VTX ))) the goggles' O4 radio ─ receive hook ─USB─► analog_view ─ FM, NTSC/PAL ─► VIDEO0, below the stock UI
 ```
 
-Status: **beta**, Goggles 3 with firmware 01.00.1600 (build 38460) only. On anything else the mod changes
-nothing; Goggles 2's Pigeon radio is not supported. Tested with one NTSC transmitter, on the bench and in flight. What was validated and what was not is in
-[docs/safety.md](../../docs/safety.md).
+**Goggles 3 beta** targets firmware 01.00.1600 (build 38460). The bench and flight tests with one NTSC
+transmitter described in [docs/safety.md](../../docs/safety.md) apply to Goggles 3.
 
-## Using it
+## Goggles 2 development status
+
+**Experimental. Sustained live reception and panel latency are unverified.** See the
+[G2 test record](../../docs/g2-feature-status.md). The Analog menu entry and viewer can be
+present without a working radio stream. The viewer ZIP alone cannot start the separate Pigeon sender.
+
+- FM-S8 carries signed phase increments. The viewer performs FM video decoding on the goggles.
+- PRW1 carries decoded row pairs. The optional Pigeon encoder filters paired phase errors before
+  separating sync. The FM click, black-level and sync controls on the goggles only affect FM-S8.
+- The G2 channel list offers manual Search. SYNC reports the fraction of lines on time. It cannot
+  measure RF power, range or independent antenna reception.
+
+For offline work, run `node --import tsx --test --import=./host/leftovers.ts mods/analog/test/g2_rows.test.ts`
+from the repository root on macOS or Linux with the development dependencies and a C compiler.
+The suite includes synthetic PAL and NTSC phase errors, missing rows, loss of signal and recovery.
+The separate experimental weak NTSC decoder in `pigeon/weak.c` runs only in host replay.
+It checks timing over a rolling window and schedules the next check from the last confirmed field.
+Its results do not establish that the standard decoder locked on the same input.
+
+## Using it on Goggles 3
 
 1. Middle button > **Status** > **Switch** > **ANALOG**. The first time it searches all channels (about 13 s with the
    radio's start) and shows the list, strongest first; later it goes straight to the remembered channel.
