@@ -77,6 +77,20 @@ static int pair(void *ctx, const uint8_t *p, unsigned n) {
 static void dropout(void) {
     static int8_t camera[3840000];
     assert(fread(camera, 1, sizeof camera, stdin) == sizeof camera);
+    if (mode == 11) {
+        /* A noisy restart can lock to the other line clock. Require
+         * three correctly decoded fields within 100 ms of clean input. */
+        const unsigned cut = 2304000;
+        assert(!pr_feed(&e, camera, cut));
+        assert(e.demod.v_locked && e.demod.hsync_locked);
+        e.demod.p_est = e.demod.sample_rate_hz / (expected == 288 ? 15734.2657f : 15625.0f);
+        e.demod.v_locked = e.demod.v_have = 0;
+        e.demod.h_lines = 0;
+        best = run = 0;
+        assert(!pr_feed(&e, camera + cut, sizeof camera - cut) && !pr_flush(&e));
+        assert(e.demod.v_locked && best >= 3);
+        return;
+    }
     assert(!pr_feed(&e, camera, sizeof camera));
     assert(best >= 5);
     int8_t block[PR_CHUNK] = {0};
@@ -123,7 +137,7 @@ int main(int argc, char **argv) {
     r.repair = mode == 6 || mode == 7;
     drop = 170;
     pr_init(&e, atoi(argv[3]), pair, NULL);
-    if (mode >= 8 && mode <= 10) {
+    if (mode >= 8 && mode <= 11) {
         dropout();
         return 0;
     }

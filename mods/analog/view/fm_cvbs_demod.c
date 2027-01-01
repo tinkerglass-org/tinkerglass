@@ -1686,7 +1686,13 @@ static int line_done(fm_cvbs_demod_t *d)
     }
     /* No field sync for a field and a bit (it comes as late as 0.2 into line 263, or 313). Lines with their
      * sync may belong to the other standard's longer field: those wrap only past both. */
+#ifdef CVBS_ROW_SINK
+    /* No rows are sent while acquiring. Even with a missed pulse, let a
+     * PAL field finish so its length can overturn an old NTSC vote. */
+    const int maxl = 350;
+#else
     const int maxl = d->missed_hsync > 0 ? (d->detected_std == CVBS_STD_PAL ? 314 : 264) : 350;
+#endif
     if (d->cur_line >= maxl) {
         d->cur_line = 0;
         d->vs_frac = 0.0f;
@@ -1762,6 +1768,19 @@ static int field_sync(fm_cvbs_demod_t *d, float frac)
     }
     d->lines_last_field = d->cur_line;
     std_vote(d, d->cur_line);
+#ifdef CVBS_ROW_SINK
+    /* After noise, p_clamp can keep the loop on the other standard's
+     * line clock indefinitely. The clocks differ by about 0.7%, far
+     * beyond crystal drift. Correct only during acquisition and only
+     * when the measured field also agrees with the standard vote. */
+    const float expected_lines = d->detected_std == CVBS_STD_PAL ? 312.5f : 262.5f;
+    if (d->hsync_locked && s > expected_lines - 4 && s < expected_lines + 4 &&
+        (d->p_est < .996f * d->nom_line_samples || d->p_est > 1.004f * d->nom_line_samples)) {
+        d->p_est = d->nom_line_samples;
+        d->h_lines = 0;
+        d->v_have = 0;
+    }
+#endif
     update_fly(d);
     /* A field is a whole number of half lines long. Two in a row of the same length lock the field flywheel. */
     const float len = (float)(int)(2.0f * s + 0.5f) * 0.5f;
