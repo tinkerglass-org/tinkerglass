@@ -72,6 +72,44 @@ static int pair(void *ctx, const uint8_t *p, unsigned n) {
     return 0;
 }
 
+/* Start with a locked camera. Loss without a USB discontinuity must stop
+ * pictures even while the timing loop predicts more fields. */
+static void dropout(void) {
+    static int8_t camera[3840000];
+    assert(fread(camera, 1, sizeof camera, stdin) == sizeof camera);
+    assert(!pr_feed(&e, camera, sizeof camera));
+    assert(best >= 5);
+    int8_t block[PR_CHUNK] = {0};
+    uint32_t random = 2881;
+    unsigned before = r.complete;
+    /* NTSC ends this fixture with 238 active lines already delivered.
+     * Allow just that pending pair in the first 1/6 ms chunk. */
+    const unsigned pending = r.field;
+    const int last_pair = r.next + 2 == r.height;
+    for (int i = 0; i < 960; ++i) { /* 160 ms at 15.36 MS/s */
+        if (mode == 10) {
+            const unsigned at = (i * PR_CHUNK) % PIGEON_PAIR;
+            memcpy(block, camera + sizeof camera - PIGEON_PAIR + at, sizeof block);
+        }
+        if (mode == 9) for (unsigned j = 0; j < sizeof block; ++j) {
+            random = random * 1664525u + 1013904223u;
+            block[j] = (int8_t)(random >> 24);
+        }
+        assert(!pr_feed(&e, block, sizeof block));
+        if (!i && last_pair && r.complete == before + 1) {
+            assert(r.field == pending);
+            ++before;
+        }
+    }
+    assert(r.complete == before);
+    /* Neither missing sync nor skipped DMA chunks can preserve the origin. */
+    if (mode == 10) assert(e.stale >= 900 * PR_CHUNK);
+    assert(!e.demod.v_locked);
+    best = run = 0;
+    assert(!pr_feed(&e, camera, sizeof camera) && !pr_flush(&e));
+    assert(best >= 3);
+}
+
 int main(int argc, char **argv) {
     if (argc != 4 && argc != 5) return 2;
     if (argc == 5) {
@@ -82,9 +120,13 @@ int main(int argc, char **argv) {
     }
     expected = atoi(argv[1]);
     mode = (unsigned)atoi(argv[2]);
-    r.repair = mode >= 6;
+    r.repair = mode == 6 || mode == 7;
     drop = 170;
     pr_init(&e, atoi(argv[3]), pair, NULL);
+    if (mode >= 8 && mode <= 10) {
+        dropout();
+        return 0;
+    }
     int8_t buf[23040];
     unsigned j = 0, gap = 0;
     size_t n;

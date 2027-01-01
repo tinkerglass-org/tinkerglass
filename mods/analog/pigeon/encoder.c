@@ -14,8 +14,11 @@ static void line(void *ctx, unsigned y) {
     fm_cvbs_demod_t *d = &e->demod;
     const unsigned h = d->out_h;
     const uint32_t f = d->frames_completed;
-    /* Standard voting can take a few fields after vertical acquisition. */
-    if (e->failed || !d->hsync_locked || !d->v_locked || y >= h ||
+    /* Standard voting can take a few fields after vertical acquisition.
+     * The flywheel can coast for 2000 lines. Stop forwarding pairs after
+     * one smoothing interval of low sync confidence, without resetting
+     * the timing estimate needed for recovery. */
+    if (e->failed || !d->hsync_locked || !d->v_locked || d->h_low >= 16 || y >= h ||
         (d->v_len > 285) != (h == 288)) {
         e->first_h = 0;
         return;
@@ -62,6 +65,15 @@ void pr_init(pr_encoder *e, int invert, pr_sink out, void *ctx) {
 static void skip_steps(pr_encoder *e, unsigned n) {
     e->first_h = 0;
     fm_cvbs_skip(&e->demod, n);
+    /* Repeated DMA halves arrive one small chunk at a time. No sync
+     * events run during skips, so account for their combined duration.
+     * Keep line timing, but after about 2000 lines require new V-sync. */
+    const unsigned limit = PIGEON_RATE / 8;
+    if (n >= limit - e->skipped_run) {
+        e->skipped_run = limit;
+        e->demod.v_locked = e->demod.v_have = e->demod.v_cand = 0;
+        e->demod.vsync_cooldown = 0;
+    } else e->skipped_run += n;
     /* The impulse filter can leave a group of phases pending. skip
      * discarded them, so start the next difference at the accumulator. */
     e->demod.ph_prev = e->phase;
@@ -76,6 +88,7 @@ int pr_flush(pr_encoder *e) {
         e->stale += n;
         skip_steps(e, n);
     } else {
+        e->skipped_run = 0;
         e->phase = pigeon_phase(e->phase, e->steps, e->ph, n);
         fm_cvbs_process_phase8(&e->demod, e->ph, n);
     }

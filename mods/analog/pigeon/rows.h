@@ -52,7 +52,7 @@ typedef struct {
     pr_sink sink;
     void *context;
     uint32_t first_field;
-    unsigned pending, emitted, stale, first_y, first_h, failed;
+    unsigned pending, emitted, stale, skipped_run, first_y, first_h, failed;
     uint16_t src[PR_WIDTH];
     uint8_t packet[PR_RECORD], phase, ph[PR_CHUNK];
     int8_t steps[PR_CHUNK];

@@ -1851,7 +1851,15 @@ static int sync_event(fm_cvbs_demod_t *d, int32_t vs, int32_t prev_vs, int32_t t
             else if (frac > 1.0f) frac = 1.0f;
             d->edge_t = (float)pos + 0.5f * (float)(d->dec - 1) + (frac - 1.0f) * (float)d->dec;
         }
+#ifdef CVBS_ROW_SINK
+        /* A silent discriminator can stay below the threshold for many
+         * fields. Bound the time needed to drain the integrator when the
+         * camera returns. Four times the broad-pulse threshold exceeds a
+         * valid serration at both line rates. */
+        if (d->sy_int < 4 * d->vsync_d) ++d->sy_int;
+#else
         d->sy_int++;
+#endif
         d->sync_run = d->sy_int;
         if (!d->in_sync && d->sy_int >= d->min_hsync_d) {
             d->in_sync = 1;
@@ -1902,7 +1910,12 @@ static int sync_event(fm_cvbs_demod_t *d, int32_t vs, int32_t prev_vs, int32_t t
             }
         }
         /* Broad V-sync pulse (>= 13.5 us of continuous sync) */
+#ifdef CVBS_ROW_SINK
+        /* A continuous low level must not retrigger at each cooldown. */
+        if (d->sy_int == d->vsync_d && d->vsync_cooldown == 0)
+#else
         if (d->sy_int >= d->vsync_d && d->vsync_cooldown == 0)
+#endif
             field_done |= field_sync(d, ((float)pos - d->line_start) / d->nom_line_samples);
     } else {
         d->sy_int -= 2;
@@ -1929,6 +1942,12 @@ static int sync_event(fm_cvbs_demod_t *d, int32_t vs, int32_t prev_vs, int32_t t
          * in the window on some 30 % of lines, so the share is judged against 0.4, where the loop has stopped.) */
         d->h_low = d->h_q < 0.4f ? d->h_low + 1 : 0;
         if (d->hsync_locked && d->h_low >= CVBS_H_LOST) {
+#ifdef CVBS_ROW_SINK
+            /* After losing horizontal timing, the old field origin is no
+             * longer trustworthy. Reacquire before sending active rows. */
+            d->v_locked = d->v_have = d->v_cand = 0;
+            d->vsync_cooldown = 0;
+#endif
             h_unlock(d);
             d->missed_hsync = 0;
         }

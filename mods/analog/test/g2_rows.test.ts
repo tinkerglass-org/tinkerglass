@@ -42,7 +42,7 @@ for (const [standard, height] of [["ntsc", "240"], ["pal", "288"]] as const) {
       const checked = execFileSync(decode, [height, "0", "0", tint], { input: bars, encoding: "utf8", timeout: 10000 });
       assert.match(checked, /discarded=0/);
     }
-    for (const mode of ["1", "2", "3", "4", "5", "6", "7"]) run(mode);
+    for (const mode of ["1", "2", "3", "4", "5", "6", "7", "8", "9", "10"]) run(mode);
     for (let i = 0; i < input.length; ++i) input[i] = -input[i];
     assert.equal(run("0", "1"), result);
   });
