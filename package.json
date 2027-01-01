@@ -22,7 +22,7 @@
   "packageManager": "pnpm@12.23.0",
   "scripts": {
     "tg": "node bin/tg.js",
-    "test": "tsx --test --test-force-exit --import=./host/leftovers.ts \"host/**/*.test.ts\" \"device/**/*.test.ts\"",
+    "test": "tsx --test --test-force-exit --import=./host/leftovers.ts \"host/**/*.test.ts\" \"device/**/*.test.ts\" \"mods/analog/test/g2_rows.test.ts\"",
     "typecheck": "tsc -p tsconfig.json"
   },
   "devDependencies": {

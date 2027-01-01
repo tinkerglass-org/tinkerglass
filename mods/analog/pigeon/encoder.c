@@ -7,8 +7,6 @@
 #include "../view/pigeon_stream.h"
 #include <string.h>
 
-static void put16(uint8_t *p, unsigned v) { p[0] = v; p[1] = v >> 8; }
-
 /* Only emit adjacent active lines from the same locked field. Never send
  * free-running rows when no camera is present. Average chroma vertically. */
 static void line(void *ctx, unsigned y) {
@@ -41,10 +39,7 @@ static void line(void *ctx, unsigned y) {
         return;
     }
     e->first_h = 0;
-    memcpy(p, "PRW1", 4);
-    put16(p+4, f); put16(p+6, f >> 16);
-    put16(p+8, y-1); put16(p+10, h);
-    put16(p+12, PR_WIDTH); put16(p+14, pr_check(p));
+    pr_pack(p, f, y-1, h);
     if (e->sink(e->context, p, PR_RECORD)) e->failed = 1;
     else ++e->emitted;
 }

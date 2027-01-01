@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpDir } from "../../../host/leftovers.ts";
@@ -92,4 +92,92 @@ test("every possible truncated PRW1 tail preserves the next complete field", () 
   execFileSync("cc", ["-std=c11", "-O2", "-DTG_RECEIVER_LAYOUT=2",
     "test/g2_resync_test.c", "pigeon/receiver.c", "-o", exe], { cwd: root });
   execFileSync(exe, { timeout: 20000 });
+});
+
+test("experimental NTSC replay recovers fresh fields, colour and moving corner strokes", () => {
+  const exe = join(dir, "weak");
+  execFileSync("cc", ["-std=gnu11", "-O3", "-ffp-contract=off", "-DTG_RECEIVER_LAYOUT=2",
+    "test/g2_weak_replay.c", "pigeon/weak.c", "pigeon/receiver.c", "view/picture.c",
+    "-lm", "-lpthread", "-o", exe], { cwd: root });
+  const width = 1440, pixels = width * 1080, size = pixels * 3 / 2;
+  const fixture = (...args: string[]) => execFileSync(signal, args, { maxBuffer: limit });
+  const replay = (input: Buffer) => execFileSync(exe, ["--nv12"], {
+    input, timeout: 20000, maxBuffer: 16 * size, stdio: ["pipe", "pipe", "pipe"],
+  });
+  const osd = fixture("ntsc", "osd");
+  execFileSync(exe, ["--self-test"], { input: osd.subarray(0, 1050000), timeout: 10000, stdio: ["pipe", "pipe", "pipe"] });
+  for (const invalid of [Buffer.alloc(limit), fixture("pal"), fixture("ntsc", "horizontal")]) {
+    assert.equal(replay(invalid).length, 0);
+  }
+  const check = (input: Buffer, kind: string) => {
+    const image = replay(input);
+    assert.equal(image.length, 13 * size);
+    for (let i = 0; i < 13; ++i) {
+      const at = i * size, center = at + pixels + 240 * width + 600;
+      const cb = image[center] - 128, cr = image[center + 1] - 128;
+      if (kind === "osd" || kind === "opposite") {
+        const sign = kind === "osd" ? 1 : -1;
+        assert.ok(sign * cb < -12 && sign * cr > 17);
+      } else {
+        const tolerance = kind === "grey" ? 3 : 0;
+        for (let j = at + pixels; j < at + size; ++j) {
+          if (Math.abs(image[j] - 128) > tolerance) assert.fail(kind + " unexpected tint");
+        }
+      }
+      if (kind !== "osd") continue;
+      const luma = (x: number, y: number) => image[at + Math.floor((y + .5) * 1080 / 240) * width +
+        Math.floor((x + .5) * width / 520)];
+      for (const x of [26, 474]) for (const y of [8, 216]) {
+        assert.ok(luma(x, y + 2) > 155 && luma(x, y + 5) < 95);
+        const on = x === 474 && y === 8 && Math.floor((i + 1) / 3) % 2 === 1;
+        assert.ok(on ? luma(x, y + 8) > 170 : luma(x, y + 8) < 80);
+      }
+    }
+    return image;
+  };
+  check(osd, "osd");
+  for (const mode of ["opposite", "grey", "faded"]) check(fixture("ntsc", mode), mode);
+
+  // Interpolating a half-rate input leaves a second carrier close to
+  // the NTSC burst. Check colour variation inside a flat patch, not just
+  // the mean hue. The original corner strokes must also survive.
+  const half = Buffer.alloc(osd.length);
+  for (let j = 0; j < osd.length; j += 2) {
+    const a = osd.readInt8(j), b = osd.readInt8((j + 2) % osd.length);
+    half.writeInt8(Math.round(a * .5), j);
+    half.writeInt8(Math.round((a + b) * .25), j + 1);
+  }
+  const interpolated = check(half, "osd");
+  for (let f = 0; f < 13; ++f) {
+    const at = f * size + pixels;
+    for (let y = 90; y < 450; y += 5) for (let x = 220; x < 820; x += 6) {
+      const p = at + y * width + x;
+      if (Math.abs(interpolated[p] - 106) > 6 || Math.abs(interpolated[p + 1] - 149) > 6)
+        assert.fail("colour ripple on a flat patch");
+    }
+  }
+
+  // A complete, bracketed duplicate with a one-code mismatch on each byte.
+  // Use a noisy source so that repeat detection cannot rely on byte equality.
+  let seed = 217;
+  const noisy = osd.map(value => {
+    seed = (Math.imul(1664525, seed) + 1013904223) >>> 0;
+    return value + (seed >>> 24) % 151 - 75;
+  });
+
+  const insert = 256 * 2345;
+  const copy = noisy.subarray(insert - 46080, insert).map(v => v + 1);
+  const repeated = Buffer.concat([noisy.subarray(0, insert), copy, noisy.subarray(insert)]);
+  const weak = check(noisy, "weak");
+  assert.equal(weak.length, 13 * size);
+  const recovered = replay(repeated);
+  assert.equal(recovered.length, weak.length);
+  assert.ok(weak.equals(recovered), "duplicate time changed pixels");
+  const cut = Buffer.concat([osd.subarray(0, 730000), Buffer.alloc(900000)]);
+  assert.equal(replay(cut).length, size, "discard the field with a silent lower section");
+  const restart = Buffer.concat([osd.subarray(0, 1110000), Buffer.alloc(2000000), osd.subarray(0, 1400000)]);
+  const restarted = spawnSync(exe, [], { input: restart, encoding: "utf8", timeout: 10000 });
+  assert.equal(restarted.status, 0, restarted.stderr);
+  assert.match(restarted.stderr, /fields=6 ready=2 discarded=1 expirations=1/);
+  assert.deepEqual([...restarted.stderr.matchAll(/streak=(\d+)/g)].map(m => Number(m[1])), [1, 2, 3, 1, 2, 3]);
 });

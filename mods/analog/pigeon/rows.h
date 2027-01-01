@@ -15,6 +15,16 @@ static inline unsigned pr_check(const uint8_t *p) {
     for (unsigned i = PR_HEADER; i < PR_RECORD; i++) { a += p[i]; b += a; }
     return (b % 255u) * 256u + a % 255u;
 }
+/* Set the header after both luma rows and their shared UV row are ready. */
+static inline void pr_pack(uint8_t *p, uint32_t field, unsigned y, unsigned h) {
+    p[0] = 'P'; p[1] = 'R'; p[2] = 'W'; p[3] = '1';
+    for (unsigned i = 0; i < 4; ++i) p[4+i] = field >> (8*i);
+    p[8] = y; p[9] = y >> 8;
+    p[10] = h; p[11] = h >> 8;
+    p[12] = PR_WIDTH & 255; p[13] = PR_WIDTH >> 8;
+    const unsigned check = pr_check(p);
+    p[14] = check; p[15] = check >> 8;
+}
 typedef int (*pr_sink)(void *, const uint8_t *, unsigned);
 typedef struct {
     uint32_t field, last_batch;
