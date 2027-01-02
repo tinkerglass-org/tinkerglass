@@ -98,7 +98,7 @@
       <div class="two">
         <div class="side">
           <h2>Missing something?<br />Build it.</h2>
-          <p class="lead">A mod is a small C program and one <code>mod.json</code> file. Start from the template, try it on your own goggles, then tag a release. Nobody has to approve it.</p>
+          <p class="lead">A mod is a small C program and one <code>mod.json</code> file. Start from the template, try it on your own goggles, then tag a release. Anyone can publish; mods show up for everyone once a maintainer has reviewed them.</p>
           <div class="actions">
             <a class="btn primary wide" href="{REPO_URL}/blob/main/docs/mods.md">Read the guide</a>
             <a class="btn wide" href="https://github.com/tinkerglass-org/tinkerglass-mod-template">Get the template</a>
