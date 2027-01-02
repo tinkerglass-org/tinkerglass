@@ -64,9 +64,14 @@ test("built site: the service worker precaches the whole build", { skip }, async
 });
 
 test("built site: app, worker and bundle are one pair", { skip }, async () => {
-  const sha = createHash("sha256").update(read("bundle/tinkerglass.zip")).digest("hex");
-  assert.ok(readFileSync(SW, "utf8").includes(sha), "the worker knows this bundle's hash");
-  assert.ok(files().some((f) => f.startsWith("_app/immutable/") && f.endsWith(".js") && read(f).includes(sha)), "the app knows it too");
+  const zips = files().filter((f) => /^bundle\/tinkerglass.*\.zip$/.test(f));
+  assert.ok(zips.includes("bundle/tinkerglass.zip"));
+  const app = files().filter((f) => f.startsWith("_app/immutable/") && f.endsWith(".js"));
+  for (const zip of zips) {
+    const sha = createHash("sha256").update(read(zip)).digest("hex");
+    assert.ok(readFileSync(SW, "utf8").includes(sha), `the worker knows the hash of ${zip}`);
+    assert.ok(app.some((f) => read(f).includes(sha)), `the app knows the hash of ${zip}`);
+  }
   const w = await installBuilt({ "bundle/tinkerglass.zip": new TextEncoder().encode("another deploy's bundle") });
   await assert.rejects(w.install(), /not the bundle this version was built with/);
 });

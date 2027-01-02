@@ -52,8 +52,12 @@
  *    run/display/overlay.lock. A disabled group in the UI's root, as the status
  *    pills: never focused, takes no keys; gone while the GUI is hidden, the UI is
  *    busy or a popup shows. Only the changed part of a frame is copied and redrawn.
- *  - DJI's double tap (doubletap.h): with the double_tap setting off, a tap
- *    no longer opens Real View; one that closes it still does.
+ *  - DJI's double tap (doubletap.h): on Goggles 3, with the double_tap setting off,
+ *    a tap no longer opens Real View; one that closes it still does. Goggles 2 has
+ *    no front cameras or Real View, so the filter is not installed there.
+ *  - Idle keep-awake (Goggles 2, keepawake.h): while a lease is held, hold the
+ *    stock IdleManager busy without a reason of our own, so its ~391 s sleep
+ *    timeout doesn't reset the radio die and reflash the stock modem images.
  *
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
@@ -90,6 +94,7 @@
 #include "slide.h"
 #include "tutorial.h"
 #include "bgsupp.h"
+#include "keepawake.h"
 #include "badge.h"
 #include "doubletap.h"
 #include "uisound.h"
@@ -111,6 +116,7 @@ static volatile int g_gui_plane = -1;
 static void *volatile g_gui_last;   /* frame descriptor the GUI pushed last (screenshots) */
 static volatile int g_hidden_now;    /* a lease is applied (GUI at the lease's alpha) */
 static volatile int g_alpha_now;     /* the applied lease's GUI alpha (0: hidden) */
+static volatile int g_lease_now;     /* an app holds the lease (even before the plane is applied) */
 static volatile int g_popup_now;     /* an app's popup is shown (keys kept from the UI) */
 static volatile int g_ui_busy;       /* the UI shows something that takes the buttons (UI thread) */
 static volatile int g_ui_home;       /* the UI's focus is on its OSD view: the home screen (UI thread) */
@@ -120,6 +126,11 @@ static volatile int g_console_key;   /* setting "console_key" */
 static unsigned g_claim[MAX_CLAIM];  /* the lease's keys, kept from a shown UI while it is not busy */
 static volatile int g_nclaim;
 static volatile int g_active;        /* tg_mod_init ran: this is the modded dji_glasses */
+#ifdef TG_LAYOUT_DATA
+static const int g_data_layout = 1;  /* Goggles 2 GRAP0 is plane 5 */
+#else
+static const int g_data_layout = 0;
+#endif
 
 static int g_wake = -1;               /* eventfd: the worker looks now, not at its next 20 ms round */
 
@@ -232,7 +243,7 @@ static push_frame_fn install_detour(void *target, void *hook) {
 __attribute__((visibility("default")))
 int duss_hal_display_push_frame(void *handle, int plane, void *frame) {
     __atomic_fetch_add(&g_frames, 1, __ATOMIC_RELAXED);
-    if (g_gui_plane < 0 && plane >= 0 && plane < 8) {
+    if (g_gui_plane < 0 && plane >= 0 && plane < 8 && (!g_data_layout || plane == 5)) {
         g_gui_handle = handle;
         g_gui_plane = plane;
     }
@@ -276,6 +287,20 @@ static int is_evdev(int fd) {
            minor(st.st_rdev) >= 64;   /* event0.. ; mice/js have lower minors */
 }
 
+#ifdef TG_LAYOUT_DATA
+#include "../../lib/ui/g2_touch.h"
+#include "g2_swipe.h"
+static _Thread_local g2_swipe home_swipe;
+#endif
+static int is_g2_touch(int fd) {
+#ifdef TG_LAYOUT_DATA
+    return g2_touch_fd(fd);
+#else
+    (void)fd;
+    return 0;
+#endif
+}
+
 static int is_motion_touch(int fd) {
     char name[80] = "";
     return syscall(__NR_ioctl, fd, EVIOCGNAME(sizeof name - 1), name) >= 0 && !strcmp(name, TG_MOTION_TOUCH_DEV);
@@ -294,33 +319,60 @@ static ssize_t ui_read(int fd, void *buf, size_t count) {
             (size_t)r % sizeof(struct input_event) || !is_evdev(fd))
             return r;
         size_t in = (size_t)r / sizeof(struct input_event);
+#ifdef TG_LAYOUT_DATA
+        static const unsigned g2_codes[] = { TG_G2_KEY_BUTTON_CODE };
+        const unsigned *codes = g2_codes;
+        const int ncodes = (int)(sizeof g2_codes / sizeof g2_codes[0]);
+#else
+        const unsigned *codes = g_kf_codes;
         const int ncodes = (int)(sizeof g_kf_codes / sizeof g_kf_codes[0]);
+#endif
         /* all buttons behind a popup or a hidden GUI; a shown GUI loses only the lease's keys,
          * and none while it is busy (its menu needs them) */
-        const unsigned *drop = g_kf_codes;
+        const unsigned *drop = codes;
         int ndrop = 0;
-        if (__atomic_load_n(&g_popup_now, __ATOMIC_RELAXED) ||
-            (__atomic_load_n(&g_hidden_now, __ATOMIC_RELAXED) && !__atomic_load_n(&g_alpha_now, __ATOMIC_RELAXED)))
+        int hidden_drop = __atomic_load_n(&g_popup_now, __ATOMIC_RELAXED) ||
+            (__atomic_load_n(&g_hidden_now, __ATOMIC_RELAXED) && !__atomic_load_n(&g_alpha_now, __ATOMIC_RELAXED));
+        if (hidden_drop) {
+#ifdef TG_LAYOUT_DATA
+            home_swipe = (g2_swipe){0};
+#endif
+            if (is_g2_touch(fd)) {   /* the hidden G2 UI must not react to the touchpad behind an app */
+                __atomic_fetch_add(&g_kf_dropped, in, __ATOMIC_RELAXED);
+                int fl = fcntl(fd, F_GETFL);
+                if (fl < 0 || (fl & O_NONBLOCK)) { errno = EAGAIN; return -1; }
+                continue;
+            }
             ndrop = ncodes;
-        else if (__atomic_load_n(&g_hidden_now, __ATOMIC_RELAXED) && !__atomic_load_n(&g_ui_busy, __ATOMIC_RELAXED)) {
+        } else if (__atomic_load_n(&g_hidden_now, __ATOMIC_RELAXED) && !__atomic_load_n(&g_ui_busy, __ATOMIC_RELAXED)) {
             drop = g_claim;
             ndrop = __atomic_load_n(&g_nclaim, __ATOMIC_ACQUIRE);
         }
         /* the console key, only where the UI itself would ignore it (see ui_tick) and it is nobody's
-         * else: not behind a popup or a hidden GUI, not among a shown GUI's claimed keys (analog's
-         * lease shows the GUI and claims only UP) */
+         * else: not behind a popup or a hidden GUI, not among a shown GUI's claimed keys; on G2 it
+         * is the back button on the home screen */
         int console = __atomic_load_n(&g_console_key, __ATOMIC_RELAXED) && __atomic_load_n(&g_ui_home, __ATOMIC_RELAXED);
         unsigned triggers[2];
         int ntriggers = 0;
+#ifdef TG_LAYOUT_DATA
+        if (console && !kf_watched(TG_G2_KEY_BUTTON_CODE, drop, ndrop))
+            triggers[ntriggers++] = TG_G2_KEY_BUTTON_CODE;
+#else
         if (console && !kf_watched(TG_KEY_LEFT_CODE, drop, ndrop)) {
             triggers[ntriggers++] = TG_KEY_LEFT_CODE;
             triggers[ntriggers++] = TG_MOTION_LEFT_CODE;
         }
+#endif
         int fired = 0;
-        size_t n = kf_filter(&g_kf, (struct input_event *)buf, in, drop, ndrop, g_kf_codes, ncodes, triggers,
+        size_t n = kf_filter(&g_kf, (struct input_event *)buf, in, drop, ndrop, codes, ncodes, triggers,
                              ntriggers, &fired);
         if (has_contact((struct input_event *)buf, n) && is_motion_touch(fd))
             n = kf_touch(&g_kf, (struct input_event *)buf, n, ndrop == ncodes);
+#ifdef TG_LAYOUT_DATA
+        if (!console || hidden_drop) home_swipe = (g2_swipe){0};
+        else if (n && is_g2_touch(fd) && g2_swipe_left(&home_swipe, buf, n))
+            fired = 1;
+#endif
         if (fired) {
             __atomic_store_n(&g_console_want, 1, __ATOMIC_RELEASE);
             worker_wake();
@@ -885,7 +937,7 @@ static void *g_badge_spare;   /* a bitmap a failed construction left: the retry 
 
 static void badge_load(void) {
     static char text[65536];
-    char p[300];
+    char p[TGC_PATH_MAX];
     snprintf(p, sizeof p, "%s/%s", tgc_current_dir(), TG_FILE_SETTINGS);
     if (tg_status_read(p, text, sizeof text) < 0) return;
     badge_decl decl[BADGE_SOURCES_MAX];
@@ -923,6 +975,7 @@ static long tap_vst(void *self) { return tap_passes() ? g_real_vst_toggle(self) 
 static long tap_vlv(void *self) { return tap_passes() ? g_real_vlv_toggle(self) : 0; }
 
 static void tap_hook(void) {
+    if (g_data_layout) return;   /* Goggles 2 has no front cameras/Real View */
     g_vst_instance = (void *(*)(void))tg_sym(DT_SYM_VST_INSTANCE);
     g_vst_state = (int (*)(void *))tg_sym(DT_SYM_VST_STATE);
     dt_slot slots[] = {
@@ -938,11 +991,13 @@ static void tap_hook(void) {
 __attribute__((visibility("default"))) void tg_mod_changed(int what) {
     if (!(what & TG_CHANGED_CONFIG)) return;
     char value[16];
-    int allowed = H->cfg_get(NULL, "double_tap", value, sizeof value) < 0 ||
-                  (strcmp(value, "0") && strcmp(value, "false") && strcmp(value, "off"));
-    if (allowed != g_tap_allowed)   /* one writer: init, then the loader's change thread */
-        TG_LOG(H, TG_INFO, "double tap %s Real View", allowed ? "opens" : "no longer opens");
-    __atomic_store_n(&g_tap_allowed, allowed, __ATOMIC_RELAXED);
+    if (!g_data_layout) {
+        int allowed = H->cfg_get(NULL, "double_tap", value, sizeof value) < 0 ||
+                      (strcmp(value, "0") && strcmp(value, "false") && strcmp(value, "off"));
+        if (allowed != g_tap_allowed)   /* one writer: init, then the loader's change thread */
+            TG_LOG(H, TG_INFO, "double tap %s Real View", allowed ? "opens" : "no longer opens");
+        __atomic_store_n(&g_tap_allowed, allowed, __ATOMIC_RELAXED);
+    }
     int key = H->cfg_get(NULL, "console_key", value, sizeof value) > 0 && value[0] == '1';
     __atomic_store_n(&g_console_key, key, __ATOMIC_RELAXED);
     if (!g_nbsrc) return;
@@ -1135,9 +1190,56 @@ static bg_supp g_bgs;
 static int bg_get_opacity(void *ctx) { return U.get_opacity(ctx); }
 static void bg_set_opacity(void *ctx, int v) { U.set_opacity(ctx, v); }
 
+#ifdef TG_LAYOUT_DATA
+/* Goggles 2: stock dji_glasses' IdleManager sleeps after ~6.5 min without input and resets the
+ * radio die (P1), making sa_bootctrl reflash the stock modem images.  While an app holds the
+ * GUI lease the goggles are in use; hold IdleManager busy like stock_ui.c does on Goggles 3/N3
+ * (keepawake.h).  Resolved lazily: libew_gls.so is loaded after this preload. */
+static idle_awake_ops g_idle_ops;
+static int g_idle_ok;
+static int g_idle_warned;
+static long g_idle_retry_at;
+static idle_awake g_idle_awake;
+
+static const idle_awake_ops *idle_ops(void) {
+    if (g_idle_ok) return &g_idle_ops;
+    const long now = mono_ms();
+    if (now < g_idle_retry_at) return NULL;
+    g_idle_retry_at = now + 1000;
+    g_idle_ops.cls = tg_sym("DuPowerManagementgIdleManager");
+    g_idle_ops.vmt = tg_sym("__vmt_DuPowerManagementIdleManager");
+    *(void **)&g_idle_ops.auto_object = tg_sym("EwGetAutoObject");
+    *(void **)&g_idle_ops.state = tg_sym("MxPowerManagementIdleManager_OnGetState");
+    *(void **)&g_idle_ops.reasons = tg_sym("MxPowerManagementIdleManager_Busy");
+    *(void **)&g_idle_ops.become_busy = tg_sym("MxPowerManagementIdleManager_onBecomeBusy");
+    *(void **)&g_idle_ops.leave_busy = tg_sym("MxPowerManagementIdleManager_onLeaveBusy");
+    g_idle_ok = idle_awake_ready(&g_idle_ops);
+    if (!g_idle_ok && !g_idle_warned) {
+        TG_LOG(H, TG_WARN, "idle keep-awake: symbols missing (will retry)");
+        g_idle_warned = 1;
+    }
+    return g_idle_ok ? &g_idle_ops : NULL;
+}
+
+static void idle_awake_poll(void) {
+    static long next;
+    const long now = mono_ms();
+    if (now < next) return;
+    next = now + 250;
+    const int want = __atomic_load_n(&g_lease_now, __ATOMIC_RELAXED) && __atomic_load_n(&g_active, __ATOMIC_RELAXED);
+    if (!want && !g_idle_awake.held) return;
+    int did = idle_awake_tick(&g_idle_awake, want, idle_ops());
+    if (did == 1) TG_LOG(H, TG_INFO, "idle keep-awake: busy while an app holds the display");
+    else if (did == 2) TG_LOG(H, TG_INFO, "idle keep-awake: released");
+}
+#endif
+
 /* every round of the UI's loop: the busy state, and the background's suppression */
 static void ui_tick(void) {
     static unsigned round;
+#ifdef TG_LAYOUT_DATA
+    idle_awake_poll();
+#endif
     if (++round % 3) return;
     void *root = __atomic_load_n(&g_root, __ATOMIC_RELAXED);
     if (!root || ui_load() <= 0) return;
@@ -1473,6 +1575,7 @@ static void *worker(void *arg) {
 
         int alpha = lease_read();               /* -1: no lease */
         int held = alpha >= 0;
+        __atomic_store_n(&g_lease_now, held, __ATOMIC_RELAXED);
         /* ui_busy, for the lease's app: does a key it claims belong to the UI's menu now? */
         int busy = held && __atomic_load_n(&g_ui_busy, __ATOMIC_RELAXED);
         if (busy != busy_published) {

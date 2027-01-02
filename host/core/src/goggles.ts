@@ -1,7 +1,7 @@
 // What the web app and `tg` ask of the goggles (status, settings, files, logs, memory, storage,
 // changes and developer tools), always through the control protocol: on a link interface of the
 // tinkerglass USB mode, or over ADB from the host's own server (adblink.ts).
-import { device as contract, devPath } from "./contract.ts";
+import { device as contract, devPath, type FirmwareInfo } from "./contract.ts";
 import type { Device, ShellResult } from "./device.ts";
 import { Code, FILE_CHUNK, LinkError, READ_MAX, settings, type ControlLink } from "./link.ts";
 import { parseDu, parseMeminfo, storageDisks, type SystemInfo } from "./sysinfo.ts";
@@ -51,7 +51,13 @@ function lastLines(text: string, lines: number): string {
 export class LinkGoggles implements Goggles {
   readonly via: "usb" | "adb";
   readonly link: ControlLink;
-  constructor(link: ControlLink, via: "usb" | "adb") { this.link = link; this.via = via; }
+  /** the connected goggles' firmware, when known (the platform chooses input scripts, status text) */
+  firmware?: FirmwareInfo;
+  constructor(link: ControlLink, via: "usb" | "adb", firmware?: FirmwareInfo) {
+    this.link = link;
+    this.via = via;
+    this.firmware = firmware;
+  }
 
   async status(): Promise<TgdStatus | null> {
     const s = await this.link.status();
@@ -128,6 +134,7 @@ export class LinkDevice implements Device {
   }
   get label() { return this.g.via === "usb" ? "USB link" : "ADB control link"; }
   get goggles() { return this.g; }
+  get firmware() { return this.g.firmware; }
   sh(cmd: string): Promise<ShellResult> { return this.g.link.shellExec(cmd); }
   push(path: string, data: Uint8Array): Promise<void> { return this.g.writeFile(path, data); }
   async pull(path: string): Promise<Uint8Array> {

@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Bundle, BundleMod } from "../src/bundle.ts";
-import { detectPlatform, device, firmwareFromBuild, firmwareFromIncremental, firmwareInfo } from "../src/contract.ts";
+import {
+  detectPlatform, device, firmwareFromBuild, firmwareFromIncremental, firmwareInfo, KNOWN_PLATFORMS,
+  g2BuildSupported, g2FirmwareInfoFromBuild, g2Root,
+} from "../src/contract.ts";
 import type { Device, ShellResult } from "../src/device.ts";
 import type { LinkGoggles } from "../src/goggles.ts";
 import { frame, parseHandshake } from "../src/duml.ts";
@@ -202,4 +205,100 @@ test("a source's requires may name platforms; only those need the mod, and archi
   assert.throws(() => validateManifest({ ...source, requires: { network: { zv902: "nope" } } }, "mod.json", "zv902"), /SemVer range/);
   const plain = { ...source, requires: { network: "^0.3.0" } };
   assert.equal(validateManifest(plain), plain);
+});
+
+test("platform-specific settings are resolved in source only, before checking when", () => {
+  const shared = { type: "bool", label: "Shared", default: true };
+  const radio = { ...shared, label: "Radio" };
+  const only = { ...radio, platforms: ["zv902"] };
+  const source = {
+    schema: 3, sdk: "^1.0.0", id: "demo", name: "Demo", version: "1.0.0", summary: "test",
+    platforms: { zv902: "1.0.1600", zv900: "1.15.0" }, build: { preload: { src: ["main.c"] } },
+    config: { shared, radio: only },
+  };
+  const g2 = validateManifest(source, "mod.json", "zv900");
+  const g3 = validateManifest(source, "mod.json", "zv902");
+  assert.deepEqual(validateManifest(g2).config, { shared });
+  assert.deepEqual(validateManifest(g3).config, { shared, radio });
+  assert.deepEqual(source.config.radio.platforms, ["zv902"]);
+  const single = { ...source, config: { radio: only } };
+  assert.ok(!("config" in validateManifest(single, "mod.json", "zv900")));
+  assert.throws(() => validateManifest(source), /schema 3 source/);
+  const build = (platforms: string[]) => validateManifest({ ...source, config: { radio: { ...radio, platforms } } }, "mod.json", "zv900");
+  assert.throws(() => build(["zv902", "zv99"]), /names platform zv99/);
+  assert.throws(() => build([]));
+  assert.throws(() => build(["zv902", "zv902"]));
+  const dangling = { ...source, config: { ...source.config, shared: { ...shared, when: { radio: true } } } };
+  assert.throws(() => validateManifest(dangling, "mod.json", "zv900"), /when needs/);
+  assert.doesNotThrow(() => validateManifest(dangling, "mod.json", "zv902"));
+});
+
+test("Goggles 2 (zv900) is a known data-only platform with explicit build support", () => {
+  assert.ok(KNOWN_PLATFORMS.includes("zv900"));
+  assert.equal(detectPlatform("zv900"), "zv900");
+  assert.equal(detectPlatform("e3t_zv900"), "zv900");
+
+  const fw = firmwareInfo("01.12.0000", "zv900");
+  assert.equal(fw.platform, "zv900");
+  assert.equal(fw.version, "01.12.0000");
+  assert.equal(fw.status, "supported");
+  assert.equal(fw.latest, "01.15.0000");
+  assert.equal(fw.build, "10.00.81.84");
+  assert.equal(fw.installLayout, "data");
+  assert.equal(fw.platformSupported, true);
+  assert.equal(fw.bootStart, false);
+  assert.equal(backendOf(fw).kind, "data");
+  assert.deepEqual(fw.selinuxState, []);
+  assert.equal(fw.adbCmdId, null);
+  assert.deepEqual(fw.scanCmdIds, []);
+  assert.match(fw.bootStartNote ?? "", /Manual launch only/);
+
+  assert.equal(firmwareFromBuild("10.00.81.84", "zv900"), "01.12.0000");
+  assert.equal(firmwareFromBuild("10.00.81.84|display-id", "zv900"), "01.12.0000");
+  assert.equal(firmwareFromBuild("10.00.81.97", "zv900"), "01.14.0000");
+  assert.equal(firmwareFromBuild("10.00.99.99", "zv900"), null);
+  assert.equal(firmwareFromBuild("10.00.81.84", "zv902"), null);
+
+  assert.equal(g2BuildSupported("10.00.81.84"), true);
+  assert.equal(g2BuildSupported("10.00.81.84|display"), true);
+  assert.equal(g2BuildSupported("10.00.81.97"), false);
+  assert.equal(g2BuildSupported(null), false);
+
+  const verified = g2FirmwareInfoFromBuild("10.00.81.84");
+  assert.deepEqual(
+    [verified.platform, verified.version, verified.build, verified.status, verified.latest, verified.installLayout, verified.platformSupported, verified.bootStart],
+    ["zv900", "01.12.0000", "10.00.81.84", "supported", "01.15.0000", "data", true, false],
+  );
+  const other = g2FirmwareInfoFromBuild("10.00.81.97");
+  assert.deepEqual(
+    [other.platform, other.version, other.build, other.status, other.latest, other.installLayout, other.platformSupported, other.bootStart],
+    ["zv900", "01.14.0000", "10.00.81.97", "untested", "01.15.0000", "data", false, false],
+  );
+  const unknown = g2FirmwareInfoFromBuild("10.00.99.99");
+  assert.equal(unknown.version, null);
+  assert.equal(unknown.status, "unknown");
+  assert.equal(unknown.platformSupported, false);
+  assert.equal(g2FirmwareInfoFromBuild(g2Root.builds["70"].build).version, "01.05.0000");
+  assert.equal(g2FirmwareInfoFromBuild(g2Root.builds["81"].build).version, "01.14.0000");
+  assert.equal(g2FirmwareInfoFromBuild("").platformSupported, false);
+  const manual = g2FirmwareInfoFromBuild("10.00.81.98|display");
+  assert.deepEqual([manual.version, manual.build, manual.status, manual.platformSupported, manual.bootStart],
+    ["01.15.0000", "10.00.81.98", "supported", true, false]);
+  for (const bad of ["10.00.81.98 extra", "81", "constructor", "Permission denied"]) {
+    const unidentified = g2FirmwareInfoFromBuild(bad);
+    assert.equal(unidentified.build, null);
+    assert.equal(unidentified.platformSupported, false);
+    assert.equal(unidentified.bootStart, false);
+  }
+
+  assert.equal(g2Root.platform, "zv900");
+  assert.equal(g2Root.selinux.builds["10.00.81.84"].address, "0x12c85b4");
+  assert.deepEqual(backendOf(fw).ownPaths, ["/data/tinkerglass"]);
+  assert.equal(`${backendOf(fw).currentDir}/${device.files.tgd}`, "/data/tinkerglass/current/bin/tgd");
+  for (const [version, platform] of [["01.00.1600", "zv902"], ["01.00.0900", "zv300"]]) {
+    const backend = backendOf(firmwareInfo(version, platform));
+    assert.equal(backend.kind, "versioned");
+    assert.deepEqual(backend.ownPaths, ["/vendor/tinkerglass", "/data/tinkerglass"]);
+    assert.equal(`${backend.currentDir}/${device.files.tgd}`, "/vendor/tinkerglass/current/bin/tgd");
+  }
 });

@@ -11,6 +11,7 @@
 // waits for tgd's healthy=1.
 import { device } from "./contract.ts";
 import { sleep } from "./device.ts";
+import { RuntimeRefusal } from "./selinux.ts";
 import type { LinkGoggles } from "./goggles.ts";
 import { fromLink, isHealthy, type TgdStatus } from "./tgd.ts";
 
@@ -158,6 +159,7 @@ export async function waitHealthy(g: LinkGoggles, o: WatchOpts): Promise<TgdStat
       if (s?.session.running) { seen = true; gone = 0; }
       else if (seen ? ++gone > 1 : Date.now() - t0 >= START_GRACE_MS) return s;
     } catch (e) {
+      if (e instanceof RuntimeRefusal) throw e;
       o.log(`waiting: ${e instanceof Error ? e.message : e}`);
     }
   }

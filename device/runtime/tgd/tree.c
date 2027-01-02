@@ -56,6 +56,8 @@ int tree_dir(const char *real, mode_t mode, const char *label, int create, int c
             soft = 1;
         }
     }
+    /* data layout runs permissive and does not relabel; modes above are still enforced */
+    if (tgd_layout_data()) return soft;
     /* label: only written when it differs (or can't be read), so a session in
      * a domain without relabel permission never needs to relabel a good tree */
     char have[128];
@@ -74,6 +76,7 @@ int tree_dir(const char *real, mode_t mode, const char *label, int create, int c
  * never through symlinks. Returns 1 with `why` for the first file that is (check_only) or
  * stays wrong. */
 static int tree_files(const char *dir, const char *label, int check_only, char *why, size_t n) {
+    if (tgd_layout_data()) return 0;
     DIR *d = opendir(dir);
     if (!d) return 0;
     struct dirent *e;

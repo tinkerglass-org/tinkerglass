@@ -314,6 +314,13 @@
         "max": { "type": "integer", "default": 100 },
         "step": { "type": "integer", "minimum": 1, "default": 1 },
         "unit": { "type": "string", "pattern": "^[^\\t\\r\\n|\\u0000]{1,8}$" },
+        "platforms": {
+          "description": "Schema 3 source only. Include this field only on the listed platforms of the mod.",
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": { "type": "string", "minLength": 1 }
+        },
         "live": { "type": "boolean" },
         "secret": { "type": "boolean", "description": "A password: tg config and the app's form hide it. Strings only; checked at runtime." },
         "help": { "type": "string" },

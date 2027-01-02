@@ -55,3 +55,12 @@ test("status: an older supported firmware is told to update, installed or not; t
   assert.match(statusText(null, old), note);
   for (const s of [status(), null]) assert.doesNotMatch(statusText(s, latest), /still works/);
 });
+
+test("manual G2 status distinguishes a stale trigger and an unreadable one without suggesting auto-start", () => {
+  const manual = firmwareInfo("01.15.0000", "zv900");
+  for (const [trigger, label] of [[true, "unexpected start setting"], [false, "manual only"], [null, "trigger unreadable"]] as const) {
+    const text = statusText(status({ boot_trigger: trigger }), manual);
+    assert.ok(text.includes(label), text);
+    assert.doesNotMatch(text, /tg boot on|USB mode|^  \/vendor/m);
+  }
+});

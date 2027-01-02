@@ -661,6 +661,10 @@ not a substitute for trying the mod on an N3: declare `zv300` only after verifyi
   refused instead, and that `cfg_get` does not enforce `step`. When the installed settings file
   cannot be read, only the goggles' own checks apply: they refuse an unknown key and store the
   rest as `cfg_get` would.
+- In a schema 3 source, add `"platforms": ["zv902"]` to a setting to offer it only on
+  Goggles 3. Each listed platform must also appear in the mod's `platforms`. Omit the list
+  for a shared setting. The build removes unavailable fields and the lists themselves.
+  A field's `when` can only refer to settings included on the same platform.
 - `config` keys land in `/data/tinkerglass/config/<id>.conf` as `key=value` (`bool` →
   `1`/`0`), only those someone set. Read them with `host->cfg_get()` (or `host->cfg_get_many()`
   to read several keys from one config revision atomically): it returns the stored value

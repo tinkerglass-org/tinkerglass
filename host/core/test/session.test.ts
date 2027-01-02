@@ -4,7 +4,8 @@ import { test } from "node:test";
 import { bootStartNote, bootStartPause, bootStartState, bootStartText, failedStarts, installBootStart, lastBoot } from "../src/bootstart.ts";
 import { device } from "../src/contract.ts";
 import { SessionMode } from "../src/gen/tinkerglass-control.ts";
-import { bootTurnedOff, bootUnconfirmed, enterUsbMode, uninstall, usbSwitchWanted } from "../src/install.ts";
+import { RuntimeRefusal } from "../src/selinux.ts";
+import { Conn, stopSession, bootTurnedOff, bootUnconfirmed, enterUsbMode, uninstall, usbSwitchWanted } from "../src/install.ts";
 import type { LinkGoggles } from "../src/goggles.ts";
 import type { TgdStatus } from "../src/tgd.ts";
 import { isRunning, sessionPhase, sessionView, settleLeft, waitHealthy, watchTiming } from "../src/session.ts";
@@ -211,6 +212,37 @@ test("the boot setting after a settle: confirmed only by a status that shows it"
   assert.equal(bootUnconfirmed(st({ armed: true }), true), null);
   assert.match(bootUnconfirmed(st({ armed: false }), true)!, /boot start off/);
   assert.match(bootUnconfirmed(st({ armed: true }), false)!, /boot start armed/);
+});
+
+test("a permission refusal ends reconnect, health and stop confirmation on the first reply", async () => {
+  for (const step of ["reach", "health", "stop"]) {
+    let calls = 0;
+    const error = new RuntimeRefusal("Mode query denied");
+    const link = { lost: step !== "stop", close: async () => {},
+      stop: async () => { link.lost = true; return { ending: true }; } };
+    const g = { via: "usb", link } as unknown as LinkGoggles;
+    const opts = { log: () => {}, timeoutMs: 50, relinkTimeoutMs: 50,
+      reconnect: async () => { calls++; throw error; } };
+    await assert.rejects(step === "reach" ? new Conn(g, opts).reach()
+      : step === "health" ? waitHealthy(g, opts) : stopSession(g, opts), e => e === error);
+    assert.equal(calls, 1, step);
+  }
+});
+
+test("a temporary USB drop can still recover during the health wait", async t => {
+  const old = watchTiming.pollMs;
+  watchTiming.pollMs = 1;
+  t.after(() => { watchTiming.pollMs = old; });
+  const g = { link: { lost: true } } as unknown as LinkGoggles;
+  const status = async () => ({ nowMs: 0, tgdStatus: { mods: [],
+    session: { running: true, info: { uiPid: 5, healthy: true } } } });
+  let attempts = 0;
+  const after = await waitHealthy(g, { log: () => {}, timeoutMs: 1000, reconnect: async () => {
+    if (++attempts === 1) throw new Error("USB disconnected");
+    return { link: { lost: null, status }, log: async () => "" } as unknown as LinkGoggles;
+  } });
+  assert.equal(attempts, 2);
+  assert.equal(after?.session.info?.healthy, true);
 });
 
 test("a lost link without a way to reconnect ends the health wait at once", async () => {

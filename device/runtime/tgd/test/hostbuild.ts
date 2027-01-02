@@ -129,6 +129,21 @@ trap 'echo "stop pid=$$" >> "$R/link.log"; exit 0' TERM
 while [ -d "$R" ]; do sleep 0.05; done
 `;
 
+// Fake runcon: log the requested context and command, then exec the command with inherited env.
+export const FAKE_RUNCON = `#!/bin/sh
+R="$TG_ROOT"
+if [ "$2" = "$R/system/bin/env" ]; then
+  [ -z "$LD_PRELOAD" ] || exit 1
+  [ "$3" != "$R/system/bin/true" ] || exit 0
+  echo "start $*" >> "$R/runcon.log"
+  shift 2
+  exec env "$@"
+fi
+echo "start $*" >> "$R/runcon.log"
+ctx="$1"; shift
+exec "$@"
+`;
+
 // Fake UI. Behaviour from $TG_ROOT/ui.mode: ok | crash | crash-in-init | refuses (a module) |
 // refuses-then-crash (elsewhere, recorded for the process in $TG_ROOT/ui.crashpid, else its own) | silent | late-crash | report-then-crash
 // (both report healthy modules; late-crash crashes after a second, report-then-crash once $TG_ROOT/ui.crash exists, as that says:
@@ -149,7 +164,7 @@ case "$(cat "$R/ui.mode" 2>/dev/null)" in
            echo "pid=$(cat "$R/ui.crashpid" 2>/dev/null || echo $$) at=0 sig=11 pc=0x1 addr=0x0 lib=$R/vendor/tinkerglass/vX/mods/other/other.so" > "$RUN/crash"
            kill -SEGV $$ ;;
   silent) ;;
-  late-crash) echo "pid=$$ loaded=$TG_EXPECT expected=$TG_EXPECT frames=12 t=10" > "$RUN/health"; sleep 1; kill -SEGV $$ ;;
+  late-crash) echo "pid=$$ loaded=$TG_EXPECT expected=$TG_EXPECT frames=12 t=10" > "$RUN/health"; sleep "$(cat "$R/ui.late_crash_s" 2>/dev/null || echo 1)"; kill -SEGV $$ ;;
   report-then-crash) echo "pid=$$ loaded=$TG_EXPECT expected=$TG_EXPECT frames=12 t=10" > "$RUN/health"
                      while [ ! -e "$R/ui.crash" ]; do sleep 0.01; done
                      exec "$R/dying" $(cat "$R/ui.crash") ;;
@@ -178,8 +193,8 @@ while [ -d "$R" ]; do sleep 0.05; done
 `;
 
 // /dev/mem as a sparse file: physical address = file offset. The matrix's addresses
-// (contract/firmware.json) are 0x17b6648 and 0x17e6888.
-export const MEM_A = 0x17b6648, MEM_B = 0x17e6888;
+// (contract/firmware.json) are 0x17b6648 and 0x17e6888; Goggles 2 build 10.00.81.84 uses MEM_G2.
+export const MEM_A = 0x17b6648, MEM_B = 0x17e6888, MEM_G2 = 0x12c85b4;
 export function fakeMem(dir: string, words: Record<number, number>) {
   mkdirSync(join(dir, "dev"), { recursive: true });
   const fd = openSync(join(dir, "dev/mem"), "w");
@@ -214,6 +229,8 @@ export function makeFakeRoot(dir: string): void {
   mkdirSync(join(dir, "system/bin"), { recursive: true });
   writeFileSync(join(dir, "system/bin/dji_glasses"), FAKE_UI);
   chmodSync(join(dir, "system/bin/dji_glasses"), 0o755);
+  writeFileSync(join(dir, "system/bin/runcon"), FAKE_RUNCON);
+  chmodSync(join(dir, "system/bin/runcon"), 0o755);
   mkdirSync(join(dir, "props"), { recursive: true });
   // boot gates: a normal boot; no /data/dji/amt/state (not an aging mode)
   const bootmode = join(dir, "sys/devices/platform/soc/soc:bootmode/bootmode");

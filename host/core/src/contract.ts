@@ -7,6 +7,7 @@ export { device, firmware };
 export type FirmwareStatus = "supported" | "untested" | "unknown";
 
 interface FirmwareEntry {
+  install?: "vendor_flat";
   status: string;
   build?: string;
   incremental?: string;
@@ -46,6 +47,7 @@ export interface SelinuxPolicyConfig {
 }
 
 interface PlatformFirmware {
+  install?: "data";
   legacy_flat?: { vendor_prefix: string; data_current: string };
   name?: string;
   /** the badge of the mods page, e.g. "G3" */
@@ -78,8 +80,57 @@ export type BlackboxConfig = NonNullable<PlatformFirmware["blackbox"]>;
 
 const platforms = firmware.platforms as Record<string, PlatformFirmware>;
 
-/** Platform IDs declared in contract/firmware.json (e.g. "zv902", "zv300"). */
+export interface G2SelinuxBuild {
+  address: string;
+  width: number;
+  enforce: number;
+  permissive: number;
+}
+
+export interface G2RootInfo {
+  platform: string;
+  name: string;
+  product: string;
+  marker: string;
+  duml: {
+    sender: number;
+    version_target: number;
+    wireless_target: number;
+    version_cmd: [number, number];
+    get_ssid: [number, number];
+    set_ssid: [number, number];
+    minor_offset: number;
+    root_build: number;
+    max_name: number;
+    ignore: [number, number][];
+  };
+  builds: Record<string, { version: string; build: string; root: boolean }>;
+  android_builds: Record<string, string>;
+  selinux: { builds: Record<string, G2SelinuxBuild> };
+  steps: { name: string; pause_ms: number }[];
+  restore_pause_ms: number;
+  window_ms: number;
+  probe_ms: number;
+}
+
+/** Goggles 2 root-ADB procedure in stock USB mode (contract/firmware.json g2). */
+export const g2Root = (firmware as unknown as { g2: G2RootInfo }).g2;
+
+/** Whether a Goggles 2 Android build has a verified data-only runtime (the build-scoped SELinux
+ *  switch in contract/firmware.json). Other G2 builds stay read-only. */
+export function g2BuildSupported(build: string | null | undefined): boolean {
+  return !!build && Object.hasOwn(g2Root.selinux.builds, build.split("|")[0].trim());
+}
+
+/** Platform IDs declared in contract/firmware.json (e.g. "zv902", "zv300", "zv900"). */
 export const KNOWN_PLATFORMS: readonly string[] = Object.keys(platforms);
+
+/** Build and install must agree on where a version lives. */
+export function dataLayout(platform: string): boolean {
+  const data = platforms[platform]?.install === "data";
+  if (platform === firmware.g2.platform && !data) throw new Error("missing G2 data layout in firmware contract");
+  return data;
+}
 
 /** The platform this build targets: TG_PLATFORM when set (a build for another platform), else
  *  contract/device.json's platform. The host still detects the connected device's platform; this is
@@ -129,6 +180,12 @@ export interface FirmwareInfo {
   selinuxEnforceOffset: number;
   /** how goggles without a known selinuxState become permissive; null on the others */
   policy: SelinuxPolicyConfig | null;
+  /** "versioned" = tgd swaps /vendor/tinkerglass/v<version>-<id> (zv902, zv300 01.00.1500); "vendor_flat" = flat /vendor files on enforcing goggles (zv300 01.00.0900); "data" = Goggles 2 data-only runtime under /data/tinkerglass with current symlink */
+  installLayout: "versioned" | "vendor_flat" | "data";
+  /** the Android build of the firmware entry (ro.dji.build.version), when known */
+  build: string | null;
+  /** whether this build can install and run its runtime on the platform/firmware */
+  platformSupported: boolean;
   /** whether init on this firmware reads our .rc (boot start possible) */
   bootStart: boolean;
   bootStartNote?: string;
@@ -151,6 +208,10 @@ function supportedVersions(platform: PlatformFirmware | undefined): string[] {
 export function firmwareInfo(version: string | null, platform: string = targetPlatform()): FirmwareInfo {
   const p = platforms[platform];
   const e = version ? p?.firmware[version] : undefined;
+  const flat = e?.install === "vendor_flat";
+  const data = dataLayout(platform);
+  const build = e?.build ?? null;
+  const installLayout: FirmwareInfo["installLayout"] = flat ? "vendor_flat" : data ? "data" : "versioned";
   return {
     platform,
     version,
@@ -164,7 +225,10 @@ export function firmwareInfo(version: string | null, platform: string = targetPl
     dcs: p?.dcs ?? null,
     selinuxState: p?.selinux_state ?? [],
     selinuxEnforceOffset: firmware.selinux_enforce_offset,
-    policy: p?.selinux_policy ?? null,
+    installLayout,
+    policy: flat || data ? null : p?.selinux_policy ?? null,
+    build,
+    platformSupported: data ? g2BuildSupported(build) : true,
     bootStart: e?.boot_start === true,
     bootStartNote: e ? e.boot_start_note : "untested firmware",
   };
@@ -173,6 +237,8 @@ export function firmwareInfo(version: string | null, platform: string = targetPl
 /** What to tell the owner of goggles on a supported firmware older than the platform's latest; null on
  *  any other: an unsupported one has its own warning. */
 export function oldFirmwareNote(fw: FirmwareInfo): string | null {
+  // G2 versions have different launch capabilities. A newer version is not an upgrade recommendation.
+  if (fw.platform === g2Root.platform) return null;
   if (fw.status !== "supported" || !fw.version || !fw.latest || fw.version >= fw.latest) return null;
   return `Firmware ${fw.version} still works with this version of tinkerglass, but new updates will focus on ` +
     `firmware ${fw.latest}. Update the goggles' firmware to get all of them.`;
@@ -202,11 +268,27 @@ export const INTERACTIVE_SHELL = `ENV=/dev/null PS1='tg:$PWD # ' exec ${device.p
 export function firmwareFromBuild(build: string, platform: string = targetPlatform()): string | null {
   const head = build.split("|")[0].trim();
   if (!head) return null;
+  if (platform === g2Root.platform && Object.hasOwn(g2Root.android_builds, head))
+    return g2Root.android_builds[head];
   const fw = platforms[platform]?.firmware;
   if (!fw) return null;
   for (const [formal, e] of Object.entries(fw))
     if (e.build && e.build === head) return formal;
   return null;
+}
+
+/** Goggles 2: firmware info resolved from the Android build string (the DUML version handshake
+ *  may not have run). Returns a FirmwareInfo with the build and installLayout fields set. */
+export function g2FirmwareInfoFromBuild(build: string): FirmwareInfo {
+  const raw = build.split("|")[0].trim();
+  const version = firmwareFromBuild(raw, g2Root.platform);
+  const fw = firmwareInfo(version, g2Root.platform);
+  // The identification table includes versions without a supported runtime. A label must
+  // never authorize a different build, even if two builds map to the same formal release.
+  if (fw.platformSupported && fw.build === raw && fw.status === "supported") return fw;
+  return { ...fw, build: /^\d+(?:\.\d+){3}$/.test(raw) ? raw : null,
+    status: version ? "untested" : "unknown", platformSupported: false, bootStart: false,
+    bootStartNote: "Read-only identification only." };
 }
 
 /** Formal version from ro.build.version.incremental, used when ro.dji.build.version is not yet

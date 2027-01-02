@@ -566,6 +566,8 @@ typedef struct __attribute__((packed)) {
     int32_t hoffset, voffset;
 } disp_blend_t;
 
+static int layout_data(void);
+
 static int hal_load(void) {
     static int done;
     if (done) return done > 0 ? 0 : -1;
@@ -631,7 +633,7 @@ static int screen_open(tg_ui *ui) {
         U32(d, 0x60) = LUMA;                    /* chroma offset */
         U32(d, 0x68) = TG_UI_H / 2;             /* chroma height */
         U32(d, 0x6c) = LUMA / 2;                /* chroma bytes */
-        U32(d, 0xb0) = 2;                       /* planes */
+        U32(d, layout_data() ? 0x80 : 0xb0) = 2;   /* planes (G2 duss_frame_buffer: +0x80) */
         ui->desc[i] = d;
         ui->va[i] = va;
     }
@@ -797,23 +799,86 @@ void tg_ui_motion(tg_ui *ui, int on) {
 
 /* ---- device: buttons ----------------------------------------------------- */
 
+#ifdef TG_LAYOUT_DATA
+static int layout_data(void) { return 1; }
+#else
+static int layout_data(void) { return 0; }
+#endif
+
 static const struct { const char *dev; int code; int key; } KEYMAP[] = {
     { TG_KEY_UP_DEV, TG_KEY_UP_CODE, TG_UI_UP },       { TG_KEY_DOWN_DEV, TG_KEY_DOWN_CODE, TG_UI_DOWN },
     { TG_KEY_LEFT_DEV, TG_KEY_LEFT_CODE, TG_UI_LEFT }, { TG_KEY_RIGHT_DEV, TG_KEY_RIGHT_CODE, TG_UI_RIGHT },
     { TG_KEY_OK_DEV, TG_KEY_OK_CODE, TG_UI_OK },       { TG_KEY_BACK_DEV, TG_KEY_BACK_CODE, TG_UI_BACK },
 };
 
+#ifdef TG_LAYOUT_DATA
+/* Goggles 2's touchpad (cyttsp5_mt, ABS_MT type B): tap = OK, swipe = a direction,
+ * two-finger tap = Back. The only Linux button (gpio_keys KEY_PROG3) is Back. */
+#include <dirent.h>
+#include "g2_touch.h"
+#include "g2_gesture.h"
+
+static g2_gesture g2t;
+
+static int open_touchpad(void) {
+    DIR *dir = opendir(TG_PATH_INPUT_DIR);
+    if (!dir) return -1;
+    int found = -1, error = ENODEV;
+    struct dirent *entry;
+    while ((entry = readdir(dir))) {
+        const char *name = entry->d_name;
+        if (strncmp(name, "event", 5) || !name[5] || strspn(name + 5, "0123456789") != strlen(name + 5)) continue;
+        int fd = openat(dirfd(dir), name, O_RDONLY | O_CLOEXEC | O_NONBLOCK | O_NOFOLLOW);
+        if (fd < 0) continue;
+        if (!g2_touch_fd(fd)) { close(fd); continue; }
+        if (found >= 0) {
+            close(found);
+            close(fd);
+            found = -1;
+            error = EEXIST;
+            break;
+        }
+        found = fd;
+    }
+    closedir(dir);
+    if (found < 0) errno = error;
+    return found;
+}
+
+static int g_g2_keys;
+#endif
+
 static int keys_open(tg_ui *ui) {
+#ifdef TG_LAYOUT_DATA
+    const char *devs[2] = { TG_G2_KEY_BUTTON_DEV, TG_G2_KEY_TOUCH_NAME };
+    g_g2_keys = 1;
+    g2g_reset(&g2t);
+#else
     const char *devs[2] = { TG_KEY_BACK_DEV, TG_KEY_UP_DEV };
+#endif
     for (int i = 0; i < 2; i++) {
         char p[64];
         snprintf(p, sizeof p, "%s/%s", TG_PATH_INPUT_DIR, devs[i]);
-        ui->key_fd[i] = open(p, O_RDONLY | O_CLOEXEC | O_NONBLOCK);
+#ifdef TG_LAYOUT_DATA
+        if (i == 1) ui->key_fd[i] = open_touchpad();
+        else
+#endif
+            ui->key_fd[i] = open(p, O_RDONLY | O_CLOEXEC | O_NONBLOCK);
         if (ui->key_fd[i] < 0) { ui_log(ui, 'E', "cannot open %s: %s", p, strerror(errno)); return -1; }
         /* exclusive where the policy allows it (permissive, as sessions are); under
          * enforcing the grab is refused and core.display keeps the keys from the hidden UI */
         if (ioctl(ui->key_fd[i], EVIOCGRAB, 1) < 0) ui_log(ui, 'I', "no grab on %s (%s): core.display filters the UI's keys", p, strerror(errno));
     }
+#ifdef TG_LAYOUT_DATA
+    /* The kernel drops an initial coordinate equal to the slot's last value; start from it. */
+    struct input_absinfo ai;
+    if (ioctl(ui->key_fd[1], EVIOCGABS(ABS_MT_POSITION_X), &ai) == 0) {
+        g2t.pos[0].x = ai.value;
+    }
+    if (ioctl(ui->key_fd[1], EVIOCGABS(ABS_MT_POSITION_Y), &ai) == 0) {
+        g2t.pos[0].y = ai.value;
+    }
+#endif
     if (ui->motion) motion_open(ui);
     return 0;
 }
@@ -882,7 +947,50 @@ static int motion_read(tg_ui *ui, int dev) {
     return moved ? pointer_event(ui, ui->touch.x, ui->touch.y, 0) : TG_UI_NONE;
 }
 
+#ifdef TG_LAYOUT_DATA
+static int key_next_data(tg_ui *ui, int timeout_ms) {
+    int64_t end = timeout_ms < 0 ? -1 : tgc_mono_ms() + timeout_ms;
+    while (!g_stop) {
+        answer_screencap(ui);
+        ui_state_poll(ui);
+        int64_t now = tgc_mono_ms();
+        if (ui->back_down_ms[0] && now - ui->back_down_ms[0] >= 1500) { ui->back_down_ms[0] = 0; return UI_KEY_BACK_HELD; }
+        if (end >= 0 && now >= end) return TG_UI_NONE;
+        struct pollfd pf[2] = { { ui->key_fd[0], POLLIN, 0 }, { ui->key_fd[1], POLLIN, 0 } };
+        int wait = end >= 0 && end - now < 100 ? (int)(end - now) : 100;
+        int r = poll(pf, 2, wait);
+        if (r < 0 && errno != EINTR) return TG_UI_EXIT;
+        if (r <= 0) continue;
+        for (int i = 0; i < 2; i++) {
+            if (pf[i].revents & (POLLERR | POLLHUP | POLLNVAL)) return TG_UI_EXIT;
+            if (!(pf[i].revents & POLLIN)) continue;
+            struct input_event ev;
+            while (read(ui->key_fd[i], &ev, sizeof ev) == (ssize_t)sizeof ev) {
+                int key = 0;
+                if (i == 0 && ev.type == EV_KEY && ev.code == TG_G2_KEY_BUTTON_CODE) {
+                    if (ev.value == 1) ui->back_down_ms[0] = tgc_mono_ms();
+                    else if (ev.value == 0 && ui->back_down_ms[0]) { ui->back_down_ms[0] = 0; key = TG_UI_BACK; }
+                } else if (i == 1) {
+                    key = g2g_feed(&g2t, &ev);
+                }
+                if (!key) continue;
+                if (tgc_mono_ms() - ui->opened_ms < 400) {   /* the press that opened us */
+                    ui->st_dropped++;
+                    ui_state_flush(ui);
+                    continue;
+                }
+                return key;
+            }
+        }
+    }
+    return TG_UI_EXIT;
+}
+#endif
+
 static int key_next(tg_ui *ui, int timeout_ms) {
+#ifdef TG_LAYOUT_DATA
+    if (g_g2_keys) return key_next_data(ui, timeout_ms);
+#endif
     int64_t end = timeout_ms < 0 ? -1 : tgc_mono_ms() + timeout_ms;
     const char *devs[2] = { TG_KEY_BACK_DEV, TG_KEY_UP_DEV };
     while (!g_stop) {

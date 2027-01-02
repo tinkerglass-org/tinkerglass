@@ -4,7 +4,7 @@
 import { launchApp } from "./apps.ts";
 import { device, devPath } from "./contract.ts";
 import { retrying, shq, sleep, type Device } from "./device.ts";
-import { keyScript, type KeyName } from "./input.ts";
+import { keyPlatform, keyScript, type KeyName, type KeyPlatform } from "./input.ts";
 
 export interface UiItem {
   index: number;
@@ -282,7 +282,7 @@ export function readScript(token: string, file = STATE, req = REQ): string {
  *  an earlier press still running): the row the key was meant for may no longer be selected. A state
  *  not yet written for this request (a renewed token) counts as no app answering.
  *  Exit code: 0 all handled, 3 closed, 4 timeout, 5 dropped, 6 moved; "done N" says how far. */
-export function pressScript(keys: KeyName[], e: { pid: number; keys: number; dropped: number }, timeoutMs: number, token: string, file = STATE, req = REQ): string {
+export function pressScript(keys: KeyName[], e: { pid: number; keys: number; dropped: number }, timeoutMs: number, token: string, file = STATE, req = REQ, platform: KeyPlatform = "zv902"): string {
   const polls = Math.max(1, Math.ceil(timeoutMs / 20));
   const lines = [
     ...prelude(token, file, req),
@@ -293,7 +293,7 @@ export function pressScript(keys: KeyName[], e: { pid: number; keys: number; dro
   ];
   keys.forEach((key, i) => {
     lines.push(`if [ $rc = 0 ]; then st; if [ "$p" != ${e.pid} ] || [ "$o" != 1 ] || [ ! -d /proc/$p ]; then rc=3; elif [ "$k" != ${e.keys + i} ]; then rc=6; ` +
-      `else ${keyScript(key)}; ack ${e.keys + i + 1} ${e.dropped}; rc=$?; case $rc in 0|3) done=$((done+1));; esac; fi; fi`);
+      `else ${keyScript(key, "tap", undefined, platform)}; ack ${e.keys + i + 1} ${e.dropped}; rc=$?; case $rc in 0|3) done=$((done+1));; esac; fi; fi`);
   });
   lines.push(`echo "done $done $rc"`, ...TAIL);
   return lines.join("\n");
@@ -334,7 +334,7 @@ export function deviceTransport(dev: Device, token = newToken()): UiTransport {
       renew();
       let out: string;
       try {
-        out = await sh(pressScript(keys, e, timeoutMs, token));
+        out = await sh(pressScript(keys, e, timeoutMs, token, STATE, REQ, keyPlatform(dev)));
       } catch {
         // the count is ambiguous (the app may not have published yet, a person's key may be in it)
         await dev.reconnect?.().catch(() => {});

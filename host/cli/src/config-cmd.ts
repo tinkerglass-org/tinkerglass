@@ -32,10 +32,14 @@ export function parseSettingsSchema(text: string, mod: string): Record<string, S
   return fields;
 }
 
+const defaultSettingsPath = () => devPath("current", device.files.settings);
+
 /** The installed version's schema of a mod; null when the goggles' settings file cannot be read. */
-export async function installedSchema(g: ConfigGoggles, mod: string): Promise<Record<string, SchemaField> | null> {
+export async function installedSchema(
+  g: ConfigGoggles, mod: string, settingsPath: string = defaultSettingsPath(),
+): Promise<Record<string, SchemaField> | null> {
   let file: Uint8Array | null;
-  try { file = await g.readFile(devPath("current", device.files.settings)); }
+  try { file = await g.readFile(settingsPath); }
   catch (e) {
     if (e instanceof LinkError && e.code === Code.IO) return null;
     throw e;
@@ -115,8 +119,10 @@ export interface ConfigOutcome {
 
 /** Show a mod's settings, or change some through the goggles' writer after checking them; throws
  *  ConfigRefused. A change that needs a reload is not applied here: the caller reloads. */
-export async function changeConfig(g: ConfigGoggles, mod: string, values: Record<string, string>): Promise<ConfigOutcome> {
-  const schema = await installedSchema(g, mod);
+export async function changeConfig(
+  g: ConfigGoggles, mod: string, values: Record<string, string>, settingsPath: string = defaultSettingsPath(),
+): Promise<ConfigOutcome> {
+  const schema = await installedSchema(g, mod, settingsPath);
   if (!Object.keys(values).length) return { config: await g.getConfig(mod), reload: false, schema };
   const checked = checkChanges(mod, schema, values);
   if (checked.problems.length) throw new ConfigRefused(mod, checked.problems);

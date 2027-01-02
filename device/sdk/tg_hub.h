@@ -5,8 +5,10 @@
  * room for one user and shares it with mods, its clients. Providers are compiled into the hub;
  * today there is one:
  *
- *   TG_HUB_TOPIC_IMU   head attitude from the goggles' MCU, 100 Hz, shared: the first
- *                      subscriber starts the MCU stream, the last one (or its death) stops it.
+ *   TG_HUB_TOPIC_IMU   head attitude, 100 Hz, shared: Goggles 3/N3 from the goggles' MCU;
+ *                      Goggles 2 from the FlyCtrl GFLY log tail (200 Hz records decimated to
+ *                      100 Hz, holding an fg_pm reference while subscribed). The first subscriber
+ *                      starts it, the last one (or its death) stops it.
  *
  * Transport: a Unix SOCK_SEQPACKET socket at $TG_RUN_ROOT/<TG_FILE_HUB_SOCKET> (on the goggles
  * /data/tinkerglass/run/hub/hub.sock). One packet is one message: a tg_hub_hdr, then the
@@ -93,9 +95,9 @@ enum tg_hub_topic {
 #define TG_HUB_E_PROTO (-2)        /* malformed or unexpected message */
 #define TG_HUB_E_TOPIC (-3)        /* no such topic in this hub */
 #define TG_HUB_E_FULL (-4)         /* too many clients */
-#define TG_HUB_E_UNAVAILABLE (-5)  /* event: the hardware can't be started now (in use by DJI's own
-                                      software, or the bus is not ready); the hub retries while
-                                      you stay subscribed */
+#define TG_HUB_E_UNAVAILABLE (-5)  /* event: the source can't be started now (in use by DJI's own
+                                      software, bus not ready, or no readable G2 GFLY log); the
+                                      hub retries while you stay subscribed */
 #define TG_HUB_E_FAILED (-6)       /* event: the provider failed; the hardware was stopped and the
                                       hub starts it again while you stay subscribed */
 #define TG_HUB_E_NOHUB (-7)        /* helper: no hub listening (no session, or not reachable) */
@@ -120,11 +122,12 @@ typedef struct tg_hub_welcome {
     uint32_t topics;                        /* bit (1 << topic) for every provider in this hub */
 } tg_hub_welcome;
 
-/* TG_HUB_TOPIC_IMU: one MCU attitude packet (Glass 0x15/0x32), checked to be a unit quaternion. */
+/* TG_HUB_TOPIC_IMU: one attitude sample (G3/N3: MCU Glass 0x15/0x32; G2: FlyCtrl GFLY 0x4A4D),
+ * checked to be a unit quaternion. */
 typedef struct tg_hub_imu {
     float w, x, y, z;                       /* unit quaternion; x = roll, y = pitch, z = yaw axis */
-    uint32_t mcu_t_us;                      /* the MCU's timestamp (wraps) */
-    uint32_t rate_hz;                       /* the rate the MCU reports (100) */
+    uint32_t mcu_t_us;                      /* the source's timestamp (wraps; G2 GFLY tick) */
+    uint32_t rate_hz;                       /* published rate (100; G2 decimates 200 Hz GFLY) */
     uint64_t t_us;                          /* when the hub received it, CLOCK_MONOTONIC µs */
 } tg_hub_imu;
 

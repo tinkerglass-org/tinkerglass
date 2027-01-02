@@ -8,9 +8,9 @@ import { join } from "node:path";
 import { detectPlatform, type FirmwareInfo } from "../../core/src/contract.ts";
 import { parseRc, sleep, wrapRc, type Device, type ShellResult } from "../../core/src/device.ts";
 import type { Pipe } from "../../core/src/link.ts";
-import { connected } from "../../core/src/selinux.ts";
+import { connected, platformUnsupported } from "../../core/src/selinux.ts";
 
-const ADB = process.env.ADB ?? "adb";
+const adbBin = () => process.env.ADB ?? "adb";
 export const BOOT_ID = "/proc/sys/kernel/random/boot_id";
 /** For the calls that look for the goggles: an adb that hangs must not hold up a reconnect for two minutes. Its server may have to
  *  start first. */
@@ -20,7 +20,7 @@ const ASK_MS = 3000;
 
 function adb(args: string[], opts: { input?: Uint8Array; binary?: boolean; timeoutMs?: number } = {}): Promise<{ out: Buffer; err: string; code: number }> {
   return new Promise((resolve) => {
-    const p = execFile(ADB, args, { encoding: "buffer", maxBuffer: 64 << 20, timeout: opts.timeoutMs ?? 120_000 }, (e, out, err) => {
+    const p = execFile(adbBin(), args, { encoding: "buffer", maxBuffer: 64 << 20, timeout: opts.timeoutMs ?? 120_000 }, (e, out, err) => {
       const code = e ? (typeof (e as { code?: unknown }).code === "number" ? (e as { code: number }).code : -1) : 0;
       const late = (e as { killed?: boolean } | null)?.killed ? "adb did not answer in time" : "";
       resolve({ out: out as Buffer, err: (err as Buffer).toString() || late, code });
@@ -100,7 +100,7 @@ export function readyLine(p: ChildProcessWithoutNullStreams, line: string, timeo
 }
 
 export function adbAvailable(): boolean {
-  return spawnSync(ADB, ["version"], { encoding: "utf8" }).status === 0;
+  return spawnSync(adbBin(), ["version"], { encoding: "utf8" }).status === 0;
 }
 
 /** End the adb server. After the goggles re-enumerate on USB (the ADB switch), the server can keep
@@ -157,7 +157,8 @@ export class AdbDevice implements Device {
   async sh(cmd: string, timeoutMs?: number): Promise<ShellResult> {
     const r = await adb([...this.sel, "shell", wrapRc(cmd)], { timeoutMs });
     if (r.code !== 0 && !r.out.length) throw new Error(`adb: ${r.err.trim() || "failed"}`);
-    return parseRc(r.out.toString("utf8"));
+    const reply = parseRc(r.out.toString("utf8"));
+    return r.code === 0 ? reply : { out: reply.out, code: -1 };
   }
 
   async push(path: string, data: Uint8Array): Promise<void> {
@@ -201,14 +202,26 @@ export class AdbDevice implements Device {
 
   /** The server runs in `adb shell -T` (kept open: its stdin ending ends the server); the frames go
    *  through `adb forward` to its abstract socket, not through adb's stdio, which Windows'
-   *  adb.exe translates as text. */
+   *  adb.exe translates as text. A Goggles 2 (Android 9 adbd) only allocates a pty: retry without
+   *  `-T` when adb reports that, as its socket still carries the frames. */
   async connectServer(cmd: string, ready: string, socket: string, timeoutMs: number): Promise<Pipe> {
     const what = "the goggles' server";
-    const shell = spawn(ADB, [...this.sel, "shell", "-T", cmd], { stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
-    const stop = () => { shell.stdin.end(); setTimeout(() => shell.kill(), 1000).unref(); };
+    const start = async (pty: boolean) => {
+      const shell = spawn(adbBin(), [...this.sel, "shell", ...(pty ? [] : ["-T"]), cmd], { stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
+      const stop = () => { shell.stdin.end(); setTimeout(() => shell.kill(), 1000).unref(); };
+      try {
+        await readyLine(shell, ready, timeoutMs, what);
+      } catch (e) { stop(); throw e; }
+      return { shell, stop };
+    };
+    let shell: ChildProcessWithoutNullStreams;
+    let stop: () => void;
     try {
-      await readyLine(shell, ready, timeoutMs, what);
-    } catch (e) { stop(); throw e; }
+      ({ shell, stop } = await start(false));
+    } catch (e) {
+      if (!/only supports allocating a pty/i.test(e instanceof Error ? e.message : String(e))) throw e;
+      ({ shell, stop } = await start(true));
+    }
     const fwd = await adb([...this.sel, "forward", "tcp:0", `localabstract:${socket}`], { timeoutMs });
     const port = Number(fwd.out.toString().trim());
     if (fwd.code !== 0 || !Number.isInteger(port) || port <= 0) {
@@ -247,6 +260,7 @@ export async function connectDevice(serial?: string, platformHint?: string, boot
     if (boot && (await bootOf(selector)) !== boot) throw new Error("the goggles connected at the start are not on ADB");
     const dev = new AdbDevice(selector);
     await connected(dev, platformHint);
+    if (dev.firmware && !dev.firmware.platformSupported) process.stderr.write(`warning: ${platformUnsupported(dev.firmware)}\n`);
     return dev;
   };
   // `usb:<bus>-<port>` names one of two goggles with the same serial; adb takes it also where its list does not show it

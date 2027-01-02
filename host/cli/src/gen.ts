@@ -5,7 +5,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { validateModContractSchema, type ModContract, type ModContractValue } from "../../core/src/schema.ts";
-import { targetPlatform } from "../../core/src/contract.ts";
+import { dataLayout, targetPlatform } from "../../core/src/contract.ts";
 import { dirName } from "../../core/src/mod/manifest.ts";
 import { parse, valid } from "semver";
 import device from "../../../contract/device.json" with { type: "json" };
@@ -45,7 +45,10 @@ function ownBlock(name: "liveview" | "liveview_clean", platform: string): Record
 export function genHeader(platform: string = targetPlatform()): string {
   const own = (firmware.platforms as Record<string, PlatformContract>)[platform];
   const policy = own?.selinux_policy;
-  const devicePaths = device.paths;
+  const data = dataLayout(platform);
+  const devicePaths = data
+    ? { ...device.paths, vendor_root: device.paths.data_root, current: device.paths.data_current }
+    : device.paths;
   const files = device.files;
   const sdk = parse(device.sdk);
   if (!sdk || valid(device.sdk) !== device.sdk) throw new Error(`contract device.sdk must be a SemVer version: ${device.sdk}`);
@@ -72,6 +75,15 @@ export function genHeader(platform: string = targetPlatform()): string {
   L.push(`#define TG_FIRMWARE_BUILDS_COUNT ${builds.length}`);
   L.push(`#define TG_FIRMWARE_BUILDS { ${builds.join(", ")} }`);
   L.push("");
+  if (data) {
+    L.push("#define TG_LAYOUT_DATA 1");
+    if (platform === firmware.g2.platform) {
+      for (const [group, fields] of Object.entries(device.keys_g2))
+        for (const [field, value] of Object.entries(fields))
+          L.push(`#define TG_G2_KEY_${up(group)}_${up(field)} ${typeof value === "string" ? str(value) : value}`);
+    }
+    L.push("");
+  }
   for (const [k, v] of Object.entries(devicePaths)) L.push(`#define TG_PATH_${up(k)} ${str(v)}`);
   L.push(`#define TG_PATH_HUB_PROGRAM ${str(`${devicePaths.current}/${device.files.hub}`)}`);
   L.push("");

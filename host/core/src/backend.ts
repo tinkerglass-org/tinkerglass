@@ -1,20 +1,30 @@
-// How tinkerglass is installed, started and removed on the connected goggles: requests of the
-// control protocol (install.ts); tgd swaps /vendor/tinkerglass/v<version>-<id>. Kept as a single
-// boundary so hosts (`tg`, the web app) go through backendOf() instead of calling install.ts or
-// control link mutators directly (host/core/test/backend.test.ts checks that).
+// How tinkerglass is installed, started and removed on the connected goggles. The layouts differ
+// in that, so each has a backend, picked here once from the firmware contract:
+//   versioned (Goggles 3, N3)  install.ts: requests of the control protocol; tgd swaps
+//                              /vendor/tinkerglass/v<version>-<id>
+//   data (Goggles 2)           databackend.ts: the same protocol requests, permanent versions under
+//                              /data/tinkerglass, no USB mode
+// Everything else (status, settings, files, logs, stop, reboot) is the same on all and goes to the
+// goggles through LinkGoggles. Hosts (`tg`, the web app) ask a backend, and whether it has a part;
+// only backends look at the layout (host/core/test/backend.test.ts checks that).
 import type { Bundle } from "./bundle.ts";
 import { device, platformName, type FirmwareInfo } from "./contract.ts";
+import { dataBackend } from "./databackend.ts";
 import type { LinkGoggles } from "./goggles.ts";
 import { install, reloadSession, setBootMode, startSession, stopSession, uninstall, type BootMode, type InstallOpts, type InstallResult, type SessionOpts, type SessionResult } from "./install.ts";
 import type { Plan, Selection } from "./plan.ts";
 import type { TgdStatus } from "./tgd.ts";
 
-/** What only some goggles have. */
+/** What only some goggles have, and what their layout is for hosts' text. */
 export interface BackendParts {
   /** the tinkerglass USB mode (link interfaces, streams) */
   readonly usbMode: boolean;
   /** the version before, to swap back to */
   readonly rollback: boolean;
+  /** the installation layout, for status and messages (not a rule hosts apply themselves) */
+  readonly kind: "versioned" | "flat" | "data";
+  /** the current version directory (settings and menu) */
+  readonly currentDir: string;
 }
 
 /** The UTC time and zone to set the clock to, asked right before it goes. */
@@ -43,7 +53,7 @@ const versionedBackend: Backend = {
     const index = new TextEncoder().encode(plan.index).length;
     return { vendor: plan.files.reduce((sum, f) => sum + f.data.length, index), data: 0 };
   },
-  usbMode: true, rollback: true,
+  usbMode: true, rollback: true, kind: "versioned", currentDir: device.paths.current,
   install, uninstall,
   start: startSession,
   stop: stopSession,
@@ -53,7 +63,9 @@ const versionedBackend: Backend = {
 };
 
 /** The backend for this firmware. */
-export const backendOf = (_fw: FirmwareInfo | null | undefined): Backend => versionedBackend;
+export const backendOf = (fw: FirmwareInfo | null | undefined): Backend =>
+  fw?.installLayout === "data" ? dataBackend(fw, versionedBackend)
+  : versionedBackend;
 
 /** Throws, naming the goggles, when they do not have what a command is about. */
 export function requirePart(fw: FirmwareInfo | null | undefined, part: keyof BackendParts, what: string): void {

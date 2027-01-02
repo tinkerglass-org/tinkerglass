@@ -1,7 +1,7 @@
 // tg_ui_open_canvas on the host: fonts and a transparent canvas, nothing taken. Run: pnpm test
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdirSync, readdirSync, rmSync } from "node:fs";
+import { mkdirSync, readdirSync, rmSync, symlinkSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { linuxC } from "../../../../host/testing.ts";
@@ -44,6 +44,36 @@ test("no fonts: NULL", () => {
   const p = spawnSync(BIN, [], { env: { ...process.env, TG_ROOT: TMP, TG_UI_FONTS: join(TMP, "none") }, encoding: "utf8" });
   assert.equal(p.status, 1);
   assert.equal(p.stdout, "open failed\n");
+});
+
+test("fonts come from TG_CURRENT_DIR when set, else the contract's current directory", () => {
+  const makeRoot = (name: string, currentPath: string, fonts: boolean) => {
+    const root = join(TMP, name);
+    mkdirSync(join(root, "data/tinkerglass/run/display"), { recursive: true });
+    mkdirSync(join(root, "data/tinkerglass/log"), { recursive: true });
+    if (fonts) {
+      mkdirSync(join(root, currentPath, "lib"), { recursive: true });
+      symlinkSync(join(REPO, "device/lib/ui/font"), join(root, currentPath, "lib/ui"), "dir");
+    }
+    const env: NodeJS.ProcessEnv = { ...process.env, TG_ROOT: root, TG_RUN_ROOT: join(root, "data/tinkerglass/run") };
+    delete env.TG_UI_FONTS;
+    delete env.TG_CURRENT_DIR;
+    return { env };
+  };
+  const base = makeRoot("current-default-", "vendor/tinkerglass/current", true);
+  const p0 = spawnSync(BIN, [], { env: base.env, encoding: "utf8" });
+  assert.equal(p0.status, 0, p0.stdout + p0.stderr);
+
+  const current = "/data/tinkerglass/current";
+  const override = makeRoot("current-override-", current, true);
+  const p1 = spawnSync(BIN, [], { env: { ...override.env, TG_CURRENT_DIR: current }, encoding: "utf8" });
+  assert.equal(p1.status, 0, p1.stdout + p1.stderr);
+
+  // the override is used instead of the contract's directory, which has the fonts here
+  const wrong = makeRoot("current-wrong-", "vendor/tinkerglass/current", true);
+  const p2 = spawnSync(BIN, [], { env: { ...wrong.env, TG_CURRENT_DIR: current }, encoding: "utf8" });
+  assert.equal(p2.status, 1);
+  assert.equal(p2.stdout, "open failed\n");
 });
 
 test("a popup opened while core.display clears stale lock files keeps its own", () => {

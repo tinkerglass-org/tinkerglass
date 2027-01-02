@@ -27,10 +27,11 @@
 #include "tgd.h"
 #include "boot.h"
 
-static int vendor_rw(void) { return plat_remount(TG_PATH_VENDOR_MOUNT, 1); }
+static int vendor_rw(void) { return tgd_layout_data() ? 0 : plat_remount(TG_PATH_VENDOR_MOUNT, 1); }
 
-/* Always called on the way out of a /vendor write: back to read-only, verified. */
+/* Always called on the way out of a /vendor write: back to read-only, verified. The data layout never touches /vendor. */
 static int vendor_ro(void) {
+    if (tgd_layout_data()) return 0;
     sync();
     int r = plat_remount(TG_PATH_VENDOR_MOUNT, 0);
     if (r < 0 || plat_is_ro(TG_PATH_VENDOR_MOUNT) != 1) {
@@ -62,9 +63,15 @@ static int make_parents(const char *base, const char *rel) {
     return 0;
 }
 
-static void vendor_root(char *out, size_t n) { tgc_path(out, n, TG_PATH_VENDOR_ROOT); }
+static void vendor_root(char *out, size_t n) { tgd_root_path(out, n); }
 
-static long long vendor_free(void) { return plat_free_bytes(TG_PATH_VENDOR_MOUNT); }
+static long long vendor_free(void) {
+    return plat_free_bytes(tgd_layout_data() ? TG_PATH_DATA_ROOT : TG_PATH_VENDOR_MOUNT);
+}
+
+static int set_label(const char *path, const char *label) {
+    return tgd_layout_data() ? 0 : plat_set_label(path, label);
+}
 
 /* The install receipt, state/install_id: "vendor <id> <dir> <previous|->" for the latest
  * commit (the first field stays for older versions after a downgrade). Settle and revert need its ID and dir, so a stale installer acts on nothing. */
@@ -138,7 +145,7 @@ static int check_root(void) {
     vendor_root(root, sizeof root);
     if (lstat(root, &st) < 0) return errno == ENOENT ? 1 : -1;
     if (S_ISDIR(st.st_mode)) return 0;
-    tgc_log('E', "tgd", "%s is not a directory%s", TG_PATH_VENDOR_ROOT, S_ISLNK(st.st_mode) ? " (symlink)" : "");
+    tgc_log('E', "tgd", "%s is not a directory%s", tgd_root_contract(), S_ISLNK(st.st_mode) ? " (symlink)" : "");
     return -1;
 }
 
@@ -173,15 +180,16 @@ static int write_version(const idx_t *x, const char *stage, const char *dst, con
             tgc_log('E', "tgd", "copy %s: %s", f->path, strerror(errno));
             return -1;
         }
-        if (plat_set_label(out, idx_label_context(f->label)) < 0) return -1;
+        if (set_label(out, idx_label_context(f->label)) < 0) return -1;
     }
     char out[TGC_PATH_MAX];
     snprintf(out, sizeof out, "%s/%s", dst, TG_FILE_INDEX);
-    if (tgc_copy_file(index_src, out, 0644) < 0 || plat_set_label(out, TG_LABEL_FILE) < 0) return -1;
+    if (tgc_copy_file(index_src, out, 0644) < 0 || set_label(out, TG_LABEL_FILE) < 0) return -1;
     return tgc_fsync_dir(dst);
 }
 
 static int prepare_rc(const char *src) {
+    if (tgd_layout_data()) return 0;
     char rc[TGC_PATH_MAX], tmp[TGC_PATH_MAX];
     tgc_path(rc, sizeof rc, TG_PATH_BOOT_RC);
     struct stat st;
@@ -194,16 +202,17 @@ static int prepare_rc(const char *src) {
     if (tgc_read(rc, have, sizeof have) == wl && !memcmp(want, have, (size_t)wl)) return 0;
     snprintf(tmp, sizeof tmp, "%s.new", rc);
     unlink(tmp);
-    if (tgc_copy_file(src, tmp, 0644) < 0 || plat_set_label(tmp, TG_LABEL_FILE) < 0) { unlink(tmp); return -1; }
+    if (tgc_copy_file(src, tmp, 0644) < 0 || set_label(tmp, TG_LABEL_FILE) < 0) { unlink(tmp); return -1; }
     return 1;
 }
 
 static int remove_rc(void) {
+    if (tgd_layout_data()) return 0;
     char rc[TGC_PATH_MAX], root[TGC_PATH_MAX];
     tgc_path(rc, sizeof rc, TG_PATH_BOOT_RC);
     if (!tgc_exists(rc)) return 0;
     if (unlink(rc) < 0) return -1;
-    tgc_path(root, sizeof root, TG_PATH_VENDOR_ROOT);
+    tgd_root_path(root, sizeof root);
     tgc_fsync_dir(root);
     tgc_log('I', "tgd", "removed %s", TG_PATH_BOOT_RC);
     return 0;
@@ -223,9 +232,9 @@ static int finish_rc(int go, int ready, int has_rc) {
 /* -1 not swapped; 1 swapped, but the directory could not be synced. */
 static int swap_current(const char *dirname) {
     char root[TGC_PATH_MAX], tmp[TGC_PATH_MAX], cur[TGC_PATH_MAX];
-    tgc_path(root, sizeof root, TG_PATH_VENDOR_ROOT);
+    tgd_root_path(root, sizeof root);
     snprintf(tmp, sizeof tmp, "%s/.current.new", root);
-    tgc_path(cur, sizeof cur, TG_PATH_CURRENT);
+    tgd_current_path(cur, sizeof cur);
     if (!dirname[0]) {
         if (unlink(cur) < 0) return -1;
     } else {
@@ -375,7 +384,7 @@ static int stop_flat_session(const char *current) {
 int cmd_commit(const char *stage_arg, const char *forced_id) {
     char stage[TGC_PATH_MAX], index_src[TGC_PATH_MAX], err[300];
     if (forced_id && !valid_install_id(forced_id)) return tgd_fail("install id must be 32 lowercase hex digits");
-    if (lock_vendor() < 0) return tgd_fail("cannot lock /vendor: %s", strerror(errno));
+    if (lock_vendor() < 0) return tgd_fail("cannot lock %s: %s", tgd_root_contract(), strerror(errno));
     if (tgd_in_ram_try()) return tgd_fail(TGD_RAM_TRY);
     tgc_path(stage, sizeof stage, stage_arg);
     snprintf(index_src, sizeof index_src, "%s/%s", stage, TG_FILE_INDEX);
@@ -397,7 +406,7 @@ int cmd_commit(const char *stage_arg, const char *forced_id) {
         char cur[96], rollback[96] = "";
         if (tgd_current_dir(cur, sizeof cur) < 0) {
             idx_free(&x);
-            return tgd_fail("cannot read %s: %s", TG_PATH_CURRENT, strerror(errno));
+            return tgd_fail("cannot read %s: %s", tgd_current_contract(), strerror(errno));
         }
         int known = !cur[0] || read_receipt(cur, NULL, rollback);
         if (vendor_rw() == 0) prune_versions(cur, rollback, known ? PRUNE_VERSIONS : 0, NULL);
@@ -408,10 +417,10 @@ int cmd_commit(const char *stage_arg, const char *forced_id) {
         return tgd_fail("not enough space on /vendor (%lld KB needed)", total / 1024);
     }
 
-    if (check_root() < 0) { idx_free(&x); return tgd_fail("%s is not a directory", TG_PATH_VENDOR_ROOT); }
+    if (check_root() < 0) { idx_free(&x); return tgd_fail("%s is not a directory", tgd_root_contract()); }
     if (tgd_current_dir(old, sizeof old) < 0) {
         idx_free(&x);
-        return tgd_fail("cannot read %s: %s", TG_PATH_CURRENT, strerror(errno));
+        return tgd_fail("cannot read %s: %s", tgd_current_contract(), strerror(errno));
     }
     /* The rollback target `prev` is the last version known good: an unsettled current's own
      * target, else current; none for an identical retry of a settled one. Without a receipt for
@@ -493,13 +502,14 @@ int cmd_commit(const char *stage_arg, const char *forced_id) {
 
 int cmd_finalize(const char *expect, const char *id, int arm) {
     char cur[96];
-    if (lock_vendor() < 0) return tgd_fail("cannot lock /vendor: %s", strerror(errno));
-    if (check_root() < 0) return tgd_fail("%s is not a directory", TG_PATH_VENDOR_ROOT);
-    if (tgd_current_dir(cur, sizeof cur) < 0) return tgd_fail("cannot read %s: %s", TG_PATH_CURRENT, strerror(errno));
+    if (lock_vendor() < 0) return tgd_fail("cannot lock %s: %s", tgd_root_contract(), strerror(errno));
+    if (check_root() < 0) return tgd_fail("%s is not a directory", tgd_root_contract());
+    if (tgd_current_dir(cur, sizeof cur) < 0) return tgd_fail("cannot read %s: %s", tgd_current_contract(), strerror(errno));
     if (!cur[0]) return tgd_fail("nothing installed");
     if (expect && strcmp(cur, expect)) return tgd_fail("current is %s, not %s: a later install replaced it", cur, expect);
     if (id && !read_receipt(cur, id, NULL)) return tgd_fail("a later install replaced it, or the install ID is missing");
     if (expect && !tgd_session_healthy(cur)) return tgd_fail("no healthy session running %s", cur);
+    if (arm > 0 && tgd_layout_data()) return tgd_fail("manual launch only on Goggles 2");
     if (id && save_receipt(id, cur, "") != 0) return tgd_fail("cannot mark the version healthy");
     if (!id && discard_receipt() < 0) return tgd_fail("cannot clear the pending install");
     if (vendor_rw() < 0) { vendor_ro(); return tgd_fail("cannot remount /vendor read-write"); }
@@ -523,12 +533,12 @@ static int rollback_result(int swapped, const char *current, const char *err) {
 
 int cmd_rollback(const char *from, const char *id, const char *to) {
     char cur[96], other[96] = "", root[TGC_PATH_MAX];
-    if (lock_vendor() < 0) return tgd_fail("cannot lock /vendor: %s", strerror(errno));
+    if (lock_vendor() < 0) return tgd_fail("cannot lock %s: %s", tgd_root_contract(), strerror(errno));
     if (tgd_in_ram_try()) return tgd_fail(TGD_RAM_TRY);
     vendor_root(root, sizeof root);
     int r = check_root();
     if (r != 0) return tgd_fail("%s", r > 0 ? "nothing installed" : "the vendor root is not a directory");
-    if (tgd_current_dir(cur, sizeof cur) < 0) return tgd_fail("cannot read %s: %s", TG_PATH_CURRENT, strerror(errno));
+    if (tgd_current_dir(cur, sizeof cur) < 0) return tgd_fail("cannot read %s: %s", tgd_current_contract(), strerror(errno));
     if (from && strcmp(cur, from))
         return tgd_fail("current is %s, not %s: a later install replaced it", cur[0] ? cur : "nothing", from);
     char previous[96] = "";
@@ -595,11 +605,30 @@ int cmd_rollback(const char *from, const char *id, const char *to) {
 }
 
 /* Everything but busy versions and leftovers; the root itself when nothing stays. */
-static int rm_vendor_tree(const char *root, int *left) {
+static int rm_install_tree(const char *root, int *left, int keep_shared) {
     char cur[TGC_PATH_MAX];
-    tgc_path(cur, sizeof cur, TG_PATH_CURRENT);
+    tgd_current_path(cur, sizeof cur);
     int fail = unlink(cur) < 0 && errno != ENOENT;
     if (prune_versions(NULL, NULL, PRUNE_VERSIONS, left) < 0) fail = 1;
+    if (keep_shared) {
+        /* Versions share a parent with settings, logs and mod state. Clear only
+         * install markers and scratch files, never follow a redirected state dir. */
+        const char *markers[] = { TG_FILE_ARMED, TG_FILE_ATTEMPTS, TG_FILE_BUILD, TG_FILE_INSTALL_ID };
+        char p[TGC_PATH_MAX];
+        tgc_path(p, sizeof p, TG_PATH_STATE);
+        struct stat st;
+        if (lstat(p, &st) < 0) {
+            if (errno != ENOENT) fail = 1;
+        } else if (!S_ISDIR(st.st_mode)) {
+            fail = 1;
+        } else {
+            for (size_t i = 0; i < sizeof markers / sizeof markers[0]; i++) {
+                tgc_join(p, sizeof p, TG_PATH_STATE, markers[i]);
+                if (unlink(p) < 0 && errno != ENOENT) fail = 1;
+            }
+        }
+        return fail ? -1 : 0;
+    }
     DIR *d = opendir(root);
     if (!d) return -1;
     struct dirent *e;
@@ -616,7 +645,7 @@ static int rm_vendor_tree(const char *root, int *left) {
 }
 
 int cmd_uninstall(int purge) {
-    if (lock_vendor() < 0) return tgd_fail("cannot lock /vendor: %s", strerror(errno));
+    if (lock_vendor() < 0) return tgd_fail("cannot lock %s: %s", tgd_root_contract(), strerror(errno));
     if (tgd_in_ram_try()) return tgd_fail(TGD_RAM_TRY);
     if (tgd_stop_to_stock() < 0) return tgd_fail("session did not stop");
 
@@ -624,14 +653,17 @@ int cmd_uninstall(int purge) {
 
     /* the trigger goes first: whatever fails below, the next boot must not try
      * to load an rc that is on its way out */
-    int fail = boot_trigger_remove() < 0, ro_fail = 0, left = 0;
+    int data = tgd_layout_data();
+    int fail = !data && boot_trigger_remove() < 0, ro_fail = 0, left = 0;
     vendor_root(root, sizeof root);
     int r = check_root();
-    if (r < 0) return tgd_fail("%s is not a directory", TG_PATH_VENDOR_ROOT);
-    if (r == 0 || tgd_flat_install()) {
+    if (r < 0) return tgd_fail("%s is not a directory", tgd_root_contract());
+    if (data) {
+        if (r == 0 && rm_install_tree(root, &left, !purge) < 0) fail = 1;
+    } else if (r == 0 || tgd_flat_install()) {
         if (vendor_rw() < 0) { vendor_ro(); return tgd_fail("cannot remount /vendor read-write"); }
         if (r == 0 && remove_rc() < 0) fail = 1;
-        if (r == 0 && rm_vendor_tree(root, &left) < 0) fail = 1;
+        if (r == 0 && rm_install_tree(root, &left, 0) < 0) fail = 1;
         remove_flat_install();
         ro_fail = vendor_ro() < 0;
         if (left) tgc_log('I', "tgd", "%d busy version(s) stay on /vendor until idle", left);
@@ -641,6 +673,7 @@ int cmd_uninstall(int purge) {
      * tgd may run from there: its inode stays) */
     const char *gone[] = { TG_PATH_STATE, TG_PATH_RUN, TG_PATH_TMP };
     for (size_t i = 0; i < sizeof gone / sizeof gone[0]; i++) {
+        if (data && !strcmp(gone[i], TG_PATH_STATE)) continue;
         char p[TGC_PATH_MAX];
         tgc_path(p, sizeof p, gone[i]);
         tgc_rm_rf(p);
@@ -652,19 +685,22 @@ int cmd_uninstall(int purge) {
         tgc_join(p, sizeof p, TG_PATH_DATA_ROOT, old[i]);
         tgc_rm_rf(p);
     }
-    if (purge) {
+    /* A data-layout purge already removed every idle entry. Recursing over
+     * that root a second time would also unlink versions still in use. */
+    if (purge && !data) {
         char p[TGC_PATH_MAX];
         tgc_path(p, sizeof p, TG_PATH_DATA_ROOT);
         tgc_rm_rf(p);
         tgc_path(p, sizeof p, TG_PATH_LEGACY_DATA_ROOT);
         tgc_rm_rf(p);
-    } else {
+    } else if (!purge) {
         tgc_log('I', "tgd", "uninstalled (config and data kept)");
     }
     if (fail) return tgd_fail("uninstall incomplete%s", ro_fail ? "; /vendor is NOT read-only" : "");
     if (ro_fail) return tgd_fail("uninstalled, but /vendor is NOT read-only");
     printf("removed%s", purge ? " with config and data" : "; config and data kept");
-    if (left) printf("; %d version(s) still in use stay on /vendor until idle (the next install deletes them)", left);
+    if (left) printf("; %d version(s) still in use stay on %s until idle (the next install deletes them)",
+                     left, data ? TG_PATH_DATA_ROOT : "/vendor");
     putchar('\n');
     return 0;
 }

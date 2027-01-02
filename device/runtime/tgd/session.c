@@ -27,6 +27,10 @@
 #include "tgd.h"
 #include "tg_request.h"
 #include "boot.h"
+#ifdef TG_LAYOUT_DATA
+#include <time.h>
+#include "g2_ui.h"
+#endif
 
 /* Host test builds may shorten the timers; device builds use the contract. */
 #ifdef TG_HOST
@@ -245,6 +249,17 @@ static void record_crash(pid_t ui, const char *why) {
     tgc_log('E', "tgd", "dji_glasses %s; suspect=%s%s%s", why, suspect, detail[0] ? "; " : "", detail);
 }
 
+#ifdef TG_LAYOUT_DATA
+#ifndef TG_HOST
+static long proc_age_ms(pid_t pid) {
+    char p[64], st[1024];
+    struct timespec now;
+    snprintf(p, sizeof p, "/proc/%d/stat", (int)pid);
+    if (tgc_read(p, st, sizeof st) <= 0 || clock_gettime(CLOCK_BOOTTIME, &now) != 0) return -1;
+    return g2_age_ms(st, pid, sysconf(_SC_CLK_TCK), (int64_t)now.tv_sec * 1000 + now.tv_nsec / 1000000);
+}
+#endif
+#else
 /* Age of a process in ms (/proc/<pid>/stat starttime against /proc/uptime);
  * -1 if unknown. */
 static long proc_age_ms(pid_t pid) {
@@ -262,6 +277,7 @@ static long proc_age_ms(pid_t pid) {
     double age = atof(up) - start_s;
     return age < 0 ? 0 : (long)(age * 1000);
 }
+#endif
 
 /* Never stop a dji_glasses in the first seconds of its start. The unit once
  * panicked (hung TEE calls) ~2 min after a stock UI was SIGKILLed 1.5 s into
@@ -272,6 +288,20 @@ static void let_ui_settle(long age, const char *who) {
     tgc_log('I', "tgd", "%s started %ld ms ago; waiting %ld ms before stopping it", who, age,
             (long)UI_SETTLE_MS - age);
     tgc_sleep_ms((int)(UI_SETTLE_MS - age));
+}
+
+static void settle_child(pid_t child, int64_t started) {
+#ifdef TG_LAYOUT_DATA
+    /* The supervisor timestamps each fork on return. Never shorten the
+     * wait when the start time is missing or the clock went backwards. */
+    (void)child;
+    int64_t now = tgc_mono_ms();
+    int64_t age = started > 0 && now >= started ? now - started : 0;
+    if (age < UI_SETTLE_MS) let_ui_settle((long)age, "the modded UI");
+#else
+    (void)started;
+    let_ui_settle(proc_age_ms(child), "the modded UI");
+#endif
 }
 
 long tgd_ui_settle_ms(void) { return UI_SETTLE_MS; }
@@ -312,7 +342,7 @@ static int is_zombie(pid_t pid) {
 /* The name of a program of the install, NULL for any other. */
 static const char *own_program(const char *exe) {
     char root[TGC_PATH_MAX];
-    P(root, TG_PATH_VENDOR_ROOT);
+    tgd_root_path(root, sizeof root);
     return strncmp(exe, root, strlen(root)) || exe[strlen(root)] != '/' ? NULL : strrchr(exe, '/') + 1;
 }
 static void stop_apps(void) {
@@ -359,12 +389,20 @@ static void stop_apps(void) {
     }
 }
 
-static void restore_stock(const char *why) {
+static int restore_stock(const char *why) {
     tgc_log('W', "tgd", "starting the stock UI (%s)", why);
+#ifdef TG_LAYOUT_DATA
+    int restored = g2_restore_checked(plat_service_state, plat_service);
+    if (restored != G2_HOME_READY)
+        tgc_log('E', "tgd", "stock UI recovery %s", restored == G2_HOME_DENIED ? "denied" : "unconfirmed");
+    return restored;
+#else
     plat_service(TG_INIT_UI_SERVICE, 1);
+    return 0;
+#endif
 }
 
-#ifndef TG_HOST
+#if !defined(TG_HOST) && !defined(TG_LAYOUT_DATA)
 /* Kill any dji_glasses still running after init stopped its service. */
 static void kill_leftover_ui(void) {
     DIR *d = opendir("/proc");
@@ -403,7 +441,12 @@ static long stock_ui_age_ms(void) {
         if (tgc_read(p, cmd, sizeof cmd) <= 0) continue;
         if (!strcmp(cmd, TG_PATH_UI_BINARY)) {
             long a = proc_age_ms((pid_t)atoi(e->d_name));
+#ifdef TG_LAYOUT_DATA
+            if (a < 0 || age >= 0) { age = -1; break; }  /* ambiguous Home */
+            age = a;
+#else
             if (a >= 0 && (age < 0 || a < age)) age = a;
+#endif
         }
     }
     closedir(d);
@@ -417,7 +460,6 @@ static long stock_ui_age_ms(void) {
  * started and, after that one has settled too, the stock UI back (half a minute of a dark or
  * changing screen). */
 static int stop_stock(int handover) {
-    char st[32];
     long age = stock_ui_age_ms();
 #ifdef TG_LIMIT_STOCK_UI_WAIT_S
     for (long t = 0; age < 0 && !handover; t += 200) {   /* a handover: there is none to wait for */
@@ -436,6 +478,17 @@ static int stop_stock(int handover) {
         }
     }
     if (stop_requested()) return 1;
+#ifdef TG_LAYOUT_DATA
+    /* Never stop an unobserved or still-settling Home. Recheck after the
+     * wait since init may have replaced the UI while we were settling. */
+    if (!g2_ui_ready()) return G2_UI_REFUSED;
+    if (!handover && stock_ui_age_ms() < UI_SETTLE_MS) return G2_UI_REFUSED;
+    if (stop_requested()) return 1;
+    int result = g2_stop_checked(handover, plat_service_state, plat_service);
+    if (result == G2_UI_STOPPED && stop_requested()) return G2_UI_RESTORE;
+    return result;
+#else
+    char st[32];
     plat_service(TG_INIT_UI_SERVICE, 0);
     for (int t = 0; t < TG_LIMIT_STOP_TIMEOUT_MS; t += 100) {
         plat_service_state(TG_INIT_UI_SERVICE, st, sizeof st);
@@ -447,22 +500,30 @@ static int stop_stock(int handover) {
     tgc_sleep_ms(500);
 #endif
     return 0;
+#endif
 }
 
-static pid_t spawn_ui(const char *preload, int expected) {
+static pid_t spawn_ui(const char *preload, int expected, const char *real) {
     char ui[TGC_PATH_MAX], exp[16];
     tgc_path(ui, sizeof ui, TG_PATH_UI_BINARY);
     snprintf(exp, sizeof exp, "%d", expected);
+#ifndef TG_LAYOUT_DATA
+    (void)real;
+#endif
     pid_t pid = fork();
     if (pid != 0) return pid;
     /* child: only async-signal-safe-ish calls until exec */
     signal(SIGTERM, SIG_DFL);
-    setenv("LD_PRELOAD", preload, 1);
     setenv("TG_EXPECT", exp, 1);
+#ifdef TG_LAYOUT_DATA
+    g2_exec(ui, preload, real);
+#else
+    setenv("LD_PRELOAD", preload, 1);
 #ifdef TG_FLAT_PREFIX
-    setenv("TG_CURRENT_DIR", TG_PATH_CURRENT, 1);   /* for mods built for these goggles' other layout */
+    setenv("TG_CURRENT_DIR", TG_PATH_CURRENT, 1);
 #endif
     execl(ui, "dji_glasses", "-g", "-f", (char *)NULL);
+#endif
     _exit(127);
 }
 
@@ -499,8 +560,12 @@ static int is_healthy(pid_t child, int expected, char *report, size_t n) {
     runf(p, sizeof p, TG_FILE_HEALTH);
     if (tgc_read(p, report, n) <= 0) { snprintf(report, n, "no report from the loader"); return 0; }
     report[strcspn(report, "\n")] = 0;
+#ifdef TG_LAYOUT_DATA
+    return g2_health_ok(report, child, expected);
+#else
     return field(report, "pid") == child && field(report, "loaded") == expected &&
            field(report, "expected") == expected;
+#endif
 }
 
 /* How long a crashed UI may take to end: 4.8 s on the goggles (measured). */
@@ -656,7 +721,7 @@ static int new_tgd_refuses(const char *version_dir, char *why, size_t n) {
  * during the session doesn't change what a respawn loads), and the core processes of that version. */
 static char *load_version(const idx_t *x, int *expected, tgd_cores *cores, char *real, int *pin) {
     char cur[TGC_PATH_MAX];
-    tgc_path(cur, sizeof cur, TG_PATH_CURRENT);
+    tgd_current_path(cur, sizeof cur);
     if (!realpath(cur, real)) return NULL;
     char dir[96];
     idx_dirname(x, dir, sizeof dir);
@@ -678,14 +743,54 @@ static char *load_version(const idx_t *x, int *expected, tgd_cores *cores, char 
 
 static int g_ui_taken;   /* the stock UI was stopped for a modded one */
 
+#ifdef TG_LAYOUT_DATA
+/* Loading the preloads alone misses standalone programs such as the viewer.
+ * Check a single published version, including files used after the UI starts. */
+static int check_data_version(const idx_t *x, char *err, size_t n) {
+    char name[96], target[128], root[TGC_PATH_MAX], base[PATH_MAX], path[PATH_MAX], real[PATH_MAX];
+    struct stat st;
+    idx_dirname(x, name, sizeof name);
+    tgd_root_path(root, sizeof root);
+    if (tgd_current_dir(target, sizeof target) < 0 || strcmp(target, name) ||
+        lstat(root, &st) || !S_ISDIR(st.st_mode) || !realpath(root, base)) {
+        snprintf(err, n, "unexpected current version");
+        return -1;
+    }
+    for (int i = -1; i < x->nfiles; i++) {
+        const idx_file *f = i < 0 ? NULL : &x->files[i];
+        const char *rel = f ? f->path : TG_FILE_INDEX;
+        int len = snprintf(path, sizeof path, "%s/%s/%s", base, name, rel);
+        if (len < 0 || (size_t)len >= sizeof path || !realpath(path, real) || strcmp(path, real) ||
+            lstat(path, &st) || !S_ISREG(st.st_mode) ||
+            (f && (f->mode & 0111) && (!(st.st_mode & 0111) || access(path, X_OK)))) {
+            snprintf(err, n, "missing, linked or unusable: %s", rel);
+            return -1;
+        }
+        if (!f) continue;
+        char hex[65];
+        long long size;
+        if (st.st_size != f->size || tgc_sha256_file(path, hex, &size) || size != f->size || strcmp(hex, f->sha)) {
+            snprintf(err, n, "hash or size mismatch: %s", rel);
+            return -1;
+        }
+    }
+    return 0;
+}
+#endif
+
 static int session(int boot, int detach, int handover) {
+    if (boot && tgd_layout_data()) return 0;  /* even a stale marker must leave the stock UI alone */
     const char *mode = boot ? "boot" : "start";
     char p[TGC_PATH_MAX], err[300];
 
+#ifdef TG_LAYOUT_DATA
+    /* A detached caller otherwise gets an acknowledgement before the UI check. */
+    if (detach && !g2_ui_ready()) return tgd_fail("G2 UI permission check failed before startup");
+#endif
     if (detach && daemonize() < 0) return tgd_fail("cannot detach: %s", strerror(errno));
     int admission = tgd_lock_vendor(LOCK_SH | (boot ? LOCK_NB : 0));
     if (boot && admission < 0) { tgc_log('W', "tgd", "boot: install lock unavailable, leaving stock UI"); return 0; }
-    if (admission < 0) return tgd_fail("cannot lock /vendor for session admission: %s", strerror(errno));
+    if (admission < 0) return tgd_fail("cannot lock %s for session admission: %s", tgd_root_contract(), strerror(errno));
     signal(SIGTERM, on_term);
     signal(SIGINT, on_term);
     signal(SIGPIPE, SIG_IGN);
@@ -694,6 +799,7 @@ static int session(int boot, int detach, int handover) {
      * were consumed by this boot's upgrade_test, so "leave it" is not an
      * option. Boot start retries when the boot was not ours or failed early;
      * it stops when boot start is off or the ladder is used up. */
+#ifndef TG_LAYOUT_DATA
     if (boot) {
         /* the domain proves init's handoff; the uptime is what the bypass-key
          * instruction (hold BACK until ...) has to cover */
@@ -709,8 +815,9 @@ static int session(int boot, int detach, int handover) {
         }
         tgc_log('I', "tgd", "boot: started in %s, %s s after power-on", ctx[0] ? ctx : "unknown domain", up);
     }
+#endif
     statef(p, sizeof p, TG_FILE_ARMED);
-    int armed = tgc_never_to_off() == 0 && tgc_exists(p);
+    int armed = !tgd_layout_data() && tgc_never_to_off() == 0 && tgc_exists(p);
     if (boot && !armed) {
         boot_trigger_remove();
         return 0;
@@ -737,7 +844,13 @@ static int session(int boot, int detach, int handover) {
         tgc_log('E', "tgd", "%s: index: %s", mode, err);
         return boot ? 0 : tgd_fail("index: %s", err);
     }
-    if (boot && !x.rc[0]) {
+#ifdef TG_LAYOUT_DATA
+    if (check_data_version(&x, err, sizeof err) < 0) {
+        idx_free(&x);
+        return tgd_fail("start: %s", err);
+    }
+#endif
+    if (boot && !tgd_layout_data() && !x.rc[0]) {
         idx_free(&x);
         tgc_log('I', "tgd", "boot: current version has no boot rc, leaving stock UI");
         if (tgd_arm(0, err, sizeof err) < 0) tgc_log('W', "tgd", "boot: %s", err);
@@ -791,7 +904,12 @@ static int session(int boot, int detach, int handover) {
             return 0;
         }
 
-        if (plat_key_bypass(TG_BYPASS_KEY_CODE, BYPASS_POLL_MS)) {
+#ifdef TG_LAYOUT_DATA
+        int bypass = TG_G2_KEY_BUTTON_CODE;
+#else
+        int bypass = TG_BYPASS_KEY_CODE;
+#endif
+        if (plat_key_bypass(bypass, BYPASS_POLL_MS)) {
             tgc_log('I', "tgd", "boot: bypass key used, stock UI");
             set_last_boot("bypassed: BACK at power-on");
             boot_trigger_ensure();    /* one boot only: the next one starts us */
@@ -857,6 +975,16 @@ static int session(int boot, int detach, int handover) {
     tgc_log('I', "tgd", "%s: starting dji_glasses with %d module(s)", mode, expected);
     int kept = stop_stock(handover);
     if (kept) {
+#ifdef TG_LAYOUT_DATA
+        if (kept < 0) {
+            /* A failed handover is restored once by cmd_session. */
+            if (!handover && kept == G2_UI_RESTORE) restore_stock("unconfirmed UI stop");
+            close(pin);
+            free(preload);
+            close(lock);
+            return tgd_fail("G2 UI takeover %s", kept == G2_UI_RESTORE ? "unconfirmed" : "refused");
+        }
+#endif
         /* stopped before anything was taken over: the stock UI simply stays */
         runf(p, sizeof p, TG_FILE_STOP_REQ);
         unlink(p);
@@ -869,6 +997,7 @@ static int session(int boot, int detach, int handover) {
             set_last_boot(kept > 0 ? "stopped before the start" : "skipped: the stock UI did not start");
         }
         if (boot && !g_term) usb_mode_start();   /* the USB mode does not depend on the mods */
+        close(pin);
         free(preload);
         close(lock);
         return 0;
@@ -884,7 +1013,7 @@ static int session(int boot, int detach, int handover) {
      * then no longer pauses boot start, but each boot runs long enough to turn tinkerglass off. */
     int attempt = boot;
     g_ui_taken = 1;
-    pid_t child = spawn_ui(preload, expected);
+    pid_t child = spawn_ui(preload, expected, real);
     started = tgc_mono_ms();
     write_session(mode, self, child, tgc_now_ms(), 0, real);
     cores_poll(&cores);    /* hub and link after the UI: they never delay the UI's start */
@@ -911,7 +1040,7 @@ static int session(int boot, int detach, int handover) {
             cores_term_link(&cores);  /* no app starts from a host from here on */
             stop_apps();       /* before the hub (they are its clients) and the UI */
             cores_term(&cores);    /* the hub stops its hardware while the UI is handed back */
-            if (!g_term && !power) let_ui_settle(proc_age_ms(child), "the modded UI");
+            if (!g_term && !power) settle_child(child, started);
             /* A host's request before the health check is not a failed start (someone is in
              * control); init's SIGTERM then still counts as one. */
             if (attempt && !g_term) boot_ok("ok (stopped from a host)");
@@ -919,7 +1048,7 @@ static int session(int boot, int detach, int handover) {
              * above; the UI stays and takes the shutdown like the stock one. */
             if (power && (power_off ? tgd_power_off() : tgd_power_reboot()) == 0) break;
             kill_child(child);
-            restore_stock("session stopped");
+            if (restore_stock("session stopped") != 0) rc = 1;
             break;
         }
         /* switch (a host installed a new version while this session ran): the new version's
@@ -934,6 +1063,13 @@ static int session(int boot, int detach, int handover) {
         }
         if (selecting >= 0) {
             unlink(p);
+#ifdef TG_LAYOUT_DATA
+            if (!g2_ui_ready()) {
+                tgc_log('E', "tgd", "switch: G2 UI check failed, keeping the current session");
+                close(selecting);
+                continue;
+            }
+#endif
             idx_t nx;
             char nreal[PATH_MAX], cur[TGC_PATH_MAX];
             int nexp = 0, npin = -1;
@@ -941,7 +1077,7 @@ static int session(int boot, int detach, int handover) {
             char *npre = NULL;
             /* A version with its own tgd is that tgd's to load: its SDK or index may be ones
              * this one refuses. Decided once, so a later read error cannot change it. */
-            tgc_path(cur, sizeof cur, TG_PATH_CURRENT);
+            tgd_current_path(cur, sizeof cur);
             int hand = realpath(cur, nreal) && tgd_changes(nreal);
             if (hand) {
                 /* keeps a later commit from pruning the version before the exec */
@@ -951,10 +1087,18 @@ static int session(int boot, int detach, int handover) {
                 if (npin < 0) snprintf(err, sizeof err, "cannot open index");
                 else if (new_tgd_refuses(nreal, err, sizeof err)) { close(npin); npin = -1; }
             } else if (tgd_load_current(&nx, err, sizeof err) == 0) {
+#ifdef TG_LAYOUT_DATA
+                if (check_data_version(&nx, err, sizeof err) < 0) {
+                    tgc_log('E', "tgd", "switch: %s, keeping the current session", err);
+                    idx_free(&nx);
+                    close(selecting);
+                    continue;
+                }
+#endif
                 char terr[300] = "";
                 if (tgd_tree_ensure(&nx, terr, sizeof terr) != 0) tgc_log('W', "tgd", "%s: %s", mode, terr);
                 npre = load_version(&nx, &nexp, &ncores, nreal, &npin);
-                if (!npre) snprintf(err, sizeof err, "cannot resolve %s", TG_PATH_CURRENT);
+                if (!npre) snprintf(err, sizeof err, "cannot resolve %s", tgd_current_contract());
                 idx_free(&nx);
             }
             close(selecting);
@@ -963,7 +1107,7 @@ static int session(int boot, int detach, int handover) {
                 continue;
             }
             tgc_log('I', "tgd", "%s: switching to %s", mode, strrchr(nreal, '/') + 1);
-            let_ui_settle(proc_age_ms(child), "the modded UI");
+            settle_child(child, started);
             cores_term_link(&cores);
             stop_apps();
             cores_term(&cores);
@@ -1003,7 +1147,7 @@ static int session(int boot, int detach, int handover) {
             clear_child_files();
             crashes = 0;
             window_start = tgc_mono_ms();
-            child = spawn_ui(preload, expected);
+            child = spawn_ui(preload, expected, real);
             started = tgc_mono_ms();
             healthy = 0;
             write_session(mode, self, child, tgc_now_ms(), 0, real);
@@ -1014,13 +1158,19 @@ static int session(int boot, int detach, int handover) {
         runf(p, sizeof p, TG_FILE_RELOAD_REQ);
         if (tgc_exists(p)) {
             unlink(p);
+#ifdef TG_LAYOUT_DATA
+            if (!g2_ui_ready()) {
+                tgc_log('E', "tgd", "reload: G2 UI check failed, keeping the current session");
+                continue;
+            }
+#endif
             tgc_log('I', "tgd", "%s: reloading the UI (settings changed)", mode);
-            let_ui_settle(proc_age_ms(child), "the modded UI");
+            settle_child(child, started);
             stop_apps();
             kill_child(child);
             take_after(&after, mode);   /* the console hands its apps on before it asks for the reload */
             clear_child_files();
-            child = spawn_ui(preload, expected);
+            child = spawn_ui(preload, expected, real);
             started = tgc_mono_ms();
             healthy = 0;
             write_session(mode, self, child, tgc_now_ms(), 0, real);
@@ -1053,7 +1203,7 @@ static int session(int boot, int detach, int handover) {
                 tgc_sleep_ms((int)RESPAWN_MS);
             }
             clear_child_files();
-            child = spawn_ui(preload, expected);
+            child = spawn_ui(preload, expected, real);
             started = tgc_mono_ms();
             healthy = 0;
             write_session(mode, self, child, tgc_now_ms(), 0, real);
@@ -1102,7 +1252,13 @@ int cmd_check(void) {
     idx_t x;
     char err[300], cur[TGC_PATH_MAX], real[PATH_MAX], dir[96], f[PATH_MAX];
     if (tgd_load_current(&x, err, sizeof err) < 0) return tgd_fail("check: index: %s", err);
-    tgc_path(cur, sizeof cur, TG_PATH_CURRENT);
+#ifdef TG_LAYOUT_DATA
+    if (check_data_version(&x, err, sizeof err) < 0) {
+        idx_free(&x);
+        return tgd_fail("check: %s", err);
+    }
+#endif
+    tgd_current_path(cur, sizeof cur);
     idx_dirname(&x, dir, sizeof dir);
     int rc = 0;
     if (!realpath(cur, real) || strcmp(dir, strrchr(real, '/') + 1)) rc = tgd_fail("check: cannot resolve %s", TG_PATH_CURRENT);

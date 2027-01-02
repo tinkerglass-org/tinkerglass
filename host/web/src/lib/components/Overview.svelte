@@ -28,12 +28,12 @@
   let marketplace = $state<InstalledMods | null>(null);
   let marketplaceError = $state("");
   $effect(() => {
-    const g = app.g, dir = installedDir;
+    const g = app.g, dir = installedDir, fw = app.fw;
     marketplace = null;
     marketplaceError = "";
     if (!g || !dir) return;
     let active = true;
-    const read = readInstalledMods(g);
+    const read = readInstalledMods(g, fw);
     read.then((snapshot) => { if (active) marketplace = snapshot; },
       (error) => { if (active) marketplaceError = error instanceof Error ? error.message : String(error); });
     return () => { active = false; };

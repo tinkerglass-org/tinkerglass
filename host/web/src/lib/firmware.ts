@@ -1,7 +1,8 @@
 // The firmware warning: shown on every page while connected goggles run a firmware other than
 // the tested one (untested, or not known at all) or an older supported one, however the connection
 // came about.
-import { firmwareListText, oldFirmwareNote, platformName, type FirmwareInfo } from "#core/contract.ts";
+import { firmwareListText, g2Root, oldFirmwareNote, platformName, type FirmwareInfo } from "#core/contract.ts";
+import { platformUnsupported } from "#core/selinux.ts";
 
 export interface FirmwareWarning {
   kind: "untested" | "old";
@@ -18,6 +19,11 @@ function firmwareSupportedText(fw: FirmwareInfo): string {
 
 export function firmwareWarning(fw: FirmwareInfo | null, connected: boolean): FirmwareWarning | null {
   if (!connected || !fw) return null;
+  if (fw.platform === g2Root.platform && !fw.platformSupported) {
+    const name = platformName(fw.platform);
+    return { kind: "untested", title: name + (fw.version ? ` build ${fw.version}` : "") + " is not supported",
+      body: platformUnsupported(fw) };
+  }
   const old = oldFirmwareNote(fw);
   if (old) return { kind: "old", title: `New tinkerglass updates will focus on firmware ${fw.latest}`, body: old };
   if (fw.status === "supported") return null;
