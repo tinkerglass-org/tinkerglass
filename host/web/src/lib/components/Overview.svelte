@@ -19,6 +19,7 @@
   import Logs from "./Logs.svelte";
   import SystemStats from "./SystemStats.svelte";
   import Clock from "./Clock.svelte";
+  import Battery from "./Battery.svelte";
   import NetworkSettings from "./NetworkSettings.svelte";
   import { NETWORK_ID } from "#core/network-settings.ts";
   import ModCard from "./ModCard.svelte";
@@ -128,11 +129,12 @@
       <div>
         <h2 aria-live="polite">{titles[phase]}</h2>
         <p class="facts">
-          {@render fact(`tinkerglass ${s?.version ?? ""}`)}
-          {@render fact(`Firmware ${app.fw?.version ?? "unknown"}${fwOk ? "" : ", not tested"}`, !fwOk)}
+          {#if s?.version}{@render fact(`v${s.version.split("-")[0]}`, false, `tinkerglass ${s.version}, firmware ${app.fw?.version ?? "unknown"}`)}{/if}
+          <span title={app.link ? "Connected over the control link: the RPC of core.link" : "Connected over ADB: the control link is not running"}>
+            <Icon name="plug" size={15} />{app.link ? "core.link" : "ADB"}</span>
           {#if s?.battery}
-            {@const b = s.battery}
-            {@render fact(`Battery ${b.soc}%${b.charging ? ", charging" : ""}`, b.soc <= 15 && !b.charging, `The goggles' own battery, ${(b.temp_c10 / 10).toFixed(1)} °C`)}
+            <Battery soc={s.battery.soc} charging={s.battery.charging} celsius={s.battery.temp_c10 / 10} />
+            <span title="The goggles' own temperature, as the battery measures it"><Icon name="thermometer" size={15} />{(s.battery.temp_c10 / 10).toFixed(1)} °C</span>
           {/if}
           {#if sd}
             {@const low = sd.freeKb < sd.totalKb * 0.05}
@@ -334,6 +336,8 @@
       {:else if view === "info"}
         <section class="card tab-card" aria-labelledby="tab-title">
           <header><h2 id="tab-title">Info</h2><p class="muted">What the goggles are doing, and what to check when something doesn't work</p></header>
+          <SettingRow title="tinkerglass" description={s?.version ?? "unknown"} />
+          <SettingRow title="Firmware" description="{app.fw?.version ?? "unknown"}{fwOk ? "" : ", not tested"}" />
           <SystemStats {info} />
           <SettingRow title="Diagnostics" description="Collects logs and looks for other mod tools, to find out why something doesn't work. It changes nothing on the goggles.">
             <a class="btn" href={resolve("/app/diagnostics")}><Icon name="stethoscope" size={16} /> Open Diagnostics</a>
