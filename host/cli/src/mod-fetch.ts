@@ -4,12 +4,13 @@ import { modSource } from "../../core/src/mod/source.ts";
 import { compareModCounts, listKnownMods, proxiedTrust } from "../../core/src/mod/proxy.ts";
 import { isTrusted, matchesTrust, type TrustFilter } from "../../core/src/mod/trust.ts";
 import { serveProxy } from "../../proxy/src/server.ts";
+import proxyContract from "../../../contract/mod-proxy.json" with { type: "json" };
 import { Option } from "commander";
 import { modReader, modSelection, modSourceOptions, modVariantOptions, type ModSourceOpts, type ModVariantOpts } from "./mod-reader.ts";
 import { proxyDirOptions, proxyOptions, type ProxyOpts } from "./proxy-options.ts";
 import { act, INSTALLED, mod, ROOT } from "./registry.ts";
 
-const list = mod.command("list").description("list trusted marketplace mods: built in the tinkerglass-org organization or trusted by maintainers")
+const list = mod.command("list").description(`list trusted marketplace mods: built in the tinkerglass-org organization or trusted by maintainers; without --mod-proxy, lists the local proxy cache (the public marketplace: ${proxyContract.public_url})`)
   .option("--all", "include every known release, not only the newest of each mod")
   .addOption(new Option("--sort <by>", "order by popularity").choices(["downloads", "stars"]))
   .addOption(new Option("--trust <role>", "only mods with a verified attestation of this role").choices(["provenance", "org", "maintainer"]));
@@ -23,7 +24,8 @@ list.action(act<ModSourceOpts & ProxyOpts & { all?: boolean; sort?: "downloads" 
   try {
     if (proxy) await proxy.proxy.refresh();
     const proxyUrl = proxy ? proxy.url : String(url);
-    const verified = await Promise.all((await listKnownMods(proxyUrl, !!opts.all)).map(async (mod) =>
+    const known = await listKnownMods(proxyUrl, !!opts.all);
+    const verified = await Promise.all(known.map(async (mod) =>
       ({ mod, trust: await proxiedTrust(proxyUrl, mod) })));
     const mods = verified.flatMap(({ mod, trust }) =>
       trust && (opts.allowUntrusted || isTrusted(trust)) && matchesTrust(trust, trustFilter) ? [{ ...mod, trust }] : []);
@@ -31,7 +33,10 @@ list.action(act<ModSourceOpts & ProxyOpts & { all?: boolean; sort?: "downloads" 
       a.name.localeCompare(b.name) || a.source.url.localeCompare(b.source.url));
     const lines = mods.map((mod) =>
       `${mod.id} ${mod.version} ${mod.source.url} ${mod.tag} sha256:${mod.sha256} downloads=${mod.downloads} stars=${mod.stars ?? "unknown"} trust=${(["org", "maintainer", "provenance"] as const).filter((role) => mod.trust[role]).join(",") || "none"}${mod.yanked !== undefined ? ` (yanked${mod.yanked ? `: ${mod.yanked}` : ""})` : ""}`);
-    out(lines.join("\n") || "no mods available", { ok: true, mods });
+    const empty = proxy && known.length === 0
+      ? `no mods available: the local mod proxy cache is empty\nhint: use --mod-proxy=${proxyContract.public_url} for the public marketplace, or add mods to the local cache with tg mod fetch <repository URL>`
+      : "no mods available";
+    out(lines.join("\n") || empty, { ok: true, mods });
   } finally { await proxy?.close(); }
 }));
 

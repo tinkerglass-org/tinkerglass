@@ -16,6 +16,7 @@ import { githubModSource } from "../../core/src/mod/source.ts";
 import { githubMaintainers, TRUST_POLICY } from "../../core/src/mod/trust.ts";
 import { composeMods } from "../../core/src/mod/compose.ts";
 import { makePlan } from "../../core/src/plan.ts";
+import proxyContract from "../../../contract/mod-proxy.json" with { type: "json" };
 import { main } from "../src/cli.ts";
 import { modReader, updateReader } from "../src/mod-reader.ts";
 import { createProxy } from "../../proxy/src/proxy.ts";
@@ -111,6 +112,20 @@ globalThis.fetch = async (input) => {
     const invalid = spawnSync(process.execPath, [...args, "--proxy-dir=cache"], { cwd: root, env, encoding: "utf8" });
     assert.equal(invalid.status, 1);
     assert.match(JSON.parse(invalid.stdout).error, /cannot be used with option/);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("mod list hints at the public marketplace when the local cache is empty", () => {
+  const dir = mkdtempSync(join(tmpdir(), "tg-mod-list-empty-"));
+  try {
+    const root = fileURLToPath(new URL("../../..", import.meta.url));
+    const args = [join(root, "host/cli/src/main.ts"), "mod", "list", `--proxy-dir=${join(dir, "cache")}`];
+    const text = execFileSync(process.execPath, args, { cwd: root, encoding: "utf8" });
+    assert.match(text, /^no mods available: the local mod proxy cache is empty$/m);
+    assert.ok(text.includes(`--mod-proxy=${proxyContract.public_url}`), text);
+    assert.match(text, /tg mod fetch/);
+    const json = JSON.parse(execFileSync(process.execPath, [...args, "--json"], { cwd: root, encoding: "utf8" }));
+    assert.deepEqual(json, { ok: true, mods: [] });
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 

@@ -730,10 +730,11 @@ bundleOptions(dev.command("permissive"))
     "via core.link; Goggles N3: the goggles' own policy patched with setenforce, loaded by init), " +
     "off = back to enforcing (Goggles N3: restores the stock policy), status = what the goggles say",
   )
+  .option("--adb", "use ADB (always; accepted for consistency with other device commands)")
   .addOption(serialOption())
   .option("--verbose", "show every step")
   .addArgument(new Argument("<mode>").choices(["on", "off", "status"]).argOptional())
-  .action(act<BundleOpts & { serial?: string; verbose?: boolean }>(reading(async (r) => {
+  .action(act<DeviceOpts & BundleOpts>(reading(async (r) => {
     const mode = r.args[0] ?? "status";
     const dev = await connectDevice(r.opts.serial);
     const fw = deviceFirmware(dev);

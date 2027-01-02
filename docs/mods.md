@@ -351,6 +351,8 @@ report how to add it. Adding an eligible repository fetches its latest release a
 sole compatible, verified variant per mod. When several variants qualify, select one in the catalog.
 The untrusted-mod Developer setting also applies when adding a repository.
 `tg mod list` refreshes and lists the local proxy's catalog, including variant digests; `--all` includes cached older releases.
+When that local cache is empty it says so and points to the public marketplace:
+`--mod-proxy=https://api.tinkerglass.org` lists it, and `tg mod fetch <URL>` adds a mod to the local cache.
 Use `--mod-proxy=<url>` for a running
 proxy, or `--proxy-dir` and `--proxy-config` for a different local cache and configuration. Sort
 the list with `--sort=downloads` or `--sort=stars`.

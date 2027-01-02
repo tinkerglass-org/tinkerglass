@@ -112,10 +112,14 @@ test("permissive lives under tg dev permissive with on/off/status and bundle opt
   assert.equal((await runCli("permissive")).code, 2);
   const help = await runCli("dev", "permissive", "--help");
   assert.equal(help.code, 0);
-  for (const token of ["on", "off", "status", "--serial", "--bundle", "--pr"]) {
+  for (const token of ["on", "off", "status", "--adb", "--serial", "--bundle", "--pr"]) {
     assert.ok(help.text.includes(token), `missing ${token} in:\n${help.text}`);
   }
   assert.equal((await runCli("dev", "permissive", "bogus")).code, 1);
+  const withAdb = await runCli("dev", "permissive", "--adb", "bogus");
+  assert.equal(withAdb.code, 1);
+  assert.match(withAdb.text, /Allowed choices are on, off, status/);
+  assert.doesNotMatch(withAdb.text, /unknown option '--adb'/);
 });
 
 test("a failed `adb devices` is an error, not an empty list", { skip: process.platform === "win32" }, () => {
