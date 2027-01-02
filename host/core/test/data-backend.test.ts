@@ -315,7 +315,7 @@ test("an unhealthy update reverts to the previous version and starts it again", 
   assert.equal(link.startCalls, 2, "started once on the install and once after the rollback");
 });
 
-test("start, reload and boot modes delegate to the link; a firmware without boot start refuses on", async () => {
+test("start, reload, stop and boot modes delegate to the link; a firmware without boot start refuses on", async () => {
   const { link, g } = goggles();
   link.state = { ...emptyStatus(), installed: true, version: "0.5.0", dir: "v0.5.0-12345678", mods: [], boot_start_installed: false };
   const logs: string[] = [];
@@ -329,6 +329,10 @@ test("start, reload and boot modes delegate to the link; a firmware without boot
   assert.equal(s.ok, true);
   assert.equal(link.startCalls, 2);
   const o = { log: (s: string) => logs.push(s) };
+  assert.equal(link.state.session.running, true);
+  assert.equal(await G2_BACKEND.stop(g, o), "stopped");
+  assert.equal(link.state.session.running, false);
+  assert.equal(link.startCalls, 2);
   await assert.rejects(G2_BACKEND.setBootMode(g, "on", o), /Manual launch only/);
   await G2_BACKEND.setBootMode(g, "off", o);
   assert.deepEqual(link.boots, [2]);

@@ -11,7 +11,7 @@ const message = (e: unknown) => e instanceof Error ? e.message : String(e);
 
 const PARTS = { usbMode: false, rollback: true, kind: "data" } as const;
 
-type SharedOps = Pick<Backend, "install" | "start" | "reload" | "setClock" | "setBootMode">;
+type SharedOps = Pick<Backend, "install" | "start" | "stop" | "reload" | "setClock" | "setBootMode">;
 
 export const dataBackend = (fw: FirmwareInfo, ops: SharedOps): Backend => {
   const name = platformName(fw.platform);
@@ -51,6 +51,7 @@ export const dataBackend = (fw: FirmwareInfo, ops: SharedOps): Backend => {
     },
 
     start: ops.start,
+    stop: ops.stop,
     reload: ops.reload,
     setClock: ops.setClock,
 
