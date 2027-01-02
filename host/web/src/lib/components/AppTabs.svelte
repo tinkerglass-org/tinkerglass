@@ -1,7 +1,7 @@
 <script lang="ts" module>
   import { app } from "#web/app.svelte.ts";
-  /** The app's places take over the site's header while goggles with tinkerglass are connected; not before an update they
-   *  need first (UpdateRequired). */
+  /** Mods is where they are installed while goggles with tinkerglass are connected, the public list otherwise; also before an
+   *  update they need first (UpdateRequired). */
   export const showsTabs = (): boolean => !!app.status?.installed &&
     (["marketplace", "install", "working"].includes(app.screen) || app.screen === "overview" && !app.outdated);
 </script>
@@ -11,9 +11,11 @@
   import { draft } from "#web/mod-draft.svelte.ts";
   import Icon from "./Icon.svelte";
 
-  let { running = false, inApp = true }: { running?: boolean; /** one of the two places is open */ inApp?: boolean } = $props();
-  const working = $derived(app.screen === "working");
-  const atMods = $derived(app.screen !== "overview");
+  let { running = false, inApp = false, inCatalog = false }: { running?: boolean; /** the app is open */ inApp?: boolean;
+    /** the public list or a mod's page is open */ inCatalog?: boolean } = $props();
+  const connected = $derived(showsTabs());
+  const working = $derived(connected && app.screen === "working");
+  const atMods = $derived(connected && app.screen !== "overview");
   const changes = $derived(draft.fits(app.status) ? draft.count : null);
 </script>
 
@@ -25,8 +27,9 @@
 {/snippet}
 
 <div class="places">
-  {@render place(resolve("/app"), "goggles", "My goggles", inApp && !atMods, working)}
-  {@render place(resolve("/app/install"), "grid", "Mods", inApp && atMods, working || !atMods && !!app.occupied)}
+  <!-- from another page the way back to a running operation stays open -->
+  {@render place(resolve("/app"), "goggles", "My goggles", inApp && !atMods, working && inApp)}
+  {@render place(connected ? resolve("/app/install") : resolve("/mods"), "grid", "Mods", inCatalog || inApp && atMods, working || connected && !atMods && !!app.occupied)}
 </div>
 
 <style>

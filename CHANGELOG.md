@@ -17,6 +17,8 @@ Newest first.
 
 ### Changed
 
+- The website has a new start page with the marketplace on it, and one top bar on every page: My goggles and Mods stay in
+  place whether goggles are connected or not. The theme switch moved to the footer.
 - Every install is permanent, for users and developers alike: temporary installs into RAM are gone.
   The web app's "Try until restart" is gone, `tg install --temporary` and `tg dev push --undo` are
   removed, and `tg dev push` installs permanently through the same review, question and install as

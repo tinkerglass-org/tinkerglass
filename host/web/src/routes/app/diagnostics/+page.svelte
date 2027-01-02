@@ -4,10 +4,10 @@
   import Diagnostics from "#web/components/Diagnostics.svelte";
   import FirmwareDialog from "#web/components/FirmwareDialog.svelte";
   import RiskDialog from "#web/components/RiskDialog.svelte";
+  import { isIos } from "#web/ios.ts";
 
-  const ua = typeof navigator !== "undefined" ? navigator.userAgent : "";
   const webusb = typeof navigator !== "undefined" && "usb" in navigator && window.isSecureContext;
-  const ios = /iPhone|iPad|iPod/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1);
+  const ios = isIos();
   const connected = $derived(!!app.dev || (!!app.g && !app.g.link.lost));
 
   const demo = import.meta.env.DEV && typeof location !== "undefined" && location.search.includes("demo=");

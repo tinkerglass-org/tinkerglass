@@ -57,6 +57,7 @@
   // the app's state is in this bundle anyway (UpdateNotice); the header shows whether the mods run
   const onApp = $derived(!!(here("/app/") || here("/app/install/")));
   const tabs = $derived((onApp || inApp) && showsTabs());
+  const onCatalog = $derived(!!here("/mods/") || page.url.pathname.includes("/mod/"));
   const running = $derived(connection.connected && app.running && !app.lost);
   // in the app the page scrolls by itself, not the window, which SvelteKit puts back to the top
   let main: HTMLElement;
@@ -80,25 +81,29 @@
   {/if}
 </svelte:head>
 
-{#snippet themeButton()}
+{#snippet mark()}
+  <!-- the two-lens mark of docs/images/mark.svg, in the theme's colours -->
+  <svg viewBox="66 132 380 248" width="42" height="28" aria-hidden="true" fill="none" stroke="var(--accent)" stroke-width="40"><circle cx="190" cy="256" r="104" /><circle cx="190" cy="256" r="38" fill="var(--accent)" stroke="none" /><circle cx="322" cy="256" r="104" opacity="0.45" /></svg>
+{/snippet}
+
+{#snippet themeButton(named = false)}
   <button
     type="button"
-    class="theme-btn ghost"
+    class={named ? "theme-named" : "theme-btn ghost"}
     onclick={() => theme.cycle()}
     aria-label={`Theme: ${themeLabel(theme.mode)} (switch to ${themeLabel(nextThemeMode(theme.mode))})`}
     title={`Theme: ${themeLabel(theme.mode)} (switch to ${themeLabel(nextThemeMode(theme.mode))})`}
   >
     <Icon name={theme.mode === "light" ? "sun" : theme.mode === "dark" ? "moon" : "contrast"} size={18} />
+    {#if named}Theme: {themeLabel(theme.mode)}{/if}
   </button>
 {/snippet}
 
 <div class="banners" bind:offsetHeight={banners}>
   {#if inApp}
     <header class="bar">
-      <nav class="row" aria-label="Pages">
-        {#if tabs}<AppTabs {running} inApp={onApp} />
-        {:else}<a class="home" href={resolve("/app")} aria-current={here("/app/") || here("/app/install/")}><Icon name="goggles" size={18} /> Goggles
-          {#if running}<span class="dot live" title="tinkerglass is running"></span><span class="sr">(tinkerglass is running)</span>{/if}</a>{/if}
+      <nav class="row" aria-label="Pages" data-connected={tabs || undefined}>
+        <AppTabs {running} inApp={onApp} inCatalog={onCatalog} />
         <a href={resolve("/app/settings")} aria-current={here("/app/settings/")}><Icon name="settings" size={18} /> Settings</a>
       </nav>
       <div class="tools">
@@ -146,26 +151,17 @@
 </div>
 
 {#if !inApp}<header class="top">
-  <div class="wrap top-in">
+  <div class="wrap top-in" class:tight={showsTabs()}>
     <a class="brand" href={resolve("/")}>
-      <!-- the two-lens mark of docs/images/mark.svg, in the theme's colours -->
-      <svg viewBox="66 132 380 248" width="46" height="30" aria-hidden="true"><defs><linearGradient id="brand" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="var(--accent)"/><stop offset="1" stop-color="var(--accent-2)"/></linearGradient></defs><circle cx="190" cy="256" r="104" fill="none" stroke="url(#brand)" stroke-width="40"/><circle cx="190" cy="256" r="38" fill="var(--accent)"/><circle cx="322" cy="256" r="104" fill="none" stroke="url(#brand)" stroke-width="40" opacity="0.45"/></svg>
+      {@render mark()}
       tinkerglass
     </a>
-    {#if tabs}<nav aria-label="App"><AppTabs {running} /></nav>{:else}
-    <!-- the app is the centrepiece: always in the middle, the same on every page; it is lit
-         while you are in it, and a green dot on its corner says the mods run (the dot is out of
-         the layout flow, so the header never changes size or moves) -->
-    <a class="app" href={resolve("/app")} aria-current={here("/app/") || here("/app/install/")}>
-      <Icon name={connection.connected ? "monitor" : "plug"} size={18} /> App
-      {#if running}<span class="dot live" title="tinkerglass is running"></span><span class="sr">(tinkerglass is running)</span>{/if}
-    </a>
-    {/if}
-    <nav class="row">
-      <!-- the public list: in the app, Mods is the place where they are installed -->
-      {#if !tabs}<a href={resolve("/mods")} aria-current={here("/mods/")}>Mods</a>{/if}
-      <a class={tabs ? "hide-s" : "hide-xs"} href={resolve("/about")} aria-current={here("/about/")}>About</a>
-      {@render themeButton()}
+    <nav aria-label="App" data-connected={tabs || undefined}><AppTabs {running} inApp={onApp} inCatalog={onCatalog} /></nav>
+    <nav class="row site" aria-label="Site">
+      <a class="hide-s" href={resolve("/about")} aria-current={here("/about/")}>About</a>
+      {#each [["discord", "Discord", DISCORD_URL], ["github", "GitHub", REPO_URL]] as const as [icon, label, url] (icon)}
+        <a class="theme-btn out" href={url} aria-label={label} title={label}><Icon name={icon} size={20} /></a>
+      {/each}
     </nav>
   </div>
 </header>{/if}
@@ -174,39 +170,39 @@
 
 <footer>
   <div class="wrap foot">
-    <div class="cols">
-      <div class="col">
-        <h3>tinkerglass</h3>
-        <ul>
-          <li><a href={resolve("/app")}>App</a></li>
-          <li><a href="{resolve("/")}#desktop">Desktop app <span class="muted">· Also for PC Display</span></a></li>
-          <li><a href={resolve("/mods")}>Mods</a></li>
-          <li><a href={resolve("/about")}>About, credits and licenses</a></li>
-        </ul>
-      </div>
-      <div class="col">
-        <h3>Source</h3>
-        <ul>
-          <li><a href={REPO_URL}>tinkerglass <span class="muted">· Mods, App, CLI</span></a></li>
-          <li><a href="https://codeberg.org/tinkerglass">Codeberg <span class="muted">· Mirror</span></a></li>
-        </ul>
-      </div>
-      <div class="col">
-        <h3>Community</h3>
-        <ul>
-          <li><a class="ext" href={DISCORD_URL}><Icon name="discord" size={16} /> Discord <span class="muted">· Chat and help</span></a></li>
-          <li><a class="ext" href="{REPO_URL}/issues"><Icon name="github" size={16} /> Issues <span class="muted">· Report a problem</span></a></li>
-        </ul>
-      </div>
-    </div>
-    <!-- toolya's attribution must stay in the footer and on the About page, which the desktop app shows instead (its AGPL section 7(b) term, see NOTICE) -->
-    <p class="fine muted">
-      <span>
-        tinkerglass {VERSION} is <a class="plain" href="{REPO_URL}/blob/main/LICENSE">free software</a>, based on
-        toolya - <a class="plain" href="https://toolya.dev">https://toolya.dev</a> and <a class="plain" href="https://github.com/grom-labs/natartos">natartos</a>,
+    <div class="project">
+      <span class="brand">{@render mark()} tinkerglass</span>
+      <!-- toolya's attribution must stay in the footer and on the About page, which the desktop app shows instead (its AGPL section 7(b) term, see NOTICE) -->
+      <p class="muted">
+        tinkerglass {VERSION} is <a href="{REPO_URL}/blob/main/LICENSE">free software</a>, based on
+        toolya - <a href="https://toolya.dev">https://toolya.dev</a> and <a href="https://github.com/grom-labs/natartos">natartos</a>,
         not affiliated with, authorized, or endorsed by DJI. No tracking.
-      </span>
-    </p>
+      </p>
+      {@render themeButton(true)}
+    </div>
+    <div class="col">
+      <h3>Use it</h3>
+      <ul>
+        <li><a href={resolve("/app")}>My goggles</a></li>
+        <li><a href={resolve("/mods")}>Mods</a></li>
+        <li><a href="{resolve("/")}#desktop">Desktop app</a></li>
+      </ul>
+    </div>
+    <div class="col">
+      <h3>Open source</h3>
+      <ul>
+        <li><a href={REPO_URL}>GitHub</a></li>
+        <li><a href="https://codeberg.org/tinkerglass">Codeberg mirror</a></li>
+        <li><a href={resolve("/about")}>About, credits and licenses</a></li>
+      </ul>
+    </div>
+    <div class="col">
+      <h3>Community</h3>
+      <ul>
+        <li><a href={DISCORD_URL}>Discord</a></li>
+        <li><a href="{REPO_URL}/issues">Report a problem</a></li>
+      </ul>
+    </div>
   </div>
 </footer>
 
@@ -222,56 +218,46 @@
   .pv-sub { font-size: 14px; font-weight: 400; }
   .pv-title { font-size: 0.93em; font-weight: 400; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .top { border-bottom: 1px solid var(--line); background: color-mix(in srgb, var(--surface) 82%, transparent); backdrop-filter: blur(10px) saturate(1.4); }
-  /* brand left, the app in the middle, the rest right: three columns, so nothing moves between pages */
-  .top-in { display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; gap: 16px; padding-block: 12px; }
-  .brand { display: inline-flex; gap: 10px; align-items: center; font-weight: 760; font-size: 19px; color: var(--ink); text-decoration: none; letter-spacing: -0.02em; justify-self: start; }
-  nav.row { gap: 4px; justify-self: end; flex-wrap: nowrap; }
+  /* one width on every page, whatever the page's own, so nothing moves between pages */
+  .top .top-in, :global(html:not([data-desktop])) .banners :global(.wrap) { max-width: 1280px; }
+  .top-in { display: flex; align-items: center; gap: 28px; padding-block: 12px; }
+  .brand { display: inline-flex; gap: 10px; align-items: center; font-weight: 760; font-size: 19px; color: var(--ink); text-decoration: none; letter-spacing: -0.02em; }
+  nav.row { gap: 4px; flex-wrap: nowrap; }
+  .site { margin-left: auto; }
   nav a { color: var(--muted); text-decoration: none; font-weight: 600; padding: 8px 12px; border-radius: 8px; transition: background-color 0.15s, color 0.15s; }
   nav a:hover { color: var(--ink); background: var(--accent-soft); }
   nav a[aria-current="page"] { color: var(--accent); background: var(--accent-soft); }
   /* the desktop app's header */
   .bar { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 6px 16px; border-bottom: 1px solid var(--line); background: var(--surface); }
   .bar a { display: inline-flex; align-items: center; gap: 8px; }
-  .bar .dot { color: var(--ok); }
   .tools { display: flex; align-items: center; gap: 2px; }
   .bar .theme-btn { justify-content: center; color: var(--ink); }
   .bar .out:hover { background: var(--accent-soft); }
   .bar .more :global(svg) { stroke-width: 3; }
   .theme-btn { width: 38px; height: 38px; min-height: 0; padding: 0; border-radius: 8px; color: var(--muted); }
-  .app { position: relative; display: inline-flex; align-items: center; gap: 8px; padding: 10px 26px; border-radius: 999px; font-weight: 720; font-size: 16px; text-decoration: none;
-    background: var(--accent) var(--grad); color: var(--accent-ink); box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.2), var(--glow);
-    transition: box-shadow 0.2s, transform 0.15s, filter 0.15s; }
-  .app:hover { filter: brightness(1.08) saturate(1.1); transform: translateY(-1px); }
-  .app:active { transform: translateY(0); }
-  /* on its page: a ring in the header's colour, then the accent */
-  .app[aria-current="page"] { box-shadow: 0 0 0 3px var(--surface), 0 0 0 5px var(--accent), var(--glow); }
-  /* running: a bright green dot with a white rim on the pill's corner */
-  .app .dot { position: absolute; top: 3px; right: 3px; color: var(--live-dot); width: 10px; height: 10px; outline: 2px solid rgb(255 255 255 / 0.9); }
-  .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  .site .theme-btn { display: inline-flex; align-items: center; justify-content: center; width: 44px; height: 44px; }
+  .theme-named { white-space: nowrap; }
   main { min-height: 62vh; }
-  footer { border-top: 1px solid var(--line); margin-top: 56px; background: linear-gradient(180deg, var(--surface-2), var(--bg) 70%); position: relative; }
-  footer::before { content: ""; position: absolute; inset: -1px 0 auto; height: 2px; background: var(--grad); opacity: 0.7; }
-  .foot { padding-block: 32px 36px; display: grid; gap: 24px; }
-  .cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(210px, 100%), 1fr)); gap: 24px; }
-  .col h3 { font-size: 12px; letter-spacing: 0.1em; text-transform: uppercase; color: var(--muted); font-weight: 650; margin-bottom: 10px; }
-  .col ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
-  .col a { text-decoration: none; font-weight: 580; }
+  footer { margin-top: 56px; border-top: 1px solid var(--line); }
+  .foot { max-width: 1280px; display: grid; grid-template-columns: minmax(0, 5fr) repeat(3, minmax(0, 2fr)); gap: 32px; padding-block: 48px; }
+  .project { display: grid; gap: 12px; align-content: start; justify-items: start; }
+  .project .brand { font-size: 17px; }
+  .project p { max-width: 46ch; font-size: 14px; }
+  .project p a { color: inherit; overflow-wrap: anywhere; }
+  .col h3 { margin-bottom: 6px; font-weight: 660; }
+  .col ul { margin: 0; padding: 0; list-style: none; }
+  .col a { display: inline-block; padding-block: 5px; color: var(--ink); text-decoration: none; }
   .col a:hover { text-decoration: underline; }
-  .col .muted { font-weight: 400; }
-  .col .ext { display: inline-flex; align-items: center; gap: 7px; }
-  .fine a.plain { color: inherit; text-decoration: none; }
-  .fine a.plain:hover { text-decoration: underline; }
-  .fine { width: 100%; max-width: none; font-size: 12.5px; padding-top: 16px; border-top: 1px solid var(--line); }
-  .fine > span { display: block; max-width: 90ch; margin-inline: auto; text-align: center; }
+  @media (max-width: 960px) { .foot { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+  @media (max-width: 600px) { .project { grid-column: 1 / -1; } }
   @media (max-width: 600px) {
-    .top-in { padding-block: 8px; gap: 8px; }
+    .top-in { padding-block: 8px; gap: 4px; }
     /* touch targets: the brand and the nav links get the full 44 px row; the brand shrinks to its mark */
-    .brand, nav a, .app { min-height: 44px; display: inline-flex; align-items: center; }
-    .brand { font-size: 0; gap: 0; }
+    .brand, nav a { min-height: 44px; display: inline-flex; align-items: center; }
+    .top .brand { font-size: 0; gap: 0; }
     nav a { padding-inline: 10px; }
     .bar { padding: 4px 8px; }
     .theme-btn { width: 44px; height: 44px; }
-    .app { padding-inline: 18px; }
     .hide-s { display: none !important; }
   }
   /* no room for these; the More menu links to them, too */
@@ -283,5 +269,7 @@
     .bar nav :global(a > svg) { display: none; }
     .bar .theme-btn { width: 36px; }
   }
-  @media (max-width: 400px) { .hide-xs { display: none !important; } }
+  /* the footer has these, too; the running dot and the number of changes need the room */
+  @media (max-width: 460px) { .tight .site { display: none; } }
+  @media (max-width: 374px) { .site { display: none; } }
 </style>
