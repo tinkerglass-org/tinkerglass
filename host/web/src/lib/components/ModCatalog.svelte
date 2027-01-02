@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount, tick, untrack } from "svelte";
   import { resolve } from "$app/paths";
+  import { page } from "$app/state";
   import { app } from "#web/app.svelte.ts";
   import { PREVIEW_PR } from "#web/site.ts";
   import { device, KNOWN_PLATFORMS, platformName, targetPlatform } from "#core/contract.ts";
@@ -61,6 +62,7 @@
   import ModDetailDialog from "./ModDetailDialog.svelte";
   import ModSkeletons from "./ModSkeletons.svelte";
   import type { ModDetailsTarget } from "#web/mod-details.ts";
+  import { releaseHref } from "#web/mod-href.ts";
 
   let {
     onlist,
@@ -271,13 +273,8 @@
       };
     if (build === "release" && item.kind === "remote") {
       const { source, tag, sha256 } = item.mod;
-      const page = resolve("/mod/[host]/[owner]/[repo]/[tag]", {
-        host: new URL(source.url).hostname, owner: source.owner, repo: source.repo, tag,
-      });
-      return {
-        target: { kind: "remote", source: source.url, tag, id, sha256 },
-        href: `${page}?mod=${encodeURIComponent(id)}&sha256=${sha256}`,
-      };
+      const release = { source: source.url, tag, id, sha256 };
+      return { target: { kind: "remote", ...release }, href: releaseHref(release) };
     }
     return { target: { kind: "installed", id }, href: resolve("/mod/installed/[id]", { id }) };
   }
@@ -583,6 +580,10 @@
     versionsOpen = false;
     if (versions) void showVersions();
   }
+  function reopenDetails(id: string) {
+    const item = !details && available.find(({ mod }) => mod.id === id);
+    if (item) openDetails(item);
+  }
   async function showVersions() {
     versionsOpen = true;
     await tick();
@@ -618,12 +619,16 @@
   }
   onMount(() => {
     void load().then(async () => {
-      // "See in Mods" on My goggles
-      const id = onselect && /^#mod-(.+)$/.exec(location.hash)?.[1];
+      // back from another page to the dialog's history entry, or "See in Mods" on My goggles
+      const id = page.state.modDetails ?? (onselect && /^#mod-(.+)$/.exec(location.hash)?.[1]);
       await tick();
-      const item = id && available.find(({ mod }) => mod.id === id);
-      if (item) openDetails(item);
+      if (id) reopenDetails(id);
     });
+  });
+  // the browser's Forward, to the history entry of a dialog that Back closed
+  $effect(() => {
+    const id = page.state.modDetails;
+    if (id) untrack(() => reopenDetails(id));
   });
   $effect(() => {
     if (revision) void load();

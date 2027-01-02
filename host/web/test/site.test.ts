@@ -53,13 +53,13 @@ test("built site: the service worker precaches the whole build", { skip }, async
   for (const f of ["bundle/tinkerglass.zip", "manifest.webmanifest", "_app/version.json"]) assert.ok(cached.includes(f), f);
   assert.ok(cached.includes("fallback.html"));
   assert.match(read("_redirects").toString(), /^([^ \n]*)\/mod\/:host\/:owner\/:repo \1\/fallback 200$/m);
-  assert.match(read("_redirects").toString(), /^([^ \n]*)\/mod\/:host\/:owner\/:repo\/:tag \1\/fallback 200$/m);
+  assert.match(read("_redirects").toString(), /^([^ \n]*)\/mod\/:host\/:owner\/:repo\/-\/releases\/:tag\/mods\/:id\/variants\/:sha256 \1\/fallback 200$/m);
   assert.match(read("_redirects").toString(), /^([^ \n]*)\/mod\/local\/:dir \1\/fallback 200$/m);
   assert.match(read("_redirects").toString(), /^([^ \n]*)\/mod\/local \1\/fallback 200$/m);
   assert.match(read("_redirects").toString(), /^([^ \n]*)\/mod\/installed\/:id \1\/fallback 200$/m);
   w.state.online = false;
   assert.equal(await (await w.fetch(`${BASE}mod/github.com/example/horizon_guide`, "navigate"))!.text(), read("fallback.html").toString());
-  assert.equal(await (await w.fetch(`${BASE}mod/github.com/example/horizon_guide/v1.0.0`, "navigate"))!.text(), read("fallback.html").toString());
+  assert.equal(await (await w.fetch(`${BASE}mod/github.com/example/horizon_guide/-/releases/v1.0.0/mods/horizon/variants/${"a".repeat(64)}`, "navigate"))!.text(), read("fallback.html").toString());
   assert.ok(cached.filter((f) => f.startsWith("_app/immutable/")).length >= 10, "the hashed assets");
 });
 

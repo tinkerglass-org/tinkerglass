@@ -70,7 +70,7 @@ test("pages, code and bundle come from the cache only, offline too", async () =>
   assert.equal(await (await w.fetch(`${BASE}bundle/tinkerglass.zip`))!.text(), "bundle 4");
   assert.equal(await (await w.fetch(`${BASE}mod/github.com/example/horizon_guide?x=1`, "navigate"))!.text(), "<html>shell 4</html>");
   assert.equal(await (await w.fetch(`${BASE}mod/github.com/example/horizon_guide/`, "navigate"))!.text(), "<html>shell 4</html>");
-  assert.equal(await (await w.fetch(`${BASE}mod/github.com/example/horizon_guide/v1.0.0`, "navigate"))!.text(), "<html>shell 4</html>");
+  assert.equal(await (await w.fetch(`${BASE}mod/github.com/example/horizon_guide/-/releases/v1.0.0/mods/horizon/variants/${"a".repeat(64)}`, "navigate"))!.text(), "<html>shell 4</html>");
   assert.equal(await (await w.fetch(`${BASE}mod/local/my%20mod`, "navigate"))!.text(), "<html>shell 4</html>");
   assert.equal(await (await w.fetch(`${BASE}mod/local`, "navigate"))!.text(), "<html>shell 4</html>");
   const r = (await w.fetch(`${BASE}app?x=1`, "navigate"))!;   // as the static host: /app → /app/

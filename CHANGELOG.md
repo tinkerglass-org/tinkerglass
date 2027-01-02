@@ -38,6 +38,7 @@ Newest first.
   with the flag. Only a mod whose metadata this version cannot read is removed, unless the install
   replaces it; the review says so.
 - The web app no longer says "plan" and "Preview".
+- A mod's details in the web app have a permalink again: the address bar shows the link to the release while they are open.
 - `tg-usbd` runs from memory: an update without a restart leaves the old version off `/vendor`.
 - Start at power-on stands out on the overview until the goggles first started with it on.
 - `tg install` is the one install command: it takes what `tg mod plan` and `tg mod apply` took,

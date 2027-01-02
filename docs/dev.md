@@ -171,7 +171,8 @@ proxy. A supplied `--bundle` must also be core-only for a static build. `--bundl
 and `--pr` use their supplied bundle/site instead of local sources, so they have no
 local mods and no live panels.
 
-Remote mod details use `/mod/<host>/<owner>/<repo>/<tag>`. Static hosts must rewrite those
+Remote mod details use `/mod/<host>/<owner>/<repo>/-/releases/<tag>/mods/<id>/variants/<digest>`
+(or `/mod/<host>/<owner>/<repo>` for the latest release). Static hosts must rewrite those
 paths to `fallback.html` without redirecting the browser. The build supplies Cloudflare
 Workers `_redirects` rules; other hosts need equivalent rewrites, including the configured
 `--base` path. `tg web --pr` handles these paths itself.

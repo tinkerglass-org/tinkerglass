@@ -37,7 +37,8 @@ export default defineConfig({
             `${base}/mod/local/:dir ${base}/fallback 200\n${base}/mod/local/:dir/ ${base}/fallback 200\n` +
             `${base}/mod/installed/:id ${base}/fallback 200\n${base}/mod/installed/:id/ ${base}/fallback 200\n` +
             `${base}/mod/:host/:owner/:repo ${base}/fallback 200\n${base}/mod/:host/:owner/:repo/ ${base}/fallback 200\n` +
-            `${base}/mod/:host/:owner/:repo/:tag ${base}/fallback 200\n${base}/mod/:host/:owner/:repo/:tag/ ${base}/fallback 200\n`);
+            `${base}/mod/:host/:owner/:repo/-/releases/:tag/mods/:id/variants/:sha256 ${base}/fallback 200\n` +
+            `${base}/mod/:host/:owner/:repo/-/releases/:tag/mods/:id/variants/:sha256/ ${base}/fallback 200\n`);
         },
       },
       paths: { base },

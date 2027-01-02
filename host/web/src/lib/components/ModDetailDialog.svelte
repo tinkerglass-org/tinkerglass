@@ -1,11 +1,13 @@
 <script lang="ts">
   // A mod's details over the catalogue: the page under it (the installer's choices, the filters)
   // stays as it is. A new tab (middle or Ctrl click on the name) still opens the mod's own page.
-  // The dialog has a history entry of its own (shallow, same URL), so Back closes it.
-  import { onMount, type Snippet } from "svelte";
+  // The dialog has a history entry of its own (shallow), so Back closes it; its address is the
+  // permalink of the release shown, which opens that page when it is shared or reloaded.
+  import { onMount, untrack, type Snippet } from "svelte";
   import { goto } from "$app/navigation";
   import { page } from "$app/state";
   import type { ModDetailsTarget } from "#web/mod-details.ts";
+  import { releaseHref } from "#web/mod-href.ts";
   import ModDetail from "./ModDetail.svelte";
   import Icon from "./Icon.svelte";
   import { authorNames, type Manifest } from "#core/mod/manifest.ts";
@@ -29,20 +31,39 @@
   let shown = $derived(target);
   let read = $derived<Manifest | undefined>(manifest);
   const authors = $derived(read ? authorNames(read).join(", ") : "");
+  const under = page.url.href;
+  // a local or installed build means nothing to anyone else: the address stays the page's
+  const href = $derived(shown.kind === "remote" && shown.tag && shown.id && shown.sha256
+    ? releaseHref({ source: shown.source, tag: shown.tag, id: shown.id, sha256: shown.sha256 }) : under);
   let dialog: HTMLDialogElement;
   /** the dialog's history entry was entered: leaving it (Back) closes the dialog */
   let entered = false;
+  /** closed by Back */
+  let left = false;
 
   onMount(() => {
     dialog.showModal();
-    void goto(page.url.href, { shallow: true, state: { modDetails: true } });
+    // reopened by Back or Forward: its entry is there already
+    if (!page.state.modDetails) void goto(href, { shallow: true, state: { modDetails: id } });
+  });
+  // another release or build chosen
+  $effect(() => {
+    const to = new URL(href, location.href).href;
+    if (untrack(() => page.state.modDetails) && to !== location.href)
+      void goto(to, { shallow: true, replace: true, state: { modDetails: id } });
   });
   $effect(() => {
     if (page.state.modDetails) entered = true;
-    else if (entered && dialog.open) dialog.close();
+    else if (entered && dialog.open) {
+      // not in the close event, which can come after a quick Forward and would undo that
+      left = true;
+      dialog.close();
+      untrack(onclose);
+    }
   });
   // closed by its button, Escape or the backdrop: its history entry goes too
   function closed() {
+    if (left) return;
     if (page.state.modDetails) history.back();
     onclose();
   }
