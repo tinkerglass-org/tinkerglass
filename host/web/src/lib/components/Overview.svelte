@@ -142,20 +142,22 @@
           {/if}
           {#if app.usbStock}<span class="warn" title="Programs on the PC (PC Display, Screen Cast) need the tinkerglass USB mode. A power-on start enters it by itself; this does it now, until the goggles restart."><Icon name="alert" size={15} />DJI USB mode
             <button class="link" onclick={app.switchUsb} disabled={!!app.busy}>Switch for PC apps</button></span>{/if}
-          <button class="link" onclick={app.disconnect} disabled={!!app.busy}
-            title="{app.lost ? "No answer right now" : app.link ? "Connected over the control link" : "Connected over ADB"}. Lets go of USB so other programs can use the goggles. Nothing on them changes.">Disconnect</button>
         </p>
         {#if phase === "lost"}<p class="more">Check the cable and that they are on. This page finds them again by itself. If you switched them off and on, use Reconnect.</p>
         {:else if phase === "starting"}<p class="more">The goggles' menu is restarting. Its screen goes dark for a moment.</p>{/if}
       </div>
     </div>
-    {#if phase === "lost"}
-      <button class="primary" onclick={app.reconnect} disabled={!!app.busy}>Reconnect</button>
-    {:else if phase === "stopped"}
-      <button class="primary" onclick={app.start} disabled={!!app.busy}><Icon name="play" size={16} /> Start tinkerglass</button>
-    {:else}
-      <button onclick={app.stop} disabled={!!app.busy}><Icon name="stop" size={16} /> Stop tinkerglass</button>
-    {/if}
+    <div class="actions">
+      {#if phase === "lost"}
+        <button class="primary" onclick={app.reconnect} disabled={!!app.busy}>Reconnect</button>
+      {:else if phase === "stopped"}
+        <button class="primary" onclick={app.start} disabled={!!app.busy}><Icon name="play" size={16} /> Start</button>
+      {:else}
+        <button onclick={app.stop} disabled={!!app.busy}><Icon name="stop" size={16} /> Stop</button>
+      {/if}
+      <button onclick={app.disconnect} disabled={!!app.busy}
+        title="{app.lost ? "No answer right now" : app.link ? "Connected over the control link" : "Connected over ADB"}. Lets go of USB so other programs can use the goggles. Nothing on them changes."><Icon name="unlink" size={16} /> Disconnect</button>
+    </div>
     {#if app.finalCheck && app.progress}<div class="full"><Working slim /></div>{/if}
     <div class="full"><BootStart /></div>
   </section>
@@ -357,7 +359,8 @@
 <style>
   .stack { gap: 20px; }
   .status { display: flex; flex-wrap: wrap; align-items: center; gap: 14px 24px; padding: 14px 18px; }
-  .status > button { padding: 0 14px; }
+  .actions { display: flex; flex-wrap: wrap; gap: 8px; }
+  .actions button { padding: 0 14px; }
   .full { flex: 1 1 100%; min-width: 0; }
   .lead { display: flex; gap: 14px; align-items: center; min-width: 0; flex: 1 1 300px; }
   .lead h2 { font-size: 20px; font-weight: 720; line-height: 1.25; letter-spacing: -0.01em; }
