@@ -319,7 +319,7 @@ test("a mod's details open in a dialog over the installer, which keeps its choic
     await chooseRepository(page, B);
     await page.eval(`${CARD}.querySelector("h3 a").click()`);
     await page.until("the details dialog", `document.querySelector("dialog[open]")`);
-    assert.equal(await page.eval(ADDRESS), `/mod/github.com/owner-b/alpha-mod/v1.0.0?mod=alpha&sha256=${"b".repeat(64)}`, "the release's permalink");
+    assert.equal(await page.eval(ADDRESS), `/mod/github.com/owner-b/alpha-mod/-/releases/v1.0.0/mods/alpha/variants/${"b".repeat(64)}`, "the release's permalink");
     assert.ok(await page.eval(`!!${CARD}`), "the installer page stays");
     await page.eval(`document.querySelector("dialog[open] button[aria-label='Close']").click()`);
     await page.until("the dialog closed", `!document.querySelector("dialog")`);
@@ -357,7 +357,7 @@ test("the address follows the build chosen in the details dialog", { skip: !chro
     await inDetails(page, async () => {
       assert.equal(await page.eval(ADDRESS), "/?scenario=local-update", "a local build has no permalink");
       await page.eval(`${option("version", `v1.0.0:${"a".repeat(64)}`)}.click()`);
-      await page.until("the release's permalink", `${ADDRESS} === "/mod/github.com/owner-a/alpha-mod/v1.0.0?mod=alpha&sha256=${"a".repeat(64)}"`);
+      await page.until("the release's permalink", `${ADDRESS} === "/mod/github.com/owner-a/alpha-mod/-/releases/v1.0.0/mods/alpha/variants/${"a".repeat(64)}"`);
       assert.equal(await page.eval<number>("window.shallow.entries"), 1, "in the same history entry");
     });
     assert.equal(await page.eval(ADDRESS), "/?scenario=local-update", "closing brings the page's address back");
@@ -390,7 +390,7 @@ test("a card, its links and the search describe the version chosen for it", { sk
     await shows(page, CARD, "2.0.0", "local", "/mod/local/alpha", null);
     const release = `v1.0.0:${"a".repeat(64)}`;
     await chooseVersion(page, release);
-    await shows(page, CARD, "1.0.0", release, "/mod/github.com/owner-a/alpha-mod/v1.0.0", `${A}/releases/tag/v1.0.0`);
+    await shows(page, CARD, "1.0.0", release, `/mod/github.com/owner-a/alpha-mod/-/releases/v1.0.0/mods/alpha/variants/${"a".repeat(64)}`, `${A}/releases/tag/v1.0.0`);
   });
   await withCatalog("local-only", async (page) => {
     await shows(page, LOCAL, "1.5.0", "installed-local", "/mod/installed/alpha", null);
