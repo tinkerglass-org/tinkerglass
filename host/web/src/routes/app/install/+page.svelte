@@ -28,7 +28,7 @@
 
 <svelte:document onpointerdowncapture={blockedPress} />
 
-<section class="wrap stack page">
+<section class="wrap stack doc-page">
   {#if app.writeUnknown}
     <ErrorNote title="The goggles may still be writing" text={WRITE_UNKNOWN}>
       <div class="row"><button class="small" onclick={() => void app.checkWrite()}><Icon name="refresh" size={16} /> Check status</button></div>
@@ -47,7 +47,3 @@
 </section>
 
 {#if app.fwQuestion}<FirmwareDialog />{/if}
-
-<style>
-  .page { padding-block: 20px 32px; }
-</style>

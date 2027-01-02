@@ -4,7 +4,7 @@
 
 <svelte:head><title>tinkerglass — about</title></svelte:head>
 
-<section class="wrap stack page">
+<section class="wrap stack doc-page">
   <h1>About</h1>
   <p>
     tinkerglass is a mod platform for the DJI Goggles 3 (and, experimentally, the Goggles N3): it installs small modules next to the stock
@@ -35,9 +35,3 @@
   <p class="small muted">Not affiliated with, authorized, or endorsed by DJI. DJI, Goggles 3, and related
     product names are trademarks of SZ DJI Technology Co., Ltd.</p>
 </section>
-
-<style>
-  .page {
-    padding-block: 32px 40px;
-  }
-</style>
