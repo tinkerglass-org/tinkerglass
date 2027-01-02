@@ -6,7 +6,7 @@ cd "$(dirname "$0")/.."
 export TG_PLATFORM=zv900
 serial=${TG_SERIAL:-${ANDROID_SERIAL:-}}
 check_only=0
-stage_pigeon=1
+stage_pigeon=0
 skip_pigeon=0
 
 while [ "$#" -gt 0 ]; do
@@ -53,8 +53,13 @@ serial=${BASH_REMATCH[1]}
 export TG_G2_TRANSPORT=${BASH_REMATCH[2]}
 
 echo "G2 data can persist. The diagnostic alone cannot prove RAM storage or UI launch permission." >&2
+if (( check_only )); then
+    # Separate process and no return to the deployment path, even on success.
+    exec node scripts/g2_home_check.mjs
+fi
+# The deployment preflight is a distinct CLI feature. Never substitute the
+# read-only Home check when this checkout lacks the deployment command.
 node bin/tg.js dev g2-check --serial "$serial"
-if [ "$check_only" = 1 ]; then exit 0; fi
 
 # The same serial may identify a G3 after a reconnect.
 device_adb() { "$adb_bin" -t "$TG_G2_TRANSPORT" "$@"; }

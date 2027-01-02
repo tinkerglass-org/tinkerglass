@@ -43,25 +43,19 @@ ten seconds for enumeration and runs the read-only device diagnostic.
 On macOS it defaults to the libusb backend. With platform-tools 37.0.3 the
 default backend left this G2 offline. The libusb backend brought it online
 without unplugging USB. An explicit `ADB_LIBUSB` setting takes precedence.
-The normal launcher uses the same transport ID for the check, preview and
-matching install plan. The G2 and G3 can share a serial. The CLI checks
-`ro.product.device` for `e3t_zv900` and checks again before pushing bytes.
-A changed transport or duplicate serial stops the run.
 
-`tg dev g2-check --serial <serial>` reports build, service and workspace
-information. The current G2 checks require writable data without redirects
-or submounts. A failed no-op UI context probe is nonfatal. The option name
-`--require-ram-data` does not guarantee that the backing filesystem is tmpfs.
-Only the diagnostic mode stops before deployment.
+The diagnostic pins one ADB transport and checks the G2 product and build
+before and after reading the mode and Home service. Duplicate transports,
+a changed target and an incomplete reply all fail the check. The JSON
+result covers only the shell and Home. It cannot establish that files can
+be staged, the app can launch or video is visible. This path exits before
+deployment even when it succeeds. It has been verified with mock devices.
 
-With no radio flag or with `--skip-pigeon`, the launcher deploys the UI and
-skips the staging helper. `--stage-pigeon` explicitly requests staging
-after the health check. It conflicts with `--check` and `--skip-pigeon`.
-A missing helper, failed helper or incomplete set of staged files returns
-nonzero even if the UI passed. A separate staging helper is required and
-is absent from the base G2 support checkout. A successful post-check
-confirms files on the radio tmpfs. It cannot establish the identity of the
-running image, receiver lock or video. Keep the VTX off until capture is ready.
+The deployment path requires a separate CLI preflight (`tg dev g2-check`)
+which is absent from this checkout. A deployment attempt stops there.
+The Home diagnostic cannot substitute for it. Staging the radio requires
+an explicit `--stage-pigeon` request, which conflicts with `--check` and
+`--skip-pigeon`. Keep the transmitter off until capture is ready.
 
 ### Cold boot checks on firmware 10.00.81.98
 
