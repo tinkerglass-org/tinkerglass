@@ -234,12 +234,13 @@ test("a device that adb says nothing about is asked what it is, and listed", { s
   const g2 = "987654321ABCDEF device usb:3-1 transport_id:1";
   const among = (lines: string[], ...args: (string | null | undefined)[]) => connectAmong(lines, args);
   const all = [g2, n3, g3], serial = "987654321ABCDEF";
-  assert.equal(among(all), `several goggles on ADB (E3T ${serial} at usb:3-3.1; E3T ${serial} at usb:3-2): --serial must name one (a usb:<bus>-<port> path does); adb also has e3t_zv900 ${serial} at usb:3-1`);
+  assert.equal(among(all), `several goggles on ADB (e3t_zv900 ${serial} at usb:3-1; E3T ${serial} at usb:3-3.1; E3T ${serial} at usb:3-2): --serial must name one (a usb:<bus>-<port> path does)`);
   assert.equal(among(all, serial), `several goggles on ADB (e3t_zv900 ${serial} at usb:3-1; E3T ${serial} at usb:3-3.1; E3T ${serial} at usb:3-2): --serial must name one (a usb:<bus>-<port> path does)`);
+  assert.equal(among(all, "usb:3-1"), "connected usb:3-1", "select the G2 by port");
   assert.equal(among(all, "usb:3-3.1"), "connected usb:3-3.1");
   assert.equal(among(all, undefined, undefined, "boot-usb:3-2"), "connected usb:3-2", "a reconnect finds its pair");
-  assert.equal(among([g2, g3]), "connected usb:3-2", "an unsupported product is not in the way");
-  assert.match(among(["G2 device usb:3-1 transport_id:1"]), /^no goggles among the ADB devices: .* \(adb has e3t_zv900 G2 at usb:3-1\)$/);
+  assert.match(among([g2, g3]), /^several goggles on ADB /, "G2 and G3 both count even with the same serial");
+  assert.equal(among(["G2 device usb:3-1 transport_id:1"]), "connected G2");
   assert.match(among(["X2 device usb:3-4 transport_id:4", g3]), /^several goggles on ADB \(e3t_zv902 X2 at usb:3-4; E3T 987654321ABCDEF at usb:3-2\)/, "supported goggles count by what they say");
   const t0 = Date.now();
   assert.match(among(["mute device usb:3-5 transport_id:5", g3]), /^connected 987654321ABCDEF$/, "one that does not answer is passed over as before");

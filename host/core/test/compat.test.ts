@@ -384,3 +384,20 @@ test("invalid mod.json is reported as a compatibility issue", () => {
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("G2 accepts explicit supported firmware alternatives and keeps both versions manual-only", () => {
+  const check = (range: string, firmware: string) =>
+    checkManifest(baseManifest({ platforms: { zv900: range } }), { target: "g2", firmware });
+  for (const [fw, exact] of [["01.12.0000", "1.12.0"], ["01.15.0000", "1.15.0"]]) {
+    const profile = getCompatProfile("g2", fw);
+    assert.equal(profile.installLayout, "data");
+    assert.equal(profile.bootStart, false);
+    assert.equal(profile.usbMode, false);
+    for (const range of [exact, "1.12.0 || 1.15.0", "1.15.0||1.12.0"])
+      assert.deepEqual(check(range, fw).issues, [], range);
+    for (const range of ["*", ">=1.12.0", "1.12.0 || 1.14.0 || 1.15.0"])
+      assert.equal(byRule(check(range, fw), "g2.range-unverified").length, 1, range);
+  }
+  assert.ok(ruleIds(check("1.12.0", "01.15.0000")).includes("manifest.platform-range"));
+  assert.throws(() => getCompatProfile("g2", "01.14.0000"), /01\.12\.0000.*01\.15\.0000/);
+});

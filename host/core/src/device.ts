@@ -41,8 +41,10 @@ export const wrapRc = (cmd: string) => `${cmd}; echo "${RC_MARK}$?"`;
 export function parseRc(raw: string): ShellResult {
   const i = raw.lastIndexOf(RC_MARK);
   if (i < 0) return { out: raw, code: -1 };
-  const code = Number.parseInt(raw.slice(i + RC_MARK.length), 10);
-  return { out: raw.slice(0, i).replace(/\r/g, ""), code: Number.isNaN(code) ? -1 : code };
+  // A partial or corrupted trailer must never become a successful shell exit.
+  const tail = raw.slice(i + RC_MARK.length).trimEnd();
+  const code = /^\d{1,3}$/.test(tail) && Number(tail) <= 255 ? Number(tail) : -1;
+  return { out: raw.slice(0, i).replace(/\r/g, ""), code };
 }
 
 /** Run and throw with the output when the exit code is not 0. */

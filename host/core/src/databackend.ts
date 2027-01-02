@@ -50,9 +50,9 @@ export const dataBackend = (fw: FirmwareInfo, ops: SharedOps): Backend => {
       });
     },
 
-    start: ops.start,
+    start: (g, o) => ops.start(g, { ...o, firmware: fw }),
     stop: ops.stop,
-    reload: ops.reload,
+    reload: (g, o) => ops.reload(g, { ...o, firmware: fw }),
     setClock: ops.setClock,
 
     async setBootMode(g, mode, o) {

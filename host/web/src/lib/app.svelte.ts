@@ -19,7 +19,7 @@ import type { GitHubRelease } from "#core/github-mod.ts";
 import { isHealthy, suspect, type TgdStatus } from "#core/tgd.ts";
 import { backendOf } from "#core/backend.ts";
 import { canSwitch, enterUsbMode, maybeEnterUsbMode, type SessionOpts, type SessionResult } from "#core/install.ts";
-import { StaysEnforcing, platformUnsupported } from "#core/selinux.ts";
+import { RuntimeRefusal, platformUnsupported } from "#core/selinux.ts";
 import { connectAdb, serverOf } from "#core/adblink.ts";
 import { LinkGoggles, dataPath } from "#core/goggles.ts";
 import type { UsbHolders } from "#core/desktop.ts";
@@ -568,9 +568,8 @@ class App {
       try {
         link = await connectAdb(dev, serverOf(await this.loadBundle()), Role.WEB_APP, CLIENT, this.log);
       } catch (e) {
-        // goggles that stay enforcing: refused once, with why; nothing retries it (a retry
-        // cannot change it), the page lets go of the goggles
-        if (e instanceof StaysEnforcing) await this.refuse(e);
+        // Release the device on a runtime refusal before the next health poll.
+        if (e instanceof RuntimeRefusal) await this.refuse(e);
         throw e;
       }
       if (this.dev !== dev || this.adbG !== mine) {
@@ -586,7 +585,7 @@ class App {
     return mine.p;
   }
 
-  /** The goggles cannot be used (SELinux stays enforcing): let go of them, say why. */
+  /** Release the goggles and preserve the reason for the refusal. */
   private async refuse(e: Error) {
     this.log(`refused: ${e.message}`);
     await this.disconnect();
@@ -988,7 +987,7 @@ class App {
       try {
         if (await this.reopenAdb(dev)) { await ask(); this.healthFails = 0; }
         return;
-      } catch (e) { if (this.dev !== dev || e instanceof StaysEnforcing) return; }
+      } catch (e) { if (this.dev !== dev || e instanceof RuntimeRefusal) return; }
     }
     this.markLost();
   }
@@ -1069,7 +1068,7 @@ class App {
       this.log("reconnected over ADB");
       return true;
     } catch (e) {
-      if (!(e instanceof StaysEnforcing)) this.log(`reconnect: ${e instanceof Error ? e.message : String(e)}`);
+      if (!(e instanceof RuntimeRefusal)) this.log(`reconnect: ${e instanceof Error ? e.message : String(e)}`);
       return false;
     } finally {
       this.restoring = false;

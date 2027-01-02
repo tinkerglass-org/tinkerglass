@@ -7,7 +7,7 @@ import ts from "typescript";
 import type { Bundle } from "#core/bundle.ts";
 import { backendOf } from "#core/backend.ts";
 import { CommitUnconfirmed, FIRST_LINK_BUSY, InterfaceBusy, LinkError, USB_CLASS, USB_LINK_PROTOCOL, USB_SUBCLASS, type LinkEvent } from "#core/link.ts";
-import { StaysEnforcing } from "#core/selinux.ts";
+import { RuntimeRefusal, StaysEnforcing } from "#core/selinux.ts";
 import type { WebAdbDevice } from "../src/lib/webadb.ts";
 
 // The page's two transports, faked: the control link on a USBDevice (`connectLink`), ADB
@@ -274,26 +274,28 @@ test("the web app uses one transport at a time, and only the goggles it is conne
     await app.disconnect();
   });
 
-  await t.test("goggles that stay enforcing are refused at once, with the reason, and not retried", async () => {
-    let serves = 0;
-    fx.adbConnect = async (_exact, usb) => {
-      const d = new AdbFixture((usb as Usb | undefined) ?? b);
-      d.serve = async () => { serves++; throw new StaysEnforcing(undefined); };
-      adbs.push(d);
-      return d;
-    };
-    app.disconnected = false;
-    const adb = await fx.adbConnect(false, b) as AdbFixture;
-    serves = 0;
-    app.dev = asAdb(adb);
-    app.usb = b as unknown as USBDevice;
-    await app.refresh().catch(() => {});
-    assert.match(app.error ?? "", /SELinux stays enforcing/);
-    assert.equal(app.dev, null, "the page let go of the goggles");
-    await new Promise((r) => setTimeout(r, 50));
-    assert.equal(serves, 1, "one server start, no retry");
-    app.error = null;
-  });
+  for (const refusal of [new StaysEnforcing(undefined), new RuntimeRefusal("G2 mode query denied")]) {
+    await t.test(`release the goggles after one ${refusal.name}`, async () => {
+      let serves = 0;
+      fx.adbConnect = async (_exact, usb) => {
+        const d = new AdbFixture((usb as Usb | undefined) ?? b);
+        d.serve = async () => { serves++; throw refusal; };
+        adbs.push(d);
+        return d;
+      };
+      app.disconnected = false;
+      const adb = await fx.adbConnect(false, b) as AdbFixture;
+      serves = 0;
+      app.dev = asAdb(adb);
+      app.usb = b as unknown as USBDevice;
+      await app.refresh().catch(() => {});
+      assert.equal(app.error, refusal.message);
+      assert.equal(app.dev, null, "the page let go of the goggles");
+      await new Promise((r) => setTimeout(r, 50));
+      assert.equal(serves, 1, "one server start, no retry");
+      app.error = null;
+    });
+  }
 
   await t.test("link interfaces held by other programs: the page stays on ADB and does not retry", async () => {
     class BusyUsb extends Usb {

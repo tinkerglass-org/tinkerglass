@@ -104,11 +104,18 @@ if [ "$1" = shell ]; then
   fi
   cmd="$2"
   case "$cmd" in
-    *getprop*ro.product.device*) printf 'e3t_zv900\\n__tg_rc=0\\n'; exit 0 ;;
+    *getprop*ro.product.device*) printf '%s\\n__tg_rc=0\\n' "\${FAKE_MODEL:-e3t_zv900}"; exit 0 ;;
     *getprop*ro.product.name*) printf 'e3t_zv900\\n__tg_rc=0\\n'; exit 0 ;;
     *getprop*ro.dji.build.version*) printf '%s\\n__tg_rc=0\\n' "$FAKE_G2_BUILD"; exit 0 ;;
     *getprop*init.svc.dji_glasses*) printf 'running\\n__tg_rc=0\\n'; exit 0 ;;
-    *getenforce*) printf '${opts.mode ?? "Permissive"}\\n__tg_rc=0\\n'; exit 0 ;;
+    *getenforce*) printf '${opts.mode ?? "Permissive"}\\n__tg_rc=${opts.mode === "Permission denied" ? 1 : 0}\\n'; exit "\${FAKE_ADB_RC:-0}" ;;
+    *boot_id*) if [ "$CHANGE_BOOT" = 1 ] && [ -f "$ADB_LOG.seen" ]; then
+        printf '00000000-aaaa-4111-8000-aaaaaaaaaaaa\\n__tg_rc=0\\n'; exit 0
+      fi
+      : > "$ADB_LOG.seen"
+      printf '%s\\n__tg_rc=%s\\n' "$FAKE_BOOT" "$FAKE_BOOT_RC"; exit 0 ;;
+    *grep*"/proc/mounts"*) printf 'tmpfs /tmp %s 0 0\\n__tg_rc=0\\n' "$FAKE_RAM_FS"; exit 0 ;;
+    *"-w "*"tmp"*"-x "*"tmp"*) printf '__tg_rc=%s\\n' "$FAKE_RAM_RC"; exit 0 ;;
     *"df -k /data"*) printf 'x /data ext4 100 50 50 50%% /data\\n__tg_rc=0\\n'; exit 0 ;;
     *grep*\\ /data\\ *) printf '/dev/block/x /data ext4 ro 0 0\\n__tg_rc=0\\n'; exit 0 ;;
     *) printf '__tg_rc=0\\n'; exit 0 ;;
@@ -231,12 +238,37 @@ test("a verified Goggles 2 build uses its zv900 bundle, reports the data layout 
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
+test("G2 read-only status distinguishes kernel boots without exposing the raw ID", { skip: process.platform === "win32" }, () => {
+  const dir = mkdtempSync(join(tmpdir(), "tg-g2-boot-"));
+  try {
+    const build = "10.00.81.98", adb = fakeAdb(dir, { build, mode: "Permission denied" });
+    function tag(id: string, rc = "0") {
+      const result = run(adb, ["status", "--json"], dir, { FAKE_G2_BUILD: build, FAKE_BOOT: id, FAKE_BOOT_RC: rc });
+      assert.equal(result.status, 0, result.stderr);
+      const status = JSON.parse(result.stdout);
+      assert.deepEqual([status.readOnly, status.installationKnown, status.selinux], [true, false, "unreadable"]);
+      assert.ok(!result.stdout.includes(id));
+      return status.bootTag;
+    }
+    const id = "11223344-abcd-4177-8100-123456789abc";
+    const first = tag(id);
+    assert.match(first, /^[a-f0-9]{16}$/);
+    assert.equal(tag(id.toUpperCase()), first);
+    const second = tag(id.replace("1122", "7788"));
+    assert.match(second, /^[a-f0-9]{16}$/);
+    assert.notEqual(second, first);
+    assert.equal(tag(id, "1"), null);
+    assert.equal(tag("invalid-reply"), null);
+    assert.doesNotMatch(readFileSync(join(dir, "adb.log"), "utf8"), /shell -T|forward|push |chmod |mkdir | devmem |setenforce/);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
 test("manual G2 plain diagnostics stay read-only and a denied state also blocks an explicit bundle", { skip: process.platform === "win32" }, async () => {
   const dir = mkdtempSync(join(tmpdir(), "tg-g2-inspect-"));
   try {
     const build = "10.00.81.98", env = { FAKE_G2_BUILD: build };
     const bundle = await g2Bundle(dir);
-    for (const mode of ["Permissive", "Permission denied"] as const) {
+    for (const mode of ["Permissive", "Permission denied", "Enforcing"] as const) {
       const adb = fakeAdb(dir, { build, mode });
       const options = mode === "Permissive" ? [] : ["--bundle", bundle];
       const status = run(adb, ["status", "--json", ...options], dir, env);
@@ -244,11 +276,59 @@ test("manual G2 plain diagnostics stay read-only and a denied state also blocks 
       const s = JSON.parse(status.stdout);
       assert.deepEqual([s.readOnly, s.installationKnown, s.status, s.firmware.version, s.firmware.bootStart],
         [true, false, null, "01.15.0000", false]);
-      assert.equal(s.selinux, mode === "Permissive" ? "permissive" : "unreadable");
-      const doctor = run(adb, ["doctor", "--json", ...options], dir, env);
+      assert.equal(s.selinux, mode === "Permission denied" ? "unreadable" : mode.toLowerCase());
+      assert.equal(s.query, mode === "Permission denied" ? "denied" : "ok");
+      if (mode === "Permission denied") assert.match(s.reason, /live mode is unknown.*Mode query denied/);
+      if (mode === "Enforcing") assert.match(s.reason, /reported SELinux Enforcing/);
+      const doctor = run(adb, ["doctor", "--json", ...options], dir, {
+        ...env, FAKE_RAM_FS: mode === "Enforcing" ? "ext4 rw" : "tmpfs rw,seclabel",
+        FAKE_RAM_RC: mode === "Permission denied" ? "1" : "0",
+      });
       assert.equal(doctor.status, 0, doctor.stdout + doctor.stderr);
       assert.match(doctor.stdout, /ADB \(read-only\)/);
+      const checks = JSON.parse(doctor.stdout).checks as { name: string; ok: boolean; detail: string }[];
+      if (mode === "Permission denied") assert.match(checks.find(c => c.name === "selinux")?.detail ?? "", /mode query denied/);
+      const ram = checks.find(c => c.name === "analog RAM");
+      assert.equal(ram?.ok, mode === "Permissive");
+      assert.match(ram?.detail ?? "", mode === "Permission denied" ? /tmpfs.*access no/
+        : mode === "Enforcing" ? /ext4.*access yes/ : /tmpfs.*access yes/);
+      assert.match(checks.find(c => c.name === "install layout")?.detail ?? "", /Persistent app files/);
     }
+    const adb = fakeAdb(dir, { build, mode: "Permissive" });
+    const ro = run(adb, ["doctor", "--json"], dir, { ...env, FAKE_RAM_FS: "tmpfs ro,seclabel", FAKE_RAM_RC: "0" });
+    assert.equal(ro.status, 0, ro.stdout + ro.stderr);
+    const checks = JSON.parse(ro.stdout).checks as { name: string; ok: boolean; detail: string }[];
+    const ram = checks.find(c => c.name === "analog RAM");
+    assert.equal(ram?.ok, false);
+    assert.match(ram?.detail ?? "", /tmpfs \(read-only\)/);
     assert.doesNotMatch(readFileSync(join(dir, "adb.log"), "utf8"), /shell -T|forward|push |chmod |mkdir | devmem |setenforce/);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("G2 cold-start checks never attempt a transfer or a service change", { skip: process.platform === "win32" }, () => {
+  const dir = mkdtempSync(join(tmpdir(), "tg-g2-check-"));
+  try {
+    const build = "10.00.81.98";
+    function check(mode: "Permissive" | "Permission denied" | "Enforcing", overrides = {}, exit = 1) {
+      const adb = fakeAdb(dir, { build, mode });
+      const env = { FAKE_G2_BUILD: build, FAKE_BOOT: "11223344-abcd-4177-8100-123456789abc",
+        FAKE_BOOT_RC: "0", ...overrides };
+      rmSync(join(dir, "adb.log.seen"), { force: true });
+      const result = run(adb, ["dev", "g2-check", "--json"], dir, env);
+      assert.equal(result.status, exit, result.stdout + result.stderr);
+      assert.ok(!result.stdout.includes(env.FAKE_BOOT));
+      assert.doesNotMatch(readFileSync(join(dir, "adb.log"), "utf8"), /proc\/uptime/);
+      return JSON.parse(result.stdout);
+    }
+    const denied = check("Permission denied");
+    assert.deepEqual([denied.ok, denied.readOnly, denied.mode, denied.query, denied.homeRunning],
+      [false, true, "unreadable", "denied", true]);
+    assert.equal(check("Enforcing").mode, "enforcing");
+    assert.equal(check("Permissive", { FAKE_ADB_RC: "1" }).query, "incomplete");
+    assert.equal(check("Permissive", {}, 0).ok, true);
+    assert.match(check("Permissive", { CHANGE_BOOT: "1" }).error, /boot changed/);
+    assert.match(check("Permissive", { FAKE_MODEL: "e3t_zv902" }).error, /exact G2/);
+    assert.match(check("Permissive", { FAKE_G2_BUILD: "10.00.81.97" }).error, /no supported manual/);
+    assert.doesNotMatch(readFileSync(join(dir, "adb.log"), "utf8"), /shell -T|push |forward|mkdir |chmod |setprop |setenforce|devmem|runcon/);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });

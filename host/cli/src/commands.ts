@@ -1,6 +1,7 @@
 // Device commands of `tg`. Each prints a short human answer, or with --json
 // one JSON object; exit code 0 means success.
 import { execFileSync, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { createWriteStream, existsSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { createInterface } from "node:readline/promises";
@@ -8,7 +9,8 @@ import { readBundle, requireBundleFor, type Bundle } from "../../core/src/bundle
 import { detectPlatform, device, devPath, firmwareFromBuild, firmwareInfo, firmwareListText, INTERACTIVE_SHELL, oldFirmwareNote, platformName, targetPlatform, type FirmwareInfo } from "../../core/src/contract.ts";
 import { shq, sleep, type Device } from "../../core/src/device.ts";
 import { fromLink, isHealthy, suspect, type TgdStatus } from "../../core/src/tgd.ts";
-import { connectAdb, serverOf, type Server } from "../../core/src/adblink.ts";
+import { connectAdb, g2RuntimeProbe, g2RuntimeReason, serverOf, type Server } from "../../core/src/adblink.ts";
+import { firmware as firmwareContract } from "../../core/src/contract.ts";
 import { TimelineWindow, type TimelineRow } from "./timeline.ts";
 import { LinkGoggles, LogJoin } from "../../core/src/goggles.ts";
 import { Code, Role, Topic, UsbAction } from "../../core/src/link.ts";
@@ -31,7 +33,7 @@ import { collectDiagnostics, formatDiagnosticsFilename, type DiagnosticsSink } f
 import { collectReport } from "../../core/src/report.ts";
 import { panelShot, screenshot, type Shot } from "../../core/src/screen.ts";
 import { sessionView } from "../../core/src/session.ts";
-import { adbAvailable, adbDevices, adbKillServer, connectDevice, type AdbDevice } from "./adb.ts";
+import { adbAvailable, adbDevices, adbKillServer, BOOT_ID, connectDevice, type AdbDevice } from "./adb.ts";
 import { build, buildVersion, discoverMods, findNdk, localBuildModDirs, ndkMissing } from "./build.ts";
 import { Argument, Command, Option } from "commander";
 import { act, bundleOptions, oneOf, type BundleOpts, csv, dev, deviceOptions, type DeviceOpts, ghRepo, INSTALLED, int, mod, type Out, packageVersion, program, ROOT, type Run, serialOption } from "./registry.ts";
@@ -135,20 +137,62 @@ let adbGoggles_: AdbDevice | null = null;
 class G2Inspection extends Error {
   readonly dev: AdbDevice;
   readonly mode: string;
-  constructor(dev: AdbDevice, mode: string) {
+  readonly query: string;
+  constructor(dev: AdbDevice, { mode, query }: Awaited<ReturnType<typeof g2RuntimeProbe>>) {
+    const detail = query === "ok" ? "" : ` Mode query ${query}.`;
     super(!dev.firmware.platformSupported ? platformUnsupported(dev.firmware)
-      : "G2 read-only inspection. Installation and session state have not been checked.");
+      : `G2 read-only inspection. ${g2RuntimeReason(mode)}${detail} Installation and session state have not been checked.`);
     this.dev = dev;
     this.mode = mode;
+    this.query = query;
   }
 }
 
 async function inspectG2(dev: AdbDevice, bundle: boolean) {
-  const state = await dev.sh("getenforce");
-  const mode = state.code === 0 && /^(Permissive|Enforcing)$/.test(state.out.trim())
-    ? state.out.trim().toLowerCase() : "unreadable";
-  if (!bundle || !dev.firmware.platformSupported || mode !== "permissive") throw new G2Inspection(dev, mode);
+  const probe = await g2RuntimeProbe(dev);
+  if (!bundle || !dev.firmware.platformSupported || probe.mode !== "permissive") throw new G2Inspection(dev, probe);
 }
+
+// Reconnecting USB and restarting the UI both preserve the kernel boot ID.
+// Optional evidence only. Never infer launch permission from a boot tag.
+async function g2BootTag(dev: AdbDevice): Promise<string | null> {
+  const reply = await dev.sh(`cat ${BOOT_ID}`, 3000).catch(() => null);
+  if (reply?.code !== 0) return null;
+  const id = reply.out.trim().toLowerCase();
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(id)) return null;
+  return createHash("sha256").update(id).digest("hex").slice(0, 16);
+}
+
+// This command must stay outside linked(): an explicit bundle can start a server there.
+deviceOptions(dev.command("g2-check").description("check G2 manual startup prerequisites over ADB without uploading or starting anything"))
+  .action(act<DeviceOpts>(async ({ opts, out }) => {
+    const dev = await connectDevice(opts.serial);
+    const fw = dev.firmware, g2 = firmwareContract.g2;
+    const sameTarget = async () => {
+      const model = await dev.sh("getprop ro.product.device", 3000);
+      if (model.code !== 0 || model.out.trim() !== g2.product || fw.platform !== g2.platform) return false;
+      const build = await dev.sh("getprop ro.dji.build.version", 3000);
+      return build.code === 0 && !!fw.build && build.out.trim() === fw.build;
+    };
+    if (!await sameTarget()) throw new Error("Could not confirm the exact G2 model and build. No changes made.");
+    if (!fw.platformSupported || fw.status !== "supported" || fw.installLayout !== "data" || fw.bootStart)
+      throw new Error("This build has no supported manual G2 startup profile. No changes made.");
+    const bootTag = await g2BootTag(dev);
+    const { mode, query } = await g2RuntimeProbe({ sh: cmd => dev.sh(cmd, 3000) });
+    const ui = await dev.sh(`getprop init.svc.${device.init.ui_service}`, 3000);
+    const homeRunning = ui.code === 0 && ui.out.trim() === "running";
+    if (!await sameTarget() || await g2BootTag(dev) !== bootTag)
+      throw new Error("The G2 target or boot changed during inspection. Discarding the readings.");
+    const blockers = [];
+    if (mode !== "permissive") blockers.push(query === "ok" ? g2RuntimeReason(mode) : `Mode query ${query}. Live mode unknown.`);
+    if (!homeRunning) blockers.push("DJI Home service is not confirmed running.");
+    const ok = blockers.length === 0;
+    const scope = "Read-only shell checks. UI age, app permissions, installation and display are untested.";
+    out([`G2 ${fw.version} (${fw.build}), kernel boot ${bootTag ?? "unknown"}`,
+      ...blockers, ...(ok ? ["Initial shell checks passed."] : []), scope].join("\n"),
+    { ok, readOnly: true, build: fw.build, bootTag, mode, query, homeRunning, blockers, scope });
+    return ok ? 0 : 1;
+  }));
 
 /** Every device command: a USB link interface first (the lowest free one), falling back to ADB
  *  with the host's own server (same rule as the web app). `--adb`, `--serial=S` or
@@ -261,14 +305,15 @@ readingOptions(program.command("status").description("what is installed and runn
     if (snapshot) for (const m of s?.mods ?? []) m.local = local.has(m.id);
     r.out(statusText(s, fw(s), terminalStyle()), { ok: true, installed: !!s, status: s, suspect: suspect(s) });
     return 0;
-  }, { forceAdb: !!(r.opts.pr || r.opts.bundle), inspectG2: true }).catch((e: unknown) => {
+  }, { forceAdb: !!(r.opts.pr || r.opts.bundle), inspectG2: true }).catch(async (e: unknown) => {
     if (!(e instanceof G2Inspection)) throw e;
     const { platform, build, version, status, platformSupported, bootStart, installLayout } = e.dev.firmware;
+    const bootTag = platformSupported ? await g2BootTag(e.dev) : null;
     r.out(`${platformName(platform)} ${version ?? "unknown"} (build ${build ?? "unknown"}, ${status})\n` +
-      `SELinux ${e.mode}\n${e.message}`, {
+      `SELinux ${e.mode}\nKernel boot ${bootTag ?? "unknown"}\n${e.message}`, {
         ok: true, readOnly: true, installed: platformSupported ? null : false, installationKnown: false, status: null,
         firmware: { platform, build, version, status, platformSupported, bootStart, installLayout },
-        selinux: e.mode, reason: e.message,
+        selinux: e.mode, query: e.query, bootTag, reason: e.message,
       });
     return 0;
   }))));
@@ -1059,12 +1104,28 @@ readingOptions(program.command("doctor").description("read-only check of this ma
         const fw = e.dev.firmware, build = fw.build ?? "unknown";
         add("goggles", true, "ADB (read-only)");
         add("firmware", fw.platformSupported, `${fw.version ?? "unknown"} (${fw.platform}, build ${build}, ${fw.status})`);
-        add("selinux", fw.platformSupported && e.mode === "permissive", fw.platformSupported ? e.mode
+        const detail = e.query === "ok" ? e.mode : `${e.mode} (mode query ${e.query})`;
+        add("selinux", fw.platformSupported && e.mode === "permissive", fw.platformSupported ? detail
           : `${e.mode} (not switched: no verified Goggles 2 build/switch in this build)`);
         add("mods", false, fw.platformSupported ? e.message
           : `not supported on ${platformName(fw.platform)} build ${build} in this build; nothing was changed`);
         const space = await e.dev.sh("df -k /data");
         add("free space", space.code === 0 && !!space.out.trim(), space.out.trim() || "unreadable");
+        if (fw.platformSupported) {
+          add("install layout", true, `Persistent app files under ${device.paths.data_root}`);
+          // Report what the shell sees, never create a directory or infer app access.
+          const tmp = device.paths.ram_tmp;
+          const mounts = await e.dev.sh(`grep -F ${shq(" " + tmp + " ")} /proc/mounts`);
+          const entry = mounts.code === 0 ? mounts.out.split("\n").map(line => line.split(/\s+/))
+            .filter(parts => parts[1] === tmp).at(-1) : undefined;
+          const access = await e.dev.sh(`[ -w ${shq(tmp)} ] && [ -x ${shq(tmp)} ]`);
+          const canWrite = access.code === 0 ? "yes" : access.code === 1 ? "no" : "unknown";
+          const fs = entry?.[2] || "unknown";
+          const options = entry?.[3]?.split(",");
+          const mount = options?.includes("ro") ? "read-only" : options?.includes("rw") ? "read-write" : "unknown";
+          add("analog RAM", fs === "tmpfs" && mount === "read-write" && canWrite === "yes",
+            `${tmp} filesystem ${fs} (${mount}), shell reports write and traversal access ${canWrite}. App access untested.`);
+        }
         const ui = await e.dev.sh(`getprop init.svc.${device.init.ui_service}`);
         add("stock UI service", ui.code === 0 && ui.out.trim() === "running", `init.svc.${device.init.ui_service}=${ui.out.trim() || "?"}`);
         return null;

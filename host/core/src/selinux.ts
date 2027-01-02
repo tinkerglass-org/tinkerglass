@@ -1,10 +1,8 @@
 // SELinux for host connections: goggles that booted stock are made permissive by the host's own
 // server (core.link --socket) before it serves, through the kernel's enforce byte (docs/safety.md,
 // I8); it refuses to serve when that does not take. For the Goggles N3 the host loads a patched
-// policy before that (permissive.ts) on 01.00.1500; 01.00.0900 stays enforcing. Goggles 2 uses a
-// build-scoped 32-bit kernel word (`busybox devmem`) that is only written 1 -> 0 on a verified
-// build; other G2 builds stay read-only. Here: the firmware a connection records, the G2 switch
-// helpers, and the refusals hosts show (once, without retrying: a retry cannot change it).
+// policy before that (permissive.ts) on 01.00.1500; 01.00.0900 stays enforcing. Goggles 2 checks its existing
+// mode in adblink.ts and again in the server. Startup never calls the legacy switch helpers.
 import {
   detectPlatform, firmwareFromBuild, firmwareFromIncremental, firmwareInfo, firmwareListText,
   g2FirmwareInfoFromBuild, g2Root, platformName, targetPlatform, type FirmwareInfo,
@@ -93,8 +91,13 @@ export function stayedEnforcing(fw: FirmwareInfo | undefined): string {
     "so tinkerglass cannot switch it to permissive and does not work with these goggles. " + advice;
 }
 
-/** The host's server refused to serve: SELinux stayed enforcing (it said `enforcing`, exit 3). */
-export class StaysEnforcing extends Error {
+/** A completed access check refused the connection. Retrying the transport
+ * cannot establish permission, even if an earlier connection worked. */
+export class RuntimeRefusal extends Error {
+  override name = "RuntimeRefusal";
+}
+
+export class StaysEnforcing extends RuntimeRefusal {
   constructor(fw: FirmwareInfo | undefined) {
     super(stayedEnforcing(fw));
     this.name = "StaysEnforcing";

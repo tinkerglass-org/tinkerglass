@@ -57,6 +57,7 @@ class FakeDataLink {
   configSets: { mod: string; values: Record<string, string>; apply: boolean }[] = [];
   uninstalls: boolean[] = [];
   startCalls = 0;
+  stopCalls = 0;
   reloadCalls = 0;
   usbCalls = 0;
   unhealthy = new Set<string>();
@@ -166,6 +167,7 @@ class FakeDataLink {
   }
 
   async stop() {
+    this.stopCalls++;
     this.state = { ...this.state, session: { running: false, info: null, health: null } };
     return { message: "stopped", ending: false };
   }
@@ -442,6 +444,148 @@ test("G2 01.15 retains the installed version across a new client session with bo
   assert.equal(after?.armed, false);
   assert.equal(after?.session.running, false);
   assert.equal(after?.boot_trigger, false);
+  const cold = new LinkGoggles(link as unknown as ControlLink, "adb", manual);
+  const start = await backend.reload(cold, { log() {} });
+  assert.equal(start.ok, true);
+  assert.equal(start.status?.session.info?.dir, result.plan.dir);
+  assert.equal(link.commits.length, 1, "a manual restart does not reinstall");
+  assert.deepEqual(link.boots, []);
+});
+
+test("manual restart checks the G2 build and boot state before disturbing a working session", async () => {
+  const { link, run, g, backend } = manualFixture();
+  assert.equal((await run()).ok, true);
+  const ready = link.state;
+  for (const change of [
+    { armed: true }, { boot_trigger: null }, { boot_trigger: true },
+    { build: { ...ready.build, current: "10.00.81.84" } },
+    { build: { ...ready.build, installed: "10.00.81.84" } },
+    { installed: false }, { dir: "" },
+  ]) {
+    link.state = { ...ready, ...change };
+    for (const op of [backend.start, backend.reload]) {
+      await assert.rejects(op(g, { log() {} }), /G2/);
+    }
+  }
+  assert.equal(link.startCalls, 1);
+  assert.equal(link.stopCalls + link.reloadCalls, 0);
+});
+
+test("G2 will not start a different version if current changes during stop", async () => {
+  const { link, run, g, backend } = manualFixture();
+  assert.equal((await run()).ok, true);
+  const stop = link.stop.bind(link);
+  link.stop = async () => {
+    const result = await stop();
+    link.state.dir = "vother";
+    return result;
+  };
+  await assert.rejects(backend.start(g, { log() {} }), /G2.*changed/);
+  assert.equal(link.stopCalls, 1);
+  assert.equal(link.startCalls, 1);
+});
+
+test("G2 retains the original selection across a cold start status refresh", async () => {
+  const { link, run, g, backend } = manualFixture();
+  assert.equal((await run()).ok, true);
+  await link.stop();
+  const status = link.status.bind(link);
+  let reads = 0;
+  link.status = () => {
+    if (++reads === 2) link.state.dir = "vother";
+    return status();
+  };
+  await assert.rejects(backend.reload(g, { log() {} }), /G2 selection changed/);
+  assert.equal(link.startCalls, 1);
+});
+
+test("G2 leaves a session started by a second client alone", async () => {
+  const { link, run, g, backend } = manualFixture();
+  assert.equal((await run()).ok, true);
+  const active = link.state.session;
+  await link.stop();
+  const status = link.status.bind(link);
+  let reads = 0;
+  link.status = () => {
+    if (++reads === 2) link.state.session = active;
+    return status();
+  };
+  assert.equal((await backend.reload(g, { log() {} })).ok, true);
+  assert.equal(link.startCalls, 1);
+  assert.equal(link.stopCalls, 1);
+  assert.equal(link.reloadCalls, 0);
+});
+
+test("G2 refuses to stop another session after losing the inspected link", async () => {
+  const { link, run, backend, g } = manualFixture();
+  assert.equal((await run()).ok, true);
+  const status = link.status.bind(link);
+  link.status = async () => {
+    const reply = await status();
+    link.lost = new Error("disconnected");
+    return reply;
+  };
+  await assert.rejects(backend.start(g, { log() {}, reconnect: async () => assert.fail("unexpected reconnect") }),
+    /disconnected after the launch check/);
+  assert.equal(link.stopCalls, 0);
+});
+
+test("G2 restart cannot accept another version's healthy report", async () => {
+  const { link, run, g, backend } = manualFixture();
+  assert.equal((await run()).ok, true);
+  const start = link.start.bind(link);
+  link.start = async () => {
+    const r = await start();
+    link.state.session.info!.dir = "vother";
+    return r;
+  };
+  const result = await backend.start(g, { log() {}, healthTimeoutMs: 50 });
+  assert.equal(result.ok, false);
+  assert.equal(link.startCalls, 2);
+  assert.equal(link.stopCalls, 1);
+});
+
+test("G2 joins a pending launch without stopping or starting it again", async () => {
+  const { link, run, backend, g } = manualFixture();
+  assert.equal((await run()).ok, true);
+  const healthy = link.state.session;
+  link.state.session = { running: true, info: null, health: null };
+  const status = link.status.bind(link);
+  let reads = 0;
+  link.status = () => {
+    if (++reads === 3) link.state.session = healthy;
+    return status();
+  };
+  assert.equal((await backend.reload(g, { log() {}, healthTimeoutMs: 500 })).ok, true);
+  assert.equal(link.stopCalls + link.reloadCalls, 0);
+  assert.equal(link.startCalls, 1);
+});
+
+test("a G2 launch that never reports a UI times out without a restart loop", async () => {
+  const { link, run, backend, g } = manualFixture();
+  assert.equal((await run()).ok, true);
+  link.state.session = { running: true, info: null, health: null };
+  const result = await backend.reload(g, { log() {}, healthTimeoutMs: 40 });
+  assert.equal(result.ok, false);
+  assert.equal(link.stopCalls + link.reloadCalls, 0);
+  assert.equal(link.startCalls, 1);
+});
+
+test("G2 waits for the health decision after the UI appears", async () => {
+  const { link, run, backend, g } = manualFixture();
+  assert.equal((await run()).ok, true);
+  const info = link.state.session.info!;
+  info.healthy = false;
+  const status = link.status.bind(link);
+  let reads = 0;
+  link.status = () => {
+    if (++reads === 3) info.healthy = true;
+    return status();
+  };
+  const result = await backend.reload(g, { log() {}, healthTimeoutMs: 500 });
+  assert.equal(result.ok, true);
+  assert.equal(result.status?.session.info?.uiPid, info.uiPid);
+  assert.equal(link.stopCalls + link.reloadCalls, 0);
 });
 
 test("manual G2 refuses stale, unknown or armed boot state even without an installed version", async () => {

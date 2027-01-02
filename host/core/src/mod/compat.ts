@@ -52,14 +52,12 @@ const platforms = firmware.platforms as Record<string, PlatformFirmwareContract>
 const n3Platform = Object.keys(platforms).find((id) => platforms[id].selinux_policy !== undefined);
 const N3_PLATFORM: string | undefined = n3Platform;
 const G2_PLATFORM = "zv900";
-const G2_VERIFIED_FIRMWARE = platforms[G2_PLATFORM]?.latest ?? "";
-const G2_VERIFIED_BUILD = G2_VERIFIED_FIRMWARE ? platformFirmwareBuild(G2_PLATFORM, G2_VERIFIED_FIRMWARE) : undefined;
-
-function g2Contract(): PlatformFirmwareContract {
-  const p = platforms[G2_PLATFORM];
-  if (!p) throw new Error(`contract/firmware.json has no ${G2_PLATFORM} platform (DJI Goggles 2)`);
-  return p;
-}
+// A package can target either or both supported builds. Never infer support
+// for intermediate versions or future releases from the latest version.
+const g2Versions = Object.entries(platforms[G2_PLATFORM]?.firmware ?? {})
+  .filter(([, info]) => info && typeof info === "object" && "status" in info && info.status === "supported")
+  .map(([version]) => version);
+const g2Exact = g2Versions.map(firmwareSemver);
 
 function platformFirmware(platform: string): string {
   const p = platforms[platform];
@@ -68,12 +66,6 @@ function platformFirmware(platform: string): string {
   const versions = Object.keys(p.firmware);
   if (!versions.length) throw new Error(`contract/firmware.json has no firmware for ${platform}`);
   return versions[versions.length - 1];
-}
-
-function platformFirmwareBuild(platform: string, fw: string): string | undefined {
-  const e = platforms[platform]?.firmware[fw];
-  return e && typeof e === "object" && "build" in e && typeof (e as { build?: unknown }).build === "string"
-    ? (e as { build: string }).build : undefined;
 }
 
 /** The target profile (and the firmware it checks against), from contract/*.json. */
@@ -93,13 +85,9 @@ export function getCompatProfile(target: CompatTarget = "n3", firmwareVersion?: 
     };
   }
   if (target === "g2") {
-    g2Contract();
     const fw = firmwareVersion ?? platformFirmware(G2_PLATFORM);
-    if (!Object.hasOwn(platforms[G2_PLATFORM].firmware, fw)) {
-      const verified = platformFirmware(G2_PLATFORM);
-      const build = platformFirmwareBuild(G2_PLATFORM, verified);
-      throw new Error(`firmware ${fw} is not ${G2_PLATFORM} (${platformName(G2_PLATFORM)}); only verified Goggles 2 firmware ${verified}${build ? ` (build ${build})` : ""} is supported by the compatibility profile`);
-    }
+    if (!g2Versions.includes(fw))
+      throw new Error(`firmware ${fw} is not supported on ${G2_PLATFORM} (${platformName(G2_PLATFORM)}). Supported versions are ${g2Versions.join(", ")}`);
     const info = firmwareInfo(fw, G2_PLATFORM);
     return {
       target, name: platformName(info.platform), platform: info.platform, firmware: fw, sdk: device.sdk,
@@ -698,7 +686,7 @@ const RULES: CompatRule[] = [
         if (!reported.length) continue;
         out.push(issue("g2.ui-layout", "warning", `G3-specific EW/UI layout or offset ${reported.map((t) => JSON.stringify(t)).join(", ")}; verify it on Goggles 2`, {
           file: hit.source.path, line: hit.line,
-          hint: "verify EW/UI struct offsets and sizes on Goggles 2 (fw 01.12.0000); they differ from Goggles 3",
+          hint: "verify EW/UI offsets and sizes on each targeted Goggles 2 build",
         }));
       }
       return out;
@@ -738,20 +726,18 @@ const RULES: CompatRule[] = [
   },
   {
     id: "g2.range-unverified",
-    title: "Goggles 2 firmware range not exact",
-    description: `Only verified firmware ${G2_VERIFIED_FIRMWARE}${G2_VERIFIED_BUILD ? ` (build ${G2_VERIFIED_BUILD})` : ""} is the Goggles 2 compatibility profile's exact firmware; platforms.${G2_PLATFORM} must be the exact version ${firmwareSemver(G2_VERIFIED_FIRMWARE)}, not a wildcard or range.`,
+    title: "Goggles 2 firmware range includes unverified builds",
+    description: `Declare only supported Goggles 2 versions (${g2Exact.join(" || ")}) as exact alternatives.`,
     severity: "warning",
     targets: ["g2"],
     check(ctx) {
       const m = ctx.manifest;
       if (m.schema !== 3 || !Object.hasOwn(m.platforms, ctx.profile.platform)) return [];
       const range = m.platforms[ctx.profile.platform].trim();
-      const exact = firmwareSemver(ctx.profile.firmware);
-      if (range === exact) return [];
-      const build = platformFirmwareBuild(ctx.profile.platform, ctx.profile.firmware);
-      return [issue("g2.range-unverified", "warning", `platforms.${ctx.profile.platform} is ${JSON.stringify(range)}, but only the exact firmware ${exact}${build ? ` (build ${build})` : ""} is a verified Goggles 2 build`, {
+      if (range.split("||").every(token => g2Exact.includes(token.trim()))) return [];
+      return [issue("g2.range-unverified", "warning", `platforms.${ctx.profile.platform} is ${JSON.stringify(range)}. Use exact supported versions only.`, {
         file: "mod.json",
-        hint: `use "platforms": { "${ctx.profile.platform}": "${exact}" } until another Goggles 2 build is verified`,
+        hint: `list the builds supported by this mod, e.g. "${ctx.profile.platform}": "${g2Exact.join(" || ")}" for all supported G2 builds`,
       })];
     },
   },

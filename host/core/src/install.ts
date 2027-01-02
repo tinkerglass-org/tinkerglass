@@ -19,7 +19,7 @@ import { fromLink, isHealthy, suspect, type TgdStatus } from "./tgd.ts";
 import { makePlan, resolveSelection, type Plan, type Selection } from "./plan.ts";
 import { assertNoOtherMods } from "./other-mods.ts";
 import { readUnitPolicy } from "./permissive.ts";
-import { StaysEnforcing } from "./selinux.ts";
+import { RuntimeRefusal } from "./selinux.ts";
 import { UsbHeld } from "./usb.ts";
 import { sessionView, waitHealthy, type SessionProgress } from "./session.ts";
 
@@ -33,6 +33,8 @@ export type Reconnect = (o?: { ended?: boolean }) => Promise<LinkGoggles>;
 
 export interface SessionOpts {
   log: (s: string) => void;
+  /** Keep a manual launch tied to the firmware selected by the backend. */
+  firmware?: FirmwareInfo;
   healthTimeoutMs?: number;
   /** how long a session may take to run the version a switch asked for (tests) */
   switchTimeoutMs?: number;
@@ -135,7 +137,7 @@ export class Conn {
     for (let said = ""; ;) {
       try { return ended || this.down ? await this.relink(why, ended) : this.g; } catch (e) {
         this.expired = Date.now() >= end;
-        if (!this.o.reconnect || e instanceof StaysEnforcing || this.expired) throw e;
+        if (!this.o.reconnect || e instanceof RuntimeRefusal || this.expired) throw e;
         const now = `no link to the goggles yet: ${(e as Error).message}`;
         if (now !== said) this.o.log(said = now);
         await sleep(1000);
@@ -171,7 +173,7 @@ export class Conn {
 export async function stopSession(g: LinkGoggles, o: SessionOpts): Promise<string> {
   const c = new Conn(g, { relinkTimeoutMs: 2000, ...o });
   try { return await c.stop(o.log); } catch (e) {
-    if (!c.down || !c.ended) throw e;   // a link that stayed was closed here: that says nothing
+    if (e instanceof RuntimeRefusal || !c.down || !c.ended) throw e;   // a link that stayed was closed here: that says nothing
     return STOPPED;
   }
 }
@@ -180,10 +182,15 @@ export async function stopSession(g: LinkGoggles, o: SessionOpts): Promise<strin
 const adrift = (dir: string, previous: string | undefined) =>
   `no link to the goggles, so ${dir} is installed but may not run. Connect them again, then \`tg start\`${previous ? `, or \`tg rollback\` and \`tg start\` for ${previous}` : ""} (in the app: Reconnect, then Start)`;
 
+function missingStatus(e: unknown): null {
+  if (e instanceof RuntimeRefusal) throw e;
+  return null;
+}
+
 /** The status once the session that was just started says what it runs: a start answers before it does. `mayBeOff`: none may run. */
 async function startedStatus(c: Conn, ms = 10_000, mayBeOff = false): Promise<TgdStatus | null> {
   for (const end = Date.now() + ms; ; await sleep(STOP_POLL_MS)) {
-    const s = await c.status().catch(() => null);
+    const s = await c.status().catch(missingStatus);
     if (s?.session.info?.dir || mayBeOff && s && !s.session.running || Date.now() >= end) return s;
   }
 }
@@ -203,7 +210,7 @@ async function linkGone(g: LinkGoggles, ms: number): Promise<boolean> {
 async function runsDir(c: Conn, dir: string, settled: boolean, o: SessionOpts): Promise<boolean> {
   const end = Date.now() + (o.switchTimeoutMs ?? (settled ? 0 : device.limits.ui_settle_s * 1000) + 15_000);
   for (;;) {
-    if ((await c.status().catch(() => null))?.session.info?.dir === dir) return true;
+    if ((await c.status().catch(missingStatus))?.session.info?.dir === dir) return true;
     if (Date.now() >= end) return false;
     await sleep(1000);
   }
@@ -334,6 +341,28 @@ async function manualG2Status(g: LinkGoggles, fw: FirmwareInfo): Promise<TgdStat
   return st;
 }
 
+function manualFirmware(g: LinkGoggles, o: SessionOpts) {
+  const fw = o.firmware ?? g.firmware;
+  return fw?.platform === firmware.g2.platform && !fw.bootStart ? fw : undefined;
+}
+
+async function launchTarget(g: LinkGoggles, fw: FirmwareInfo) {
+  const s = await manualG2Status(g, fw);
+  if (!s.installed || !s.dir) throw new Error("G2 has no selected installation to start");
+  if (s.build.installed && s.build.installed !== s.build.current)
+    throw new Error("G2 firmware changed since installation");
+  return s;
+}
+
+// A reconnect can return a healthy session for a different selection.
+function launchHealthy(s: TgdStatus | null, fw: FirmwareInfo | undefined, dir?: string) {
+  if (!isHealthy(s)) return false;
+  if (!fw) return true;
+  return !!s && !!dir && s.dir === dir && s.session.info?.dir === dir && s.session.info.uiPid > 0 &&
+    (!s.build.installed || s.build.installed === s.build.current) &&
+    s.build.current.split("|")[0].trim() === fw.build && s.armed === false && s.boot_trigger === false;
+}
+
 export async function install(g0: LinkGoggles, bundle: Bundle, sel: Selection, opts: InstallOpts): Promise<InstallResult> {
   const { log } = opts;
   const c = new Conn(g0, opts);
@@ -462,7 +491,7 @@ export async function install(g0: LinkGoggles, bundle: Bundle, sel: Selection, o
           if (!previous) throw e;
           break;
         }
-        if (!again && !c.expired && !(e instanceof StaysEnforcing || e instanceof UsbHeld)) continue;
+        if (!again && !c.expired && !(e instanceof RuntimeRefusal || e instanceof UsbHeld)) continue;
         const error = `${failed}; ${adrift(plan.dir, previous)}`;
         log(error);
         if (e instanceof UsbHeld) throw new UsbHeld(error);
@@ -501,8 +530,10 @@ export async function install(g0: LinkGoggles, bundle: Bundle, sel: Selection, o
       return { ok: false, plan, status: await c.status().catch(() => null), rolledBack: false, error };
     }
     log(settled);
-    const st = manualG2 ? await manualG2Status(await c.live(), opts.firmware) : await c.status().catch(() => null);
-    const unconfirmed = manualG2 && st?.dir !== dir ? "current G2 version changed during settlement" : bootUnconfirmed(st, arm);
+    const st = await (manualG2 ? c.live().then(g => manualG2Status(g, opts.firmware)) : c.status())
+      .catch((e: Error) => { log(`status after settlement: ${e.message}`); return null; });
+    const unconfirmed = manualG2 && st && st.dir !== dir
+      ? "current G2 version changed during settlement" : bootUnconfirmed(st, arm);
     if (unconfirmed) {
       const error = `${plan.dir} started healthy but was not settled: ${unconfirmed}`;
       log(error);
@@ -591,33 +622,63 @@ export async function setBootMode(g: LinkGoggles, mode: BootMode, detail?: OnPro
   return (await g.link.setBoot(mode === "on" ? LinkBootMode.ON : LinkBootMode.OFF, detail)).message;
 }
 
+// An ordinary start can race another client while the supervisor is still
+// waiting for the UI. Observe its launch without sending a second request.
+async function observeLaunch(g: LinkGoggles, o: SessionOpts, fw: FirmwareInfo, dir?: string) {
+  o.log("waiting for the pending G2 launch…");
+  const c = new Conn(g, o);
+  const after = await waitHealthy(g, {
+    log: o.log, timeoutMs: o.healthTimeoutMs, progress: o.session, running: o.running, dir,
+    reconnect: o.reconnect && (() => c.relink("health check")),
+  });
+  return { ok: launchHealthy(after, fw, dir), status: after };
+}
+
 /** (Re)start the session as at boot (tgd in the stock UI's domain); wait for health. A running
  *  session is stopped first: over the USB link that ends the link (`reconnect`). */
-export async function startSession(g: LinkGoggles, o: SessionOpts): Promise<SessionResult> {
+export async function startSession(g: LinkGoggles, o: SessionOpts, selected?: TgdStatus): Promise<SessionResult> {
   const { log } = o;
   const c = new Conn(g, o);
   log("starting the mods…");
-  if ((await c.status().catch(() => null))?.session.running) await c.stop(log);
-  log(await (await c.live()).link.start(o.detail));
+  const fw = manualFirmware(g, o);
+  const before = fw ? await launchTarget(await c.live(), fw) : await c.status().catch(() => null);
+  const dir = fw ? before?.dir : undefined;
+  if (fw && selected && selected.dir !== dir)
+    throw new Error("G2 selection changed before launch");
+  if (fw && selected && !selected.session.running && before?.session.running)
+    return observeLaunch(c.g, o, fw, dir);
+  if (fw && c.down) throw new Error("G2 disconnected after the launch check");
+  if (before?.session.running) await c.stop(log);
+  const ready = await c.live();
+  if (fw && (before?.session.running || ready !== g)) {
+    const current = await launchTarget(ready, fw);
+    if (current.dir !== dir || current.session.running)
+      throw new Error("G2 selection or session changed during restart");
+  }
+  log(await ready.link.start(o.detail));
   const s = await waitHealthy(c.g, {
-    log, timeoutMs: o.healthTimeoutMs, progress: o.session, running: o.running,
+    log, timeoutMs: o.healthTimeoutMs, progress: o.session, running: o.running, dir,
+    notUi: fw && before?.session.running ? sessionView(before).ui : null,
     reconnect: o.reconnect && (() => c.relink("health check")),
   });
-  return { ok: isHealthy(s), status: s };
+  return { ok: launchHealthy(s, fw, dir), status: s };
 }
 
 /** Apply changed settings: a running session reloads its UI (what the goggles' settings app
  * does: no stock UI in between, so no settle wait for it), switches in place when `current`
  * changed (e.g. after `tg rollback`), or starts a session otherwise. Waits for health like a start. */
 export async function reloadSession(g: LinkGoggles, o: SessionOpts, starting = startSession): Promise<SessionResult> {
-  const s = await g.status();
+  const fw = manualFirmware(g, o);
+  const s = fw ? await launchTarget(g, fw) : await g.status();
   const ui = sessionView(s).ui;
-  if (!s?.session.running || !ui) return starting(g, o);
+  if (fw && s?.session.running && (!ui || !isHealthy(s))) return observeLaunch(g, o, fw, s.dir);
+  const selected = fw && s ? s : undefined;
+  if (!s?.session.running || !ui) return starting(g, o, selected);
   const { log } = o;
   const c = new Conn(g, o);
   const cur = s.dir?.split("/").pop();
   if (cur && s.session.info?.dir && s.session.info.dir !== cur) {
-    if (!canSwitch(s)) return starting(c.g, o);
+    if (!canSwitch(s)) return starting(c.g, o, selected);
     log(`switching the running session to ${cur}…`);
     let switched = false;
     try {
@@ -628,18 +689,19 @@ export async function reloadSession(g: LinkGoggles, o: SessionOpts, starting = s
       if (c.g.link.lost) switched = await runsDir(c, cur, isHealthy(s), o);
       if (!switched) log(`the running session did not switch (${(e as Error).message}); restarting it`);
     }
-    if (!switched) return starting(c.g, o);
+    if (!switched) return starting(c.g, o, selected);
     const after = await waitHealthy(c.g, {
       log, timeoutMs: o.healthTimeoutMs, progress: o.session, running: o.running, notUi: ui, dir: cur,
       reconnect: o.reconnect && (() => c.relink("health check")),
     });
-    return { ok: isHealthy(after) && after?.session.info?.dir === cur && sessionView(after).ui !== ui, status: after };
+    return { ok: launchHealthy(after, fw, cur) && after?.session.info?.dir === cur && sessionView(after).ui !== ui, status: after };
   }
   log("reloading the mods…");
   await g.link.reload();
   const after = await waitHealthy(g, {
     log, timeoutMs: o.healthTimeoutMs, progress: o.session, running: o.running, notUi: ui,
+    dir: fw ? cur : undefined,
     reconnect: o.reconnect && (() => c.relink("health check")),
   });
-  return { ok: isHealthy(after) && sessionView(after).ui !== ui, status: after };
+  return { ok: launchHealthy(after, fw, cur) && sessionView(after).ui !== ui, status: after };
 }

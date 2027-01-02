@@ -157,7 +157,8 @@ export class AdbDevice implements Device {
   async sh(cmd: string, timeoutMs?: number): Promise<ShellResult> {
     const r = await adb([...this.sel, "shell", wrapRc(cmd)], { timeoutMs });
     if (r.code !== 0 && !r.out.length) throw new Error(`adb: ${r.err.trim() || "failed"}`);
-    return parseRc(r.out.toString("utf8"));
+    const reply = parseRc(r.out.toString("utf8"));
+    return r.code === 0 ? reply : { out: reply.out, code: -1 };
   }
 
   async push(path: string, data: Uint8Array): Promise<void> {
@@ -259,6 +260,7 @@ export async function connectDevice(serial?: string, platformHint?: string, boot
     if (boot && (await bootOf(selector)) !== boot) throw new Error("the goggles connected at the start are not on ADB");
     const dev = new AdbDevice(selector);
     await connected(dev, platformHint);
+    if (dev.firmware && !dev.firmware.platformSupported) process.stderr.write(`warning: ${platformUnsupported(dev.firmware)}\n`);
     return dev;
   };
   // `usb:<bus>-<port>` names one of two goggles with the same serial; adb takes it also where its list does not show it

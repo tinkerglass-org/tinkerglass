@@ -2,12 +2,20 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { test } from "node:test";
-import { connectAdb, serverPath } from "../src/adblink.ts";
+import { RuntimeRefusal } from "../src/selinux.ts";
+import { connectAdb, g2RuntimeProbe, serverPath } from "../src/adblink.ts";
 import { device, g2FirmwareInfoFromBuild, type FirmwareInfo } from "../src/contract.ts";
-import type { Device, ShellResult } from "../src/device.ts";
+import { parseRc, type Device, type ShellResult } from "../src/device.ts";
 import { ClientMessage, FrameReader, PROTOCOL, Role, ServerMessage, frame, type Pipe } from "../src/link.ts";
 
 const sha = (d: Uint8Array) => createHash("sha256").update(d).digest("hex");
+
+test("a truncated or damaged shell reply cannot authorize a G2 launch", () => {
+  for (const tail of ["", "0junk", "0\nextra", "256", "-0", "0.1"])
+    assert.equal(parseRc("Permissive\n__tg_rc=" + tail).code, -1);
+  assert.deepEqual(parseRc("Permissive\r\n__tg_rc=0\r\n"), { out: "Permissive\n", code: 0 });
+  assert.equal(parseRc("denied__tg_rc=1\n").code, 1);
+});
 
 /** Files in memory; the shell knows the few commands connectAdb runs; the server answers the Hello. */
 class Goggles implements Device {
@@ -117,9 +125,39 @@ test("G2 refuses enforcing or unreadable state before sending the server", async
                         { code: 0, out: "" }, { code: 1, out: "Permissive" }]) {
     const g = Object.assign(new Goggles(), { firmware: g2FirmwareInfoFromBuild("10.00.81.98") });
     g.sh = async cmd => { g.commands.push(cmd); return result; };
-    await assert.rejects(connectAdb(g, { data, sha256: sha(data) }, Role.CLI, "test"), /runtime unavailable/);
-    assert.deepEqual(g.commands, ["getenforce"]);
+    const reason = result.out === "Enforcing" ? /runtime unavailable.*reported SELinux Enforcing/
+      : /runtime unavailable.*live mode is unknown/;
+    await assert.rejects(connectAdb(g, { data, sha256: sha(data) }, Role.CLI, "test"),
+      e => e instanceof RuntimeRefusal && reason.test(e.message));
+    assert.deepEqual(g.commands, ["getenforce 2>&1"]);
     assert.equal(g.pushes + g.started.length, 0);
+  }
+});
+
+test("G2 distinguishes a transport interruption from a server permission refusal", async () => {
+  const data = new Uint8Array(16), server = { data, sha256: sha(data) };
+  const g = Object.assign(new Goggles(), { firmware: g2FirmwareInfoFromBuild("10.00.81.84") });
+  const sh = g.sh.bind(g);
+  g.sh = async () => ({ code: -1, out: "Permissive" });
+  await assert.rejects(connectAdb(g, server, Role.CLI, "test"), e =>
+    e instanceof Error && !(e instanceof RuntimeRefusal) && /query incomplete/.test(e.message));
+  assert.equal(g.pushes + g.started.length, 0);
+  g.sh = sh;
+  g.connectServer = async () => { throw new Error("server: enforcing"); };
+  await assert.rejects(connectAdb(g, server, Role.CLI, "test"), e =>
+    e instanceof RuntimeRefusal && /server refused.*enforcing or unreadable/.test(e.message));
+});
+
+test("G2 distinguishes denied, failed, invalid and interrupted mode queries without assuming access", async () => {
+  for (const [code, out, query] of [
+    [1, "getenforce: Couldn't get enforcing status: Permission denied", "denied"],
+    [-1, "Permissive", "incomplete"],
+    [1, "Permissive", "failed"],
+    [0, "unknown\nPermissive", "invalid"],
+    [0, "", "invalid"],
+  ] as const) {
+    const result = await g2RuntimeProbe({ sh: async () => ({ code, out }) });
+    assert.deepEqual(result, { mode: "unreadable", query });
   }
 });
 
@@ -137,7 +175,7 @@ test("G2 verifies the device and exact build again before touching a cached or n
       if (cached) g.files.set(serverPath(server.sha256, g.firmware), { data, mode: 0o755 });
       await assert.rejects(connectAdb(g, server, Role.CLI, "test"), /missing or changed/);
       assert.equal(g.pushes + g.started.length, 0);
-      assert.ok(g.commands.every(c => c === "getenforce" || c.startsWith("getprop ")));
+      assert.ok(g.commands.every(c => c === "getenforce 2>&1" || c.startsWith("getprop ")));
     }
   }
 });
