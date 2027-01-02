@@ -72,6 +72,10 @@ export function modProxyImageUrl(proxy: string, source: ModSource, tag: string, 
   return `${variantUrl(proxy, source, tag, id, digest)}/images/${index}`;
 }
 
+export function modProxyIconUrl(proxy: string, source: ModSource, tag: string, id: string, digest: string): string {
+  return `${variantUrl(proxy, source, tag, id, digest)}/icon`;
+}
+
 function variantUrl(proxy: string, source: ModSource, tag: string, id: string, digest: string): string {
   if (!validTag(tag) || !/^[a-z][a-z0-9_]{1,31}$/.test(id) || !/^[0-9a-f]{64}$/.test(digest))
     throw new Error("invalid mod variant");

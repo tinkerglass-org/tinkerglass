@@ -5,7 +5,7 @@
   import { PREVIEW_PR } from "#web/site.ts";
   import { device, KNOWN_PLATFORMS, platformName, targetPlatform } from "#core/contract.ts";
   import type { Manifest, ModMaturity } from "#core/mod/manifest.ts";
-  import { installedFrom, type InstalledMod } from "#core/mod/installed.ts";
+  import { installedFrom, type InstalledMod, type InstalledMods } from "#core/mod/installed.ts";
   import {
     listKnownMods,
     proxiedImageUrls,
@@ -80,7 +80,7 @@
     selectedLocal = [],
     onselectLocal,
     browseAllWhenDisconnected = false,
-    installed = [],
+    snapshot,
     removed = [],
     onselectInstalled,
     recommended = [],
@@ -113,7 +113,7 @@
     selectedLocal?: string[];
     onselectLocal?: (id: string) => void;
     browseAllWhenDisconnected?: boolean;
-    installed?: InstalledMod[];
+    snapshot?: InstalledMods | null;
     removed?: string[];
     onselectInstalled?: (id: string, selected: boolean) => void;
     recommended?: string[];
@@ -126,6 +126,7 @@
     /** what the catalogue selected by itself on an earlier visit of the page */
     seen?: Seen;
   } = $props();
+  const installed = $derived(snapshot?.mods ?? []);
   let mods = $state<CatalogMod[]>([]);
   const firmwareVersion = $derived(app.fw?.version ?? "");
   const platform = $derived(app.fw?.platform ?? targetPlatform());
@@ -763,6 +764,7 @@
   <AvailableMod
     {id}
     manifest={shown.manifest}
+    iconSource={release ?? (shown.build === "installed" ? snapshot : app.localBundle)}
     version={own?.version ?? shown.manifest?.version}
     local={shown.build === "checkout" || (shown.build === "installed" && !!own?.local)}
     images={release ? listingImages(picturedRelease(release, versions))
@@ -889,7 +891,7 @@
   {/if}
 {/snippet}
 {#if details && detailsTarget}
-  <ModDetailDialog id={details.id} target={detailsTarget} {pictures} manifest={detailed && shownBuild(detailed).manifest} version={installedMod(details.id)?.version} top={onselect && places} footer={onselect && outcomeBar} onclose={() => {
+  <ModDetailDialog id={details.id} target={detailsTarget} {pictures} {snapshot} manifest={detailed && shownBuild(detailed).manifest} version={installedMod(details.id)?.version} top={onselect && places} footer={onselect && outcomeBar} onclose={() => {
     // the choice may have drawn its card anew
     if (detailed) keepFocus(detailed, "on");
     details = null;

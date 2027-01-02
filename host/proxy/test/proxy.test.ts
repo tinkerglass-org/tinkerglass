@@ -13,6 +13,7 @@ import { test } from "node:test";
 import { Ajv2020 } from "ajv/dist/2020.js";
 import proxyLimits from "../../../contract/mod-proxy.json" with { type: "json" };
 import proxyOpenApi from "../../../contract/mod-proxy.openapi.json" with { type: "json" };
+import { encodePng } from "../../core/src/png.ts";
 import { sha256Hex } from "../../core/src/bundle.ts";
 import { validateManifest } from "../../core/src/mod/manifest.ts";
 import { announceProxiedMod, listKnownMods } from "../../core/src/mod/proxy.ts";
@@ -602,6 +603,58 @@ test("indexes mod IDs and digest-selected variants atomically", async () => {
       { name: "tinkerglass-mod-else.zip", assetId: 13, zip: third },
       { name: "tinkerglass-mod-added.zip", assetId: 15, zip: third });
     assert.equal((await h.call(`${REPO}/-/releases/v1.0.0`, { method: "POST" })).status, 502, "adding a variant to a pinned release is rejected");
+  } finally { await h.done(); }
+});
+
+test("menu icons are cached by archive digest without forge requests or counted downloads", async () => {
+  const zip = async (rgba: Uint8Array, platform: string) => {
+    const manifest = validateManifest({
+      schema: 3, id: "alpha", name: "Alpha", summary: "test", version: "1.0.0", sdk: "^1.0.0",
+      platforms: { [platform]: "^1.0.0" }, build: { bins: { show: { src: ["main.c"] } } },
+      assets: ["assets/mark.rgba"], menu: [{ label: "Show", icon: "assets/mark.rgba", run: "show" }],
+    });
+    const files = new Map([["mods/alpha/bin/show", Uint8Array.of(42)], ["mods/alpha/assets/mark.rgba", rgba]]);
+    const entries = await Promise.all([...files].map(async ([path, data]) => ({
+      path, size: data.length, sha256: await sha256Hex(data),
+      ...(path.endsWith("show") ? { mode: "0755", label: "exec" } as const : { mode: "0644", label: "file" } as const),
+    })));
+    return writeModRelease({ schema: 1, sdk: "1.0.0", manifest, files: entries }, files);
+  };
+  const pixels = Uint8Array.of(30, 70, 90, 100);
+  const first = await zip(Uint8Array.of(78, 67, 48, 49, 1, 0, 0, 0, 1, 0, 0, 0, ...pixels), "zv300");
+  const second = await zip(new TextEncoder().encode("<svg onload='x()'/>"), "zv902");
+  const png = encodePng(1, 1, pixels);
+  const h = await harness({ "owner/any-name": [{ tag: "v1.0.0", id: 1, assetId: 11, zip: first, variants: [
+    { name: "tinkerglass-mod-zv300.zip", assetId: 11, zip: first },
+    { name: "tinkerglass-mod.zip", assetId: 12, zip: second },
+  ] }] }, { env: { TG_PROXY_ADMIN_PUBLIC_KEY: ADMIN_PUBLIC_KEY } });
+  const release = `${REPO}/-/releases/v1.0.0`;
+  const variant = `${release}/mods/alpha/variants/${await sha256Hex(first)}`;
+  const route = `${variant}/icon`;
+  try {
+    assert.equal((await h.call(route)).status, 404);
+    assert.equal(h.gh.calls.length, 0);
+    assert.equal((await h.call(release, { method: "POST" })).status, 200);
+    const before = h.gh.calls.length;
+    const [response, head] = await Promise.all([h.call(route), h.call(route, { method: "HEAD" })]);
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get("content-type"), "image/png");
+    assert.deepEqual(new Uint8Array(await response.arrayBuffer()), png);
+    assert.equal(head.status, 200);
+    assert.equal(head.headers.get("content-length"), String(png.length));
+    assert.equal(head.body, null);
+    const headers = { "if-none-match": response.headers.get("etag")! };
+    assert.equal((await h.call(route, { headers })).status, 304);
+    assert.equal((await h.call(`${release}/mods/alpha/variants/${await sha256Hex(second)}/icon`)).status, 404);
+    assert.equal((await h.call(route.replace("/alpha/", "/beta/"))).status, 404);
+    assert.equal((await h.call(route, { method: "POST" })).status, 405);
+    assert.equal(h.gh.calls.length, before);
+    assert.deepEqual(await (await h.call(`${REPO}/-/mods/alpha/downloads`)).json(), { downloads: 0 });
+    const cached = join(h.dir, "sha256", await sha256Hex(png));
+    assert.ok(existsSync(cached));
+    assert.equal((await h.call(variant, { method: "DELETE", headers: { authorization: `Bearer ${DELETE_TOKEN}` } })).status, 204);
+    assert.equal((await h.call(route)).status, 404);
+    assert.equal(existsSync(cached), false);
   } finally { await h.done(); }
 });
 
@@ -2946,7 +2999,7 @@ test("a thumbnail that cannot be saved leaves the original to serve and is tried
   const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC", "base64");
   const serve = thumbnails({
     thumbnail: () => undefined,
-    openBlob: async () => ({ read: async (target: Buffer) => { png.copy(target); return { buffer: target }; }, close: async () => {} }),
+    openBlob: async () => ({ read: async (target: Buffer) => ({ bytesRead: png.copy(target), buffer: target }), close: async () => {} }),
     saveThumbnail: () => { saves++; throw new Error("EFBIG"); },
   } as unknown as Store);
   const row = { sha256: "a".repeat(64), size: png.length, media_type: "image/png" } as Parameters<typeof serve>[0];

@@ -9,6 +9,7 @@ import { svelte } from "@sveltejs/vite-plugin-svelte";
 import { createServer, type ViteDevServer } from "vite";
 import { setTimeout as delay } from "node:timers/promises";
 import { killAll, leftovers, reap, tmpDir } from "../../leftovers.ts";
+import { encodePng } from "../../core/src/png.ts";
 
 const root = fileURLToPath(new URL("../../..", import.meta.url));
 const ui = fileURLToPath(new URL("./catalog-ui/", import.meta.url));
@@ -90,7 +91,23 @@ async function withCatalog(scenario: string, body: (page: Page) => Promise<void>
   try {
     server = await createServer({
       configFile: false, root: ui, logLevel: "silent", cacheDir: `${profile}/vite`,
-      plugins: [svelte({ configFile: false })],
+      plugins: [svelte({ configFile: false }), scenario === "icons" && {
+        name: "test-icons",
+        configureServer(server) {
+          server.middlewares.use((req, res, next) => {
+            if (req.url?.includes("/images/0")) {
+              res.writeHead(200, { "content-type": "image/png" }).end(encodePng(3, 1, new Uint8Array(12).fill(255)));
+              return;
+            }
+            if (!req.url?.endsWith("/icon")) return next();
+            if (req.url !== `/repos/github.com/owner-a/alpha-mod/-/releases/v1.0.0/mods/alpha/variants/${"a".repeat(64)}/icon`) {
+              res.writeHead(404).end();
+              return;
+            }
+            res.writeHead(200, { "content-type": "image/png" }).end(encodePng(1, 1, Uint8Array.of(255, 0, 0, 255)));
+          });
+        },
+      }],
       // host/web/tsconfig.json extends the one SvelteKit generates, which this server does not
       tsconfig: `${ui}tsconfig.json`,
       resolve: { alias: [
@@ -100,7 +117,7 @@ async function withCatalog(scenario: string, body: (page: Page) => Promise<void>
         { find: "$app/navigation", replacement: `${ui}navigation.ts` },
         { find: "$app/state", replacement: `${ui}state.svelte.ts` },
       ] },
-      define: { "import.meta.env.VITE_TG_MOD_PROXY": JSON.stringify("https://proxy.example") },
+      define: { "import.meta.env.VITE_TG_MOD_PROXY": JSON.stringify(scenario === "icons" ? "/" : "https://proxy.example") },
       server: { host: "127.0.0.1", port: 0, fs: { allow: [root] }, hmr: false },
     });
     await server.listen();
@@ -197,6 +214,24 @@ async function preview(page: Page) {
   assert.deepEqual(await page.eval("window.app.installs"), [], "a failed check installs nothing");
   return page.eval<{ selections: string[]; remove: string[]; local: string[] }>("window.app.previews.at(-1)");
 }
+
+test("the menu icon follows the chosen repository and local checkout, including a missing icon", { skip: !chrome && "needs Chrome or Chromium (CHROME)", timeout: 120000 }, async () => {
+  await withCatalog("icons", async (page) => {
+    const width = `${CARD}?.querySelector('.mod-icon img')?.naturalWidth`;
+    await page.until("owner A's icon alongside its screenshot", `${width} === 1 &&
+      ${CARD}.querySelector('.carousel img')?.naturalWidth === 3`);
+    await inDetails(page, () => page.until("the same icon in the details", "document.querySelector('dialog .mod-icon img')?.naturalWidth === 1"));
+    await chooseRepository(page, B);
+    await page.until("owner B requested and missing", `performance.getEntriesByType("resource").some(r =>
+      r.name.endsWith("/owner-b/alpha-mod/-/releases/v1.0.0/mods/alpha/variants/${"b".repeat(64)}/icon")) &&
+      ${CARD}.querySelector('.carousel .icon svg')`);
+    await chooseRepository(page, A);
+    await page.until("owner A's icon again", `${width} === 1`);
+    await chooseVersion(page, "local");
+    await page.until("local icon on the card and in the changes", `${CARD}?.querySelector('.carousel .icon img')?.naturalWidth === 2 &&
+      document.querySelector('aside .mark img')?.naturalWidth === 2`);
+  });
+});
 
 test("keeping the installed version shows its repository again; removing the install keeps the remembered one", { skip: !chrome && "needs Chrome or Chromium (CHROME)", timeout: 120000 }, async () => {
   await withCatalog("installed", async (page) => {

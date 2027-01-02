@@ -450,6 +450,47 @@
         "responses": { "204": { "$ref": "#/components/responses/Preflight" } }
       }
     },
+    "/repos/{host}/{owner}/{repo}/-/releases/{tag}/mods/{modId}/variants/{sha256}/icon": {
+      "parameters": [
+        { "$ref": "#/components/parameters/Host" },
+        { "$ref": "#/components/parameters/Owner" },
+        { "$ref": "#/components/parameters/Repo" },
+        { "$ref": "#/components/parameters/Tag" },
+        { "$ref": "#/components/parameters/ModId" },
+        { "name": "sha256", "in": "path", "required": true, "schema": { "$ref": "#/components/schemas/Digest" } },
+        { "name": "If-None-Match", "in": "header", "schema": { "type": "string" } }
+      ],
+      "get": {
+        "operationId": "getModIcon",
+        "summary": "Fetch a cached variant's menu icon as PNG",
+        "description": "Returns 404 if the archive is not cached or the variant has no usable menu icon. Does not count a download.",
+        "responses": {
+          "200": {
+            "description": "Pixels from the first menu icon encoded as PNG.",
+            "headers": {
+              "Cache-Control": { "$ref": "#/components/headers/ArchiveCacheControl" },
+              "ETag": { "$ref": "#/components/headers/ArchiveETag" }
+            },
+            "content": { "image/png": { "schema": { "type": "string", "format": "binary" } } }
+          },
+          "304": { "$ref": "#/components/responses/ImageNotModified" },
+          "400": { "$ref": "#/components/responses/Error" },
+          "404": { "$ref": "#/components/responses/Error" },
+          "default": { "$ref": "#/components/responses/Error" }
+        }
+      },
+      "head": {
+        "operationId": "headModIcon",
+        "summary": "Check a cached variant's menu icon",
+        "responses": {
+          "200": { "description": "Cached icon metadata without the PNG body." },
+          "304": { "$ref": "#/components/responses/ImageNotModified" },
+          "400": { "$ref": "#/components/responses/Error" },
+          "404": { "$ref": "#/components/responses/Error" },
+          "default": { "$ref": "#/components/responses/Error" }
+        }
+      }
+    },
     "/repos/{host}/{owner}/{repo}/-/releases/{tag}/mods/{modId}/variants/{sha256}/images/{index}": {
       "parameters": [
         { "$ref": "#/components/parameters/Host" },

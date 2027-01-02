@@ -3,13 +3,12 @@
   // is shown here and asked about before anything is installed.
   // Beside the mods where there is room; else a sheet over them, which a bar at the bottom opens. Only the button in
   // the panel applies, never the bar: the list and its warnings must have been on screen.
-  import { tick, untrack } from "svelte";
+  import { tick, untrack, type Snippet } from "svelte";
   import { MediaQuery } from "svelte/reactivity";
   import { app, type MarketplacePreview } from "#web/app.svelte.ts";
   import { reviewWarnings, type ModWarnings, type NamedMod } from "#web/mod-review.ts";
   import type { Fix, Problem } from "#web/requirements.ts";
   import { pendingText, type Finding, type PendingLine } from "#web/pending.ts";
-  import { modIcon } from "#web/mod-icons.ts";
   import { avoidedText, type Avoided } from "#web/without.ts";
   import ApplyWithout from "./ApplyWithout.svelte";
   import ChangeSize from "./ChangeSize.svelte";
@@ -21,8 +20,9 @@
   import UsbClaimNote from "./UsbClaimNote.svelte";
   import UsbHeld from "./UsbHeld.svelte";
 
-  let { lines, download, problems, blocked, onfix, warnings, preview, found, checking, localIds, canReset, locked, unready, error, avoided, arrived, onwithout, ondismiss, onapply, onreset, onconfirm, onback }: {
+  let { lines, modIcon, download, problems, blocked, onfix, warnings, preview, found, checking, localIds, canReset, locked, unready, error, avoided, arrived, onwithout, ondismiss, onapply, onreset, onconfirm, onback }: {
     lines: PendingLine[];
+    modIcon: Snippet<[PendingLine]>;
     /** what Apply downloads, in bytes; null: not known */
     download: number | null;
     /** mods that are missing, or cannot be together; `blocked`: the check would refuse them */
@@ -170,6 +170,7 @@
     {/each}
     <ModReview
       prepared={preview.prepared}
+      snapshot={preview.snapshot}
       {localIds}
       currentVersion={preview.snapshot?.version ?? null}
       downgrade={!!preview.downgrade}
@@ -190,7 +191,9 @@
         <ul>
           {#each lines as line (`${line.kind}:${line.id}`)}
             <li>
-              <span class="mark {toneOf(line)}"><Icon name={line.kind === "platform" ? "goggles" : line.kind === "file" ? "file" : modIcon(line.id)} />
+              <span class="mark {toneOf(line)}">
+                {#if line.kind === "mod"}{@render modIcon(line)}
+                {:else}<Icon name={line.kind === "platform" ? "goggles" : "file"} />{/if}
                 <span class="sign"><Icon name={SIGNS[toneOf(line)]} size={11} stroke={4} /></span></span>
               <span class="line"><strong>{line.name}</strong><span class="what">{pendingText(line)}</span></span>
             </li>

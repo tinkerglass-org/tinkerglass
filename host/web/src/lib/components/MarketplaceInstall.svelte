@@ -29,6 +29,7 @@
   import type { NamedMod } from "#web/mod-review.ts";
   import AddRepository from "./AddRepository.svelte";
   import ModCatalog from "./ModCatalog.svelte";
+  import ModIcon from "./ModIcon.svelte";
   import ErrorNote from "./ErrorNote.svelte";
   import ModSkeletons from "./ModSkeletons.svelte";
   import PendingChanges from "./PendingChanges.svelte";
@@ -387,7 +388,7 @@
             {selectedVariants}
             disabled={busy || adding}
             {selected}
-            {installed}
+            {snapshot}
             {locals}
             selectedLocal={draft.selectedLocal}
             onselectLocal={toggleLocal}
@@ -475,7 +476,15 @@
     onback={() => {
       preview = null;
     }}
-  />
+  >
+    {#snippet modIcon(line)}
+      {@const release = line.source?.kind === "release" ? needs.selectedMods.find((m) => m.id === line.id) : undefined}
+      {@const local = line.source?.kind === "local" ? locals.find((m) => m.id === line.id) : undefined}
+      {@const own = installed.find((m) => m.id === line.id)}
+      <ModIcon manifest={release?.manifest ?? local?.manifest ?? own?.release?.manifest ?? own?.local?.meta.manifest}
+        source={release ?? (local ? app.localBundle : snapshot)} size={18} />
+    {/snippet}
+  </PendingChanges>
 </div>
 
 <style>
