@@ -3,7 +3,9 @@
 #define TGD_G2_UI_H
 
 #include <errno.h>
+#include <limits.h>
 #include <signal.h>
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/wait.h>
@@ -12,6 +14,34 @@
 /* G2 has a flat /system/bin, but uses the versioned TinkerGlass layout.
  * TG_FLAT selects the N3 installer and is unrelated to the DJI UI domain. */
 static inline int g2_target(void) { return !strcmp(TG_PLATFORM, "zv900"); }
+
+/* Linux stat field 22 and CLOCK_BOOTTIME include suspend. Allow a full
+ * tick for the start time rounded down by the kernel. */
+static inline long g2_age_ms(char *stat, pid_t pid, long hz, int64_t now) {
+    if (pid <= 1 || hz <= 0 || now <= 0) return -1;
+    char *end;
+    errno = 0;
+    if (strtol(stat, &end, 10) != pid || errno || strncmp(end, " (", 2)) return -1;
+    char *close = strrchr(end, ')');  /* comm may itself contain ')' */
+    if (!close || close[1] != ' ') return -1;
+    char *save = NULL, *tok = strtok_r(close + 2, " ", &save);
+    if (!tok || tok[1] || !strchr("RSDI", tok[0])) return -1;
+    for (int field = 4; field <= 22; field++) {
+        tok = strtok_r(NULL, " ", &save);
+        if (!tok) return -1;
+        const char *digits = tok + (*tok == '-' && field < 22);
+        if (!*digits || digits[strspn(digits, "0123456789")]) return -1;
+    }
+    if (!strtok_r(NULL, " ", &save)) return -1;  /* truncated start field */
+    errno = 0;
+    unsigned long long ticks = strtoull(tok, &end, 10);
+    if (errno || *end || !ticks || ticks >= INT64_MAX / 1000) return -1;
+    int64_t start = (int64_t)(ticks + 1) * 1000;
+    int64_t upper = start / hz + (start % hz != 0);
+    if (now < (int64_t)ticks * 1000 / hz) return -1;
+    if (now <= upper) return 0;
+    return now - upper > LONG_MAX ? LONG_MAX : (long)(now - upper);
+}
 
 /* A report for an earlier child, a partial write, or modules loaded with
  * no display activity must not certify this G2 launch. A frame proves a

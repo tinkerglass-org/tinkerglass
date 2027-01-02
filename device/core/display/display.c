@@ -55,6 +55,9 @@
  *  - DJI's double tap (doubletap.h): on Goggles 3, with the double_tap setting off,
  *    a tap no longer opens Real View; one that closes it still does. Goggles 2 has
  *    no front cameras or Real View, so the filter is not installed there.
+ *  - Idle keep-awake (Goggles 2, keepawake.h): while a lease is held, hold the
+ *    stock IdleManager busy without a reason of our own, so its ~391 s sleep
+ *    timeout doesn't reset the radio die and reflash the stock modem images.
  *
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
@@ -91,6 +94,7 @@
 #include "slide.h"
 #include "tutorial.h"
 #include "bgsupp.h"
+#include "keepawake.h"
 #include "badge.h"
 #include "doubletap.h"
 #include "uisound.h"
@@ -112,6 +116,7 @@ static volatile int g_gui_plane = -1;
 static void *volatile g_gui_last;   /* frame descriptor the GUI pushed last (screenshots) */
 static volatile int g_hidden_now;    /* a lease is applied (GUI at the lease's alpha) */
 static volatile int g_alpha_now;     /* the applied lease's GUI alpha (0: hidden) */
+static volatile int g_lease_now;     /* an app holds the lease (even before the plane is applied) */
 static volatile int g_popup_now;     /* an app's popup is shown (keys kept from the UI) */
 static volatile int g_ui_busy;       /* the UI shows something that takes the buttons (UI thread) */
 static volatile int g_ui_home;       /* the UI's focus is on its OSD view: the home screen (UI thread) */
@@ -1185,9 +1190,56 @@ static bg_supp g_bgs;
 static int bg_get_opacity(void *ctx) { return U.get_opacity(ctx); }
 static void bg_set_opacity(void *ctx, int v) { U.set_opacity(ctx, v); }
 
+#ifdef TG_LAYOUT_DATA
+/* Goggles 2: stock dji_glasses' IdleManager sleeps after ~6.5 min without input and resets the
+ * radio die (P1), making sa_bootctrl reflash the stock modem images.  While an app holds the
+ * GUI lease the goggles are in use; hold IdleManager busy like stock_ui.c does on Goggles 3/N3
+ * (keepawake.h).  Resolved lazily: libew_gls.so is loaded after this preload. */
+static idle_awake_ops g_idle_ops;
+static int g_idle_ok;
+static int g_idle_warned;
+static long g_idle_retry_at;
+static idle_awake g_idle_awake;
+
+static const idle_awake_ops *idle_ops(void) {
+    if (g_idle_ok) return &g_idle_ops;
+    const long now = mono_ms();
+    if (now < g_idle_retry_at) return NULL;
+    g_idle_retry_at = now + 1000;
+    g_idle_ops.cls = tg_sym("DuPowerManagementgIdleManager");
+    g_idle_ops.vmt = tg_sym("__vmt_DuPowerManagementIdleManager");
+    *(void **)&g_idle_ops.auto_object = tg_sym("EwGetAutoObject");
+    *(void **)&g_idle_ops.state = tg_sym("MxPowerManagementIdleManager_OnGetState");
+    *(void **)&g_idle_ops.reasons = tg_sym("MxPowerManagementIdleManager_Busy");
+    *(void **)&g_idle_ops.become_busy = tg_sym("MxPowerManagementIdleManager_onBecomeBusy");
+    *(void **)&g_idle_ops.leave_busy = tg_sym("MxPowerManagementIdleManager_onLeaveBusy");
+    g_idle_ok = idle_awake_ready(&g_idle_ops);
+    if (!g_idle_ok && !g_idle_warned) {
+        TG_LOG(H, TG_WARN, "idle keep-awake: symbols missing (will retry)");
+        g_idle_warned = 1;
+    }
+    return g_idle_ok ? &g_idle_ops : NULL;
+}
+
+static void idle_awake_poll(void) {
+    static long next;
+    const long now = mono_ms();
+    if (now < next) return;
+    next = now + 250;
+    const int want = __atomic_load_n(&g_lease_now, __ATOMIC_RELAXED) && __atomic_load_n(&g_active, __ATOMIC_RELAXED);
+    if (!want && !g_idle_awake.held) return;
+    int did = idle_awake_tick(&g_idle_awake, want, idle_ops());
+    if (did == 1) TG_LOG(H, TG_INFO, "idle keep-awake: busy while an app holds the display");
+    else if (did == 2) TG_LOG(H, TG_INFO, "idle keep-awake: released");
+}
+#endif
+
 /* every round of the UI's loop: the busy state, and the background's suppression */
 static void ui_tick(void) {
     static unsigned round;
+#ifdef TG_LAYOUT_DATA
+    idle_awake_poll();
+#endif
     if (++round % 3) return;
     void *root = __atomic_load_n(&g_root, __ATOMIC_RELAXED);
     if (!root || ui_load() <= 0) return;
@@ -1523,6 +1575,7 @@ static void *worker(void *arg) {
 
         int alpha = lease_read();               /* -1: no lease */
         int held = alpha >= 0;
+        __atomic_store_n(&g_lease_now, held, __ATOMIC_RELAXED);
         /* ui_busy, for the lease's app: does a key it claims belong to the UI's menu now? */
         int busy = held && __atomic_load_n(&g_ui_busy, __ATOMIC_RELAXED);
         if (busy != busy_published) {

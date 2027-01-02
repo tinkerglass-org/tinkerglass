@@ -132,6 +132,13 @@ while [ -d "$R" ]; do sleep 0.05; done
 // Fake runcon: log the requested context and command, then exec the command with inherited env.
 export const FAKE_RUNCON = `#!/bin/sh
 R="$TG_ROOT"
+if [ "$2" = "$R/system/bin/env" ]; then
+  [ -z "$LD_PRELOAD" ] || exit 1
+  [ "$3" != "$R/system/bin/true" ] || exit 0
+  echo "start $*" >> "$R/runcon.log"
+  shift 2
+  exec env "$@"
+fi
 echo "start $*" >> "$R/runcon.log"
 ctx="$1"; shift
 exec "$@"
