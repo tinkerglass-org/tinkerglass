@@ -94,8 +94,8 @@ Newest first.
   G3/N3 badges and screenshots, and sorts by stars by default.
 - The dev web app shows when a local checkout is newer than its installed build or was rebuilt, with an
   Update button, and notices a rebuild while the page is open.
-- A mod's details open in a dialog over the catalogue, so the selection stays; a card describes the version
-  its dropdown shows.
+- A mod's details are a page of their own, not a dialog. A card describes the version its dropdown shows, and the
+  cards of the installer have the repository and version dropdowns too.
 - After a lost connection the web app only picks up the same goggles again; others are a new Connect.
 - Mods installed from a local build are marked: an asterisk in `tg status` (`local` on each
   mod with `--json`), a Local badge in the web app.

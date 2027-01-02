@@ -79,7 +79,7 @@
   const fwOk = $derived(app.fw?.status === "supported");
 
   // the page itself sets the screen: before that, leaving can still be cancelled
-  const openMods = (id?: string) => void goto(resolve("/app/install") + (id ? `#mod-${id}` : ""));
+  const openMods = () => void goto(resolve("/app/install"));
   beforeNavigate((nav) => {
     if (!nav.willUnload && nav.to?.route.id === APP_ROUTE) return;
     const unsaved = installedMods.filter((m) => dirtyMods[m.id]).map((m) => m.manifest?.name ?? m.id);
@@ -270,7 +270,7 @@
       {#each installedMods as m (m.id)}
         {@const active = view === "mods" && m.id === selectedId}
         <div class="mods-pane" class:hidden={!active}>
-          <ModCard id={m.id} version={m.version} manifest={m.manifest} snapshot={marketplace} {active} onsee={() => openMods(m.id)}
+          <ModCard id={m.id} version={m.version} manifest={m.manifest} snapshot={marketplace} {active} detailsHref={resolve("/mod/installed/[id]", { id: m.id })}
             ondirty={(d) => { if (!!dirtyMods[m.id] !== d) dirtyMods[m.id] = d; }} />
         </div>
       {/each}

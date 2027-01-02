@@ -3,7 +3,7 @@
   import type { Snippet } from "svelte";
   import Icon from "./Icon.svelte";
 
-  let { images, name, icon, controls = true, thumbs = false, onopen }: {
+  let { images, name, icon, controls = true, thumbs = false, href }: {
     images: string[];
     name: string;
     /** shown until there is a picture, and where there is none */
@@ -11,8 +11,8 @@
     controls?: boolean;
     /** the whole picture, with small ones below to choose from in place of the arrows */
     thumbs?: boolean;
-    /** a click on the picture; what it opens has a link of its own, so the picture is no second tab stop */
-    onopen?: () => void;
+    /** where a click on the picture goes; the title has that link too, so the picture is no second tab stop */
+    href?: string;
   } = $props();
 
   let index = $state(0);
@@ -38,7 +38,7 @@
 {/snippet}
 
 <div class="carousel" class:thumbs>
-  {#if onopen}<button type="button" class="open" tabindex="-1" aria-hidden="true" onclick={onopen}>{@render picture("")}</button>
+  {#if href}<a class="open" {href} tabindex="-1" aria-hidden="true">{@render picture("")}</a>
   {:else}{@render picture(`${name} screenshot ${current + 1} of ${shown.length}`)}{/if}
   {#if controls && !thumbs && shown.length > 1}
     <button type="button" class="arrow previous" aria-label="Previous image" onclick={() => step(-1)}><Icon name="chevron" size={18} /></button>
@@ -64,7 +64,6 @@
   .row button[aria-pressed="true"] { border-color: var(--accent); background: var(--accent-soft); }
   .row img { display: block; height: auto; min-height: 0; aspect-ratio: 16 / 9; }
   .open { display: grid; height: 0; min-height: 100%; padding: 0; border: 0; border-radius: 0; background: none; overflow: hidden; }
-  .open:active:not(:disabled) { transform: none; }
   .open > :global(*) { grid-area: 1 / 1; }
   .open img { height: 100%; transition: transform 0.3s; }
   .open:hover img { transform: scale(1.03); }

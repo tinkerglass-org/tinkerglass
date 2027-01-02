@@ -7,7 +7,7 @@
   import ExternalPanel from "./ExternalPanel.svelte";
   import ModIcon from "./ModIcon.svelte";
   
-  let { id, version, manifest: shown, snapshot, active = true, ondirty, onsee }: { id: string; version: string; manifest?: Manifest; snapshot: InstalledMods | null; active?: boolean; ondirty?: (dirty: boolean) => void; /** shows it on the Mods page */ onsee?: () => void } = $props();
+  let { id, version, manifest: shown, snapshot, active = true, ondirty, detailsHref }: { id: string; version: string; manifest?: Manifest; snapshot: InstalledMods | null; active?: boolean; ondirty?: (dirty: boolean) => void; /** the page with its details */ detailsHref?: string } = $props();
 
   const installed = $derived(snapshot?.mods.find((item) => item.id === id));
   // an incompatible mod offers no settings or panel: the manifest that would describe them is not this host's
@@ -102,7 +102,7 @@
           : saveMode === "auto" ? "Changes here take effect right away" : saveMode === "manual" ? "Changes take effect when you save them" : "Nothing to set here"}</p>
       {/if}
     </div>
-    {#if onsee}<button type="button" class="ghost" aria-label="See {shown?.name ?? id} in Mods" onclick={onsee} disabled={!!app.busy}>See in Mods</button>{/if}
+    {#if detailsHref}<a class="btn ghost" href={detailsHref} aria-label="Details of {shown?.name ?? id}">Details</a>{/if}
   </header>
 
   {#if !incompatible && !hasPanel && hasConfig && app.status && !app.status.session.running}
@@ -187,7 +187,7 @@
   h2 { display: flex; align-items: center; gap: 10px; font-size: 24px; font-weight: 730; line-height: 1.2; letter-spacing: -0.02em; }
   header p { margin-top: 4px; color: var(--muted); font-size: 14px; }
   header p.ok { color: var(--ok); }
-  header button { flex: none; white-space: nowrap; }
+  header :is(button, a) { flex: none; white-space: nowrap; }
   .mod > p { padding-bottom: 14px; }
   .mod > .stopped { margin-bottom: 16px; padding: 12px 14px; border-radius: 12px; background: var(--warn-soft); font-size: 14.5px; }
   .range { display: flex; align-items: center; gap: 12px; }
