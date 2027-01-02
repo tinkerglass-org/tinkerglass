@@ -21,16 +21,15 @@
   import ErrorNote from "#web/components/ErrorNote.svelte";
   import { WRITE_UNKNOWN } from "#web/app.svelte.ts";
   import { desktopBridge } from "#web/desktop.ts";
+  import { isIos } from "#web/ios.ts";
 
   onMount(() => {
     app.appOpen = true;
     return () => { app.appOpen = false; };
   });
 
-  const ua = typeof navigator !== "undefined" ? navigator.userAgent : "";
   const webusb = typeof navigator !== "undefined" && "usb" in navigator && window.isSecureContext;
-  // every iOS browser is Safari underneath (iPadOS also says "Macintosh", but has touch)
-  const ios = /iPhone|iPad|iPod/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1);
+  const ios = isIos();
 
   /** an install went back to what was there before, and the changes are still chosen */
   const notApplied = $derived(!!app.error && !!app.failed && app.screen === "overview" && !app.outdated && !app.writeUnknown &&
@@ -161,7 +160,7 @@ tg install    # shows what it installs, then asks; mods by repository URL</pre>
 
 <style>
   .page { padding-block: 28px 40px; }
-  :global(html:has(.places)) .page { padding-block: 20px 32px; }
+  :global(html:has([data-connected])) .page { padding-block: 20px 32px; }
   .failed { justify-items: start; gap: 18px; width: 100%; max-width: 760px; margin: 36px auto 0; padding: 32px 28px; }
   .failed .ico { width: 56px; height: 56px; border-radius: 50%; }
   .failed h1 { font-size: 26px; font-weight: 730; line-height: 1.2; letter-spacing: -0.02em; }
