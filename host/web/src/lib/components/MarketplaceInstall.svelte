@@ -2,6 +2,7 @@
   import { onDestroy, onMount } from "svelte";
   import { goto } from "$app/navigation";
   import { resolve } from "$app/paths";
+  import { appHref } from "#web/app-route.ts";
   import { draft } from "#web/mod-draft.svelte.ts";
   import { app, localMods, type MarketplacePreview } from "#web/app.svelte.ts";
   import type { KnownMod } from "#core/mod/proxy.ts";
@@ -384,7 +385,7 @@
             {holds}
             onupdate={(mod) => setHolds(withoutHold(readHolds(), mod, installed))}
             onkeep={keepVersion}
-            onopen={(id) => void goto(`${resolve("/app")}#mod-${id}`)}
+            onopen={(id) => void goto(appHref(`mod/${encodeURIComponent(id)}`))}
             {selectedVariants}
             disabled={busy || adding}
             {selected}

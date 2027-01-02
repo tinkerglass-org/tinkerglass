@@ -18,6 +18,7 @@
   import { nextThemeMode, themeColorFor, themeLabel } from "#web/theme.ts";
   import { theme } from "#web/theme.svelte.ts";
   import { trayLines } from "#web/tray.ts";
+  import { APP_ROUTE, appHref } from "#web/app-route.ts";
   import { updates } from "#web/update.svelte.ts";
   import firmware from "../../../../contract/firmware.json";
   let { children } = $props();
@@ -25,7 +26,7 @@
   // the desktop app's window: its menu says where to go, its tray shows the goggles' state
   const desktop = desktopBridge();
   let inApp = $state(false);   // set after mount: the prerendered page is the website's
-  const DESKTOP_PAGES = { app: "/app", mods: "/mods", about: "/about", settings: "/app/settings" } as const;
+  const DESKTOP_PAGES = { app: appHref(), mods: resolve("/mods"), about: resolve("/about"), settings: resolve("/app/settings") } as const;
   $effect(() => { desktop?.setStatus({ lines: app.g ? trayLines(app.status) : [], busy: app.writing }); });
   onMount(() => {
     const stopTheme = theme.start();
@@ -36,7 +37,7 @@
       document.documentElement.dataset.desktop = "";
       inApp = true;
       desktop.onNavigate(({ go, theme: mode }) => {
-        if (go) void goto(resolve(DESKTOP_PAGES[go]));
+        if (go) void goto(DESKTOP_PAGES[go]);
         if (mode) theme.set(mode);
       });
     }
@@ -55,7 +56,7 @@
   const fwWarn = $derived(firmwareWarning(connection.fw, connection.connected));
   const here = (p: string) => page.url.pathname.endsWith(p) ? "page" : undefined;
   // the app's state is in this bundle anyway (UpdateNotice); the header shows whether the mods run
-  const onApp = $derived(!!(here("/app/") || here("/app/install/")));
+  const onApp = $derived(page.route.id === APP_ROUTE || page.route.id === "/app/install");
   const tabs = $derived((onApp || inApp) && showsTabs());
   const onCatalog = $derived(!!here("/mods/") || page.url.pathname.includes("/mod/"));
   const running = $derived(connection.connected && app.running && !app.lost);
@@ -182,7 +183,7 @@
     <div class="col">
       <h3>Use it</h3>
       <ul>
-        <li><a href={resolve("/app")}>Web app</a></li>
+        <li><a href={appHref()}>Web app</a></li>
         <li><a href="{resolve("/")}#desktop">Desktop app</a></li>
       </ul>
     </div>

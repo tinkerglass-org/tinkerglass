@@ -49,7 +49,7 @@ test("built site: the service worker precaches the whole build", { skip }, async
   // Every served file except the worker itself; pages as their folder URL.
   const expected = files().filter((f) => f !== "service-worker.js" && f !== "_redirects").map((f) => f.replace(/(^|\/)index\.html$/, "$1")).sort();
   assert.deepEqual(cached, expected);
-  for (const page of ["", "app/", "mods/", "about/"]) assert.ok(cached.includes(page), `page ${page || "/"}`);
+  for (const page of ["", "app/", "app/info/", "app/logs/", "app/system/", "app/network/", "app/developer/", "mods/", "about/"]) assert.ok(cached.includes(page), `page ${page || "/"}`);
   for (const f of ["bundle/tinkerglass.zip", "manifest.webmanifest", "_app/version.json"]) assert.ok(cached.includes(f), f);
   assert.ok(cached.includes("fallback.html"));
   assert.match(read("_redirects").toString(), /^([^ \n]*)\/mod\/:host\/:owner\/:repo \1\/fallback 200$/m);
@@ -57,6 +57,7 @@ test("built site: the service worker precaches the whole build", { skip }, async
   assert.match(read("_redirects").toString(), /^([^ \n]*)\/mod\/local\/:dir \1\/fallback 200$/m);
   assert.match(read("_redirects").toString(), /^([^ \n]*)\/mod\/local \1\/fallback 200$/m);
   assert.match(read("_redirects").toString(), /^([^ \n]*)\/mod\/installed\/:id \1\/fallback 200$/m);
+  assert.match(read("_redirects").toString(), /^([^ \n]*)\/app\/mod\/:id \1\/fallback 200$/m);
   w.state.online = false;
   assert.equal(await (await w.fetch(`${BASE}mod/github.com/example/horizon_guide`, "navigate"))!.text(), read("fallback.html").toString());
   assert.equal(await (await w.fetch(`${BASE}mod/github.com/example/horizon_guide/-/releases/v1.0.0/mods/horizon/variants/${"a".repeat(64)}`, "navigate"))!.text(), read("fallback.html").toString());

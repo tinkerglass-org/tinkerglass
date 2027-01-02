@@ -2,9 +2,12 @@
   // "My goggles": what runs, start at power-on, the installed mods with their settings, the logs and the rest
   // (developer, uninstall). Which mods are installed is chosen on the Mods page. No pause switch: Stop plus start at power-on off does the
   // same.
+  import { onMount } from "svelte";
   import { beforeNavigate, goto } from "$app/navigation";
   import { resolve } from "$app/paths";
+  import { page } from "$app/state";
   import { app } from "#web/app.svelte.ts";
+  import { APP_ROUTE, APP_TABS, appHref, appView } from "#web/app-route.ts";
   import ApplyWithout from "./ApplyWithout.svelte";
   import BootStart from "./BootStart.svelte";
   import Developer from "./Developer.svelte";
@@ -51,22 +54,24 @@
         app.bundle?.meta.mods.find((b) => b.manifest.id === m.id)?.manifest,
     })).sort((a, b) => (a.manifest?.name ?? a.id).localeCompare(b.manifest?.name ?? b.id)),
   );
-  // #logs, #system, #network, #developer, #info and #mod-<ID> open that entry (links, screenshots); #more is the old name of System
-  const hash = typeof location !== "undefined" ? location.hash.slice(1) : "";
-  let selectedId = $state<string | null>(hash.startsWith("mod-") ? hash.slice(4) : null);
-  let dirtyMods = $state<Record<string, boolean>>({});
-  $effect(() => {
-    if (!installedMods.length) { selectedId = null; return; }
-    if (!selectedId || !installedMods.some((m) => m.id === selectedId)) selectedId = installedMods[0].id;
-  });
+  // the address names what is open: /app (the first mod), /app/<tab> or /app/mod/<id>. The links #logs, #more and
+  // #mod-<ID> from before are sent on to these.
   type View = "mods" | "logs" | "system" | "network" | "developer" | "info";
-  const PLACE_IDS: View[] = ["info", "logs", "system", "network", "developer"];
-  let view = $state<View>(hash === "more" ? "system" : PLACE_IDS.includes(hash as View) ? hash as View : "mods");
+  const open = $derived(appView(page.params.path));
+  const view = $derived<View>(open.tab ?? "mods");
+  const selectedId = $derived(open.mod && installedMods.some((m) => m.id === open.mod) ? open.mod : installedMods[0]?.id ?? null);
+  const modHref = (id: string) => appHref(`mod/${encodeURIComponent(id)}`);
+  onMount(() => {
+    const hash = location.hash.slice(1);
+    const to = hash === "more" ? "system" : hash.startsWith("mod-") ? `mod/${hash.slice(4)}` : (APP_TABS as readonly string[]).includes(hash) ? hash : "";
+    if (to && !page.params.path) void goto(appHref(to as Parameters<typeof appHref>[0]), { replaceState: true });
+  });
+  let dirtyMods = $state<Record<string, boolean>>({});
   const hasNetwork = $derived(!!s?.mods?.some((m) => m.id === NETWORK_ID));
   const PLACES = $derived(([
     ["info", "info", "Info"], ["logs", "log", "Logs"], ["system", "chip", "System"], ["network", "wifi", "Network"], ["developer", "terminal", "Developer"],
   ] as const).filter(([entry]) => entry !== "network" || hasNetwork));
-  $effect(() => { if (view === "network" && !hasNetwork) view = "system"; });
+  $effect(() => { if (open.tab === "network" && s?.mods && !hasNetwork) void goto(appHref("system"), { replaceState: true }); });
   let confirmRemove = $state(false);
   // Restart is below the mods' list, on a phone a screen away from its progress
   let opBox = $state<HTMLElement>();
@@ -76,7 +81,7 @@
   // the page itself sets the screen: before that, leaving can still be cancelled
   const openMods = (id?: string) => void goto(resolve("/app/install") + (id ? `#mod-${id}` : ""));
   beforeNavigate((nav) => {
-    if (!nav.willUnload && nav.to?.route.id === "/app") return;
+    if (!nav.willUnload && nav.to?.route.id === APP_ROUTE) return;
     const unsaved = installedMods.filter((m) => dirtyMods[m.id]).map((m) => m.manifest?.name ?? m.id);
     if (!unsaved.length) return;
     // closing or reloading: the browser asks, in its own words
@@ -174,7 +179,7 @@
       <span>{suspect ? `Most likely cause: ${suspect.name}. ` : ""}The goggles show their normal menu.</span>
       <div class="row">
         {#if suspect && !offered}<ApplyWithout mod={suspect} />{/if}
-        <button type="button" onclick={() => (view = "logs")}>See the log</button>
+        <a class="btn" href={appHref("logs")}>See the log</a>
         <button type="button" class="ghost" onclick={dismissCrash}>Dismiss</button>
       </div>
     </div>
@@ -232,7 +237,7 @@
       <nav class="phone-nav" aria-label="My goggles">
         {#if installedMods.length}
           <select aria-label="Mod" value={view === "mods" ? selectedId ?? "" : ""}
-            onchange={(e) => { selectedId = e.currentTarget.value; view = "mods"; }}>
+            onchange={(e) => void goto(modHref(e.currentTarget.value))}>
             {#if view !== "mods"}<option value="" disabled>Choose a mod</option>{/if}
             {#each installedMods as m (m.id)}
               <option value={m.id}>{m.manifest?.name ?? m.id}{marketplace?.mods.find((item) => item.id === m.id)?.incompatible ? " (incompatible)" : ""}{dirtyMods[m.id] ? " (unsaved changes)" : ""}</option>
@@ -240,24 +245,23 @@
           </select>
         {/if}
         {#each PLACES as [entry, icon, label] (entry)}
-          <button type="button" class="ghost" aria-current={view === entry || undefined}
-            onclick={() => (view = entry)}>{label}</button>
+          <a href={appHref(entry)} aria-current={view === entry ? "page" : undefined}>{label}</a>
         {/each}
       </nav>
       <nav class="rail" aria-label="My goggles">
         {#each installedMods as m (m.id)}
           {@const active = view === "mods" && m.id === selectedId}
-          <button type="button" aria-current={active || undefined} onclick={() => { selectedId = m.id; view = "mods"; }}>
+          <a href={modHref(m.id)} aria-current={active ? "page" : undefined}>
             <ModIcon manifest={m.manifest} source={marketplace ?? app.bundle} size={18} />
             <span class="mod-name">{m.manifest?.name ?? m.id}</span>
             {#if marketplace?.mods.find((item) => item.id === m.id)?.incompatible}<span class="small muted">incompatible</span>{/if}
             {#if dirtyMods[m.id]}<span class="unsaved-dot" role="img" title="Changes not saved" aria-label="Changes not saved"></span>{/if}
-          </button>
+          </a>
         {/each}
         {#if installedMods.length}<hr />{/if}
         {#each PLACES as [entry, icon, label] (entry)}
-          <button type="button" aria-current={view === entry || undefined} onclick={() => (view = entry)}>
-            <Icon name={icon} size={18} /><span class="mod-name">{label}</span></button>
+          <a href={appHref(entry)} aria-current={view === entry ? "page" : undefined}>
+            <Icon name={icon} size={18} /><span class="mod-name">{label}</span></a>
         {/each}
       </nav>
     </div>
@@ -379,16 +383,16 @@
   .mods-layout { display: grid; grid-template-columns: 210px minmax(0, 1fr); gap: 24px; align-items: start; }
   .mods-rail { min-width: 0; }
   .rail { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; }
-  .rail button { justify-content: flex-start; gap: 12px; width: 100%; min-width: 0; padding: 0 12px; border-color: transparent; background: none; color: var(--muted); font-size: 15px; font-weight: 650; text-align: left; }
-  .rail button:hover { background: var(--surface-2); color: var(--ink); }
-  .rail button[aria-current] { background: var(--accent-soft); color: var(--accent); }
+  .rail a, .phone-nav a { display: flex; align-items: center; min-height: 44px; border-radius: 10px; color: var(--muted); font-size: 15px; font-weight: 650; text-decoration: none; }
+  .rail a { gap: 12px; min-width: 0; padding: 0 12px; }
+  .rail a:hover { background: var(--surface-2); color: var(--ink); }
+  .rail a[aria-current], .phone-nav a[aria-current] { background: var(--accent-soft); color: var(--accent); }
   .rail hr { width: 100%; margin: 10px 0; border: 0; border-top: 1px solid var(--line-strong); }
   .mod-name { flex: 1; min-width: 0; overflow: hidden; line-height: 1.4; text-overflow: ellipsis; white-space: nowrap; }
   .unsaved-dot { width: 9px; height: 9px; border-radius: 50%; background: var(--warn); flex: none; }
   .phone-nav { display: none; }
   .phone-nav select { flex: 1; min-width: 0; font-weight: 650; }
-  .phone-nav button { padding-inline: 12px; font-size: 15px; font-weight: 650; }
-  .phone-nav button[aria-current] { background: var(--accent-soft); color: var(--accent); }
+  .phone-nav a { padding-inline: 12px; }
   .mods-detail { min-width: 0; }
   .mods-pane.hidden { display: none; }
   .tab-card { gap: 0; padding: 22px 24px 10px; }

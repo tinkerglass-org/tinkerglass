@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import { resolve } from "$app/paths";
+  import { appHref } from "#web/app-route.ts";
   import AnalogStage from "#web/components/AnalogStage.svelte";
   import HomeMods from "#web/components/HomeMods.svelte";
   import Icon from "#web/components/Icon.svelte";
@@ -71,7 +72,7 @@
           <div class="actions"><a class="btn primary wide" href="#mods">Browse the mods</a><a class="btn wide" href="#install">How to install</a></div>
           <p class="muted">iPhone and iPad can't connect to the goggles. Install from a computer or an Android phone.</p>
         {:else}
-          <div class="actions"><a class="btn primary wide" href={resolve("/app")}>Install</a><a class="btn wide" href="#mods">Browse the mods</a></div>
+          <div class="actions"><a class="btn primary wide" href={appHref()}>Install</a><a class="btn wide" href="#mods">Browse the mods</a></div>
           <p class="muted">Works in Chrome and Edge. There is also a <a href="#desktop">desktop app</a>.</p>
         {/if}
       </div>
@@ -153,7 +154,7 @@ git push origin main v1.0.0</pre>
         {:else}
           <h3>In your browser</h3>
           <p class="muted">Turn the goggles on, plug them in with a USB-C cable and pick your mods. Nothing to download, no account.</p>
-          <a class="btn primary wide" href={resolve("/app")}><Icon name="plug" /> Connect your goggles</a>
+          <a class="btn primary wide" href={appHref()}><Icon name="plug" /> Connect your goggles</a>
           <p class="muted note-end">Use Chrome or Edge on a computer, or Chrome on Android. iPhone and iPad can't connect.</p>
         {/if}
       </div>

@@ -1,6 +1,7 @@
 <script lang="ts">
   import { goto } from "$app/navigation";
   import { resolve } from "$app/paths";
+  import { appHref } from "#web/app-route.ts";
   import { app } from "#web/app.svelte.ts";
   import ErrorNote from "#web/components/ErrorNote.svelte";
   import Icon from "#web/components/Icon.svelte";
@@ -19,7 +20,7 @@
 
   $effect(() => {
     if (app.screen !== "install" && app.screen !== "marketplace") {
-      void goto(resolve("/app"), { replaceState: true });
+      void goto(appHref(), { replaceState: true });
     }
   });
 </script>

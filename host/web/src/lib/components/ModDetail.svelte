@@ -1,6 +1,7 @@
 <script lang="ts">
   import { untrack } from "svelte";
   import { resolve } from "$app/paths";
+  import { appHref } from "#web/app-route.ts";
   import { goto } from "$app/navigation";
   import AuthorLinks from "./AuthorLinks.svelte";
   import { platformName, targetPlatform } from "#core/contract.ts";
@@ -139,7 +140,7 @@
 
 <section class:stack={!ontarget} class:wrap={!ontarget} class:page={!ontarget}>
   {#if !ontarget}<div>
-    <a href={installed ? resolve("/app") : resolve("/mods")}>
+    <a href={installed ? appHref() : resolve("/mods")}>
       ← {installed ? "Back to app" : "All mods"}
     </a>
   </div>{/if}
