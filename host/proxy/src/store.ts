@@ -213,16 +213,17 @@ export class Store {
       AND EXISTS (SELECT 1 FROM releases WHERE mod = ? AND tag = ? AND mod_id = ? AND sha256 = ?)`)
       .get(key, tag, modId, variantSha256, index, key, tag, modId, variantSha256) as unknown as ReleaseImageRow | undefined;
   }
-  /** A screenshot scaled to `width`; `sha256` null: it cannot be scaled, the original serves. */
+  /** A scaled screenshot or a release's menu icon. A null digest remembers a missing preview. */
   thumbnail(source: string, width: number): { sha256: string | null; size: number } | undefined {
     return this.db.prepare("SELECT sha256, size FROM thumbnails WHERE source = ? AND width = ?")
       .get(source, width) as unknown as { sha256: string | null; size: number } | undefined;
   }
-  /** Keeps it only while the screenshot is still cached: one deleted while it was scaled leaves nothing behind. */
+  /** Keep a preview only while its source blob is still cached. */
   saveThumbnail(source: string, width: number, bytes: Uint8Array | null) {
     this.db.exec("BEGIN IMMEDIATE");
     try {
-      if (this.db.prepare("SELECT 1 FROM release_images WHERE sha256 = ? LIMIT 1").get(source)) {
+      if (this.db.prepare(`SELECT 1 FROM release_images WHERE sha256 = ?
+          UNION ALL SELECT 1 FROM releases WHERE sha256 = ? LIMIT 1`).get(source, source)) {
         const digest = bytes && sha256(bytes);
         if (digest) this.writeBlob(digest, bytes);
         this.db.prepare("INSERT OR REPLACE INTO thumbnails (source, width, sha256, size) VALUES (?, ?, ?, ?)")

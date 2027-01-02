@@ -1,12 +1,13 @@
 <script lang="ts">
   // The screenshots of a mod card. The proxy only has what it cached: an image that fails to load is left out.
-  import Icon, { type IconName } from "./Icon.svelte";
+  import type { Snippet } from "svelte";
+  import Icon from "./Icon.svelte";
 
   let { images, name, icon, controls = true, thumbs = false, onopen }: {
     images: string[];
     name: string;
     /** shown until there is a picture, and where there is none */
-    icon?: IconName;
+    icon?: Snippet;
     controls?: boolean;
     /** the whole picture, with small ones below to choose from in place of the arrows */
     thumbs?: boolean;
@@ -29,7 +30,7 @@
 </script>
 
 {#snippet picture(alt: string)}
-  {#if icon}<span class="icon"><Icon name={icon} size={56} /></span>{/if}
+  {#if icon}<span class="icon">{@render icon()}</span>{/if}
   {#if shown.length}
     <img src={shown[current]} {alt} loading="lazy"
       onerror={() => fail(shown[current])} />

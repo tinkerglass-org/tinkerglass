@@ -72,6 +72,8 @@ Newest first.
 
 ### Web app and CLI
 
+- The marketplace, install review and installed mods show each mod's menu icon when available.
+  Mods without a usable icon get a puzzle piece.
 - A panel's screen capture works in a Chrome that refuses the captured frames across the panel's sandbox (the panel closed with
   "panel connection closed"): the panel asks the app for bitmaps instead.
 - `tg dev open network` starts the network switch again (it is core.network's since the move), and `tg dev open` with an app that is

@@ -11,9 +11,13 @@
   import ModDetail from "./ModDetail.svelte";
   import Icon from "./Icon.svelte";
   import { authorNames, type Manifest } from "#core/mod/manifest.ts";
-  import { modIcon } from "#web/mod-icons.ts";
+  import { modSource } from "#core/mod/source.ts";
+  import type { InstalledMods } from "#core/mod/installed.ts";
+  import { app } from "#web/app.svelte.ts";
+  import ModIcon from "./ModIcon.svelte";
 
-  let { id, target, manifest, version, pictures, onclose, top, footer }: {
+  let { id, target, manifest, snapshot, version, pictures, onclose, top, footer }: {
+    snapshot?: InstalledMods | null;
     id: string;
     target: ModDetailsTarget;
     /** what the header names until the details are read, and the version on the goggles */
@@ -29,6 +33,8 @@
   } = $props();
   // another release chosen in the details replaces what the dialog shows
   let shown = $derived(target);
+  const iconSource = $derived(shown.kind === "installed" ? snapshot : shown.kind === "local" ? app.localBundle
+    : shown.tag && shown.sha256 ? { id, source: modSource(shown.source), tag: shown.tag, sha256: shown.sha256 } : undefined);
   let read = $derived<Manifest | undefined>(manifest);
   const authors = $derived(read ? authorNames(read).join(", ") : "");
   const under = page.url.href;
@@ -73,7 +79,7 @@
 <dialog bind:this={dialog} aria-labelledby="mod-details-name" onclose={closed}
   onclick={(e) => { if (e.target === dialog) dialog.close(); }}>
   <header>
-    <span class="mod-icon"><Icon name={modIcon(id)} size={22} /></span>
+    <span class="mod-icon"><ModIcon manifest={read} source={iconSource} /></span>
     <div>
       <h2 id="mod-details-name">{read?.name ?? id}</h2>
       <p>{[version ?? read?.version, authors && `by ${authors}`].filter(Boolean).join(" · ")}</p>

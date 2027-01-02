@@ -22,7 +22,11 @@ const B = "https://github.com/owner-b/alpha-mod";
 const digest = (letter: string) => letter.repeat(64);
 const manifest = (version: string, extra: object = {}) => validateManifest({
   schema: 3, id: "alpha", name: "Alpha", summary: `Alpha as of ${version}`, version, sdk: "^1.0.0",
-  platforms: { zv902: "^1.0.0" }, build: { preload: { src: ["main.c"] } }, ...extra,
+  platforms: { zv902: "^1.0.0" }, build: { preload: { src: ["main.c"] } },
+  ...(scenario === "icons" ? {
+    build: { bins: { show: { src: ["main.c"] } } },
+    menu: [{ label: "Show", run: "show", icon: "assets/icon.rgba" }],
+  } : {}), ...extra,
 });
 const single = (id: string, name: string, sha: string, extra: object = {}) => ({
   url: `https://github.com/owner-c/${id}-mod`, stars: 1, releases: [{ tag: "v1.0.0", releaseId: 1, mods: { [id]: [{
@@ -30,7 +34,8 @@ const single = (id: string, name: string, sha: string, extra: object = {}) => ({
   }] } }],
 });
 const release = (version: string, sha: string) => ({ tag: `v${version}`, releaseId: 1, mods: { alpha: [{
-  assetId: 1, sha256: sha, size: 1, downloads: 1, attestations: [], manifest: manifest(version),
+  assetId: 1, sha256: sha, size: 1, downloads: 1, attestations: [],
+  manifest: manifest(version, scenario === "icons" && sha === digest("a") ? { images: ["images/screen.png"] } : {}),
 }] } });
 const repo = (url: string, sha: string, newer = false) => ({
   url, stars: 1, releases: [...(newer ? [release("1.1.0", digest("e"))] : []), release("1.0.0", sha)],
@@ -63,10 +68,12 @@ const withoutRepos = () => {
 };
 const listed = scenario !== "unlisted";
 const localInstalled = scenario === "local-update" || scenario === "local-only";
-if (scenario === "local" || localInstalled) {
+if (scenario === "local" || localInstalled || scenario === "icons") {
   localMods.push({ id: "alpha", directory: "alpha" });
   app.bundle = { meta: { version: "1.0.0", sdk: "1.4.0", mods: [] } };
   app.localBundle = { meta: { version: "1.0.0", sdk: "1.4.0", mods: [{ manifest: manifest("2.0.0") }] }, files: new Map() };
+  if (scenario === "icons") app.localBundle.files.set("mods/alpha/assets/icon.rgba",
+    Uint8Array.of(78, 67, 48, 49, 2, 0, 0, 0, 1, 0, 0, 0, 0, 0, 255, 255, 0, 255, 0, 255));
 }
 app.snapshot = {
   dir: "/data/tinkerglass", version: "1.0.0",

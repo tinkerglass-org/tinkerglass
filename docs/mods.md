@@ -616,6 +616,10 @@ not a substitute for trying the mod on an N3: declare `zv300` only after verifyi
 - `images` is an optional ordered list of unique screenshot paths relative to the mod directory.
   Supported formats: AVIF, GIF, JPEG, PNG, SVG and WebP. The standalone release ZIP
   carries each file under `images/<path>`.
+- The marketplace, install review and installed list use the first `menu[].icon` under `assets/`.
+  Include it in `assets` as you would for the goggles. The file starts with `NC01`, then two
+  little-endian 32-bit integers (width and height, each 1–256) and one RGBA byte quartet per
+  pixel in row order. The web app shows a puzzle piece if the icon is missing or unreadable.
 - Authors have a required `name` and optional `email`, `github`, `x`, `mastodon`, `website`
   and `discord`. Social fields are HTTP(S) URLs. Schema-3 readers also accept legacy author
   strings.

@@ -197,6 +197,7 @@
     "link_stream_recv_max": 4194304,
     "link_stream_open_ms": 2000,
     "menu_entries": 32,
+    "menu_icon_px": 256,
     "settings_fields": 32,
     "settings_strings": 6,
     "popup_slide_ms": 160,

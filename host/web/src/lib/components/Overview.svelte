@@ -9,7 +9,7 @@
   import BootStart from "./BootStart.svelte";
   import Developer from "./Developer.svelte";
   import Icon from "./Icon.svelte";
-  import { modIcon } from "#web/mod-icons.ts";
+  import ModIcon from "./ModIcon.svelte";
   import Logs from "./Logs.svelte";
   import SystemStats from "./SystemStats.svelte";
   import Clock from "./Clock.svelte";
@@ -240,7 +240,8 @@
         {#each installedMods as m (m.id)}
           {@const active = view === "mods" && m.id === selectedId}
           <button type="button" aria-current={active || undefined} onclick={() => { selectedId = m.id; view = "mods"; }}>
-            <Icon name={modIcon(m.manifest?.id ?? m.id)} size={18} /><span class="mod-name">{m.manifest?.name ?? m.id}</span>
+            <ModIcon manifest={m.manifest} source={marketplace ?? app.bundle} size={18} />
+            <span class="mod-name">{m.manifest?.name ?? m.id}</span>
             {#if marketplace?.mods.find((item) => item.id === m.id)?.incompatible}<span class="small muted">incompatible</span>{/if}
             {#if dirtyMods[m.id]}<span class="unsaved-dot" role="img" title="Changes not saved" aria-label="Changes not saved"></span>{/if}
           </button>

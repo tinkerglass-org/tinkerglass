@@ -1,8 +1,11 @@
-// Screenshots scaled down for the catalogue's cards, made on demand and kept in the store like the other blobs.
-// Needs the optional `sharp`; without it, or for an image it should not or cannot scale, the original serves.
-import type { ReleaseImageRow, Store } from "./store.ts";
+// Catalogue artwork, made on demand from cached blobs. Only scaling screenshots needs the optional sharp.
+import { bundledIcon } from "../../core/src/mod/icon.ts";
+import { readModRelease } from "../../core/src/mod/release.ts";
+import type { ReleaseImageRow, ReleaseRow, Store } from "./store.ts";
 
 export const THUMBNAIL_WIDTH = 640;
+// Width zero denotes an unscaled menu icon, keyed by the archive digest.
+const ICON = 0;
 // no SVG (it would be rendered here) and no GIF (it may be animated)
 const SCALED = new Set(["image/avif", "image/jpeg", "image/png", "image/webp"]);
 
@@ -20,40 +23,49 @@ async function scale(original: Uint8Array): Promise<Uint8Array | null | undefine
   } catch { return null; }
 }
 
-/** The stored thumbnail of a screenshot, made first if there is none; undefined: serve the original. */
+async function icon(archive: Uint8Array) {
+  const { meta, files } = await readModRelease(archive);
+  return bundledIcon(meta.manifest, files) ?? null;
+}
+
+/** Reuse the same queue and blob lifecycle for screenshots and icons from existing releases. */
 export function thumbnails(store: Store) {
   const making = new Map<string, Promise<void>>();
-  const stored = async (source: string): Promise<{ sha256: string | null; size: number } | undefined> => {
-    const known = store.thumbnail(source, THUMBNAIL_WIDTH);
+  const stored = async (source: string, width: number): Promise<{ sha256: string | null; size: number } | undefined> => {
+    const known = store.thumbnail(source, width);
     if (!known?.sha256) return known;
     const file = await store.openBlob(known.sha256);
     await file?.close();
     return file && known;   // a lost or damaged blob is made again
   };
-  const make = async ({ sha256, size }: ReleaseImageRow) => {
+  const make = async ({ sha256, size }: ReleaseImageRow | ReleaseRow, width: number) => {
     try {
       const file = await store.openBlob(sha256);
       if (!file) return;
       try {
-        const data = await scale((await file.read(Buffer.alloc(size), 0, size, 0)).buffer);
-        if (data !== undefined) store.saveThumbnail(sha256, THUMBNAIL_WIDTH, data);
+        const { buffer, bytesRead } = await file.read(Buffer.alloc(size), 0, size, 0);
+        if (bytesRead !== size) return;
+        const data = width === ICON ? await icon(buffer) : await scale(buffer);
+        if (data !== undefined) store.saveThumbnail(sha256, width, data);
       } finally { await file.close(); }
     } catch { /* a full disk and the like: the original serves, and the next request tries again */ }
   };
   // one at a time: decoding is the proxy's largest use of memory and processor
   let queue = Promise.resolve();
-  return async (row: ReleaseImageRow): Promise<{ sha256: string; size: number; media_type: string } | undefined> => {
-    if (!SCALED.has(row.media_type)) return undefined;
-    let known = await stored(row.sha256);
+  return async (row: ReleaseImageRow | ReleaseRow): Promise<{ sha256: string; size: number; media_type: string } | undefined> => {
+    if ("media_type" in row && !SCALED.has(row.media_type)) return undefined;
+    const width = "media_type" in row ? THUMBNAIL_WIDTH : ICON;
+    const key = `${row.sha256}:${width}`;
+    let known = await stored(row.sha256, width);
     if (!known) {
-      let pending = making.get(row.sha256);
+      let pending = making.get(key);
       if (!pending) {
-        making.set(row.sha256, pending = queue.then(() => make(row)).finally(() => making.delete(row.sha256)));
+        making.set(key, pending = queue.then(() => make(row, width)).finally(() => making.delete(key)));
         queue = pending;
       }
       await pending;
-      known = await stored(row.sha256);
+      known = await stored(row.sha256, width);
     }
-    return known?.sha256 ? { sha256: known.sha256, size: known.size, media_type: "image/webp" } : undefined;
+    return known?.sha256 ? { sha256: known.sha256, size: known.size, media_type: width === ICON ? "image/png" : "image/webp" } : undefined;
   };
 }

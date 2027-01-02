@@ -6,7 +6,7 @@
   import { targetPlatform } from "#core/contract.ts";
   import { IS_DEV, PREVIEW_PR, SITE_URL, SOURCE } from "#web/site.ts";
   import Icon from "./Icon.svelte";
-  import { modIcon } from "#web/mod-icons.ts";
+  import ModIcon from "./ModIcon.svelte";
   import InstallSpace from "./InstallSpace.svelte";
   import MarketplaceInstall from "./MarketplaceInstall.svelte";
   import ExperimentalWarning from "./ExperimentalWarning.svelte";
@@ -82,7 +82,7 @@
         <li>
           <label class="mod" class:on>
             <input type="checkbox" checked={on} disabled={!!needed} onchange={(e) => toggle(x.id, e.currentTarget.checked)} />
-            <span class="mico"><Icon name={modIcon(x.id)} size={22} /></span>
+            <span class="mico"><ModIcon manifest={x} source={app.bundle} /></span>
             <span class="body">
               <span class="name"><strong>{x.name}</strong>
                 {#if x.default}<span class="pill accent">Recommended</span>{/if}

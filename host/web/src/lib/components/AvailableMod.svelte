@@ -7,12 +7,14 @@
   import type { VersionOption } from "#web/mod-catalog.ts";
   import type { CardOutcome } from "#web/pending.ts";
   import Icon from "./Icon.svelte";
-  import { modIcon } from "#web/mod-icons.ts";
+  import type { IconSource } from "#web/mod-icons.ts";
+  import ModIcon from "./ModIcon.svelte";
   import ModFacts from "./ModFacts.svelte";
   import ImageCarousel from "./ImageCarousel.svelte";
   import VersionSelect from "./VersionSelect.svelte";
 
-  let { id, manifest, version, source, tag, versions = [], versionValue = "", onversion, repositories = [], repository = "", onrepository, stars = null, downloads = null, attestations = null, trust, origin, replaces, places = 1, yanked, local = false, on = false, outcome, note, disabled = false, locked = false, builtIn = false, onselect, onopen, detailHref, ondetails, children, platforms = [], platform = "", onplatform, platformBadges = false, images }: {
+  let { id, manifest, iconSource, version, source, tag, versions = [], versionValue = "", onversion, repositories = [], repository = "", onrepository, stars = null, downloads = null, attestations = null, trust, origin, replaces, places = 1, yanked, local = false, on = false, outcome, note, disabled = false, locked = false, builtIn = false, onselect, onopen, detailHref, ondetails, children, platforms = [], platform = "", onplatform, platformBadges = false, images }: {
+    iconSource?: IconSource | null;
     /** screenshot URLs: a catalogue card, with a picture on top */
     images?: string[];
     platforms?: VersionOption[];
@@ -64,7 +66,6 @@
   } = $props();
 
   const uid = $props.id();
-  const icon = $derived(modIcon(id));
   const name = $derived(manifest?.name ?? id);
   const authors = $derived(manifest ? authorNames(manifest).join(", ") : "");
   const byline = $derived([version, authors && `by ${authors}`, places > 1 && `in ${places} places`].filter(Boolean).join(" · "));
@@ -73,13 +74,18 @@
 <article class="available {outcome?.tone ?? ""}" class:pictured={!!images} class:chosen={!!onselect}>
   {#if images}
     <div class="picture">
-      <ImageCarousel {images} {name} {icon} controls={!onselect} onopen={ondetails} />
+      <ImageCarousel {images} {name} controls={!onselect} onopen={ondetails}>
+        {#snippet icon()}
+          {#if images.length}<Icon name="puzzle" size={56} />
+          {:else}<ModIcon {manifest} source={iconSource} size={56} />{/if}
+        {/snippet}
+      </ImageCarousel>
       {#if outcome}<span class="outcome" id="{uid}-outcome">{outcome.label}</span>{/if}
     </div>
   {/if}
   <div class="body">
   <div class="top">
-    {#if !images}<span class="mod-icon"><Icon name={icon} size={22} /></span>{/if}
+    {#if !images || images.length}<span class="mod-icon"><ModIcon {manifest} source={iconSource} /></span>{/if}
     <div class="heading">
       <h3>{#if detailHref}<a href={detailHref} onclick={(e) => {
         if (!ondetails || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;

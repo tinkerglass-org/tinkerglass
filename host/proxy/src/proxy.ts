@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import type { FileHandle } from "node:fs/promises";
 import { Readable } from "node:stream";
 import { isStableTag, readModRelease } from "../../core/src/mod/release.ts";
+import { menuIconPath } from "../../core/src/mod/icon.ts";
 import { modImageType } from "../../core/src/mod/manifest.ts";
 import type { ModSource } from "../../core/src/mod/source.ts";
 import { parseAttestationBundle } from "../../core/src/mod/attestation.ts";
@@ -547,6 +548,17 @@ export function createProxy(options: ProxyOptions = {}): Proxy {
     } finally { if (!streaming) await file.close(); }
   }
 
+  async function icon(request: Request, ref: Ref, tag: string, modId: string, digest: string): Promise<Response> {
+    allow(request, ["GET", "HEAD"]);
+    checkTag(tag);
+    if (!MOD_ID.test(modId) || !DIGEST.test(digest)) throw new ProxyError(400, "invalid mod id or digest");
+    const row = store.variant(ref.key, tag, modId, digest);
+    const served = row && row.size <= config.maxArchiveBytes && menuIconPath(JSON.parse(row.manifest))
+      ? await thumbnail(row) : undefined;
+    if (!served) throw new ProxyError(404, "mod icon not found");
+    return serveImage(request, served);
+  }
+
   async function image(
     request: Request, ref: Ref, tag: string, modId: string, variantSha256: string, indexText: string,
   ): Promise<Response> {
@@ -560,6 +572,10 @@ export function createProxy(options: ProxyOptions = {}): Proxy {
     if (!row) throw new ProxyError(404, "mod image not found");
     const served = (new URL(request.url).searchParams.get("width") === String(THUMBNAIL_WIDTH)
       ? await thumbnail(row) : undefined) ?? row;
+    return serveImage(request, served);
+  }
+
+  async function serveImage(request: Request, served: { sha256: string; size: number; media_type: string }): Promise<Response> {
     const file = await store.openBlob(served.sha256);
     if (!file) throw new Error(`image blob ${served.sha256} missing or corrupt`);
     let streaming = false;
@@ -654,8 +670,10 @@ export function createProxy(options: ProxyOptions = {}): Proxy {
         return metadataResponse({ downloads: variants.reduce((total, variant) => total + variant.downloads, 0) });
       }
       if (tail.length === 7 && tail[0] === "releases" && tail[2] === "mods" && tail[4] === "variants" &&
-        (tail[6] === "archive" || tail[6] === "attestations" || tail[6] === "yank")) {
+        (tail[6] === "archive" || tail[6] === "attestations" || tail[6] === "yank" || tail[6] === "icon")) {
         const ref = makeRef(host, rest.slice(0, dash));
+        if (tail[6] === "icon")
+          return icon(request, ref, tail[1], tail[3], tail[5]);
         if (tail[6] === "archive")
           return archive(request, ref, tail[1], tail[3], tail[5], beforeUpstream);
         if (tail[6] === "attestations")

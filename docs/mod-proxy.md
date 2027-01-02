@@ -69,6 +69,7 @@ The former `POST /repos/<forge>/<path>[?tag=<tag>]` is removed.
 | `DELETE /repos/<forge>/<path>/-/releases/<tag>/mods/<mod-id>` | delete mod and variants from release (needs `cache:delete`) |
 | `GET\|HEAD /repos/<forge>/<path>/-/releases/<tag>/mods/<mod-id>/variants` | `{ variants: Variant[] }` |
 | `GET\|HEAD /repos/<forge>/<path>/-/releases/<tag>/mods/<mod-id>/variants/<sha256>/images/<index>` | screenshot at zero-based `manifest.images` index for that variant |
+| `GET\|HEAD /repos/<forge>/<path>/-/releases/<tag>/mods/<mod-id>/variants/<sha256>/icon` | the variant's menu icon as a PNG |
 | `DELETE /repos/<forge>/<path>/-/releases/<tag>/mods/<mod-id>/variants/<sha256>` | delete variant (needs `cache:delete`) |
 | `POST /repos/<forge>/<path>/-/releases/<tag>/mods/<mod-id>/variants/<sha256>/yank` | set or update variant yank (needs `yanks:write`) |
 | `DELETE /repos/<forge>/<path>/-/releases/<tag>/mods/<mod-id>/variants/<sha256>/yank` | clear variant yank (needs `yanks:write`) |
@@ -95,6 +96,10 @@ proxies; they are not total client downloads. Screenshot image GET/HEAD requests
 as it is
 where it cannot be scaled or the optional `sharp` package is not installed. Responses include
 the image content type, size, SHA-256 ETag and the same cache policy; matching `If-None-Match` returns 304.
+
+The icon route uses the first `menu[].icon` in the mod's assets. The proxy decodes its NC01 pixels
+from the cached archive on demand and keeps the PNG alongside the screenshot thumbnails. It never
+contacts the forge or counts a download. An uncached variant or a missing or invalid icon returns 404.
 
 | Status | Cause |
 |---|---|

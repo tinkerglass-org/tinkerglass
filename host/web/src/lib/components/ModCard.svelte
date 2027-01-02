@@ -5,6 +5,7 @@
   import { needsReload, parseConfig, settingShown, type Manifest } from "#core/mod/manifest.ts";
   import type { InstalledMods } from "#core/mod/installed.ts";
   import ExternalPanel from "./ExternalPanel.svelte";
+  import ModIcon from "./ModIcon.svelte";
   
   let { id, version, manifest: shown, snapshot, active = true, ondirty, onsee }: { id: string; version: string; manifest?: Manifest; snapshot: InstalledMods | null; active?: boolean; ondirty?: (dirty: boolean) => void; /** shows it on the Mods page */ onsee?: () => void } = $props();
 
@@ -95,7 +96,7 @@
 <section class="card mod" aria-labelledby="{id}-title">
   <header>
     <div>
-      <h2 id="{id}-title">{shown?.name ?? id}</h2>
+      <h2 id="{id}-title"><ModIcon {manifest} source={snapshot ?? app.bundle} />{shown?.name ?? id}</h2>
       {#if !incompatible && !hasPanel && !loadingPanel}
         <p role="status" class:ok={justSaved && !dirty}>{dirty ? fields.some(([, f]) => f.live) ? "Other changes here take effect right away" : "" : justSaved ? "Saved on the goggles"
           : saveMode === "auto" ? "Changes here take effect right away" : saveMode === "manual" ? "Changes take effect when you save them" : "Nothing to set here"}</p>
@@ -183,7 +184,7 @@
   .mod { gap: 0; padding: 22px 24px 10px; }
   header { display: flex; align-items: center; justify-content: space-between; gap: 10px 16px; padding-bottom: 18px; }
   header > div { min-width: 0; }
-  h2 { font-size: 24px; font-weight: 730; line-height: 1.2; letter-spacing: -0.02em; }
+  h2 { display: flex; align-items: center; gap: 10px; font-size: 24px; font-weight: 730; line-height: 1.2; letter-spacing: -0.02em; }
   header p { margin-top: 4px; color: var(--muted); font-size: 14px; }
   header p.ok { color: var(--ok); }
   header button { flex: none; white-space: nowrap; }

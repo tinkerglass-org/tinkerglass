@@ -96,7 +96,7 @@ typedef struct {
 
 static slot_t g_slots[MAX_SLOTS];
 static int g_nslots;
-static unsigned char g_icon_buf[256 * 256 * 4] __attribute__((aligned(8)));
+static unsigned char g_icon_buf[TG_LIMIT_MENU_ICON_PX * TG_LIMIT_MENU_ICON_PX * 4] __attribute__((aligned(8)));
 static char **g_app_env;
 
 /* ---- registry ------------------------------------------------------------- */
@@ -324,7 +324,7 @@ static int load_icon(const char *path, int *w, int *h) {
     int ok = read(fd, hdr, 12) == 12 && !memcmp(hdr, "NC01", 4);
     int fw = hdr[4] | hdr[5] << 8 | hdr[6] << 16 | hdr[7] << 24;
     int fh = hdr[8] | hdr[9] << 8 | hdr[10] << 16 | hdr[11] << 24;
-    if (!ok || fw < 1 || fw > 256 || fh < 1 || fh > 256) { close(fd); return 0; }
+    if (!ok || fw < 1 || fw > TG_LIMIT_MENU_ICON_PX || fh < 1 || fh > TG_LIMIT_MENU_ICON_PX) { close(fd); return 0; }
     long need = (long)fw * fh * 4, got = 0;
     while (got < need) {
         ssize_t r = read(fd, g_icon_buf + got, (size_t)(need - got));

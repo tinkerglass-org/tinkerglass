@@ -1,9 +1,12 @@
 <script lang="ts">
   // What a prepared plan changes; its warnings are the panel's (PendingChanges).
   import type { LocalPlan, MarketplaceChange, MarketplacePlan } from "#core/mod/plan.ts";
+  import type { InstalledMods } from "#core/mod/installed.ts";
+  import ModIcon from "./ModIcon.svelte";
   import { changeAction, platformAction } from "#web/mod-review.ts";
 
-  let { prepared, localIds = [], currentVersion = null, downgrade = false }: {
+  let { prepared, snapshot, localIds = [], currentVersion = null, downgrade = false }: {
+    snapshot?: InstalledMods | null;
     prepared: LocalPlan | MarketplacePlan; localIds?: string[];
     /** tinkerglass' version on the goggles, null when it is not installed */
     currentVersion?: string | null;
@@ -11,7 +14,7 @@
   } = $props();
   const platform = $derived(platformAction(currentVersion, prepared.plan.version, downgrade));
   const platformLabels = { install: "Install", keep: "Keep", update: "Update", downgrade: "Downgrade" };
-  const names = $derived(new Map(prepared.plan.mods.map(({ manifest }) => [manifest.id, manifest.name])));
+  const manifests = $derived(new Map(prepared.plan.mods.map(({ manifest }) => [manifest.id, manifest])));
   const labels: Record<LocalPlan["changes"][number]["action"] | MarketplaceChange["action"] | "downgrade", string> = {
     keep: "Keep", add: "Add", update: "Update", "replace-source": "Change source", migrate: "Migrate",
     remove: "Remove", "built-in": "Now built in", downgrade: "Downgrade", "add-local": "Add local", "replace-with-local": "Use local",
@@ -43,9 +46,14 @@
 
 {#snippet modChange(change: LocalPlan["changes"][number] | MarketplaceChange)}
   {@const action = changeAction(change)}
+  {@const previous = action === "remove" && snapshot?.mods.find((item) => item.id === change.id)}
+  {@const manifest = previous ? previous.release?.manifest ?? previous.local?.meta.manifest : manifests.get(change.core ?? change.id)}
   <li class="change">
     <div class="change-head">
-      <div class="title"><strong>{names.get(change.core ?? change.id) ?? change.id}</strong><span class="small muted mono">{change.id}</span></div>
+      <div class="title">
+        <ModIcon {manifest} source={previous ? snapshot : prepared.bundle} size={16} />
+        <strong>{manifest?.name ?? change.id}</strong><span class="small muted mono">{change.id}</span>
+      </div>
       <span class="pill" class:idle={action === "keep"} class:warn={action === "remove" || action === "downgrade"}
         class:accent={action !== "keep" && action !== "remove" && action !== "downgrade"}>{labels[action]}</span>
     </div>
@@ -106,7 +114,7 @@
   .change { display: grid; gap: 10px; min-width: 0; padding: 14px 16px; border: 1px solid var(--line);
     border-radius: var(--r-sm); background: var(--surface-2); overflow-wrap: anywhere; }
   .change-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; }
-  .title { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; min-width: 0; }
+  .title { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; min-width: 0; }
   .versions { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px; }
   details { font-size: 13px; border-top: 1px solid var(--line-strong); padding-top: 8px; }
   details.unchanged { border-top: 0; padding-top: 0; }
