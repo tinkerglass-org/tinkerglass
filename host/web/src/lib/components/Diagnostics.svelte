@@ -127,6 +127,12 @@
     {/if}
   </div>
 
+  {#if diagnostics.cleanupNotice}
+    <div class="note warn" role="status">
+      <Icon name="alert" />
+      <span>{diagnostics.cleanupNotice} You can also find Uninstall in Diagnostics.</span>
+    </div>
+  {/if}
   {#if res && summary}
     {#if summary.otherMods.blocking.length > 0}
       <div class="note bad" role="alert">

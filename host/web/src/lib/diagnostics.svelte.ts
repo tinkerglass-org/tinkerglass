@@ -59,6 +59,12 @@ class DiagnosticsState {
   /** the uninstall from here failed: why is in app.error or app.claimError */
   removeFailed = $state(false);
   readonly supportsFilePicker = getSavePicker() !== null;
+  private scanUsb = $state.raw<USBDevice | null>(null);
+  get cleanupNotice() {
+    if (app.dev || (app.g && !app.g.link.lost)) return app.cleanupNotice;
+    return app.cleanupNoticeFor(this.scanUsb);
+  }
+
   private platformHint: string | undefined;
   private pendingHandle: SaveHandle | null = null;
 
@@ -76,12 +82,14 @@ class DiagnosticsState {
     this.error = null;
     this.claimError = null;
     this.result = null;
+    this.scanUsb = null;
     this.savedFileName = null;
     this.removed = this.removeFailed = false;
     this.pendingHandle = null;
   }
 
   private async runWithDevice(dev: Device, owned: WebAdbDevice | null) {
+    this.scanUsb = owned?.usb ?? app.usb;
     let writable: SaveWritable | null = null;
     const handle = this.pendingHandle;
     try {

@@ -18,6 +18,7 @@ import { sleep } from "#core/device.ts";
 import type { GitHubRelease } from "#core/github-mod.ts";
 import { isHealthy, suspect, type TgdStatus } from "#core/tgd.ts";
 import { backendOf } from "#core/backend.ts";
+import { uninstallNotice } from "#core/uninstall-notice.ts";
 import { canSwitch, enterUsbMode, maybeEnterUsbMode, type SessionOpts, type SessionResult } from "#core/install.ts";
 import { StaysEnforcing } from "#core/selinux.ts";
 import { connectAdb, serverOf } from "#core/adblink.ts";
@@ -88,6 +89,25 @@ const HEALTH_MS = 5000;
 const WRITES = new Set(["Installing", "Updating", "Downgrading", "Uninstalling"]);
 
 class App {
+  // Keep the advice across USB re-enumeration without writing device identifiers to browser storage.
+  private pendingCleanup = $state.raw<{ usb: USBDevice; notice: string }[]>([]);
+
+  get cleanupNotice(): string | null {
+    return this.status?.installed ? null : this.cleanupNoticeFor(this.usb);
+  }
+
+  cleanupNoticeFor(usb: USBDevice | null): string | null {
+    return usb ? this.pendingCleanup.find(item => sameUsbDevice(item.usb, usb))?.notice ?? null : null;
+  }
+
+  private recordCleanup(usb: USBDevice | null, left: number | null) {
+    if (!usb || left === null) return;
+    const pending = this.pendingCleanup.filter(item => !sameUsbDevice(item.usb, usb));
+    const notice = uninstallNotice(left);
+    if (notice) pending.push({ usb, notice });
+    this.pendingCleanup = pending;
+  }
+
   screen = $state<Screen>("start");
   /** the user disconnected this page (the start screen says what that did and didn't do) */
   disconnected = $state(false);
@@ -1174,6 +1194,7 @@ class App {
     // supervisor hands over to a new tgd itself); else ADB with the page's server
     const overLink = canSwitch(this.status);
     return this.guard(opts.downgrade ? "Downgrading" : update ? "Updating" : "Installing", () => this.changing(overLink, async (g0) => {
+      const usb = this.usb;
       const fw = this.fw ?? firmwareInfo(null);
       if (fw.status !== "supported" && !this.fwAccepted && !(await this.askFirmware(fw, "install"))) return;
       const snapshot = await this.previewSnapshot(g0);
@@ -1246,8 +1267,11 @@ class App {
           if (rate > 0) store("tg.rate", String(Math.round(rate)));
         }
         // until then the changes stay, to be applied again
-        if (res.ok) draft.drop();
-        else {
+        if (res.ok) {
+          // A new install collects idle files. Repeating Uninstall now would remove the new install.
+          this.recordCleanup(usb, 0);
+          draft.drop();
+        } else {
           this.failed = { mods: named, suspect: named.find(({ id }) => id === res.suspect) ?? null };
           this.error = installFailure(res, this.finalCheck);
         }
@@ -1407,7 +1431,10 @@ class App {
     })));
 
   remove = (purge: boolean) => this.guard("Uninstalling", () => this.changing(true, async (g) => {
-    this.status = (await this.backend.uninstall(g, purge, this.session())).status;
+    const usb = this.usb;
+    const { left, status } = await this.backend.uninstall(g, purge, this.session());
+    this.status = status;
+    this.recordCleanup(usb, left);
     this.screen = "install";
   }));
 

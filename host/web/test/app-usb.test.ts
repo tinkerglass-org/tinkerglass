@@ -20,14 +20,17 @@ const fx = globalThis as unknown as {
 
 test("the web app uses one transport at a time, and only the goggles it is connected to", async (t) => {
   const appUrl = new URL("../src/lib/app.svelte.ts", import.meta.url);
+  const diagnosticsUrl = new URL("../src/lib/diagnostics.svelte.ts", import.meta.url);
   const draftUrl = new URL("../src/lib/mod-draft.svelte.ts", import.meta.url);
   const linkUrl = new URL("../../core/src/link.ts", import.meta.url);
   const moduleUrl = (source: string) => ({ url: `data:text/javascript,${encodeURIComponent(source)}`, shortCircuit: true });
   const hook = registerHooks({
     resolve(specifier, context, next) {
-      if (context.parentURL === appUrl.href) {
+      if (context.parentURL === appUrl.href || context.parentURL === diagnosticsUrl.href) {
         if (specifier === "$app/paths") return moduleUrl("export const asset = (p) => p;");
-        if (specifier === "./site.ts") return moduleUrl('export const SOURCE = "official", BUNDLES = {}, PREVIEW_PR = undefined;');
+        if (specifier === "./site.ts") return moduleUrl('export const SOURCE = "official", BUNDLES = {}, PREVIEW_PR = undefined, VERSION = "test";');
+        if (specifier === "#core/diagnostics.ts") return moduleUrl(`export const formatDiagnosticsFilename = () => "test.zip";
+          export const collectDiagnostics = async () => ({ summary: { collected: [], otherMods: { blocking: [], warnings: [] } } });`);
         if (specifier === "./update.svelte.ts") return moduleUrl('export const BUSY_LOCK = "test";');
         if (specifier === "./connection.svelte.ts") return moduleUrl("export const connection = {};");
         if (specifier === "./webadb.ts") return moduleUrl(`export const sameGoggles = ([d]) => d;
@@ -48,7 +51,7 @@ test("the web app uses one transport at a time, and only the goggles it is conne
       // chain then refuses; a .js file whose package names no type is CommonJS
       if (url.startsWith("file:") && /\.c?js$/.test(url) && (context.format ?? "commonjs") === "commonjs")
         return { format: "commonjs", source: readFileSync(new URL(url)), shortCircuit: true };
-      if (url !== appUrl.href && url !== draftUrl.href) return next(url, context);
+      if (url !== appUrl.href && url !== draftUrl.href && url !== diagnosticsUrl.href) return next(url, context);
       const plain = ts.transpileModule(readFileSync(new URL(url), "utf8"), {
         compilerOptions: { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.ESNext },
       }).outputText;
@@ -93,6 +96,7 @@ test("the web app uses one transport at a time, and only the goggles it is conne
     }
   }
   class AdbFixture {
+    label = "test goggles";
     closes = 0;
     claimed = true;
     constructor(readonly usb: Usb, counted = true) { if (counted) opened(); else this.claimed = false; }
@@ -570,6 +574,102 @@ test("the web app uses one transport at a time, and only the goggles it is conne
     assert.equal(await asked, false);
     assert.equal(app.deviceQuestion, null);
     app.appOpen = false;
+  });
+  await t.test("cleanup advice follows its goggles through disconnects and cancelled installs", async () => {
+    const page = app as unknown as { askFirmware: () => Promise<boolean> };
+    const ask = page.askFirmware;
+    const { diagnostics } = await import("../src/lib/diagnostics.svelte.ts");
+    const { adbConnect, adbGranted } = fx;
+    const backend = backendOf(null), { install } = backend;
+    let left: number | null = 2;
+    Object.defineProperty(app, "backend", { configurable: true, value: {
+      uninstall: async () => ({ left, status: null }),
+    } });
+    try {
+      grant(a);
+      app.disconnected = false;
+      await app.reconnect();
+      assert.equal(app.usb, a);
+      await app.remove(false);
+      assert.match(app.cleanupNotice ?? "", /2 old versions/);
+      await app.disconnect();
+      assert.equal(app.cleanupNotice, null);
+      assert.match(app.cleanupNoticeFor(new Usb("a") as unknown as USBDevice) ?? "", /2 old versions/);
+      assert.equal(app.cleanupNoticeFor(b as unknown as USBDevice), null);
+      // The app remembers A for reconnect. Diagnostics can open B independently.
+      app.usb = a as unknown as USBDevice;
+      fx.adbGranted = () => b;
+      fx.adbConnect = async () => new AdbFixture(b);
+      await diagnostics.run();
+      assert.equal(diagnostics.stage, "done", diagnostics.error ?? "");
+      assert.equal(diagnostics.cleanupNotice, null);
+      app.usb = null;
+      fx.adbGranted = () => a;
+      fx.adbConnect = async () => new AdbFixture(a);
+      await diagnostics.run();
+      assert.match(diagnostics.cleanupNotice ?? "", /2 old versions/);
+      Object.defineProperty(globalThis, "window", { configurable: true, value: {
+        showSaveFilePicker: async () => { throw new DOMException("cancelled", "AbortError"); },
+      } });
+      await diagnostics.run();
+      Reflect.deleteProperty(globalThis, "window");
+      assert.equal(diagnostics.stage, "idle");
+      assert.match(diagnostics.cleanupNotice ?? "", /2 old versions/);
+      fx.adbConnect = adbConnect;
+      fx.adbGranted = adbGranted;
+      grant(b);
+      app.disconnected = false;
+      await app.reconnect();
+      assert.equal(app.usb, b);
+      assert.equal(app.cleanupNotice, null);
+      assert.equal(diagnostics.cleanupNotice, null, "the live connection takes priority over an old scan");
+      diagnostics.reset();
+      assert.equal(diagnostics.cleanupNotice, null);
+      await app.disconnect();
+      grant(new Usb("a"));
+      app.disconnected = false;
+      await app.reconnect();
+      assert.equal(app.cleanupNotice, null, "do not recommend uninstall while the goggles report an install");
+      app.status = null;
+      assert.match(app.cleanupNotice ?? "", /2 old versions/);
+      let asked = false;
+      page.askFirmware = async () => { asked = true; return false; };
+      app.fw = null;
+      await app.install([]);
+      assert.ok(asked);
+      assert.equal(app.error, null);
+      assert.match(app.cleanupNotice ?? "", /2 old versions/);
+      left = null;
+      await app.remove(false);
+      assert.match(app.cleanupNotice ?? "", /2 old versions/);
+      left = 0;
+      await app.remove(false);
+      assert.equal(app.cleanupNotice, null);
+      left = 1;
+      await app.remove(false);
+      assert.match(app.cleanupNotice ?? "", /One old version/);
+      page.askFirmware = async () => true;
+      Object.assign(page, { previewSnapshot: async () => null,
+        loadBundle: async () => ({ meta: { version: "1.0.0", runtime: { files: [] }, mods: [] } }) });
+      backend.install = async () => { throw new Error("upload failed"); };
+      await app.install([]);
+      assert.match(app.error ?? "", /upload failed/);
+      assert.match(app.cleanupNoticeFor(a as unknown as USBDevice) ?? "", /One old version/);
+      backend.install = async () => ({ ok: true, rolledBack: false, status: null }) as never;
+      await app.install([]);
+      assert.equal(app.error, null);
+      assert.equal(app.cleanupNoticeFor(a as unknown as USBDevice), null, "a successful install retires the uninstall advice");
+    } finally {
+      page.askFirmware = ask;
+      fx.adbConnect = adbConnect;
+      fx.adbGranted = adbGranted;
+      backend.install = install;
+      diagnostics.reset();
+      Reflect.deleteProperty(globalThis, "window");
+      for (const name of ["previewSnapshot", "loadBundle"]) Reflect.deleteProperty(page, name);
+      Reflect.deleteProperty(app, "backend");
+      await app.disconnect();
+    }
   });
 
   await t.test("pending mod changes are dropped with the goggles and by an install that succeeds, not by one that is declined or fails", { timeout: 5000 }, async () => {

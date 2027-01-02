@@ -147,6 +147,9 @@ tg install    # shows what it installs, then asks; mods by repository URL</pre>
   {:else if app.outdated}
     <UpdateRequired />
   {:else if app.screen === "install"}
+    {#if app.cleanupNotice}
+      <div class="note warn" role="status"><Icon name="alert" /> <span>{app.cleanupNotice} You can also find Uninstall in Diagnostics.</span></div>
+    {/if}
     <Install />
   {:else if app.screen === "marketplace"}
     <MarketplaceInstall />
