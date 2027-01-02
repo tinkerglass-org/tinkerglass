@@ -13,6 +13,7 @@
   import Developer from "./Developer.svelte";
   import Power from "./Power.svelte";
   import SectionTitle from "./SectionTitle.svelte";
+  import SettingRow from "./SettingRow.svelte";
   import Icon from "./Icon.svelte";
   import ModIcon from "./ModIcon.svelte";
   import Logs from "./Logs.svelte";
@@ -280,23 +281,17 @@
         <section class="card tab-card" aria-labelledby="tab-title">
           <header><h2 id="tab-title">System</h2><p class="muted">For the whole of tinkerglass, not one mod</p></header>
           <SectionTitle>tinkerglass</SectionTitle>
-          <div class="setting">
-            <div class="text"><h3>Session</h3>
-              <p>Stop or start tinkerglass, or restart it if a mod misbehaves. Applying changes already restarts it for you. The goggles' screen goes dark for a moment.</p></div>
-            <div class="row">
-              <button onclick={app.restart} disabled={!!app.busy || phase === "stopped" || phase === "lost"}><Icon name="refresh" size={16} /> Restart</button>
-              {#if phase === "stopped"}
-                <button onclick={app.start} disabled={!!app.busy}><Icon name="play" size={16} /> Start</button>
-              {:else}
-                <button onclick={app.stop} disabled={!!app.busy || phase === "lost"}><Icon name="stop" size={16} /> Stop</button>
-              {/if}
-            </div>
-          </div>
-          <div class="setting">
-            <div class="text"><h3>Uninstall</h3>
-              <p>Removes it with all its mods and brings back the goggles' normal menu.</p></div>
+          <SettingRow title="Session" description="Stop or start tinkerglass, or restart it if a mod misbehaves. Applying changes already restarts it for you. The goggles' screen goes dark for a moment.">
+            <button onclick={app.restart} disabled={!!app.busy || phase === "stopped" || phase === "lost"}><Icon name="refresh" size={16} /> Restart</button>
+            {#if phase === "stopped"}
+              <button onclick={app.start} disabled={!!app.busy}><Icon name="play" size={16} /> Start</button>
+            {:else}
+              <button onclick={app.stop} disabled={!!app.busy || phase === "lost"}><Icon name="stop" size={16} /> Stop</button>
+            {/if}
+          </SettingRow>
+          <SettingRow title="Uninstall" description="Removes it with all its mods and brings back the goggles' normal menu.">
             {#if !confirmRemove}<button class="danger" onclick={() => (confirmRemove = true)} disabled={!!app.busy}><Icon name="trash" size={16} /> Uninstall…</button>{/if}
-          </div>
+          </SettingRow>
           {#if confirmRemove}
             <div class="note bad" role="alert">
               <span><strong>Remove tinkerglass from your goggles?</strong> Keep the settings if you may install it again. Removing them can't be undone.</span>
@@ -339,14 +334,10 @@
       {:else if view === "info"}
         <section class="card tab-card" aria-labelledby="tab-title">
           <header><h2 id="tab-title">Info</h2><p class="muted">What the goggles are doing, and what to check when something doesn't work</p></header>
-          {#if info}<SectionTitle>Memory and storage</SectionTitle>{/if}
           <SystemStats {info} />
-          <SectionTitle>Diagnostics</SectionTitle>
-          <div class="setting">
-            <div class="text">
-              <p>Collects logs and looks for other mod tools, to find out why something doesn't work. It changes nothing on the goggles.</p></div>
+          <SettingRow title="Diagnostics" description="Collects logs and looks for other mod tools, to find out why something doesn't work. It changes nothing on the goggles.">
             <a class="btn" href={resolve("/app/diagnostics")}><Icon name="stethoscope" size={16} /> Open Diagnostics</a>
-          </div>
+          </SettingRow>
         </section>
       {:else if !installedMods.length}
         <div class="card empty">
@@ -403,9 +394,6 @@
   .tab-card header.with-action > div { min-width: 0; }
   .tab-card header.with-action > button { flex: none; }
   .dev-warn ul { margin: 4px 0; padding-left: 20px; display: grid; gap: 4px; }
-  .tab-card > :global(.setting) { padding: 20px 0; }
-  .tab-card > header + .setting { border-top-color: var(--line-strong); }
-  .tab-card :global(.setting h3) { font-size: 16px; font-weight: 700; }
   .tab-card > :global(.note) { margin-bottom: 20px; }
   .tab-card > :global(.section-title) { margin-top: 28px; padding-bottom: 10px; }
   .tab-card > :global(.section-title:first-of-type) { margin-top: 0; }

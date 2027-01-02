@@ -3,6 +3,7 @@
   import { clockOffset, describeOffset, formatWall, formatZone, hostZoneMin, readClock, wholeHours } from "#core/clock.ts";
   import { app } from "#web/app.svelte.ts";
   import Icon from "./Icon.svelte";
+  import SettingRow from "./SettingRow.svelte";
 
   $effect(() => {
     const g = app.g;
@@ -17,18 +18,18 @@
   const zone = $derived.by(() => { void c; return hostZoneMin(); });   // this device may have travelled since
 </script>
 
-<div class="setting">
-    <div class="text">
-      <h3>Clock</h3>
-      <p class="muted small">
-        {#if c}{offset === "in step" ? "The goggles show the same time as this device." : `The goggles are ${offset}: they showed ${formatWall(c.wall)}.`}
-        {:else}Sets the goggles to this device's date, time and time zone.{/if}
-        Your recordings are dated with it. Don't sync while recording or flying.
-      </p>
-      {#if c && c.zoneMin !== zone}
-        <p class="muted small">The goggles' time zone is {formatZone(c.zoneMin)}, this device's {formatZone(zone)}, so a computer shows recordings with another time.
-          {c.zoneMin === wholeHours(zone) ? "The goggles keep whole hours only." : "A sync sets the zone too."}</p>
-      {/if}
-    </div>
-    <button onclick={app.syncClock} disabled={!!app.busy || app.lost || !app.g}><Icon name="clock" size={16} /> Sync</button>
-</div>
+{#snippet about()}
+  <p>
+    {#if c}{offset === "in step" ? "The goggles show the same time as this device." : `The goggles are ${offset}: they showed ${formatWall(c.wall)}.`}
+    {:else}Sets the goggles to this device's date, time and time zone.{/if}
+    Your recordings are dated with it. Don't sync while recording or flying.
+  </p>
+  {#if c && c.zoneMin !== zone}
+    <p>The goggles' time zone is {formatZone(c.zoneMin)}, this device's {formatZone(zone)}, so a computer shows recordings with another time.
+      {c.zoneMin === wholeHours(zone) ? "The goggles keep whole hours only." : "A sync sets the zone too."}</p>
+  {/if}
+{/snippet}
+
+<SettingRow title="Clock" description={about}>
+  <button onclick={app.syncClock} disabled={!!app.busy || app.lost || !app.g}><Icon name="clock" size={16} /> Sync</button>
+</SettingRow>

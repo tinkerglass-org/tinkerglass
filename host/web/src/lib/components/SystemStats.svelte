@@ -1,6 +1,7 @@
 <script lang="ts">
   // Memory (RAM) and per-partition storage of the goggles, compact, with tinkerglass' share as a
   // part of its own; read-only (/proc/meminfo, df, du), by the overview.
+  import SettingRow from "./SettingRow.svelte";
   import { formatKb, sdCard, storagePurpose, type SystemInfo } from "#core/sysinfo.ts";
 
   let { info }: { info: SystemInfo | null } = $props();
@@ -38,11 +39,13 @@
 {/snippet}
 
 {#if rows.length}
-  <div class="setting sys">
-    {#each rows.filter((r) => r.main) as r (r.label)}{@render meter(r)}{/each}
-    {#if rows.some((r) => !r.main)}<details><summary>The goggles' other storage</summary>
-      <div class="rest">{#each rows.filter((r) => !r.main) as r (r.label)}{@render meter(r)}{/each}</div></details>{/if}
-  </div>
+  <SettingRow title="Memory and storage" stacked>
+    <div class="sys">
+      {#each rows.filter((r) => r.main) as r (r.label)}{@render meter(r)}{/each}
+      {#if rows.some((r) => !r.main)}<details><summary>The goggles' other storage</summary>
+        <div class="rest">{#each rows.filter((r) => !r.main) as r (r.label)}{@render meter(r)}{/each}</div></details>{/if}
+    </div>
+  </SettingRow>
 {/if}
 
 <style>

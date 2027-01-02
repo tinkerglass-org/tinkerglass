@@ -6,7 +6,7 @@
   import type { ShellSession } from "#core/link.ts";
   import Icon from "./Icon.svelte";
   import Remote from "./Remote.svelte";
-  import SectionTitle from "./SectionTitle.svelte";
+  import SettingRow from "./SettingRow.svelte";
 
   let termEl: HTMLDivElement | undefined = $state();
   let term = $state<{ dispose(): void } | null>(null);
@@ -85,33 +85,29 @@
   import { highlightJson } from "#web/json-highlight.ts";
 </script>
 
-<SectionTitle>Connection</SectionTitle>
-<div class="part">
-  <p class="small mono">tgd {app.status?.tgd} · {app.g?.via === "usb" ? "USB link" : app.dev?.label ?? "ADB"}</p>
-  <p class="small muted">Installs go to <code>/vendor/tinkerglass</code>, settings and data to
+{#snippet connection()}
+  <p class="mono">tgd {app.status?.tgd} · {app.g?.via === "usb" ? "USB link" : app.dev?.label ?? "ADB"}</p>
+  <p>Installs go to <code>/vendor/tinkerglass</code>, settings and data to
     <code>/data/tinkerglass</code>. Sessions run in the stock UI's SELinux domain, permissive (connecting switches goggles that booted stock).
     <a href={resolve("/app/diagnostics")}>Diagnostics</a></p>
-</div>
+{/snippet}
 
-<SectionTitle>Options</SectionTitle>
-<div class="part">
-  <label class="check small">
-    <input type="checkbox" id="dev-scan" checked={scan} onchange={(e) => setScan(e.currentTarget.checked)} />
-    When enabling ADB, also try unknown DJI command ids (only for untested firmware; their effect is unknown)
-  </label>
-  <label class="check small">
-    <input type="checkbox" bind:checked={app.allowUntrusted} />
-    Show and install untrusted mods: not built in the {TRUST_POLICY.org} organization or trusted by maintainers, including ZIPs (not recommended; this page session only)
-  </label>
-</div>
+<SettingRow title="Connection" description={connection} />
 
-<SectionTitle>Remote (screen + buttons)</SectionTitle>
-<div class="part">
+<SettingRow title="Try unknown DJI command ids" description="When enabling ADB, also try unknown DJI command ids. Only for untested firmware; their effect is unknown.">
+  <span class="switch"><input type="checkbox" role="switch" aria-label="Try unknown DJI command ids" checked={scan} onchange={(e) => setScan(e.currentTarget.checked)} /></span>
+</SettingRow>
+
+<SettingRow title="Show and install untrusted mods"
+  description="Not built in the {TRUST_POLICY.org} organization or trusted by maintainers, including ZIPs. Not recommended; this page session only.">
+  <span class="switch"><input type="checkbox" role="switch" aria-label="Show and install untrusted mods" bind:checked={app.allowUntrusted} /></span>
+</SettingRow>
+
+<SettingRow title="Remote (screen + buttons)" stacked>
   <Remote />
-</div>
+</SettingRow>
 
-<SectionTitle>Root terminal</SectionTitle>
-<div class="part">
+<SettingRow title="Root terminal" stacked>
   {#if !rootOk}
     <div class="note bad root-warn" role="alert">
       <Icon name="alert" />
@@ -138,20 +134,18 @@
     <div class="term" bind:this={termEl}></div>
     {#if !term || ended}<div><button class="danger" disabled={opening} onclick={openTerminal}><Icon name="terminal" size={18} /> {opening ? "Opening…" : ended ? "Open a new root terminal" : "Open root terminal"}</button></div>{/if}
   {/if}
-</div>
+</SettingRow>
 
-<SectionTitle>Download a file</SectionTitle>
-<div class="part">
-  <div class="row"><input type="text" id="dev-path" bind:value={path} size="44" /><button onclick={pull}>Download</button></div>
-</div>
+<SettingRow title="Download a file" labelFor="dev-path">
+  <input type="text" id="dev-path" bind:value={path} size="44" />
+  <button onclick={pull}>Download</button>
+</SettingRow>
 
-<SectionTitle>Raw status</SectionTitle>
-<div class="part">
+<SettingRow title="Raw status" stacked>
   <pre class="log"><code>{#each highlightJson(app.status ?? null) as token, i (i)}<span class={token.kind}>{token.text}</span>{/each}</code></pre>
-</div>
+</SettingRow>
 
 <style>
-  .part { display: grid; gap: 10px; min-width: 0; padding: 20px 0; border-top: 1px solid var(--line); }
   .term { min-height: 320px; }
   .term:empty { min-height: 0; }
   .root-warn ul { margin: 4px 0; padding-left: 20px; display: grid; gap: 4px; }

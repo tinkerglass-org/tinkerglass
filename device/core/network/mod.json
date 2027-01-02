@@ -151,7 +151,7 @@
         "mode": "hotspot",
         "hotspot_5g": false
       },
-      "help": "auto: each start of the hotspot scans once and takes the least disturbed channel from 1 to 11."
+      "help": "Auto: each start of the hotspot scans once and takes the least disturbed channel from 1 to 11."
     },
     "channel_5g": {
       "type": "enum",
@@ -183,7 +183,7 @@
       "when": {
         "mode": "join"
       },
-      "help": "Where to scan and join. both: 2.4 and 5 GHz. 5low: channels 36 to 48. 5: 5 GHz below 5.725 GHz. 24: 2.4 GHz only. 5 GHz can disturb DJI drones and the analog picture."
+      "help": "Where to scan and join: both (2.4 and 5 GHz), 5low (channels 36 to 48), 5 (5 GHz below 5.725 GHz) or 24 (2.4 GHz only). 5 GHz can disturb DJI drones and the analog picture."
     },
     "country": {
       "type": "string",
@@ -200,7 +200,7 @@
       "label": "mDNS name",
       "default": "auto",
       "live": true,
-      "help": "The name the mDNS switch announces: <name>.local. auto: tinkerglass- and the last four digits of the Wi-Fi MAC, so every goggles differs. Otherwise 1 to 63 letters, digits or hyphens, not starting or ending with a hyphen. Empty: announce nothing. Applies at once while mDNS is on."
+      "help": "The name the mDNS switch announces: <name>.local. Auto: tinkerglass- and the last four digits of the Wi-Fi MAC, so every goggles differs. Otherwise 1 to 63 letters, digits or hyphens, not starting or ending with a hyphen. Empty: announce nothing. Applies at once while mDNS is on."
     }
   },
   "home": {

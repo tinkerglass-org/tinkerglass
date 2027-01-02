@@ -245,13 +245,6 @@ html:has([data-connected], .install-page) main { line-height: 1.5; }
   & .note.warn { background: var(--warn-soft); }
   & .note.bad { background: var(--bad-soft); }
   & .note.info { background: var(--accent-soft); }
-  /* a row with a control beside its text */
-  & .setting { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 28px; padding: 16px 0; border-top: 1px solid var(--line); }
-  & .setting > :is(button, .btn) { padding: 0 14px; }
-  & .setting > .text { flex: 1 1 240px; min-width: 0; }
-  & .setting > .text :is(h3, label) { font-size: 15px; font-weight: 650; line-height: 1.5; letter-spacing: normal; }
-  & .setting > .text p { max-width: 60ch; margin-top: 2px; color: var(--muted); font-size: 14px; line-height: 1.45; }
-  & .setting > :is(select, input:not([type="checkbox"]), .range) { flex: 0 1 240px; min-width: 0; }
   & .primary, & .primary:hover:not(:disabled) { box-shadow: none; transform: none; }
   & .switch input:checked { box-shadow: none; }
   & :is(input[type="search"], input[type="text"], input[type="password"], select) { min-height: 44px; padding-block: 0; }
