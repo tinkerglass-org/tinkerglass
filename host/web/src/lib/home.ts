@@ -23,12 +23,10 @@ export interface HomeCatalog { mods: number; makers: number; search: (query: str
 export function homeCatalog(mods: CatalogMod[], platform: string = targetPlatform(), sdk = device.sdk): HomeCatalog {
   const offered = mods.filter((mod) => mod.yanked === undefined);
   const choices = catalogChoices(offered, [], false, platform, "", true, sdk, false);
-  // newest first: a repository that renamed its mod's ID still lists the old one
-  const names = new Set<string>();
-  const releases = catalogReleases(choices, {}).filter(({ source, manifest }) => {
-    const key = `${source.url}\0${manifest.name}`;
-    return !names.has(key) && !!names.add(key);
-  });
+  const tags = new Set(offered.map((mod) => `${modSelectionKey(mod)}\0${mod.tag}`));
+  // a repository that renamed its mod's ID still lists the old one: a newer release has the name, but not that ID
+  const releases = catalogReleases(choices, {}).filter((mod, i, all) => !all.slice(0, i).some((newer) =>
+    newer.source.url === mod.source.url && newer.manifest.name === mod.manifest.name && !tags.has(`${modSelectionKey(mod)}\0${newer.tag}`)));
   const items = mergeRepositories(releases, () => undefined).map((mod): ListedMod => ({ kind: "remote", mod }));
   return {
     mods: new Set(offered.map((mod) => mod.id)).size,

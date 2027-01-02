@@ -105,17 +105,24 @@
           </div>
         </div>
         <!-- svelte-ignore a11y_no_noninteractive_tabindex -- it scrolls sideways on a phone -->
-        <pre tabindex="0" aria-label="Commands to make a mod"><span># 1. start from the template</span>
+        <pre tabindex="0" aria-label="Commands to make a mod"><span># 1. in a checkout of tinkerglass</span>
+cd mods
 gh repo create my_mod --public \
   --clone --template \
   tinkerglass-org/tinkerglass-mod-template
 
-<span># 2. try it on your goggles</span>
-tg dev push my_mod
+<span># 2. set the ID to my_mod in mod.json and
+#    template.c, then try it on your goggles</span>
+cd ..
+pnpm tg dev push my_mod --no-boot-start
 
-<span># 3. publish: GitHub builds and signs it</span>
+<span># 3. set version 1.0.0 in mod.json, then
+#    publish: GitHub builds and signs it</span>
+cd mods/my_mod
+gh repo edit --add-topic tinkerglass-mod
+git commit -am "First version"
 git tag v1.0.0
-git push --tags</pre>
+git push origin main v1.0.0</pre>
       </div>
       <div class="facts">
         <div><h3>Open source</h3><p class="muted">The app, the software on the goggles and the mod SDK are all AGPL. <a href={REPO_URL}>See the source</a></p></div>

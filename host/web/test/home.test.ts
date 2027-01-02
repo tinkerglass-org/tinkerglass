@@ -58,6 +58,17 @@ test("a mod whose ID was renamed shows once, as the newest", () => {
   assert.deepEqual(ids(catalog.search("")), ["game"]);
 });
 
+test("two mods of one repository with the same name both show", () => {
+  const source = modSource("https://github.com/one/tinkerglass-mod-games");
+  const catalog = homeCatalog([
+    release("one", "game_a", "1.0.0", { source }, { name: "Game" }),
+    release("one", "game_b", "1.0.0", { source }, { name: "Game" }),
+    release("one", "game_b", "0.9.0", { source }, { name: "Game" }),
+  ], "zv902", "1.0.0");
+  assert.deepEqual(ids(catalog.search("")).sort(), ["game_a", "game_b"]);
+  assert.deepEqual(ids(catalog.search("game_b")), ["game_b"]);
+});
+
 test("40 analog channels, each named once", () => {
   assert.equal(new Set(CHANNELS.map(({ id }) => id)).size, 40);
   assert.equal(CHANNELS.find(({ id }) => id === "R5")?.mhz, 5806);
