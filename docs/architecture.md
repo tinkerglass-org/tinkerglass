@@ -826,7 +826,8 @@ reads 0); the radio's and the battery's temperature and the fan's speed from DJI
 (`tgc_dji_report`, up to 1 MiB back: a report comes every 1 to 6 s, the log can grow by 30 KB/s); the free
 space of the data and vendor partitions. Usage bars turn amber at 80 % and red at 95 %; the partitions' also
 mark the Info tab, so only they are read while another category shows. One `TG_ITEM_METER` tile per reading,
-each a function and a line in `settings.c`'s `INFO` table). It opens on the rail at the last category.
+each a function and a line in `settings.c`'s `INFO` table). It opens on the rail at the last category,
+or, asked for by a launch request after an app of a mod's page closed it, on that page.
 Up/Down stop at the ends. Right or OK enters a category that has a row to select (Home without
 errors or a mod that has a menu entry has none), or Info while rows are hidden below; there Up/Down scroll a row at a time (the
 toolkit's `scroll` mode: `sel` is how many rows are above); Left or Back returns to the rail; Back

@@ -81,11 +81,11 @@ function root(conf?: string, mods = bundle(background)) {
 }
 
 const remember = (r: string) => join(r, "data/tinkerglass/run/settings.remember");
-function run(r: string, keys: string, dump?: string, keepFocus = false, text?: string) {
+function run(r: string, keys: string, dump?: string, keepFocus = false, text?: string, by?: string) {
   if (!keepFocus) rmSync(remember(r), { force: true });
   const p = spawnSync(BIN, [], {
     env: { ...process.env, TG_ROOT: r, TG_UI_KEYS: keys, TG_UI_FONTS: join(REPO, "device/lib/ui/font"),
-      ...(dump ? { TG_UI_DUMP: dump } : {}), ...(text ? { TG_UI_TEXT: text } : {}) },
+      ...(dump ? { TG_UI_DUMP: dump } : {}), ...(text ? { TG_UI_TEXT: text } : {}), ...(by ? { TG_LAUNCHED_BY: by } : {}) },
     encoding: "utf8", timeout: 20000,
   });
   assert.equal(p.status, 0, p.stderr);
@@ -579,10 +579,14 @@ const radar = validateManifest({
 });
 const MODS = [streamMod, pcMod, background];
 
+function install(r: string, ms: BundleMod[]) {
+  writeFileSync(join(r, "vendor/tinkerglass/v1/settings"), settingsText(ms));
+  writeFileSync(join(r, "vendor/tinkerglass/v1/menu"), menuText(ms));
+}
 function withMenu(...mods: Manifest[]) {
   const ms = bundle(...(mods.length ? mods : MODS));
   const r = root(undefined, ms);
-  writeFileSync(join(r, "vendor/tinkerglass/v1/menu"), menuText(ms));
+  install(r, ms);
   mkdirSync(join(r, "data/tinkerglass/run/menu"));
   return r;
 }
@@ -601,9 +605,9 @@ const status = (r: string, id: string, ...lines: string[]) => writeFileSync(join
 const K = { SUBMENU: 0, TOGGLE: 1, HEADER: 5, HERO: 7, LIVE: 8, ROW: 9, ALERT: 10, NOTE: 11, FILTER: 12, BAR: 13, LOG: 14, METER: 15 } as const;
 interface Item { kind: number; label: string; value: string; detail: string; tag: string; dot: string; icon: number; level: number; sel: boolean; keys: string }
 interface Screen { title: string; note: string; content: boolean; live: { label: string; value: string; dot: string }[]; items: Item[] }
-function screens(r: string, keys: string, remember = false): Screen[] {
+function screens(r: string, keys: string, remember = false, by?: string): Screen[] {
   const file = join(mkdtempSync(join(TMP, "text-")), "screens.txt");
-  run(r, keys, undefined, remember, file);
+  run(r, keys, undefined, remember, file, by);
   const out: Screen[] = [];
   for (const line of readFileSync(file, "utf8").split("\n")) {
     const f = line.split("\t");
@@ -1483,12 +1487,177 @@ test("the last category and its row come back on the next open", () => {
   assert.equal(again[1].items.find((i) => i.sel)?.label, "Stream");
   writeFileSync(remember(r), "1 1 0 99999 0 0\n");
   const far = screens(r, "OK,LEFT,BACK", true);
-  assert.ok(!far[0].content, "it opens on the rail");
+  assert.deepEqual([far[0].title, far[0].content], ["Mods", false], "it opens on the rail");
   assert.equal(far[1].items.find((i) => i.sel)?.label, "Stream", "an out-of-range cursor clamps to the last row");
   writeFileSync(remember(r), "2 0 0 0 1 0 0\n");
   assert.equal(screens(r, "", true)[0].title, "Home", "the layout with Apps and Settings is not restored: its tabs moved");
   writeFileSync(remember(r), "4 2 0 0 0 0 0\n");
   assert.equal(screens(r, "", true)[0].title, "Info", "Info, the fifth tab, comes back");
+});
+
+// what the frames of a console opened again show: the title, whether the pane has the keys, the selected row; by an app
+// that asks for it (core.menu starts it with TG_LAUNCHED_BY=request), or by a press on the goggles (menu)
+const reopened = (r: string, keys = "", by = "request") =>
+  screens(r, keys, true, by).map((x) => [x.title, x.content, x.items.find((i) => i.sel)?.label]);
+const MODS_RAIL = ["Mods", false, undefined];
+const START = `${RAIL},OK,OK`;   // the app of the first mod's page
+
+test("an app started from a page brings the console back on that page", () => {
+  const r = tunerRoot();
+  run(r, START);
+  assert.equal(launched(r), "tuner.1\n");
+  assert.deepEqual(reopened(r, "BACK,BACK"), [["Tuner", true, "Channels"], ["Mods", true, "Tuner"], MODS_RAIL]);
+  const deferred = tunerRoot();
+  run(deferred, `${RAIL},OK,DOWN,RIGHT,UP,OK`);
+  assert.ok(reload(deferred));
+  assert.deepEqual(reopened(deferred)[0], ["Tuner", true, "Channels"], "an app handed to the next UI too");
+});
+
+test("it comes back on the row that started the app, of the mod that did", () => {
+  const two = validateManifest({ ...tuner, id: "m".repeat(32), name: "Two",
+    menu: [{ label: "Two", run: "tuner", page_label: "First" }, { label: "Two more", run: "tuner", page_label: "Second" }] });
+  const r = withMenu(tuner, two);
+  run(r, `${RAIL},DOWN,OK,DOWN,OK`);
+  assert.equal(launched(r), `${two.id}.1\n`, "the longest ID a mod can have");
+  assert.deepEqual(reopened(r, "BACK"), [["Two", true, "Second"], ["Mods", true, "Two"]]);
+  run(r, `${RAIL},DOWN,OK,DOWN,OK`);
+  install(r, bundle(background, level, tuner, two));
+  assert.deepEqual(reopened(r, "BACK"), [["Two", true, "Second"], ["Mods", true, "Two"]], "at its new place in the list");
+  run(r, `${RAIL},DOWN,DOWN,OK,OK`);
+  assert.equal(launched(r).split("\n").at(-2), "tuner.1");
+  assert.deepEqual(reopened(r, "BACK"), [["Tuner", true, "Channels"], ["Mods", true, "Tuner"]], "in the middle of the list");
+});
+
+test("a press on the goggles opens the console on the rail, also after an app", () => {
+  for (const by of ["menu", undefined]) {
+    const r = tunerRoot();
+    run(r, START);
+    assert.deepEqual(screens(r, "", true, by).map((x) => [x.title, x.content]), [["Mods", false]]);
+    assert.deepEqual(reopened(r)[0], MODS_RAIL, "and the page is forgotten");
+  }
+});
+
+test("a page that did not start an app does not come back", () => {
+  const closed = (r: string, keys: string, line = /^1 2 -?\d+ 0 0 0 0\n$/) => {
+    const s = screens(r, keys);
+    assert.match(readFileSync(remember(r), "utf8"), line, "the category and the rows, no page");
+    return s;
+  };
+  closed(tunerRoot(), `${RAIL},OK,EXIT`);
+  const once = tunerRoot();
+  run(once, START);
+  reopened(once, "EXIT");
+  assert.deepEqual(reopened(once)[0], MODS_RAIL, "opened again and left");
+  const home = withMenu(pcMod);
+  closed(home, "RIGHT,OK", /^0 2 -?\d+ 0 0 0 0\n$/);
+  assert.equal(launched(home), "pcdisplay.0\n", "an app started on Home");
+  const toggle = withMenu(streamMod);
+  closed(toggle, `${RAIL},OK,OK,EXIT`);
+  assert.equal(launched(toggle), "stream.0\n", "a switch");
+  const refused = tunerRoot();
+  rmSync(menuDir(refused), { recursive: true });
+  assert.equal(closed(refused, `${START},EXIT`).at(-1)!.note, "Not started");
+});
+
+// a directory where the reload is prepared: it fails, and the console stays open
+const blockReload = (r: string) => {
+  const dir = join(r, "data/tinkerglass/run/.reload.req");
+  mkdirSync(dir);
+  return () => rmSync(dir, { recursive: true });
+};
+const START_CHANGED = `${RAIL},OK,DOWN,RIGHT,UP,OK`;   // an app after a setting that needs the reload
+
+test("an app the console could not close for does not bring a page back", () => {
+  const r = withMenu(tuner, validateManifest({ ...level, name: "Volume" }));
+  blockReload(r);
+  for (const [keys, title] of [["EXIT", "Tuner"], ["DOWN,DOWN,EXIT", "Tuner"], ["BACK,DOWN,OK,EXIT", "Volume"]]) {
+    rmSync(join(r, "data/tinkerglass/config/tuner.conf"), { force: true });
+    const s = screens(r, `${START_CHANGED},${keys}`);
+    assert.ok(s.some((x) => x.note === "Not applied"));
+    assert.equal(s.at(-1)!.title, title);
+    assert.deepEqual(reopened(r)[0].slice(0, 2), ["Mods", false], keys);
+  }
+});
+
+/** The console on its own, for a test that does something while it runs. It is killed when it does not end by itself. */
+function started(r: string, keys: string, text = join(r, "screens.txt")) {
+  const p = spawn(BIN, [], { stdio: ["pipe", "ignore", "inherit"],
+    env: { ...process.env, TG_ROOT: r, TG_UI_KEYS: keys, TG_UI_TEXT: text, TG_UI_FONTS: join(REPO, "device/lib/ui/font") } });
+  const kill = setTimeout(() => p.kill("SIGKILL"), 30_000);
+  const ended = new Promise<number | null>((done) => p.once("exit", (code) => { clearTimeout(kill); done(code); }));
+  return { p, text, ended };
+}
+/** Looks until it is so, for a while at most: whether it is. */
+async function soon(isSo: () => boolean, ms = 30_000) {
+  for (const end = Date.now() + ms; !isSo() && Date.now() < end;) await new Promise((again) => setTimeout(again, 5));
+  return isSo();
+}
+
+test("an app the console closes for at the second try brings its page back", async () => {
+  const r = tunerRoot(), unblock = blockReload(r), { p, text, ended } = started(r, "-");
+  try {
+    p.stdin.write(START_CHANGED.replaceAll(",", "\n") + "\n");
+    assert.ok(await soon(() => existsSync(text) && readFileSync(text, "utf8").includes("Not applied")));
+    unblock();
+    p.stdin.write("OK\n");
+    assert.equal(await ended, 0);
+  } finally {
+    p.kill();
+    await ended;
+  }
+  assert.ok(reload(r));
+  assert.deepEqual(reopened(r)[0], ["Tuner", true, "Channels"]);
+});
+
+test("an app starts only once the page it came from is saved, however long the storage takes", async () => {
+  const r = tunerRoot(), held = join(r, "held");
+  const holder = spawn("flock", [join(r, "data/tinkerglass/run"), "sh", "-c", 'touch "$1"; IFS= read -r _', "sh", held], { stdio: ["pipe", "ignore", "ignore"] });
+  const released = new Promise((done) => holder.once("exit", done));
+  try {
+    assert.ok(await soon(() => existsSync(held)), "the save has to wait");
+    const { ended } = started(r, START);
+    // an app that did not wait has started by now; the times below tell, whatever this machine's speed
+    await soon(() => launched(r) !== "", 1000);
+    holder.stdin.end("\n");
+    assert.equal(await ended, 0);
+  } finally {
+    holder.kill();
+    await released;
+  }
+  const request = readdirSync(menuDir(r)).find((f) => f.startsWith("launch-"))!;
+  const at = (file: string) => statSync(file, { bigint: true }).ctimeNs;
+  assert.ok(at(join(menuDir(r), request)) >= at(remember(r)), "the request after the page");
+  assert.deepEqual(reopened(r)[0], ["Tuner", true, "Channels"]);
+});
+
+test("a page that cannot be saved does not leave an older one to come back", async () => {
+  for (const [why, target] of [["the file cannot be made", "/nowhere/file"], ["the storage is full", "/dev/full"]]) {
+    const r = withMenu(tuner, validateManifest({ ...tuner, id: "second", name: "Two" }));
+    run(r, `${RAIL},DOWN,OK,OK`);
+    assert.equal(launched(r), "second.1\n", "the older page");
+    const { p, ended } = started(r, "-");
+    symlinkSync(target, `${remember(r)}.tmp.${p.pid}`);
+    p.stdin.write("OK\nUP\nOK\nOK\n");   // it opens on Mods, at the row of the older page
+    assert.equal(await ended, 0);
+    assert.deepEqual(launched(r).trim().split("\n").sort(), ["second.1", "tuner.1"], "the app starts all the same");
+    assert.deepEqual(readdirSync(dirname(remember(r))).filter((f) => f.startsWith("settings.remember")), [], "nothing is left of it");
+    assert.deepEqual(reopened(r), [["Home", false, undefined]], why);
+  }
+});
+
+test("a remembered page that does not fit is not opened, a row that does not is moved to one that does", () => {
+  const r = tunerRoot();
+  const opens = (line: string, keys = "") => {
+    writeFileSync(remember(r), line);
+    return reopened(r, keys);
+  };
+  assert.deepEqual(opens("1 2 0 0 0 0 0\n0 gone\n"), [MODS_RAIL], "a mod no longer installed");
+  assert.deepEqual(opens("1 2 0 0 0 0 0\n0 tune"), [MODS_RAIL], "a mod's ID cut short");
+  assert.deepEqual(opens("1 2 0 0 0 0 0\n0"), [MODS_RAIL], "no mod's ID");
+  assert.deepEqual(opens("1 1 0 0 0 0\n0 0 tuner\n"), [["Home", false, undefined]], "the layout before Info had no page");
+  assert.deepEqual(opens("1 2 0 0 0 0 0\n99999 tuner\n"), [["Tuner", true, "No unsaved changes"]]);
+  assert.deepEqual(opens("1 2 0 0 0 0 0\n-5 tuner\n"), [["Tuner", true, "Channels"]]);
+  assert.deepEqual(opens("0 2 0 0 0 0 0\n0 tuner\n", "BACK"), [["Tuner", true, "Channels"], ["Mods", true, "Tuner"]], "a page is in Mods");
 });
 
 test("a console still saving its category does not overwrite that of the next one", async () => {

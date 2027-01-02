@@ -372,7 +372,7 @@ younger than `limits.ui_state_req_s` (a host that crashed) nothing is written (s
 With a session running (`tg dev push`):
 
 ```sh
-tg ui open                              # the console, as a menu tap opens it
+tg ui open                              # the console, as an app that asks for it opens it
 tg ui go "Mods/Network"                 # the Mods tab, then OK on that row
 tg ui set Mode join                     # toggles, choices, sliders, lists; checked afterwards
 tg ui expect 'path="Mods/Network" row:Mode=join'

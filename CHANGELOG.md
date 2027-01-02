@@ -118,6 +118,8 @@ Newest first.
 
 - Draws `TG_STYLE_PANELS`.
 - An `enum` setting can have 24 options (16 before): the Themes mod's list was full.
+- An app started from a mod's page that asks for the console again brings it back on that page, not
+  on the Mods list.
 
 ### SDK 1.10.0
 
