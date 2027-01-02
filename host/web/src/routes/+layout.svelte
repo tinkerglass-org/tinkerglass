@@ -86,16 +86,15 @@
   <svg viewBox="66 132 380 248" width="42" height="28" aria-hidden="true" fill="none" stroke="var(--accent)" stroke-width="40"><circle cx="190" cy="256" r="104" /><circle cx="190" cy="256" r="38" fill="var(--accent)" stroke="none" /><circle cx="322" cy="256" r="104" opacity="0.45" /></svg>
 {/snippet}
 
-{#snippet themeButton(named = false)}
+{#snippet themeButton()}
   <button
     type="button"
-    class={named ? "theme-named" : "theme-btn ghost"}
+    class="theme-btn ghost"
     onclick={() => theme.cycle()}
     aria-label={`Theme: ${themeLabel(theme.mode)} (switch to ${themeLabel(nextThemeMode(theme.mode))})`}
     title={`Theme: ${themeLabel(theme.mode)} (switch to ${themeLabel(nextThemeMode(theme.mode))})`}
   >
     <Icon name={theme.mode === "light" ? "sun" : theme.mode === "dark" ? "moon" : "contrast"} size={18} />
-    {#if named}Theme: {themeLabel(theme.mode)}{/if}
   </button>
 {/snippet}
 
@@ -162,6 +161,7 @@
       {#each [["discord", "Discord", DISCORD_URL], ["github", "GitHub", REPO_URL]] as const as [icon, label, url] (icon)}
         <a class="theme-btn out" href={url} aria-label={label} title={label}><Icon name={icon} size={20} /></a>
       {/each}
+      {@render themeButton()}
     </nav>
   </div>
 </header>{/if}
@@ -178,13 +178,11 @@
         toolya - <a href="https://toolya.dev">https://toolya.dev</a> and <a href="https://github.com/grom-labs/natartos">natartos</a>,
         not affiliated with, authorized, or endorsed by DJI. No tracking.
       </p>
-      {@render themeButton(true)}
     </div>
     <div class="col">
       <h3>Use it</h3>
       <ul>
-        <li><a href={resolve("/app")}>My goggles</a></li>
-        <li><a href={resolve("/mods")}>Mods</a></li>
+        <li><a href={resolve("/app")}>Web app</a></li>
         <li><a href="{resolve("/")}#desktop">Desktop app</a></li>
       </ul>
     </div>
@@ -192,7 +190,6 @@
       <h3>Open source</h3>
       <ul>
         <li><a href={REPO_URL}>GitHub</a></li>
-        <li><a href="https://codeberg.org/tinkerglass">Codeberg mirror</a></li>
         <li><a href={resolve("/about")}>About, credits and licenses</a></li>
       </ul>
     </div>
@@ -236,13 +233,12 @@
   .bar .more :global(svg) { stroke-width: 3; }
   .theme-btn { width: 38px; height: 38px; min-height: 0; padding: 0; border-radius: 8px; color: var(--muted); }
   .site .theme-btn { display: inline-flex; align-items: center; justify-content: center; width: 44px; height: 44px; }
-  .theme-named { white-space: nowrap; }
   main { min-height: 62vh; }
   footer { margin-top: 56px; border-top: 1px solid var(--line); }
-  .foot { max-width: 1280px; display: grid; grid-template-columns: minmax(0, 5fr) repeat(3, minmax(0, 2fr)); gap: 32px; padding-block: 48px; }
+  .foot { max-width: 1280px; display: grid; grid-template-columns: minmax(0, 1fr) repeat(3, max-content); gap: 32px 64px; padding-block: 32px; }
   .project { display: grid; gap: 12px; align-content: start; justify-items: start; }
   .project .brand { font-size: 17px; }
-  .project p { max-width: 46ch; font-size: 14px; }
+  .project p { max-width: 72ch; font-size: 14px; }
   .project p a { color: inherit; overflow-wrap: anywhere; }
   .col h3 { margin-bottom: 6px; font-weight: 660; }
   .col ul { margin: 0; padding: 0; list-style: none; }
@@ -270,6 +266,6 @@
     .bar .theme-btn { width: 36px; }
   }
   /* the footer has these, too; the running dot and the number of changes need the room */
-  @media (max-width: 460px) { .tight .site { display: none; } }
-  @media (max-width: 374px) { .site { display: none; } }
+  @media (max-width: 460px) { .top .tight .site a { display: none; } }
+  @media (max-width: 374px) { .top .site a { display: none; } }
 </style>
