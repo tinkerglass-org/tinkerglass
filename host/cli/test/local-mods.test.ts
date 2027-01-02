@@ -48,7 +48,6 @@ test("PR static server serves mod routes from the shell without rewriting other 
     if (!address || typeof address === "string") throw new Error("Missing server address");
     const base = `http://127.0.0.1:${address.port}`;
     for (const path of ["/mod/github.com/example/horizon_guide", "/mod/github.com/example/horizon_guide/?x=1",
-      "/mod/github.com/example/horizon_guide/v1.0.0", "/mod/github.com/example/horizon_guide/v1.0.0/?x=1",
       `/mod/github.com/example/horizon_guide/-/releases/v1.0.0/mods/horizon/variants/${"a".repeat(64)}`,
       "/mod/local", "/mod/local/my%20mod", "/mod/local/my%20mod/?x=1",
       "/mod/installed/alpha", "/mod/installed/alpha/?x=1"]) {

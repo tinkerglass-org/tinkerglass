@@ -172,7 +172,7 @@ and `--pr` use their supplied bundle/site instead of local sources, so they have
 local mods and no live panels.
 
 Remote mod details use `/mod/<host>/<owner>/<repo>/-/releases/<tag>/mods/<id>/variants/<digest>`
-(and the shorter `/mod/<host>/<owner>/<repo>[/<tag>]`). Static hosts must rewrite those
+(or `/mod/<host>/<owner>/<repo>` for the latest release). Static hosts must rewrite those
 paths to `fallback.html` without redirecting the browser. The build supplies Cloudflare
 Workers `_redirects` rules; other hosts need equivalent rewrites, including the configured
 `--base` path. `tg web --pr` handles these paths itself.

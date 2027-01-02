@@ -372,7 +372,7 @@ when preparing it. A proxy caches releases when they are requested or explicitly
 GitHub releases.
 Remote detail URLs identify the release as `/mod/<host>/<owner>/<repo>/-/releases/<tag>/mods/<id>/variants/<digest>`,
 as the proxy's routes do; the address bar shows this permalink while a release's details are open over the catalog.
-Older `/mod/<host>/<owner>/<repo>/<tag>?mod=<id>&sha256=<digest>` links still open. Installed
+Installed
 mod details require the goggles to remain connected in the app. The bundled proxy supports only github.com; the host-keyed
 proxy API can add other adapters later.
 On a local development server the catalogue also lists the local checkouts, and the app installs the
