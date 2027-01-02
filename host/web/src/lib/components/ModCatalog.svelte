@@ -832,7 +832,7 @@
 {/snippet}
 {#each sections as section (section.id)}
   <section class="group" class:chosen={!!onselect} aria-labelledby="mods-{section.id}">
-    <h3 id="mods-{section.id}" class:untrusted={section.id === "untrusted"}>{section.title}{onselect ? "" : ` (${section.items.length})`}</h3>
+    <h3 id="mods-{section.id}" class:sr={!onselect && sections.length === 1} class:untrusted={section.id === "untrusted"}>{section.title}{onselect ? "" : ` (${section.items.length})`}</h3>
     {#if section.id === "untrusted"}<p class="small muted">
         Not built in the {TRUST_POLICY.org} organization or trusted by maintainers.{app.allowUntrusted
           ? " Shown because untrusted mods are allowed in Developer settings." : ""}
