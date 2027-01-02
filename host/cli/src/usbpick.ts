@@ -3,7 +3,7 @@ import { device } from "../../core/src/contract.ts";
 
 /** adb's name for a USB port, `usb:<bus>-<port>[.<port>…]`. The `usb` package's WebUSB device
  *  keeps the libusb device, which knows the port, in a field its types hide. */
-function portPath(d: USBDevice): string | null {
+export function portPath(d: USBDevice): string | null {
   const raw = (d as unknown as { device?: { busNumber?: number; portNumbers?: number[] } }).device;
   return raw?.busNumber !== undefined && raw.portNumbers?.length ? `usb:${raw.busNumber}-${raw.portNumbers.join(".")}` : null;
 }

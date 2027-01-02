@@ -127,7 +127,7 @@ export async function waitHealthy(g: LinkGoggles, o: WatchOpts): Promise<TgdStat
     if (!first) await sleep(watchTiming.pollMs);
     try {
       const view: SessionView | null = last ? sessionView(last) : null;
-      if (g.link.lost) {
+      if (g.link.lost || g.link.isClosed) {
         if (!o.reconnect) return last;
         g = await o.reconnect();
       }

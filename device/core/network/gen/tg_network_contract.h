@@ -46,6 +46,9 @@
 #define TG_WIFI_MODULE_DEP "/system/lib/modules/cfg80211.ko"
 #define TG_WIFI_INSMOD "/system/bin/insmod"
 #define TG_WIFI_IP "/system/bin/ip"
+#define TG_WIFI_IW "/system/bin/iw"
+#define TG_WIFI_GETPROP "/system/bin/getprop"
+#define TG_WIFI_GFSK_SERVICE "init.svc.dji_gfsk_agent"
 #define TG_WIFI_HOSTAPD "/system/bin/hostapd"
 #define TG_WIFI_HOSTAPD_CLI "/system/bin/hostapd_cli"
 #define TG_WIFI_WPA_SUPPLICANT "/system/bin/wpa_supplicant"
@@ -62,6 +65,7 @@
 #define TG_WIFI_DHCP_FIRST "192.168.4.50"
 #define TG_WIFI_DHCP_LAST "192.168.4.150"
 #define TG_WIFI_DHCP_LEASE "12h"
+#define TG_WIFI_DHCP_LEASE_PAGE "10m"
 #define TG_WIFI_IFACE_WAIT_MS 10000
 #define TG_WIFI_AP_WAIT_MS 5000
 #define TG_WIFI_JOIN_ASSOC_MS 20000

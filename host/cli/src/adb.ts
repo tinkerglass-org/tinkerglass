@@ -5,18 +5,25 @@ import { createReadStream, mkdtempSync, readFileSync, rmSync, writeFileSync } fr
 import { connect, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { FirmwareInfo } from "../../core/src/contract.ts";
+import { detectPlatform, type FirmwareInfo } from "../../core/src/contract.ts";
 import { parseRc, sleep, wrapRc, type Device, type ShellResult } from "../../core/src/device.ts";
 import type { Pipe } from "../../core/src/link.ts";
 import { connected, platformUnsupported } from "../../core/src/selinux.ts";
 
 const adbBin = () => process.env.ADB ?? "adb";
+export const BOOT_ID = "/proc/sys/kernel/random/boot_id";
+/** For the calls that look for the goggles: an adb that hangs must not hold up a reconnect for two minutes. Its server may have to
+ *  start first. */
+const LOOK_MS = 20_000;
+/** For one question to a device that may be no goggles. */
+const ASK_MS = 3000;
 
 function adb(args: string[], opts: { input?: Uint8Array; binary?: boolean; timeoutMs?: number } = {}): Promise<{ out: Buffer; err: string; code: number }> {
   return new Promise((resolve) => {
     const p = execFile(adbBin(), args, { encoding: "buffer", maxBuffer: 64 << 20, timeout: opts.timeoutMs ?? 120_000 }, (e, out, err) => {
       const code = e ? (typeof (e as { code?: unknown }).code === "number" ? (e as { code: number }).code : -1) : 0;
-      resolve({ out: out as Buffer, err: (err as Buffer).toString(), code });
+      const late = (e as { killed?: boolean } | null)?.killed ? "adb did not answer in time" : "";
+      resolve({ out: out as Buffer, err: (err as Buffer).toString() || late, code });
     });
     if (opts.input) p.stdin?.end(Buffer.from(opts.input));
   });
@@ -102,13 +109,30 @@ export async function adbKillServer(): Promise<void> {
   await adb(["kill-server"]);
 }
 
+/** One line of `adb devices -l`; adb leaves out what it does not know (a port over TCP or on Windows, all but the state
+ *  for a device that is offline or not authorized). */
+export interface AdbEntry { serial: string; state: string; usb?: string; product?: string; model?: string; device?: string }
+
 /** Throws when adb cannot list: that is not the same as no device. */
-export async function adbDevices(): Promise<{ serial: string; state: string }[]> {
-  const r = await adb(["devices"]);
+export async function adbDevices(): Promise<AdbEntry[]> {
+  const r = await adb(["devices", "-l"], { timeoutMs: LOOK_MS });
   if (r.code !== 0) throw new Error(`adb devices failed: ${r.err.trim().slice(-200) || `exit ${r.code}`}`);
-  return r.out.toString().split("\n").slice(1).map((l) => l.trim().split(/\s+/)).filter((p) => p.length >= 2)
-    .map(([serial, state]) => ({ serial, state }));
+  return r.out.toString().split("\n").slice(1).map((l) => l.trim().split(/\s+/)).filter((p) => p.length >= 2).map(([serial, state, ...rest]) => {
+    const field = (key: string) => rest.find((w) => w.startsWith(`${key}:`))?.slice(key.length + 1);
+    return { serial, state, usb: rest.find((w) => w.startsWith("usb:")), product: field("product"), model: field("model"), device: field("device") };
+  });
 }
+
+/** The goggles among the ADB devices: by their product, else those adb says nothing about. Never a phone next to them, or alone. */
+export function gogglesAmong(devs: AdbEntry[]): AdbEntry[] {
+  const known = devs.filter((d) => detectPlatform(d.device, d.product));
+  return known.length ? known : devs.filter((d) => !d.device && !d.product);
+}
+
+const adbName = (d: AdbEntry) => `${d.model ?? d.device ? `${d.model ?? d.device} ` : ""}${d.serial}${d.usb ? ` at ${d.usb}` : ""}`;
+
+/** How `adb -s` takes one of them: two goggles can report the same (placeholder) serial, and only the port tells them apart. */
+const adbSelector = (d: AdbEntry, all: AdbEntry[]) => (d.usb && all.some((o) => o !== d && o.serial === d.serial) ? d.usb : d.serial);
 
 export class AdbDevice implements Device {
   readonly label: string;
@@ -130,8 +154,8 @@ export class AdbDevice implements Device {
     return s && s !== "unknown" ? s : undefined;
   }
 
-  async sh(cmd: string): Promise<ShellResult> {
-    const r = await adb([...this.sel, "shell", wrapRc(cmd)]);
+  async sh(cmd: string, timeoutMs?: number): Promise<ShellResult> {
+    const r = await adb([...this.sel, "shell", wrapRc(cmd)], { timeoutMs });
     if (r.code !== 0 && !r.out.length) throw new Error(`adb: ${r.err.trim() || "failed"}`);
     return parseRc(r.out.toString("utf8"));
   }
@@ -218,26 +242,55 @@ export class AdbDevice implements Device {
   }
 }
 
-/** The one connected goggle (or the one named by --serial / $ANDROID_SERIAL). SELinux stays as it is:
- *  the host's server switches it when it starts (adblink.ts). `platformHint`: what the DUML
- *  handshake said, for goggles whose properties do not say. */
-export async function connectDevice(serial?: string, platformHint?: string): Promise<AdbDevice> {
+/** The connected goggles, or those named by --serial / $ANDROID_SERIAL. SELinux stays as it is: the host's server switches it when
+ *  it starts (adblink.ts). `platformHint`: what the DUML handshake said, for goggles whose properties do not say. `boot`: the boot
+ *  ID of the goggles this command already works with, which tells them from others that were plugged in meanwhile; null when it
+ *  works with some but could not read it: then only a device that is alone, or named, can be taken for them. */
+export async function connectDevice(serial?: string, platformHint?: string, boot?: string | null): Promise<AdbDevice> {
   if (!adbAvailable()) throw new Error("adb not found: install Android platform-tools (or set $ADB)");
   const want = serial ?? process.env.ANDROID_SERIAL;
-  const devs = (await adbDevices()).filter((d) => d.state === "device");
-  // Two goggles can report the same (placeholder) serial: `usb:<bus>-<port>` names one of them, which
-  // `adb -s` takes and the list does not show.
-  const usbPath = want !== undefined && /^usb:[0-9]+-[0-9]+(\.[0-9]+)*$/.test(want);
-  if (want && !usbPath && !devs.some((d) => d.serial === want)) throw new Error(`device ${want} not connected (adb devices)`);
-  if (want && usbPath) {
+  const ready = (await adbDevices()).filter((d) => d.state === "device");
+  // adb can know a device and say nothing about it (a Goggles 2 next to a Goggles 3): then the device says what it is
+  const devs = await Promise.all(ready.map(async (d) => d.product || d.device ? d
+    : { ...d, device: await new AdbDevice(adbSelector(d, ready)).sh("getprop ro.product.device", ASK_MS).then((r) => r.out.trim() || undefined, () => undefined) }));
+  const bootOf = (selector: string) => new AdbDevice(selector).sh(`cat ${BOOT_ID}`, LOOK_MS).then((r) => r.out.trim(), () => "");
+  const open = async (selector: string) => {
+    // also of the only one left: nothing may be set up on goggles this command does not work with
+    if (boot && (await bootOf(selector)) !== boot) throw new Error("the goggles connected at the start are not on ADB");
+    const dev = new AdbDevice(selector);
+    await connected(dev, platformHint);
+    return dev;
+  };
+  // `usb:<bus>-<port>` names one of two goggles with the same serial; adb takes it also where its list does not show it
+  if (want && /^usb:[0-9]+-[0-9]+(\.[0-9]+)*$/.test(want)) {
     const r = await adb(["-s", want, "get-state"]);
     if (r.out.toString().trim() !== "device") throw new Error(`device ${want} not connected (adb devices)`);
+    return open(want);
   }
-  if (!want && !devs.length) throw new Error("no ADB device: connect the goggles and run tg adb to enable ADB");
-  if (!want && devs.length > 1) throw new Error(`several ADB devices (${devs.map((d) => d.serial).join(", ")}): use --serial`);
-  const dev = new AdbDevice(want ?? devs[0].serial);
-  await connected(dev, platformHint);
-  if (dev.firmware && !dev.firmware.platformSupported)
-    process.stderr.write(`warning: ${platformUnsupported(dev.firmware)}\n`);
-  return dev;
+  if (boot === null && !want && devs.length > 1)
+    throw new Error(`which goggles this command began with is not known, and adb has ${devs.length} devices (${devs.map(adbName).join("; ")}): `
+      + "connect only those goggles, or name them with --serial=<serial>");
+  let found = want ? devs.filter((d) => d.serial === want) : gogglesAmong(devs);
+  if (want && !found.length) throw new Error(`device ${want} not connected (adb devices)`);
+  // goggles the handshake named whose product is none of the contract's: DJI's build property tells them from a phone, which
+  // may be all adb lists while they are still coming back
+  if (!found.length && platformHint) {
+    const dji = await Promise.all(devs.map((d) => new AdbDevice(adbSelector(d, devs)).sh("getprop ro.dji.build.version", ASK_MS).then((r) => r.out.trim(), () => "")));
+    found = devs.filter((_, i) => dji[i]);
+  }
+  if (!found.length) {
+    throw new Error(`no ${devs.length ? "goggles among the ADB devices" : "ADB device"}: connect the goggles and run tg adb to enable ADB`
+      + (devs.length ? `, or name it with --serial=<serial> (adb has ${devs.map(adbName).join(", ")})` : ""));
+  }
+  if (found.length > 1 && boot) {
+    const boots = await Promise.all(found.map((d) => bootOf(adbSelector(d, devs))));
+    const same = found.filter((_, i) => boots[i] === boot);
+    found = same.length ? same : found.slice(0, 1);   // refused below
+  }
+  if (found.length > 1) {
+    const rest = devs.filter((d) => !found.includes(d));
+    throw new Error(`several goggles on ADB (${found.map(adbName).join("; ")}): --serial must name one (a usb:<bus>-<port> path does)`
+      + (rest.length ? `; adb also has ${rest.map(adbName).join("; ")}` : ""));
+  }
+  return open(adbSelector(found[0], devs));
 }

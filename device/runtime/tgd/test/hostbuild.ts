@@ -2,7 +2,7 @@
 // $TG_ROOT, simulated properties, mounts and keys) and a fake goggles root
 // with a fake dji_glasses. Shared by the tgd, planner and install tests.
 import { execFileSync } from "node:child_process";
-import { chmodSync, closeSync, ftruncateSync, mkdirSync, openSync, writeFileSync, writeSync } from "node:fs";
+import { chmodSync, closeSync, ftruncateSync, mkdirSync, openSync, readFileSync, writeFileSync, writeSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { tgdSources } from "../../../../host/cli/src/build.ts";
 import { gen, genHeader } from "../../../../host/cli/src/gen.ts";
@@ -21,6 +21,38 @@ export function buildHostTgd(repo: string, out: string, platform?: string): void
     "-o", out, ...tgdSources(repo),
     join(repo, "device/runtime/common/tgc.c"),
   ], { stdio: "inherit" });
+}
+
+/** asks.c: programs that ask for a session while one starts. */
+export function buildAsks(repo: string, out: string): void {
+  execFileSync("cc", ["-DTG_HOST", "-O1", "-Wall", "-Wextra", "-Werror", "-std=gnu11", "-Wno-format-truncation", "-I", join(repo, "device/sdk"), "-I", join(repo, "device/runtime/common"),
+    "-o", out, join(repo, "device/runtime/tgd/test/asks.c"), join(repo, "device/runtime/common/tgc.c")], { stdio: "inherit" });
+}
+
+/** tg-usbd for the host: ep0 of the functions under $TG_ROOT/dev/usb-ffs, properties as files in $TG_ROOT/props. */
+export function buildHostUsbd(repo: string, out: string): void {
+  gen(repo, false);
+  const include = `${out}.include`;
+  mkdirSync(join(include, "sys"), { recursive: true });
+  writeFileSync(join(include, "sys/system_properties.h"), `#include "tgc.h"
+#define PROP_VALUE_MAX 92
+static inline int __system_property_get(const char *name, char *value) {
+    char p[TGC_PATH_MAX];
+    tgc_path(p, sizeof p, "/props/");
+    snprintf(p + strlen(p), sizeof p - strlen(p), "%s", name);
+    if (tgc_read(p, value, PROP_VALUE_MAX) < 0) value[0] = 0;
+    return (int)strlen(value);
+}
+static inline int __system_property_set(const char *name, const char *value) {
+    char p[TGC_PATH_MAX];
+    tgc_path(p, sizeof p, "/props/");
+    snprintf(p + strlen(p), sizeof p - strlen(p), "%s", name);
+    return tgc_write_str(p, value);
+}
+`);
+  execFileSync("cc", ["-DTG_HOST", "-O1", "-g", "-Wall", "-Wextra", "-Wno-format-truncation", "-D_GNU_SOURCE", "-std=gnu11", "-I", include,
+    "-I", join(repo, "device/sdk"), "-I", join(repo, "device/runtime/common"),
+    "-o", out, join(repo, "device/runtime/usbd/usbd.c"), join(repo, "device/runtime/common/tgc.c")], { stdio: "inherit" });
 }
 
 /** DJI's message tool as core.hub's clock program runs it, for fake goggles whose clock is
@@ -105,8 +137,10 @@ ctx="$1"; shift
 exec "$@"
 `;
 
-// Fake UI. Behaviour from $TG_ROOT/ui.mode: ok | crash | crash-in-init | silent | late-crash | report-then-crash
-// (reports healthy modules, then crashes after a second: fine at the early report, never healthy)
+// Fake UI. Behaviour from $TG_ROOT/ui.mode: ok | crash | crash-in-init | refuses (a module) |
+// refuses-then-crash (elsewhere, recorded for the process in $TG_ROOT/ui.crashpid, else its own) | silent | late-crash | report-then-crash
+// (both report healthy modules; late-crash crashes after a second, report-then-crash once $TG_ROOT/ui.crash exists, as that says:
+// the arguments of dying.c, built by buildDying)
 // | held (modules loaded but no frame drawn until $TG_ROOT/ui.draw exists).
 // On SIGTERM it first runs $TG_ROOT/ui.onstop once (sh), as a writer that publishes on its way out.
 export const FAKE_UI = `#!/bin/sh
@@ -117,11 +151,16 @@ trap 'if [ -f "$R/ui.onstop" ]; then . "$R/ui.onstop"; rm -f "$R/ui.onstop"; fi;
 case "$(cat "$R/ui.mode" 2>/dev/null)" in
   crash) kill -SEGV $$ ;;
   crash-in-init) echo "init $R/vendor/tinkerglass/vX/mods/bad/bad.so" > "$RUN/breadcrumb"; kill -SEGV $$ ;;
+  refuses) echo "refused $R/vendor/tinkerglass/vX/mods/bad/bad.so" > "$RUN/breadcrumb"
+           echo "pid=$$ loaded=$((TG_EXPECT - 1)) expected=$TG_EXPECT frames=12 t=30" > "$RUN/health" ;;
+  refuses-then-crash) echo "refused $R/vendor/tinkerglass/vX/mods/bad/bad.so" > "$RUN/breadcrumb"
+           echo "pid=$(cat "$R/ui.crashpid" 2>/dev/null || echo $$) at=0 sig=11 pc=0x1 addr=0x0 lib=$R/vendor/tinkerglass/vX/mods/other/other.so" > "$RUN/crash"
+           kill -SEGV $$ ;;
   silent) ;;
   late-crash) echo "pid=$$ loaded=$TG_EXPECT expected=$TG_EXPECT frames=12 t=10" > "$RUN/health"; sleep "$(cat "$R/ui.late_crash_s" 2>/dev/null || echo 1)"; kill -SEGV $$ ;;
   report-then-crash) echo "pid=$$ loaded=$TG_EXPECT expected=$TG_EXPECT frames=12 t=10" > "$RUN/health"
                      while [ ! -e "$R/ui.crash" ]; do sleep 0.01; done
-                     kill -SEGV $$ ;;
+                     exec "$R/dying" $(cat "$R/ui.crash") ;;
   held) echo "pid=$$ loaded=$TG_EXPECT expected=$TG_EXPECT frames=0 t=1" > "$RUN/health"
         while [ ! -e "$R/ui.draw" ]; do sleep 0.05; done
         echo "pid=$$ loaded=$TG_EXPECT expected=$TG_EXPECT frames=12 t=30" > "$RUN/health" ;;
@@ -164,6 +203,19 @@ export function fakeMem(dir: string, words: Record<number, number>) {
 /** /vendor, a fake /system/bin/dji_glasses, the build properties and an enforcing kernel whose
  *  selinux_state is at a matrix address (tgd boot's switch succeeds); where a policy does the
  *  switch, tgd reads the mode from the kernel's own file. */
+/** A file's text, "" when it is absent. Never ask first whether it exists: tgd removes run/session in the middle of a handover. */
+export function readIfThere(path: string): string {
+  try { return readFileSync(path, "utf8"); }
+  catch (e) { if ((e as NodeJS.ErrnoException).code === "ENOENT") return ""; throw e; }
+}
+
+/** dying.c for a fake UI in mode report-then-crash. */
+export function buildDying(repo: string, dir: string): void {
+  execFileSync("cc", ["-O1", "-Wall", "-Wextra", "-Werror", "-std=gnu11", "-I", join(repo, "device/sdk"), "-I", join(repo, "device/runtime/common"), "-o", join(dir, "dying"), join(repo, "device/runtime/tgd/test/dying.c")], { stdio: "inherit" });
+}
+/** What to write to ui.crash: how it dies, for how long it stays (longer than the health check takes, by default). */
+export const dying = (dir: string, how: "handler" | "kernel" | "survives" | "old" | "child", ms = 2000) => `${how} ${join(dir, "data/tinkerglass/run/crash")} ${ms}\n`;
+
 export function makeFakeRoot(dir: string): void {
   mkdirSync(join(dir, "vendor/etc"), { recursive: true });   // stock; tgd never creates it
   mkdirSync(join(dir, "data"), { recursive: true });  // the data partition

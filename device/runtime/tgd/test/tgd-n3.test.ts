@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url";
 import { device } from "../../../../host/core/src/contract.ts";
 import { describeLeftovers, killAll, leftovers, reap, tmpDir } from "../../../../host/leftovers.ts";
 import { linuxC } from "../../../../host/testing.ts";
-import { buildHostTgd, fakeEnv, makeFakeRoot } from "./hostbuild.ts";
+import { buildHostTgd, fakeEnv, makeFakeRoot, readIfThere } from "./hostbuild.ts";
 
 const { test, before, after, afterEach } = linuxC;
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), "../../../..");
@@ -33,7 +33,7 @@ function root(env: NodeJS.ProcessEnv = {}): Root {
   writeFileSync(join(dir, "stock_age"), "60000\n");
   return { dir, env: { ...fakeEnv(dir), TG_TEST_STOCK_WAIT_MS: "600", ...env } };
 }
-const read = (r: Root, path: string) => existsSync(join(r.dir, path)) ? readFileSync(join(r.dir, path), "utf8") : "";
+const read = (r: Root, path: string) => readIfThere(join(r.dir, path));
 const put = (r: Root, path: string, text: string, mode = 0o644) => {
   mkdirSync(dirname(join(r.dir, path)), { recursive: true });
   writeFileSync(join(r.dir, path), text, { mode });

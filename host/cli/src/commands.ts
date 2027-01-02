@@ -13,7 +13,7 @@ import { TimelineWindow, type TimelineRow } from "./timeline.ts";
 import { LinkGoggles, LogJoin } from "../../core/src/goggles.ts";
 import { Code, Role, Topic, UsbAction } from "../../core/src/link.ts";
 import { bootStartText, installBootStart } from "../../core/src/bootstart.ts";
-import { launchApp } from "../../core/src/apps.ts";
+import { installedApp, launchApp } from "../../core/src/apps.ts";
 import { backendOf, requirePart } from "../../core/src/backend.ts";
 import { makePermissive, permissiveState, readUnitPolicy, restoreEnforcing, type PermissiveState } from "../../core/src/permissive.ts";
 import { BOOT_MODES, enterUsbMode, maybeEnterUsbMode, type BootMode, type Reconnect, type SessionOpts } from "../../core/src/install.ts";
@@ -22,6 +22,7 @@ import type { ModReleaseIdentity } from "../../core/src/mod/identity.ts";
 import { flatInstallWarning, installedProgram, readInstalledLocalMod, readInstalledMods, type InstalledMod, type InstalledMods, type ModProgram } from "../../core/src/mod/installed.ts";
 import { planLocalMods, planMarketplace, planMarketplaceUpdates, type LocalPlan, type MarketplacePlan } from "../../core/src/mod/plan.ts";
 import { readLocalModRelease } from "../../core/src/mod/compose.ts";
+import { IncompatibleModError } from "../../core/src/mod/release.ts";
 import { modSource, type ModSource } from "../../core/src/mod/source.ts";
 import { hiddenSettings, isCore, type Manifest } from "../../core/src/mod/manifest.ts";
 import { encodePng } from "../../core/src/png.ts";
@@ -39,7 +40,7 @@ import { containerRuntime, nativeComplete, noRuntimeReason } from "./devtest.ts"
 import { ciBundle } from "./ci.ts";
 import { treeServer } from "./treeserver.ts";
 import { installedNetwork, missingNetwork, networkChanges, networkJson, networkOptions, networkText, type NetworkFlags } from "./network.ts";
-import { installedNetworkId, NETWORK_ID, toConfig } from "../../core/src/network-settings.ts";
+import { installedNetworkId, moduleOf, NETWORK_ID, toConfig } from "../../core/src/network-settings.ts";
 import { DRIVER_HELP, explainUnopenable, isUsb0, windowsDrivers } from "./winusb.ts";
 import { ensureProgram, lastProgram, programEnd, releasedProgram, startProgram } from "./mod-program.ts";
 import { windowsUsb0 } from "./libusb0.ts";
@@ -151,7 +152,7 @@ async function inspectG2(dev: AdbDevice, bundle: boolean) {
 
 /** Every device command: a USB link interface first (the lowest free one), falling back to ADB
  *  with the host's own server (same rule as the web app). `--adb`, `--serial=S` or
- *  $ANDROID_SERIAL forces ADB (USB picks the first goggles it finds, not the named ones). */
+ *  $ANDROID_SERIAL forces ADB (USB knows no names: two pairs on it are an error). */
 async function linked(o: DeviceOpts & BundleOpts, opts?: { forceAdb?: boolean; inspectG2?: boolean }): Promise<{
   g: LinkGoggles;
   reconnect: Reconnect;
@@ -162,13 +163,13 @@ async function linked(o: DeviceOpts & BundleOpts, opts?: { forceAdb?: boolean; i
   let lastDev: AdbDevice | null = null;
   const { g, reconnect } = await openCliGoggles({
     forceAdb,
-    tryUsb: async () => {
+    tryUsb: async (boot) => {
       // the client name as over ADB, where it is the server's build: this tree's
-      const link = await connectCliUsb(`tg ${buildVersion(ROOT)}`);
+      const link = await connectCliUsb(`tg ${buildVersion(ROOT)}`, boot);
       return link ? new LinkGoggles(link, "usb") : null;
     },
-    connectAdb: async () => {
-      const dev = await connectDevice(o.serial);
+    connectAdb: async (boot) => {
+      const dev = await connectDevice(o.serial, undefined, boot);
       lastDev = adbGoggles_ = dev;
       if (opts?.inspectG2 && backendOf(dev.firmware).kind === "data")
         await inspectG2(dev, !!o.bundle);
@@ -567,6 +568,15 @@ async function modZips(paths: string[]): Promise<Awaited<ReturnType<typeof readL
   return zips;
 }
 
+/** Reads an installed mod that is to stay; one this tinkerglass cannot load stops the install, so the error says how to go on. */
+export async function keepInstalled<T>(id: string | undefined, reading: Promise<T>): Promise<T> {
+  try { return await reading; }
+  catch (e) {
+    if (!id || !(e instanceof IncompatibleModError)) throw e;
+    throw new Error(`${e.message}; --remove=${id} installs without it`, { cause: e });
+  }
+}
+
 /** How an install reads the mods it keeps, updates or adds. */
 function modReaders(opts: ModSourceOpts, g: LinkGoggles, snapshot: InstalledMods | null, compatibility: { platform: string; firmware: string | null; sdk: string }) {
   const read = modReader(opts), { readLatest, untrusted } = updateReader(opts, snapshot?.mods ?? []);
@@ -574,12 +584,13 @@ function modReaders(opts: ModSourceOpts, g: LinkGoggles, snapshot: InstalledMods
     untrusted,
     // only for the releases that are installed: they stay, whatever their trust
     readExact: (source: ModSource, identity: ModReleaseIdentity) =>
-      read(source, identity.tag, { sha256: identity.sha256, allowUntrusted: true }),
+      keepInstalled(snapshot?.mods.find((m) => m.release?.identity.sha256 === identity.sha256)?.id,
+        read(source, identity.tag, { sha256: identity.sha256, allowUntrusted: true })),
     readLatest: (source: ModSource, selection?: { id: string; tag?: string; sha256?: string; installed?: { tag: string; sha256: string } }) =>
       readLatest(source, { ...selection, compatibility }),
     readLocal: (mod: InstalledMod) => {
       if (!snapshot) throw new Error("installed snapshot unavailable");
-      return readInstalledLocalMod(snapshot, mod, (path, limit) => g.link.readWhole(path, limit + 1));
+      return keepInstalled(mod.id, readInstalledLocalMod(snapshot, mod, (path, limit) => g.link.readWhole(path, limit + 1)));
     },
   };
 }
@@ -673,9 +684,9 @@ deviceOptions(program.command("uninstall").description("remove tinkerglass from 
 const ARMED_NOTE = `armed. ${bootStartText("with tg boot on")}\ntg status shows the last boot.`;
 
 deviceOptions(program.command("stop").description("stop the mods; the stock UI comes back"))
-  .action(act<DeviceOpts>((r) => withGoggles(r, async ({ g }) => {
-    const s = await g.link.stop();
-    r.out(s.message || "stopped", { ok: true, message: s.message });
+  .action(act<DeviceOpts>((r) => withGoggles(r, async ({ g, firmware, o }) => {
+    const message = await backendOf(firmware(null)).stop(g, o(r.out)) || "stopped";
+    r.out(message, { ok: true, message });
     return 0;
   })));
 
@@ -880,7 +891,7 @@ readingOptions(program.command("config").description("show or change a mod's set
   .action(act<DeviceOpts & BundleOpts & { showSecrets?: boolean }>(reading(async (c) => {
     const { out } = c;
     const [name, ...sets] = c.args;
-    const mod = name === "network" ? NETWORK_ID : name;   // the short name from before the mod became core.network
+    const mod = moduleOf(name);
     const values: Record<string, string> = {};
     for (const s of sets) {
       const i = s.indexOf("=");
@@ -969,8 +980,9 @@ snapOptions(deviceOptions(dev.command("open").description("start a mod's app as 
   .option("--settle <ms>", "wait before the screenshot", int(0), 1500)
   .action(act<DeviceOpts & SnapOpts & { args?: string; snap?: string; settle: number }>((r) => {
     const [name] = r.args;
-    return withGoggles(r, async ({ dev }) => {
-      await launchApp(dev, name, (r.opts.args ?? "").split(/\s+/).filter(Boolean));
+    return withGoggles(r, async ({ dev, g }) => {
+      const menu = await g.readFile(devPath("current", device.files.menu)).then((b) => b && new TextDecoder().decode(b), () => null);
+      await launchApp(dev, installedApp(name, menu), (r.opts.args ?? "").split(/\s+/).filter(Boolean));
       const { snap } = r.opts;
       if (snap) {
         await sleep(r.opts.settle);

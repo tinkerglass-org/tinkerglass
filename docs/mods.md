@@ -844,6 +844,8 @@ Rules:
 - Hooks run on the UI's threads: no blocking I/O, no sleeping, no locks the UI might hold.
 - Interposed functions (`open`, `ioctl`, …) must also work in processes where `tg_mod_init` was
   never called: `dji_glasses`' children inherit `LD_PRELOAD`. Resolve the real function lazily.
+- Find the function behind a hook with `tg_sym_next(name, NULL)`, or with the address of a static of yours. The hook's own
+  address is that of the first library's hook of that name: with core.display's before yours, yours would call itself.
 - Mods interposing libc functions build with `"cflags": ["-U_FORTIFY_SOURCE"]`.
 - Paths come from `h->path()`; never hard-code device paths.
 - Log with `TG_LOG`; the log is shared, rate-limited and shown in the app.
@@ -948,6 +950,12 @@ bytes without a dot, at most 8 services are announced in all and 1300 bytes of T
 removes the file of a writer that is gone. `tg_mdns_publish_dns_txt` takes a TXT record already encoded as DNS
 carries it. The format of the files, what the responder answers and its limits (no probing) are in
 `device/core/network/README.md`. `tg_mdns_ensure` and `tg_mdns_release` wait or leave requests: not on a UI thread.
+
+## A welcome page on the hotspot
+
+A phone that joins a network without internet opens a page by itself, if the network has a gateway and its DNS leads the phone's
+probe to it. [`device/sdk/tg_captive.h`](../device/sdk/tg_captive.h) (`"requires": { "core.network": "^1.1.0" }`) makes
+`core.network` say so in its leases while the mod's process holds it; the mod answers DNS and port 80 itself.
 
 ## Test
 

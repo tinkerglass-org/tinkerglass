@@ -16,7 +16,7 @@
 
 #define DEFAULT_SSID "tinkerglass"
 #define DEFAULT_PSK "tinkerglass"
-#define DEFAULT_CHANNEL 6
+#define DEFAULT_CHANNEL 0           /* auto: ap_channel() picks one */
 static const int CHANNELS_5G[] = { 36, 40, 44, 48 };
 #define CONFIG_MAX 8192
 
@@ -44,10 +44,11 @@ static long number(const char *s) {
     return isdigit((unsigned char)*s) && !*end ? v : -1;
 }
 
-static int channel_or(const char *s, int def) {
-    long v = number(s);
-    if (v < 0) return def;
-    return v < TG_WIFI_CHANNEL_MIN ? TG_WIFI_CHANNEL_MIN : v > TG_WIFI_CHANNEL_MAX ? TG_WIFI_CHANNEL_MAX : (int)v;
+/* Anything but a channel of mod.json's list is automatic, as core.link and the goggles' page read it: a 0 too, which a
+ * Network mod from before saved for it */
+static int channel_parse(const char *s) {
+    const long v = *s == '0' ? 0 : number(s);
+    return v >= TG_WIFI_CHANNEL_MIN && v <= TG_WIFI_CHANNEL_MAX ? (int)v : 0;
 }
 
 static int is_5g(int ch) {
@@ -101,7 +102,7 @@ static void config_load(net_cfg_t *c, int mode) {
     snprintf(c->psk, sizeof c->psk, "%s", ap ? DEFAULT_PSK : "");
     cfg_value(text, ap ? "ap_ssid" : "ssid", c->ssid, sizeof c->ssid);
     cfg_value(text, ap ? "ap_psk" : "psk", c->psk, sizeof c->psk);
-    if (cfg_value(text, "channel", v, sizeof v)) c->channel = channel_or(v, c->channel);
+    if (cfg_value(text, "channel", v, sizeof v)) c->channel = channel_parse(v);
     int have = cfg_value(text, "channel_5g", v, sizeof v);
     int ch = have && is_5g((int)number(v)) ? (int)number(v) : TG_WIFI_HOTSPOT_5G_CHANNEL;
     int five = 0;
@@ -131,8 +132,8 @@ int net_cfg_check(const net_cfg_t *c, char *err, size_t n) {
         return net_fail(err, n, "psk must be empty (open network) or %d to %d characters", TG_WIFI_PSK_MIN, TG_WIFI_PSK_MAX);
     if (bad_text(c->psk, 1)) return net_fail(err, n, "psk cannot contain quotes, backslashes, control or non-ASCII characters");
     if (c->mode != NET_AP) return 0;
-    if (!is_5g(c->channel) && (c->channel < TG_WIFI_CHANNEL_MIN || c->channel > TG_WIFI_CHANNEL_MAX))
-        return net_fail(err, n, "channel must be %d to %d (2.4 GHz) or 36, 40, 44 or 48 (5 GHz)", TG_WIFI_CHANNEL_MIN, TG_WIFI_CHANNEL_MAX);
+    if (c->channel && !is_5g(c->channel) && (c->channel < TG_WIFI_CHANNEL_MIN || c->channel > TG_WIFI_CHANNEL_MAX))
+        return net_fail(err, n, "channel must be auto, %d to %d (2.4 GHz) or 36, 40, 44 or 48 (5 GHz)", TG_WIFI_CHANNEL_MIN, TG_WIFI_CHANNEL_MAX);
     if (c->channel > 14 && !country_ok(c->country))
         return net_fail(err, n, "a 5 GHz hotspot (channel %d) needs country, the two-letter code of where you are (US, DE, JP …): the driver starts none without it",
                         c->channel);

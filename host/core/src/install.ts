@@ -19,6 +19,7 @@ import { fromLink, isHealthy, suspect, type TgdStatus } from "./tgd.ts";
 import { makePlan, resolveSelection, type Plan, type Selection } from "./plan.ts";
 import { assertNoOtherMods } from "./other-mods.ts";
 import { readUnitPolicy } from "./permissive.ts";
+import { StaysEnforcing } from "./selinux.ts";
 import { UsbHeld } from "./usb.ts";
 import { sessionView, waitHealthy, type SessionProgress } from "./session.ts";
 
@@ -35,6 +36,10 @@ export interface SessionOpts {
   healthTimeoutMs?: number;
   /** how long a session may take to run the version a switch asked for (tests) */
   switchTimeoutMs?: number;
+  /** how long to look for the goggles again after the link went (tests) */
+  relinkTimeoutMs?: number;
+  /** how long the link may stay after the goggles accepted a stop (tests) */
+  linkEndTimeoutMs?: number;
   session?: (p: SessionProgress) => void;
   running?: (s: TgdStatus) => void;
   /** tgd's log lines while a change runs; `writing`: /vendor or the boot trigger is being written */
@@ -85,15 +90,24 @@ export interface InstallResult {
   error?: string;
   /** the rollback failed or left /vendor writable (also part of error) */
   rollbackError?: string;
+  /** what the user has to do, as nothing runs or that is not known (also part of error) */
+  todo?: string;
   /** set when the health check failed (null: no suspect); absent when a later step failed */
   suspect?: string | null;
 }
 
 const STOP_POLL_MS = 500;
+const STOPPED = "stopped; the stock UI comes back";
+/** The goggles are there and only the link went: another program lets go of them, adb starts its server, a cable comes back. */
+const RELINK_MS = 30_000;
 
 /** The link in use, replaced when it goes (`reconnect`). */
 export class Conn {
   g: LinkGoggles;
+  /** the link ended after the goggles accepted a stop that ends it */
+  ended = false;
+  /** the last `reach` found no link in its time */
+  expired = false;
   private readonly o: SessionOpts;
   constructor(g: LinkGoggles, o: SessionOpts) { this.g = g; this.o = o; }
 
@@ -106,40 +120,82 @@ export class Conn {
     return this.g;
   }
 
+  /** No link now: it was lost, or closed for one that did not come. */
+  get down(): boolean { return !!this.g.link.lost || this.g.link.isClosed; }
+
   /** The current link, a new one when it was lost. */
   async live(): Promise<LinkGoggles> {
-    return this.g.link.lost ? this.relink("the link was lost") : this.g;
+    return this.down ? this.relink("the link was lost") : this.g;
+  }
+
+  /** As `live`, but it goes on trying: for the steps that must not leave the goggles without mods. `ended`: the link ends now. */
+  async reach(why = "the link was lost", ended = false): Promise<LinkGoggles> {
+    const end = Date.now() + (this.o.relinkTimeoutMs ?? RELINK_MS);
+    this.expired = false;
+    for (let said = ""; ;) {
+      try { return ended || this.down ? await this.relink(why, ended) : this.g; } catch (e) {
+        this.expired = Date.now() >= end;
+        if (!this.o.reconnect || e instanceof StaysEnforcing || this.expired) throw e;
+        const now = `no link to the goggles yet: ${(e as Error).message}`;
+        if (now !== said) this.o.log(said = now);
+        await sleep(1000);
+      }
+    }
   }
 
   async status(): Promise<TgdStatus | null> { return (await this.live()).status(); }
 
   /** Stop the session; over the USB link that ends the link (Code.ENDING: only accepted): wait
    *  until it went, reconnect (the web app: over ADB) and check that the session stopped. */
-  async stop(log: (s: string) => void): Promise<void> {
-    const d = await (await this.live()).link.stop(this.o.detail);
-    if (!d.ending) return;
+  async stop(log: (s: string) => void): Promise<string> {
+    const d = await (await this.reach()).link.stop(this.o.detail);
+    if (!d.ending) return d.message;
     log("the mods stop, and with them the USB link; reconnecting…");
-    await linkGone(this.g, device.limits.ui_settle_s * 1000 + 15_000);
-    await this.relink("stop", true);
+    this.ended = await linkGone(this.g, this.o.linkEndTimeoutMs ?? device.limits.ui_settle_s * 1000 + 15_000);
+    await this.reach("stop", true);
     // the server answered before tgd's stop ended: the session may report running a moment longer
     const end = Date.now() + 2 * device.limits.stop_timeout_ms;
     for (;;) {
       const st = await this.status();
       if (!st) throw new Error("the stop could not be confirmed: the goggles report no installed version");
-      if (!st.session.running) return;
+      if (!st.session.running) return STOPPED;
       if (Date.now() >= end) throw new Error("the session did not stop (see tg logs, or the Logs tab)");
       await sleep(STOP_POLL_MS);
     }
   }
 }
 
-/** Resolves once the link went (or after `ms`). */
-async function linkGone(g: LinkGoggles, ms: number) {
+/** Stop the mods, and come back once they have: what follows at once (a start) would otherwise meet the old session's link, which
+ *  ends with it. Without ADB nothing answers then, and the link's end is the sign: tgd ends it first, then the rest. ADB gets two
+ *  seconds, as a server of its own that just started lists no device yet. */
+export async function stopSession(g: LinkGoggles, o: SessionOpts): Promise<string> {
+  const c = new Conn(g, { relinkTimeoutMs: 2000, ...o });
+  try { return await c.stop(o.log); } catch (e) {
+    if (!c.down || !c.ended) throw e;   // a link that stayed was closed here: that says nothing
+    return STOPPED;
+  }
+}
+
+/** What to type when an update ends without a link: then nothing here can start a version or go back to one. */
+const adrift = (dir: string, previous: string | undefined) =>
+  `no link to the goggles, so ${dir} is installed but may not run. Connect them again, then \`tg start\`${previous ? `, or \`tg rollback\` and \`tg start\` for ${previous}` : ""} (in the app: Reconnect, then Start)`;
+
+/** The status once the session that was just started says what it runs: a start answers before it does. `mayBeOff`: none may run. */
+async function startedStatus(c: Conn, ms = 10_000, mayBeOff = false): Promise<TgdStatus | null> {
+  for (const end = Date.now() + ms; ; await sleep(STOP_POLL_MS)) {
+    const s = await c.status().catch(() => null);
+    if (s?.session.info?.dir || mayBeOff && s && !s.session.running || Date.now() >= end) return s;
+  }
+}
+
+/** Resolves once the link went: true, or false after `ms`. */
+async function linkGone(g: LinkGoggles, ms: number): Promise<boolean> {
   const end = Date.now() + ms;
   while (!g.link.lost && Date.now() < end) {
     await g.link.status(2000).catch(() => {});
     if (!g.link.lost) await sleep(300);
   }
+  return !!g.link.lost;
 }
 
 /** Whether the session comes to run `dir` within the time a switch it took may need: the old UI's
@@ -350,18 +406,24 @@ export async function install(g0: LinkGoggles, bundle: Bundle, sel: Selection, o
   }
   opts.written?.();
   log(commit.message);
-  await c.g.link.journal(`install ${plan.dir} (${plan.mods.map((m) => m.manifest.id).join(",")}) by ${opts.client ?? "host"}`);
+  // from here on the new version is current and may not run yet: every way out starts it, goes back, or says what to type
+  await c.g.link.journal(`install ${plan.dir} (${plan.mods.map((m) => m.manifest.id).join(",")}) by ${opts.client ?? "host"}`)
+    .catch((e: Error) => log(`journal: ${e.message}`));
   if (opts.onCommitted) await opts.onCommitted(c.g, plan, opts);
 
   // PC apps need the tinkerglass USB mode, which a boot start enters by itself; a host install
   // over ADB enters it here: the new files are in place and no session runs yet. A first install
   // has no setting before the commit (the mode is on by default): read it now.
   if (before ? wantUsb : opts.usbSwitch && usbSwitchWanted(c.g, await c.status().catch(() => null)))
-    c.g = await enterUsbMode(c.g, { ...opts, reconnected: (n) => { c.g = n; opts.reconnected?.(n); } });
+    await enterUsbMode(c.g, { ...opts, reconnected: (n) => { c.g = n; opts.reconnected?.(n); } })
+      .then((n) => { c.g = n; }, (e: Error) => {
+        if (e instanceof UsbHeld) throw new UsbHeld(`${e.message}\n${adrift(plan.dir, previous)}`);   // hosts offer to end that program
+        log(`USB mode: ${e.message}`);
+      });
 
   opts.step?.("start");
   const oldUi = sessionView(before).ui ?? undefined;
-  let switched = false, startError = "";
+  let switched = false, failed = "";
   if (switching) {
     log("switching the running session to the new version…");
     try {
@@ -378,14 +440,34 @@ export async function install(g0: LinkGoggles, bundle: Bundle, sel: Selection, o
     }
   }
   if (!switched) {
-    try {
-      if (switching) { await c.stop(log); opts.stopped?.(); }
-      log("starting…");
-      log(await (await c.live()).link.start(opts.detail));
-    } catch (e) {
-      // the health check tells whether it runs all the same; if not, there is a version to go back to
-      if (!previous) throw e;
-      log(`start: ${startError = (e as Error).message}`);
+    // twice when the link went meanwhile and was not already looked for in vain: then by what the goggles say is running
+    for (let again = false; ; again = true) {
+      let step = "reconnect";
+      try {
+        if (again) await c.reach();
+        const now = again ? (await startedStatus(c, 5000, true))?.session : undefined;   // one that just started says what it runs a moment later
+        step = "stop";
+        if (again ? now?.info && now.info.dir !== plan.dir : switching) await c.stop(log).finally(() => opts.stopped?.());
+        step = "start";
+        if (!now?.running || now.info && now.info.dir !== plan.dir) {
+          log("starting…");
+          log(await (await c.reach()).link.start(opts.detail));
+        }
+        failed = "";
+        break;
+      } catch (e) {
+        log(failed = `${step}: ${(e as Error).message}`);
+        if (!c.down) {
+          // the health check tells whether it runs all the same; if not, there is a version to go back to
+          if (!previous) throw e;
+          break;
+        }
+        if (!again && !c.expired && !(e instanceof StaysEnforcing || e instanceof UsbHeld)) continue;
+        const error = `${failed}; ${adrift(plan.dir, previous)}`;
+        log(error);
+        if (e instanceof UsbHeld) throw new UsbHeld(error);
+        return { ok: false, plan, status: null, rolledBack: false, error };
+      }
     }
   }
 
@@ -419,7 +501,7 @@ export async function install(g0: LinkGoggles, bundle: Bundle, sel: Selection, o
       return { ok: false, plan, status: await c.status().catch(() => null), rolledBack: false, error };
     }
     log(settled);
-    const st = manualG2 ? await manualG2Status(await c.live(), opts.firmware) : await c.status();
+    const st = manualG2 ? await manualG2Status(await c.live(), opts.firmware) : await c.status().catch(() => null);
     const unconfirmed = manualG2 && st?.dir !== dir ? "current G2 version changed during settlement" : bootUnconfirmed(st, arm);
     if (unconfirmed) {
       const error = `${plan.dir} started healthy but was not settled: ${unconfirmed}`;
@@ -431,19 +513,19 @@ export async function install(g0: LinkGoggles, bundle: Bundle, sel: Selection, o
         : `removed the previous version ${previous}`);
     log(arm ? "boot start armed: the next normal boot starts the platform" : "boot start off");
     log(`${plan.dir} is running and healthy`);
-    return { ok: true, plan, status: await c.status(), rolledBack: false };
+    return { ok: true, plan, status: await c.status().catch(() => st), rolledBack: false };
   }
 
   const who = suspect(after);
-  const error = `the new version did not become healthy${who ? ` (suspect: ${who})` : ""}${startError && `; start: ${startError}`}`;
+  const error = `the new version did not become healthy${who ? ` (suspect: ${who})` : ""}${failed && `; ${failed}`}`;
   log(error);
-  let rolledBack = false, rollbackError: string | undefined;
+  let rolledBack = false, rollbackError: string | undefined, todo = "", status: TgdStatus | null = null;
   if (previous) {
     log(`rolling back to ${previous}…`);
     try {
       // a revert stops the session: over the USB link that is this link's session
       if (c.g.via === "usb" && (await c.status().catch(() => null))?.session.running) await c.stop(log);
-      const rb = await (await c.live()).link.revert(dir, installId, previous, opts.detail);
+      const rb = await (await c.reach()).link.revert(dir, installId, previous, opts.detail);
       rolledBack = !!rb.rolled?.swapped;
       if (rb.code !== Code.OK) rollbackError = `rollback: ${rb.message}`;
       else log(rb.message);
@@ -453,11 +535,22 @@ export async function install(g0: LinkGoggles, bundle: Bundle, sel: Selection, o
       rollbackError = `rollback: ${e instanceof Error ? e.message : String(e)}`;
     }
     if (rollbackError) log(rollbackError);
-    if (rolledBack) await c.live().then((g) => g.link.start(opts.detail)).then(log, (e) => log(`start after the rollback: ${(e as Error).message}`));
-  }
+    if (rolledBack) {
+      try {
+        log(await (await c.reach()).link.start(opts.detail));
+        status = await startedStatus(c);
+      } catch (e) {
+        // the answer may be lost and the version run all the same: what the goggles say counts
+        const why = (e as Error).message;
+        status = await c.reach().then(() => startedStatus(c, 5000), () => null);
+        if (status?.session.running) log(`start: ${why}; ${previous} runs all the same`);
+        else log(todo = `${previous} is back but ${status ? "was not started" : "whether it runs is not known"} (${why}): type \`tg start\` (in the app: Start)`);
+      }
+    } else todo = c.down ? adrift(plan.dir, previous) : `type \`tg rollback\` and \`tg start\` to go back to ${previous} (in the app: Start runs ${plan.dir})`;
+  } else if (c.down) todo = adrift(plan.dir, previous);
   return {
-    ok: false, plan, status: await c.status().catch(() => null), rolledBack,
-    error: rollbackError ? `${error}; ${rollbackError}` : error, rollbackError, suspect: who,
+    ok: false, plan, status: status ?? await c.status().catch(() => null), rolledBack,
+    error: [error, rollbackError, todo].filter(Boolean).join("; "), rollbackError, todo: todo || undefined, suspect: who,
   };
 }
 

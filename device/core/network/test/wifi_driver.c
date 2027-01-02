@@ -2,8 +2,10 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 #include "net_internal.h"
+#include "tg_contract.h"
 
 static void up(const net_cfg_t *c) {
     char err[512];
@@ -36,6 +38,14 @@ static void run(char **argv) {
     }
 }
 
+/* lines <argv...>: sys_run_lines over a real pipe: how many lines, the longest, the last one's number */
+static void count_line(void *ctx, const char *text) {
+    long *seen = ctx, n = (long)strlen(text);
+    seen[0]++;
+    if (n > seen[1]) seen[1] = n;
+    seen[2] = atol(text);
+}
+
 int main(int argc, char **argv) {
     net_cfg_t c;
     if (argc < 2) return 2;
@@ -50,6 +60,15 @@ int main(int argc, char **argv) {
             wifi_down();
             wifi_down();
         }
+    } else if (!strcmp(cmd, "captive") && argc == 3) {
+        /* captive <new content of the file, empty: none>: up, then the holder's next check after the change */
+        char why[160], p[NET_PATH_MAX];
+        net_config(&c);
+        up(&c);
+        sys_run_path(p, sizeof p, TG_NETWORK_CAPTIVE);
+        unlink(p);
+        if (*argv[2] && sys_write(p, 0644, argv[2], strlen(argv[2])) < 0) return 2;
+        printf("alive=%d\n", wifi_alive(&c, why, sizeof why));
     } else if (!strcmp(cmd, "cfg") && (argc == 6 || argc == 8)) {
         /* cfg <mode> <ssid> <psk> <channel> [<band> <country>] */
         memset(&c, 0, sizeof c);
@@ -88,6 +107,10 @@ int main(int argc, char **argv) {
         int a = atoi(argv[2]);
         const char *s = argc == 3 ? band_warning(a - 10, a + 10, w, sizeof w) : band_warning(a, atoi(argv[3]), w, sizeof w);
         printf("%s\n", s ? s : "none");
+    } else if (!strcmp(cmd, "lines") && argc > 2) {
+        long seen[3] = { 0 };
+        int rc = sys_run_lines((const char *const *)argv + 2, 5000, count_line, seen);
+        printf("rc=%d lines=%ld longest=%ld last=%ld\n", rc, seen[0], seen[1], seen[2]);
     } else if (!strcmp(cmd, "run") && argc > 6) {
         run(argv);
     } else return 2;

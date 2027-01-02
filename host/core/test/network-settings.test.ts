@@ -33,10 +33,10 @@ test("a password is empty (open) or 8 to 63 printable ASCII characters", () => {
   assert.match(invalid("psk", "pässwört")!, /non-ASCII/);
 });
 
-test("the hotspot channel is 1 to 13 (default 6), channel_5g off or 36 to 48; the mode hotspot or join", () => {
-  assert.equal(DEFAULTS.channel, 6);
-  for (const ok of ["1", "6", "13"]) assert.equal(invalid("channel", ok), null, ok);
-  for (const bad of ["0", "14", "36", "6.5", ""]) assert.match(invalid("channel", bad)!, /must be 1 to 13/, bad);
+test("the hotspot channel is auto (the default) or 1 to 13, channel_5g off or 36 to 48; the mode hotspot or join", () => {
+  assert.equal(DEFAULTS.channel, "auto");
+  for (const ok of ["auto", "1", "6", "13"]) assert.equal(invalid("channel", ok), null, ok);
+  for (const bad of ["0", "14", "36", "6.5", "", "Auto"]) assert.match(invalid("channel", bad)!, /must be auto, or 1 to 13/, bad);
   assert.deepEqual([CHANNELS_5G, DEFAULTS.channel_5g, DEFAULTS.hotspot_5g], [["36", "40", "44", "48"], "36", false]);
   for (const ok of CHANNELS_5G) assert.equal(invalid("channel_5g", ok), null, ok);
   for (const bad of ["52", "149", "6", ""]) assert.match(invalid("channel_5g", bad)!, /must be 36, 40, 44, 48/, bad);
@@ -73,13 +73,13 @@ test("the join band does not restrict the hotspot and leaving country empty is v
 test("stored values read as the program reads them", () => {
   assert.deepEqual(fromConfig({}), DEFAULTS);
   assert.deepEqual(fromConfig({ mode: "join", ssid: "home", psk: "", channel: "20", channel_5g: "44", band: "5low", country: "JP" }),
-    { mode: "join", ssid: "home", psk: "", ap_ssid: DEFAULTS.ap_ssid, ap_psk: DEFAULTS.ap_psk, hotspot_5g: false, channel: 13, channel_5g: "44", band: "5low", country: "JP", hostname: DEFAULTS.hostname });
+    { mode: "join", ssid: "home", psk: "", ap_ssid: DEFAULTS.ap_ssid, ap_psk: DEFAULTS.ap_psk, hotspot_5g: false, channel: "auto", channel_5g: "44", band: "5low", country: "JP", hostname: DEFAULTS.hostname });
   assert.equal(fromConfig({ mode: "mesh" }).mode, "hotspot");
   assert.equal(fromConfig({ mode: "ap" }).mode, "hotspot", "ap was the stored name of the hotspot");
   assert.equal(fromConfig({ mode: "off" }).mode, "hotspot", "off was a mode until 0.3.0");
   assert.equal(fromConfig({ band: "auto" }).band, "both", "auto was the name of both");
   assert.equal(fromConfig({ channel: "x" }).channel, DEFAULTS.channel);
-  assert.equal(fromConfig({ channel: "11" }).channel, 11);
+  assert.deepEqual(["11", "auto", "0", "14", "007"].map((channel) => fromConfig({ channel }).channel), [11, "auto", "auto", "auto", "auto"], "one rule with net_config.c");
   assert.deepEqual([fromConfig({ channel_5g: "52" }).channel_5g, fromConfig({ band: "x" }).band, fromConfig({ country: "jp" }).country], ["36", "24", "jp"]);
   assert.equal(fromConfig({channel_5g: "36"}).hotspot_5g, false);
   for (const on of ["1", "true", "on"]) assert.equal(fromConfig({channel_5g: "off", hotspot_5g: on}).hotspot_5g, true, on);
@@ -109,7 +109,8 @@ test("the password state", () => {
 
 test("the web form sends a good edit as the goggles store it and holds back one the program would refuse", () => {
   assert.deepEqual(checkedEdit("hotspot_5g", true), { send: { hotspot_5g: "1" } });
-  assert.deepEqual(checkedEdit("channel", 11), { send: { channel: "11" } });
+  assert.deepEqual(checkedEdit("channel", "11"), { send: { channel: "11" } });
+  assert.deepEqual(checkedEdit("channel", "auto"), { send: { channel: "auto" } });
   assert.deepEqual(checkedEdit("ap_psk", ""), { send: { ap_psk: "" } });
   assert.match((checkedEdit("ap_psk", "short") as { refused: string }).refused, /8 to 63/);
   assert.match((checkedEdit("hostname", "-x") as { refused: string }).refused, /hyphen/);
@@ -120,6 +121,7 @@ test("the web form reads a legacy channel_5g=off as 5 GHz off, not as a channel"
   assert.deepEqual(formConfig({ mode: "join", channel_5g: "off" }), { mode: "join", hotspot_5g: "0" });
   assert.deepEqual(formConfig({ channel_5g: "off", hotspot_5g: "1" }), { hotspot_5g: "1" });
   assert.deepEqual(formConfig({ channel_5g: "44" }), { channel_5g: "44" });
+  assert.deepEqual([formConfig({ channel: "0" }), formConfig({ channel: "11" })], [{}, { channel: "11" }], "a stored 0 is automatic");
 });
 
 test("the settings are asked for by the id the goggles have the module under", () => {

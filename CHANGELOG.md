@@ -38,6 +38,7 @@ Newest first.
   with the flag. Only a mod whose metadata this version cannot read is removed, unless the install
   replaces it; the review says so.
 - The web app no longer says "plan" and "Preview".
+- `tg-usbd` runs from memory: an update without a restart leaves the old version off `/vendor`.
 - Start at power-on stands out on the overview until the goggles first started with it on.
 - `tg install` is the one install command: it takes what `tg mod plan` and `tg mod apply` took,
   shows the review and asks `[y/N]`. `--yes` installs without the question, `--dry-run` shows the
@@ -49,8 +50,10 @@ Newest first.
 - Start at power-on is on or off: `tg boot never` (the kill switch, `tgd safe on|off`) is removed, as
   `tg stop` and `tg boot off` do the same. "Turn off permanently" in the goggles' menu now stops the mods
   and turns start at power-on off. Goggles set to never count as off after the update.
+- A mod whose hook calls itself until the stack is full now leaves a crash record, so the web app and `tg status` can name it.
 - The web app's overview has one button, Stop tinkerglass or Start tinkerglass; Restart tinkerglass is
   under More.
+- When a module refuses to start, the failed start names it as the suspect, so the web app can offer an install without it.
 - The web app's install page lists the pending changes in a panel beside the mods, "When you apply", with Reset. One button
   applies them after the full check, and asks first when the check finds something the panel did not show.
 - The install page shows each mod as a card with one switch: on means the mod is on the goggles after Apply, and a coloured
@@ -68,6 +71,16 @@ Newest first.
 
 ### Web app and CLI
 
+- A panel's screen capture works in a Chrome that refuses the captured frames across the panel's sandbox (the panel closed with
+  "panel connection closed"): the panel asks the app for bitmaps instead.
+- `tg dev open network` starts the network switch again (it is core.network's since the move), and `tg dev open` with an app that is
+  not installed is an error instead of "started".
+- When an installed mod was built with a newer SDK than the tinkerglass being installed, the error names the mod, and `tg install`
+  the option that leaves it out.
+- A UI that crashes in the last seconds before the health check no longer passes it as healthy.
+- `tg stop` over USB comes back once the mods have stopped; before, a `tg start` right after it failed.
+- An update no longer leaves the goggles without mods when a phone or another ADB device is on the same PC: `tg` finds the
+  same pair again, or says what to type. Two pairs of goggles without `--serial` are an error at the start.
 - The banners at the top of the page can be closed; the browser remembers which ones.
 - The mods page without goggles chooses platform and version apart, filters by platform, shows
   G3/N3 badges and screenshots, and sorts by stars by default.
@@ -95,6 +108,7 @@ Newest first.
 
 ### SDK 1.11.0
 
+- [tg_captive.h](device/sdk/tg_captive.h): a welcome page on the hotspot (core.network 1.1.0).
 - `TG_STYLE_PANELS` in [tg_palette.h](device/sdk/tg_palette.h): a theme can draw the console as two panels,
   the rail with icons over its labels and the page under a low, centered title, with a wide ring as the focus,
   pill switches and values with up/down arrows. A program built with an older SDK ignores the flag and draws the
@@ -136,6 +150,11 @@ Newest first.
 - An install built with an older SDK of the same major still commits and rolls back; a newer SDK
   or another major is refused. A bundle's index names the bundle's SDK, not the host's.
 
+### core.network 1.1.0
+
+- A mod can put a welcome page on the hotspot, the page a phone opens by itself ([tg_captive.h](device/sdk/tg_captive.h)): while it
+  holds that, the leases name the goggles as gateway and DNS and last 10 minutes. Without one they name neither, as before.
+
 ### core.network 1.0.0
 
 - The mDNS responder announces the services of other mods too (DNS-SD: PTR, SRV, TXT, and the type enumeration), up to eight, from
@@ -150,6 +169,9 @@ Newest first.
   settings of `network` are answered as `core.network`. A new mod lists `core.network` in `requires`; one that requires `network`
   (0.3.0 up to 1.0.0) goes on working: the programs are at that mod's paths too (`mods/network/bin/`). An install takes the Network mod's place with it; the review says "Now built in". Until that install, the app shows a Network mod from before the marketplace (0.3.0 or older) with plain setting rows: the panel built into the site is gone. The control protocol's `Status.network` tells what it is doing (the link, the IP addresses, the mDNS name, the devices on the hotspot); the web app's More tab shows it, has its two switches and its settings, and `tg network` and `tg config network` still work.
 - `network toggle up|down` and `network_mdns toggle up|down` set a switch instead of flipping it; a launch request for the entry with that argument (`device.network.entry`, `mdns_entry`) is how the web app presses them.
+- The hotspot's 2.4 GHz channel is `auto` by default (it was 6): each start scans once and takes the least disturbed channel
+  from 1 to 11 ([its README](device/core/network/README.md#automatic-channel)). A channel you have set stays and is not scanned for.
+- A change of core.network's settings is also announced under the Network mod's old id, so a web app from before follows it live.
 - core.link reports core.network's state in the control protocol's `Status.network` (the link, the mDNS name, the IPv4 addresses that are up, the hotspot's devices, why the last press failed), read from the module's run folder; a status event follows a change of it.
 - A core module may name its `platforms` (schema 3, with a `core.` id); the install leaves it out where they do not match.
 
@@ -440,6 +462,8 @@ Newest first.
 
 ### tgd
 
+- A start is no longer refused with "a session is already running" when a host asks for the status at that very moment. In an update
+  that brings a new `tgd` this could leave the goggles without any UI until the host restarted the session.
 - The battery is found in DJI's log also when other lines fill its last 64 KiB, and a report still
   being written is skipped.
 

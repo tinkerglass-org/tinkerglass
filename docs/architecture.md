@@ -279,9 +279,10 @@ There is no per-mod quarantine. Any failure ends in the stock UI, and the logs s
 most likely responsible:
 
 - the loader writes a breadcrumb (`run/breadcrumb`) before each mod init; a death during init
-  names that mod;
+  names that mod. After the inits it names the first module that did not start (its init said no,
+  its SDK does not fit), the suspect when the start never becomes healthy;
 - a best-effort crash handler in the loader records the faulting address and the library that
-  contains it (`run/crash`), then chains to the previous handler;
+  contains it (`run/crash`, with its process and time), then chains to the previous handler;
 - `tgd` copies both into `state/last_crash` (removed again when a later start is healthy) and the log; the web app shows "tinkerglass stopped after a
   crash. Most likely cause: <mod>" with "Apply without <mod>", as it does for an install that <mod>
   made fail: the mod and those that need it are switched off among the pending changes, for the user to apply.
@@ -293,7 +294,10 @@ one click anyway.
 
 A start counts as healthy when, 35 s after `dji_glasses` started, the process is still the one
 `tgd` started and the loader reports that every expected module initialised (`run/health`,
-written at 10, 20 and 30 s). The number of frames the UI pushed is logged but not required: with
+written at 10, 20 and 30 s). A UI that crashed is still there while the system writes the crash
+down: then `tgd` waits for its end, which counts as a crash (`ui_dying` in `session.c`). A crash recorded more than 15 s
+earlier the UI has outlived. One that was killed and does not end gets SIGKILL after 15 s; after 30 s `last_crash` says so, and no
+second UI starts beside it. The number of frames the UI pushed is logged but not required: with
 the screens off (presence sensor) the UI may not render. A boot that never reaches healthy
 (crash, hang, or the user power-cycling within 35 s) leaves the boot attempt counter raised; two
 such boots remove the trigger and pause boot start until it is re-armed.
@@ -322,7 +326,8 @@ A new `tgd` hands over. Before the switch the supervisor compares the sha256 of 
 (`/proc/self/exe`) with the new version's `bin/tgd`. When they differ it stops the UI, the hub
 and the apps as for a switch and execs the new `tgd start`: the same pid, so init's service,
 the session lock and core.link's view of the session stay; its descriptors are close-on-exec,
-so the new `tgd` takes the locks again. The new `tgd` starts the new UI at once (the old one is
+so the new `tgd` takes the locks again (every start waits up to 1 s for a program that only asks whether a session runs,
+which shares the lock for an instant; a session, which holds it exclusively, refuses it at once). The new `tgd` starts the new UI at once (the old one is
 past its settle time). `--handover` tells it that no UI runs: a stop asked for during the switch
 is not stale for it, and when it does not start (that stop, a failure) it starts
 the stock UI. This is what lets an update over a session's connection (the USB link) change `tgd` without ADB:
@@ -411,7 +416,7 @@ later version keeps three things compatible:
   changes its meaning, so an older version reads what a newer one left.
 
 An in-place switch restarts the UI and mods, not the session's `tgd`. Its old executable, like
-`tg-usbd` or a mod library still mapped by a child, must stay linked: ext4 refuses to remount
+a mod library still mapped by a child, must stay linked: ext4 refuses to remount
 `/vendor` read-only with an open, unlinked inode. The supervisor opens the selected version's
 index under the shared install lock and keeps it open while that version is in use, including
 the wait before launching the new UI. A switch retries a busy lock on its next supervisor tick;
@@ -439,7 +444,7 @@ none current it can delete them.
 An uninstall holds the exclusive `/vendor` lock from before stopping the session until `current` and the run tree are removed. A starting supervisor holds a shared
 lock until it holds `session.lock`, has cleared stale stop requests and resolved the version.
 Uninstall thus either sees a stoppable session or finishes before that start reads `current`. A version still in
-use (the previous `tg-usbd`, an init service that keeps its version open and is not stopped,
+use (by a `tg-usbd` from before it ran from memory: an init service that is not stopped,
 since that would cut USB and ADB) stays on `/vendor`; it no longer runs and is never started
 again, and the next install deletes it. With `current` gone, the host's next uninstall runs a
 copy of a leftover version's own `tgd` from `/data/local/tmp/tinkerglass-tgd.<hex>` (an older `tgd` run from `/vendor`
@@ -527,7 +532,9 @@ programs can be connected at once (the web app and eyepiece-pc). Values: `contra
   `boot.rc` sets (none before 0.5.0), so a host's newer server judges an older install right;
   the web app shows it as "Restart the goggles once". After a revert across a layout change the
   older `tgd` cannot tell: power-cycle once.
-- **`tg-usbd` outlives sessions.** `tgd stop` leaves it alone. If it dies the functions pause
+- **`tg-usbd` outlives sessions.** `tgd stop` leaves it alone. It outlives updates too, so it
+  runs from a copy of itself in memory: from its file it kept the version it was started from on
+  `/vendor` until a restart, and a second update made three. If it dies the functions pause
   (`no_disconnect`); init restarts it, the kernel then unbinds the gadget, and the new `tg-usbd`
   binds the mode again (about 2 s without USB).
 
@@ -675,6 +682,8 @@ open); `--adb` or `--serial=S` forces ADB, and `--pr`/`--bundle` on read command
 uses that bundle's server over ADB. When `tg` falls back to ADB it uses this tree's server (built
 with the NDK and kept while `device/` and `contract/` are unchanged, else the CI bundle's of this
 commit) or `--bundle`/`--pr`.
+A reconnect of `tg` finds the goggles it began with by their boot ID; where that could not be read at the start, it takes a
+device over ADB only when that is the only one there, or the one `--serial` names.
 
 **The fallback rule.** A transport that works is not switched. When the link drops and no
 operation runs, the web app connects again in the default order — the link once, then ADB with

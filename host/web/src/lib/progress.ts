@@ -3,9 +3,16 @@
 // and from what is fixed (the contract's health_check_s). Only the short host round trips use
 // typical durations. Unknown stays unknown: `remainingS` is null until it can be told.
 import { device } from "#core/contract.ts";
-import type { Step } from "#core/install.ts";
+import type { InstallResult, Step } from "#core/install.ts";
 import type { SessionProgress } from "#core/session.ts";
 import type { EnableProgress } from "#core/usb.ts";
+
+/** What to say of an install that failed. `started`: its mods ran until tgd's last check. */
+export function installFailure(r: Pick<InstallResult, "error" | "suspect" | "rolledBack" | "rollbackError" | "todo">, started: boolean): string {
+  if (!started || r.suspect === undefined) return `${r.error}${r.rolledBack ? ". The previous version is back." : ""}`;
+  return [`tinkerglass started, but stopped before its final check${r.suspect ? ` (most likely ${r.suspect})` : ""}.`,
+    r.rolledBack && "The previous version is back.", r.rollbackError && `${r.rollbackError}.`, r.todo && `${r.todo}.`].filter(Boolean).join(" ");
+}
 
 export type StepKey = "check" | "prepare" | "upload" | "commit" | "start" | "health";
 

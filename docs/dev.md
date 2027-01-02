@@ -82,7 +82,8 @@ test) are grouped under `tg dev` (`tg dev build`, `tg dev push`, …).
   (`tg status --serial=S`, not `tg --serial=S status`). Value options take `--name=value` or
   `--name value`; switches take no value, e.g. `--experimental`. `--json` is accepted before or after the command (for `tg dev shell`, before the remote command).
   An unknown option or a missing value is an error (exit `1`), an unknown command exit `2`.
-  `--serial` defaults to `$ANDROID_SERIAL`.
+  `--serial` defaults to `$ANDROID_SERIAL`. Without it `tg` takes the goggles among the connected ADB devices, never a phone
+  (one that adb lists without a product is asked for it). Two pairs are an error; `--serial=usb:<bus>-<port>` names one of two with the same serial.
 - Use `--` before positional arguments that begin with `-`, such as
   `tg dev shell -- echo --help` (`tg dev shell ls -la` needs none: the shell's command starts at its first argument).
 - Every command accepts `--json` for machine-readable results. Most commands write one JSON

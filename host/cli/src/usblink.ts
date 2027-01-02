@@ -5,14 +5,17 @@ import { device } from "../../core/src/contract.ts";
 import { ControlLink, Role, connectLink, hasLink } from "../../core/src/link.ts";
 import { LinkGoggles } from "../../core/src/goggles.ts";
 import type { Reconnect } from "../../core/src/install.ts";
+import { BOOT_ID } from "./adb.ts";
+import { portPath } from "./usbpick.ts";
 import { openWindowsLinkPipe } from "./winusb-pipe.ts";
 
 const HELLO_CLOSE_MS = 1500;
 
 /** Open a link interface of the goggles over USB and complete Hello. Returns null when the goggles
  *  are absent, not in tinkerglass USB mode, both link interfaces are held by other programs, or the
- *  protocol version does not match (caller falls back to ADB with its own server). */
-export async function connectCliUsb(client: string): Promise<ControlLink | null> {
+ *  protocol version does not match (caller falls back to ADB with its own server). Throws when two
+ *  pairs are there and nothing tells which: `boot` is the boot ID of those this command works with. */
+export async function connectCliUsb(client: string, boot?: string | null): Promise<ControlLink | null> {
   if (process.platform === "win32") {
     const pipe = await openWindowsLinkPipe().catch(() => null);
     if (!pipe) return null;
@@ -33,25 +36,31 @@ export async function connectCliUsb(client: string): Promise<ControlLink | null>
     return null;
   }
   const webusb = new WebUSB({ allowAllDevices: true });
-  let dev: USBDevice | undefined;
+  let devs: USBDevice[];
   try {
-    dev = (await webusb.getDevices())
-      .find((d) => d.vendorId === device.usb.vid && d.productId === device.usb.pid && hasLink(d));   // not a Goggles N3 next to them
+    devs = (await webusb.getDevices())
+      .filter((d) => d.vendorId === device.usb.vid && d.productId === device.usb.pid && hasLink(d));   // not a Goggles N3 next to them
   } catch {
     return null;
   }
-  if (!dev) return null;
-  try {
-    return await connectLink(dev, Role.CLI, client);
-  } catch {
+  if (devs.length > 1 && !boot)
+    throw new Error(`several goggles on USB (${devs.map((d) => `serial ${d.serialNumber}${portPath(d) ? `, ${portPath(d)}` : ""}`).join("; ")}): --serial must name one (a usb:<bus>-<port> path does)`);
+  for (const dev of devs) {
+    try {
+      const link = await connectLink(dev, Role.CLI, client);
+      if (devs.length === 1 || (await bootId(new LinkGoggles(link, "usb"))) === boot) return link;
+      await link.close();
+    } catch { /* the next pair, or ADB */ }
     try { if (dev.opened) await dev.close(); } catch { /* ignore */ }
-    return null;
   }
+  return null;
 }
 
 export interface FallbackDeps {
-  tryUsb: () => Promise<LinkGoggles | null>;
-  connectAdb: () => Promise<LinkGoggles>;
+  /** `boot`: on a reconnect, the boot ID of the goggles connected at the start (others may have been plugged in since), null when it could
+   *  not be read */
+  tryUsb: (boot?: string | null) => Promise<LinkGoggles | null>;
+  connectAdb: (boot?: string | null) => Promise<LinkGoggles>;
   forceAdb?: boolean;
   /** Brief retries for USB after a session switch / handover on the same USB interface. */
   usbRetries?: number;
@@ -61,7 +70,7 @@ export interface FallbackDeps {
 /** A per-boot identity the goggles report through either transport. */
 async function bootId(g: LinkGoggles): Promise<string | null> {
   try {
-    const b = await g.readFile("/proc/sys/kernel/random/boot_id", 64);
+    const b = await g.readFile(BOOT_ID, 64);
     return b ? new TextDecoder().decode(b).trim() || null : null;
   } catch {
     return null;
@@ -73,20 +82,21 @@ async function bootId(g: LinkGoggles): Promise<string | null> {
  *  stop this host made), refusing a different goggles than the one connected at the start. */
 export async function openCliGoggles(deps: FallbackDeps): Promise<{ g: LinkGoggles; reconnect: Reconnect }> {
   const sleep = deps.sleep ?? ((ms) => new Promise<void>((r) => setTimeout(r, ms)));
-  const openOnce = async (retries: number, adb = !!deps.forceAdb): Promise<LinkGoggles> => {
+  const openOnce = async (retries: number, adb = !!deps.forceAdb, boot?: string | null): Promise<LinkGoggles> => {
     if (!adb) {
       for (let i = 0; i <= retries; i++) {
-        const usb = await deps.tryUsb();
-        if (usb) return usb;
+        const usb = await deps.tryUsb(boot);
+        if (usb && (!boot || (await bootId(usb)) === boot)) return usb;
+        if (usb) { await usb.link.close().catch(() => {}); break; }   // another pair: these may still be on ADB
         if (i < retries) await sleep(1000);
       }
     }
-    return deps.connectAdb();
+    return deps.connectAdb(boot);
   };
   const g = await openOnce(0);
   const id = await bootId(g);
   const reconnect: Reconnect = async (o) => {
-    const n = await openOnce(g.via === "usb" ? (deps.usbRetries ?? 3) : 0, !!deps.forceAdb || !!o?.ended);
+    const n = await openOnce(g.via === "usb" ? (deps.usbRetries ?? 3) : 0, !!deps.forceAdb || !!o?.ended, id);
     if (id) {
       const nid = await bootId(n);
       if (nid !== id) {

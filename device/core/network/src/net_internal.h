@@ -21,7 +21,7 @@ typedef struct {
     cfg_source_t source;
     char ssid[64];
     char psk[96];
-    int channel;                /* ap only: channel_5g when set, else channel */
+    int channel;                /* ap only: channel_5g when set, else channel (0: auto) */
     wifi_band_t band;
     char country[3];            /* a 5 GHz hotspot's regulatory country (hostapd country_code); "" when unset */
 } net_cfg_t;
@@ -75,8 +75,9 @@ static inline int wifi_dry_run(void) {
 static inline int wifi_dry_run(void) { return 0; }
 #endif
 
-/* net_cli.c */
+/* net_cli.c; net_log: a line in network.log (and on stderr) */
 int net_cli(int argc, char **argv);
+void net_log(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 
 /* net_config.c: $TG_CONFIG_FILE (config/network.conf); a missing or malformed value keeps the default.
  * net_config_mode: the settings as they would be in that mode. */
@@ -109,6 +110,10 @@ void sys_test_pause(const char *name);
 enum { RUN_FAILED = -1, RUN_TIMEOUT = -2, RUN_SIGNALED = -3, RUN_STOPPED = -4 };
 int sys_run(const char *const argv[], int ms, char *out, size_t n);
 int sys_run_stoppable(const char *const argv[], int ms, char *out, size_t n);
+/* As sys_run_stoppable, with each line of the output given to line as it comes (without its end, and cut at
+ * LINE_MAX_LEN), so that there is no limit on the whole. What came counts only when it returns 0. */
+#define LINE_MAX_LEN 255
+int sys_run_lines(const char *const argv[], int ms, void (*line)(void *ctx, const char *text), void *ctx);
 int sys_failed(const char *what, int rc, int ms, const char *out, char *err, size_t n);
 int sys_step(const char *what, const char *const argv[], int ms, char *err, size_t n);
 /* udhcpc's script: commands run in its caller's process group (a kill of the DHCP run reaches them) */
@@ -121,6 +126,7 @@ int daemon_alive(const char *comm);
 int daemon_start(const char *comm, const char *const argv[], char *err, size_t n);
 void daemon_pidfile(char *out, size_t n, const char *comm);
 /* stops our daemons (by pidfile, proved by name, start time and config); how many were ours */
+int daemon_stop(const char *comm, int ms);
 int daemons_stop(int ms);
 
 /* wifi_iface.c */
@@ -147,6 +153,7 @@ void wifi_adopt(const char *ifname);
 int ap_up(const net_cfg_t *c, net_addr_t *a, char *err, size_t n);
 int join_up(const net_cfg_t *c, net_addr_t *a, char *err, size_t n);
 int join_keep(void);
+void ap_keep(const char *ifname);
 /* wpa_supplicant reports wpa_state=COMPLETED */
 int join_associated(const char *ifname);
 /* the frequency (MHz) wpa_supplicant reports the join on, 0 when it reports none; lo and hi: the channel it

@@ -340,6 +340,7 @@
 #define TG_NETWORK_MDNS_DIR "mdns.d"
 #define TG_NETWORK_MDNS_ENTRY "core.network.1"
 #define TG_NETWORK_MDNS_STATE "mdns.state"
+#define TG_NETWORK_CAPTIVE "captive"
 #define TG_CLOCK_TOOL "/system/bin/dji_mb_ctrl"
 #define TG_CLOCK_ZONE_MAX_MIN 840
 #define TG_CLOCK_TARGET 60

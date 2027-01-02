@@ -83,11 +83,11 @@ const file = (e: Env, name: string) => readFileSync(join(e.run, name), "utf8");
 
 test("config: defaults (mod.json's) without a file; valid values; bad ones fall back; first duplicate wins", () => {
   const d = Object.fromEntries(Object.entries(manifest.config).map(([k, f]) => [k, f.default]));
-  const defaults = `mode=${d.mode} ssid=${d.ap_ssid} psk=${d.ap_psk} channel=${d.channel} band=${d.band} country=${d.country}`;
-  assert.deepEqual([d.mode, d.hotspot_5g, d.channel, d.channel_5g, d.band, d.country], ["hotspot", false, 6, "36", "24", contract.wifi.fallback_country]);
+  const defaults = `mode=${d.mode} ssid=${d.ap_ssid} psk=${d.ap_psk} channel=0 band=${d.band} country=${d.country}`;
+  assert.deepEqual([d.mode, d.hotspot_5g, d.channel, d.channel_5g, d.band, d.country], ["hotspot", false, "auto", "36", "24", contract.wifi.fallback_country]);
   assert.deepEqual(drive(fakeRoot(), "config"), [defaults]);
   const e = fakeRoot({ conf: "mode=join\nssid=My Home\npsk=\nchannel=20\nssid=other\nband=5low\ncountry=DE\n" });
-  assert.deepEqual(drive(e, "config"), ["mode=join ssid=My Home psk= channel=13 band=5low country=DE"]);
+  assert.deepEqual(drive(e, "config"), ["mode=join ssid=My Home psk= channel=0 band=5low country=DE"]);
   const f = fakeRoot({ conf: "mode=bogus\nchannel=x\nmode=ap\r\nband=5.8\ncountry=de\n" });
   assert.deepEqual(drive(f, "config"), [defaults.replace(/country=US$/, "country=")]);
 });
@@ -122,7 +122,12 @@ test("config: a hotspot is on 2.4 GHz unless hotspot_5g is on; a stored channel_
 test("config: the program takes exactly mod.json's hotspot channels and bands", () => {
   const e = fakeRoot();
   const { channel, channel_5g, band } = manifest.config;
-  for (let ch = channel.min; ch <= channel.max; ch++) assert.match(drive(e, "cfg", "hotspot", "net", "secret123", String(ch), "both", "US")[0], /^rc=0 /, String(ch));
+  assert.deepEqual(channel.options, ["auto", ...Array.from({ length: contract.wifi.channel_max }, (_, i) => String(i + contract.wifi.channel_min))]);
+  for (const o of channel.options) {
+    const [got] = drive(fakeRoot({ conf: `channel=${o}\n` }), "config"), ch = o === "auto" ? "0" : o;
+    assert.match(got, new RegExp(` channel=${ch} `), o);
+    assert.match(drive(e, "cfg", "hotspot", "net", "secret123", ch, "both", "US")[0], /^rc=0 /, o);
+  }
   for (const ch of channel_5g.options.filter((o) => o !== "off")) assert.match(drive(e, "cfg", "hotspot", "net", "secret123", ch, "both", "US")[0], /^rc=0 /, ch);
   for (const b of band.options) assert.match(drive(fakeRoot({ conf: `band=${b}\n` }), "config")[0], new RegExp(` band=${b} `));
 });
@@ -148,6 +153,102 @@ test("AP: hostapd and dnsmasq configs, and the commands in order", () => {
     "/system/bin/ip link set wlan0 up",
     `/system/bin/dnsmasq -C <root>/run/dnsmasq.conf`,
   ]);
+});
+
+test("AP: leases name the goggles as gateway and DNS only while a mod that lives holds a welcome page", () => {
+  const start = readFileSync(`/proc/${process.pid}/stat`, "utf8").split(") ").at(-1)!.split(" ")[19];
+  const held = `pid=${process.pid}\nstart=${start}\n`, gone = `pid=${process.pid}\nstart=1\n`;
+  const options = (e: Env) => file(e, "dnsmasq.conf").match(/^dhcp-option=.*$/gm);
+  const own = ["dhcp-option=3", "dhcp-option=6"], page = ["dhcp-option=3,192.168.4.1", "dhcp-option=6,192.168.4.1"];
+  const starts = (e: Env) => commands(e).filter((l) => l.startsWith("/system/bin/dnsmasq")).length;
+  for (const [before, after, want, n] of [["", "", own, 1], [held, held, page, 1], ["", held, page, 2], [held, "", own, 2], [held, gone, own, 2]] as const) {
+    const e = fakeRoot({ conf: "mode=hotspot\nchannel=6\n" });
+    if (before) writeFileSync(join(e.run, "captive"), before);
+    assert.match(drive(e, "captive", after).join(), /^rc=0 wlan0,ip=192.168.4.1,alive=1$/);
+    assert.deepEqual([options(e), starts(e)], [want, n]);
+    assert.match(file(e, "dnsmasq.conf"), want === page ? /^dhcp-range=.*,10m$/m : /^dhcp-range=.*,12h$/m, "a page that dies is not in anybody's lease for long");
+  }
+});
+
+test("tg_captive.h: a process gives up the page only while it is its own", () => {
+  const run = join(TMP, "captive-run"), bin = join(TMP, "captive"), held = join(run, "network/captive");
+  mkdirSync(dirname(held), { recursive: true });
+  execFileSync("cc", ["-Wall", "-Wextra", "-Werror", "-std=gnu11", "-I", SDK, "-o", bin, "-x", "c", "-"], { input: `#include "tg_captive.h"
+int main(int argc, char **argv) {
+    char p[512];
+    if (tg_captive_path(p, sizeof p) || tg_captive_hold() || !tg_captive_held(p)) return 1;
+    if (argc > 1) tg_status_store(p, argv[1]);
+    tg_captive_release();
+    return 0;
+}
+` });
+  const env = { ...process.env, TG_RUN_ROOT: run };
+  execFileSync(bin, [], { env });
+  assert.equal(existsSync(held), false);
+  execFileSync(bin, ["pid=1\nstart=1\n"], { env });
+  assert.equal(readFileSync(held, "utf8"), "pid=1\nstart=1\n", "another mod's stays");
+});
+
+test("AP: an automatic channel is the least disturbed one", () => {
+  const start = (scan: string, conf = "", module = "stopped") => {
+    const e = fakeRoot({ conf: `mode=hotspot\n${conf}` });
+    setDry(e, "iw", scan);
+    setDry(e, "getprop", `${module}\n`);
+    assert.deepEqual(drive(e, "up"), ["rc=0 wlan0", "ip=192.168.4.1"]);
+    return { channel: Number(/^channel=(\d+)$/m.exec(file(e, "hostapd.conf"))?.[1]), commands: commands(e) };
+  };
+  const bss = (ch: number, dbm: number, second = "no secondary") => `BSS 02:11:22:33:44:55(on wlan0)\n\tfreq: ${2407 + 5 * ch}\n\tbeacon interval: 100 TUs\n` +
+    `\tsignal: ${dbm.toFixed(2)} dBm\n\tSSID: x\n\tHT operation:\n\t\t * primary channel: ${ch}\n\t\t * secondary channel offset: ${second}\n`;
+  const pick = (scan: string, module?: string) => start(scan, "", module).channel;
+  assert.equal(pick(""), 1, "nothing heard");
+  assert.equal(pick(bss(3, -28)), 11, "clear of a network on 3");
+  assert.equal(pick(bss(1, -40) + bss(11, -40)), 6, "between two");
+  assert.equal(pick(bss(1, -40) + bss(6, -40) + bss(11, -60)), 11, "all taken: it takes turns with the weakest, not between them");
+  assert.equal(pick(bss(1, -90)), 1, "too faint to count");
+  assert.equal(pick(bss(1, -40) + bss(11, -60)), 6);
+  assert.equal(pick(bss(1, -40, "above") + bss(11, -60)), 5, "a second half on 5: in step with it, not beside it");
+  assert.equal(pick(bss(11, -40, "below") + bss(1, -60)), 7);
+  assert.equal(pick(bss(3, -28, "above") + bss(6, -74), "running"), 7, "the room it was measured in: 7 with the module on");
+  assert.equal(pick(bss(3, -28, "above") + bss(6, -74)), 11, "and 11 with it silent");
+  assert.equal(pick(bss(6, -40) + bss(6, -41) + bss(6, -42) + bss(1, -50) + bss(11, -39)), 1, "the names of one access point count once");
+  assert.equal(pick(bss(7, -40, "above") + bss(7, -60, "below")), 3, "two networks on one channel, their other halves on 11 and 3");
+  assert.equal(pick(bss(759, -20)), 1, "5 GHz does not count");
+  // iw prints a dozen lines and more for each network: 200 of them are far beyond any buffer, and the last one decides
+  const elements = Array.from({ length: 40 }, (_, i) => `\tUnknown IE (${i}): ${"dd ".repeat(i === 7 ? 400 : 20)}\n`).join("");
+  const crowd = Array.from({ length: 199 }, () => bss(1, -60) + elements).join("");
+  assert.ok(crowd.length > 500_000);
+  assert.equal(pick(crowd), 6, "1 is taken");
+  assert.equal(pick(crowd + bss(6, -40) + elements), 11, "and the last of 200 counts");
+  const dead = fakeRoot({ conf: "mode=hotspot\n" });
+  setDry(dead, "iw", bss(1, -40));
+  setDry(dead, "iw.exit", "1");
+  setDry(dead, "getprop", "stopped\n");
+  assert.deepEqual(drive(dead, "up"), ["rc=0 wlan0", "ip=192.168.4.1"], "a failed scan does not keep the hotspot from starting");
+  assert.match(file(dead, "hostapd.conf"), /^channel=1$/m, "and what it printed does not count");
+  const log = fakeRoot({ conf: "mode=hotspot\nap_ssid=Goggles 5\n" });
+  setDry(log, "iw.exit", "1");
+  cli(log, "up");
+  assert.match(file(log, "network.log"), /channel 1, the least disturbed \(the scan failed, /);
+  cli(log, "down");
+  assert.equal(pick(bss(1, -50), "running"), 6, "DJI's 2.4 GHz module sits at 11 and above");
+  assert.equal(pick(bss(1, -50)), 6);
+  assert.equal(pick(bss(1, -50) + bss(6, -50), "running"), 1, "not on 11 beside the module");
+  assert.equal(pick(bss(1, -50) + bss(6, -50)), 11, "11 once the module is silent");
+  const { channel, commands: ran } = start(bss(3, -28), "channel=auto\n");
+  assert.equal(channel, 11);
+  assert.deepEqual(ran.slice(0, 4).map((c) => c.split(" ").slice(0, 6).join(" ")),
+    ["/system/bin/ip link set wlan0 up", "/system/bin/iw dev wlan0 scan freq 2412", "/system/bin/getprop init.svc.dji_gfsk_agent", "/system/bin/ip addr flush dev wlan0"], "before hostapd");
+  assert.ok(!start(bss(3, -28), "channel=3\n").commands.some((c) => c.includes("/iw ")), "a chosen channel is not scanned for");
+  for (const stored of ["0", "14", "007", "x", ""]) assert.equal(start(bss(1, -28), `channel=${stored}\n`).channel, 6, `${stored}: no channel of the list is automatic`);
+  // as a Network mod with an automatic channel of its own left them
+  assert.equal(start(bss(1, -28), "ap_ssid=tg2\nap_psk=correct horse\nhotspot_5g=0\nchannel=0\nchannel_5g=36\nband=24\nhostname=auto\nportal=1\n").channel, 6);
+});
+
+test("a command's lines: each as it comes, none lost however many there are, a long one cut, the last without its end too", () => {
+  const lines = (script: string) => driveEnv(fakeRoot(), { TG_WIFI_DRY_RUN: "" }, "lines", "/bin/sh", "-c", script)[0];
+  assert.equal(lines("seq 1 200000"), "rc=0 lines=200000 longest=6 last=200000");
+  assert.equal(lines("printf '1\\n\\n3'"), "rc=0 lines=3 longest=1 last=3");
+  assert.equal(lines("head -c 100000 /dev/zero | tr '\\0' 5; printf '\\n7\\n'; exit 3"), "rc=3 lines=2 longest=255 last=7");
 });
 
 test("AP: an empty psk is an open network", () => {
@@ -322,10 +423,10 @@ test("bad ssid, psk and channel are refused before anything runs", () => {
     [["hotspot", "net", "short", "6"], /psk must be empty/],
     [["hotspot", "net", "x".repeat(64), "6"], /psk must be empty/],
     [["join", "net", "pass\"word1", "6"], /psk cannot contain/],
-    [["hotspot", "net", "secret123", "14"], /channel must be 1 to 13 \(2\.4 GHz\) or 36, 40, 44 or 48 \(5 GHz\)/],
-    [["hotspot", "net", "secret123", "0"], /channel must be 1 to 13/],
-    [["hotspot", "net", "secret123", "52"], /channel must be 1 to 13/],
-    [["hotspot", "net", "secret123", "149"], /channel must be 1 to 13/],
+    [["hotspot", "net", "secret123", "14"], /channel must be auto, 1 to 13 \(2\.4 GHz\) or 36, 40, 44 or 48 \(5 GHz\)/],
+    [["hotspot", "net", "secret123", "-1"], /channel must be auto, 1 to 13/],
+    [["hotspot", "net", "secret123", "52"], /channel must be auto, 1 to 13/],
+    [["hotspot", "net", "secret123", "149"], /channel must be auto, 1 to 13/],
   ];
   for (const [args, re] of bad) {
     const e = fakeRoot();
@@ -777,6 +878,7 @@ const statusText = (e: Env) => (existsSync(statusFile(e)) ? readFileSync(statusF
 test("Home status: the hotspot with its devices, a join with its signal, nothing once down", async () => {
   const e = fakeRoot({ conf: "mode=hotspot\nap_ssid=Goggles 5\n" });
   const up = fields(cli(e, "up").out);
+  assert.match(file(e, "network.log"), /wifi hotspot: channel 1, the least disturbed \(.*DJI's 2\.4 GHz module on; 1:0 6:0 11:/);
   const holder = `pid=${up.pid}\nstart=${up.start}\n`;
   assert.equal(statusText(e), `${holder}tone=green\nvalue=Goggles 5\ndetail=192.168.4.1  ·  0 devices\nshort=Hotspot\ntag=AP\n` +
     "glyph=router\npill=router green -\npill=person grey 0\n");
@@ -850,7 +952,7 @@ test("up sets a 5 GHz choice saved before 2.4 GHz was the default back, once; a 
   cli(e, "up");
   assert.equal(sets(e).length, 2, "the next up tries again");
   assert.ok(mark(e));
-  assert.match(file(e, "hostapd.conf"), /\nhw_mode=g\nchannel=6\n/, "this up is on 2.4 GHz already");
+  assert.match(file(e, "hostapd.conf"), /\nhw_mode=g\nchannel=1\n/, "this up is on 2.4 GHz already");
   assert.match(file(e, "network.log"), /was set back to 2\.4 GHz/);
   cli(e, "down");
   writeFileSync(e.conf, "mode=hotspot\nhotspot_5g=1\n");

@@ -46,7 +46,7 @@ import { canLeaveOut } from "./without.ts";
 import { keptLog, keepLog, LINES, maskDeviceLabel, stamped } from "./keptlog.ts";
 import { LiveBundleLoader, type LiveBundleState } from "./live-bundle.ts";
 import { linkCanTakeOver } from "./transport.ts";
-import { timeline, updateConnectWait, type ConnectWait, type Timeline } from "./progress.ts";
+import { installFailure, timeline, updateConnectWait, type ConnectWait, type Timeline } from "./progress.ts";
 import { desktopBridge, dumlUsb } from "./desktop.ts";
 import { BUNDLES, PREVIEW_PR, SOURCE } from "./site.ts";
 import { BUSY_LOCK } from "./update.svelte.ts";
@@ -1320,9 +1320,7 @@ class App {
         if (res.ok) draft.drop();
         else {
           this.failed = { mods: named, suspect: named.find(({ id }) => id === res.suspect) ?? null };
-          this.error = this.finalCheck && res.suspect !== undefined
-            ? `tinkerglass started, but stopped before its final check${res.suspect ? ` (most likely ${res.suspect})` : ""}.${res.rolledBack ? " The previous version is back." : ""}${res.rollbackError ? ` ${res.rollbackError}.` : ""}`
-            : `${res.error}${res.rolledBack ? ". The previous version is back." : ""}`;
+          this.error = installFailure(res, this.finalCheck);
         }
       } catch (e) {
         // unconfirmed, the changes may be on the goggles already
