@@ -2,6 +2,7 @@
   import { onDestroy, onMount } from "svelte";
   import { goto } from "$app/navigation";
   import { resolve } from "$app/paths";
+  import { appHref } from "#web/app-route.ts";
   import { draft } from "#web/mod-draft.svelte.ts";
   import { app, localMods, type MarketplacePreview } from "#web/app.svelte.ts";
   import type { KnownMod } from "#core/mod/proxy.ts";
@@ -331,7 +332,7 @@
 
 <div class="install-page">
   <header class="intro">
-    <h2>{app.status?.installed ? "Mods" : "Choose your first mods"}</h2>
+    <h1>{app.status?.installed ? "Mods" : "Choose your first mods"}</h1>
     <p class="muted">Switch on the mods you want on your goggles, then apply everything at once.{installed.length ? " Updates are included." : ""}</p>
     {#if app.allowUntrusted}<p class="note warn">
       Mods run with device privileges. Check each repository or ZIP before
@@ -384,7 +385,7 @@
             {holds}
             onupdate={(mod) => setHolds(withoutHold(readHolds(), mod, installed))}
             onkeep={keepVersion}
-            onopen={(id) => void goto(`${resolve("/app")}#mod-${id}`)}
+            onopen={(id) => void goto(appHref(`mod/${encodeURIComponent(id)}`))}
             {selectedVariants}
             disabled={busy || adding}
             {selected}
@@ -511,11 +512,6 @@
   .intro {
     display: grid;
     gap: 6px;
-  }
-  .intro h2 {
-    font-size: 28px;
-    font-weight: 740;
-    letter-spacing: -0.02em;
   }
   .intro .note {
     margin-top: 12px;

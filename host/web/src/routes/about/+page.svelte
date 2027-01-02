@@ -4,7 +4,7 @@
 
 <svelte:head><title>tinkerglass — about</title></svelte:head>
 
-<section class="wrap stack page">
+<section class="wrap stack doc-page">
   <h1>About</h1>
   <p>
     tinkerglass is a mod platform for the DJI Goggles 3 (and, experimentally, the Goggles N3): it installs small modules next to the stock

@@ -8,6 +8,7 @@
 
 <script lang="ts">
   import { resolve } from "$app/paths";
+  import { appHref } from "#web/app-route.ts";
   import { draft } from "#web/mod-draft.svelte.ts";
   import Icon from "./Icon.svelte";
 
@@ -28,7 +29,7 @@
 
 <div class="places">
   <!-- from another page the way back to a running operation stays open -->
-  {@render place(resolve("/app"), "goggles", "My goggles", inApp && !atMods, working && inApp)}
+  {@render place(appHref(), "goggles", "My goggles", inApp && !atMods, working && inApp)}
   {@render place(connected ? resolve("/app/install") : resolve("/mods"), "grid", "Mods", inCatalog || inApp && atMods, working || connected && !atMods && !!app.occupied)}
 </div>
 

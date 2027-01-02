@@ -17,6 +17,9 @@ Newest first.
 
 ### Changed
 
+- The web app's More tab in My goggles is split into System (restart, reboot and power off, clock, uninstall), Network,
+  Developer and Info (memory and storage, Diagnostics). Each tab and each mod has an address of its own (`/app/info`, `/app/logs`,
+  `/app/system`, `/app/network`, `/app/developer`, `/app/mod/<id>`), so the browser's Back button and links work.
 - The website has a new start page with the marketplace on it, and one top bar on every page: My goggles and Mods stay in
   place whether goggles are connected or not. The theme switch moved to the footer.
 - Every install is permanent, for users and developers alike: temporary installs into RAM are gone.
@@ -91,8 +94,8 @@ Newest first.
   G3/N3 badges and screenshots, and sorts by stars by default.
 - The dev web app shows when a local checkout is newer than its installed build or was rebuilt, with an
   Update button, and notices a rebuild while the page is open.
-- A mod's details open in a dialog over the catalogue, so the selection stays; a card describes the version
-  its dropdown shows.
+- A mod's details are a page of their own, not a dialog. A card describes the version its dropdown shows, and the
+  cards of the installer have the repository and version dropdowns too.
 - After a lost connection the web app only picks up the same goggles again; others are a new Connect.
 - Mods installed from a local build are marked: an asterisk in `tg status` (`local` on each
   mod with `--json`), a Local badge in the web app.

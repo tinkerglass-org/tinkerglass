@@ -1,4 +1,4 @@
-// SvelteKit static output: pages are prerendered except dynamic mod details;
+// SvelteKit static output: pages are prerendered except dynamic mod details (/mod/..., /app/mod/<id>);
 // /app runs client-only (WebUSB). TG_BASE sets the base path, e.g.
 // /tinkerglass for a GitHub project page or /pr-42 for a preview.
 import adapter from "@sveltejs/adapter-static";
@@ -36,6 +36,7 @@ export default defineConfig({
             `${base}/mod/local ${base}/fallback 200\n${base}/mod/local/ ${base}/fallback 200\n` +
             `${base}/mod/local/:dir ${base}/fallback 200\n${base}/mod/local/:dir/ ${base}/fallback 200\n` +
             `${base}/mod/installed/:id ${base}/fallback 200\n${base}/mod/installed/:id/ ${base}/fallback 200\n` +
+            `${base}/app/mod/:id ${base}/fallback 200\n${base}/app/mod/:id/ ${base}/fallback 200\n` +
             `${base}/mod/:host/:owner/:repo ${base}/fallback 200\n${base}/mod/:host/:owner/:repo/ ${base}/fallback 200\n` +
             `${base}/mod/:host/:owner/:repo/-/releases/:tag/mods/:id/variants/:sha256 ${base}/fallback 200\n` +
             `${base}/mod/:host/:owner/:repo/-/releases/:tag/mods/:id/variants/:sha256/ ${base}/fallback 200\n`);

@@ -23,14 +23,8 @@
 <svelte:head><title>tinkerglass — mods</title></svelte:head>
 <svelte:window onfocus={() => loadLocalMods(true)} />
 
-<section class="wrap stack page">
+<section class="wrap stack doc-page">
   <h1>Mods</h1>
   {#if localModIds.length && app.live.error}<ErrorNote title="Could not load the local mod details" text={app.live.error} onretry={() => loadLocalMods()} />{/if}
   <ModCatalog {locals} browseAllWhenDisconnected />
 </section>
-
-<style>
-  .page {
-    padding-block: 32px 40px;
-  }
-</style>

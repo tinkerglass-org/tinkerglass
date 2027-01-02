@@ -48,7 +48,11 @@
   }
 </script>
 
-<div class="card">
+<div class="card logs">
+  <header>
+    <h2>Logs</h2>
+    <p class="muted">What tinkerglass and the goggles have written down</p>
+  </header>
   <div class="row between toolbar">
     <div class="row">
       <select id="log-source" bind:value={source} aria-label="Log">
@@ -81,6 +85,11 @@
 </div>
 
 <style>
+  .logs { padding: 22px 24px 20px; }
+  .logs header h2 { font-size: 24px; font-weight: 730; line-height: 1.2; letter-spacing: -0.02em; }
+  .logs header p { margin-top: 4px; font-size: 14px; }
+  .logs header { padding-bottom: 18px; border-bottom: 1px solid var(--line-strong); }
+  @media (max-width: 760px) { .logs { padding: 18px 16px 16px; } }
   .toolbar { gap: 12px; }
   .toolbar select, .toolbar button { min-height: 38px; }
   .toolbar select { padding-block: 6px; }

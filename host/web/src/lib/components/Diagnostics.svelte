@@ -2,6 +2,7 @@
   // Read-only scan: collect logs, directory listings, system info, and check for
   // tinkerglass and other mods or leftover shims over plain ADB.
   import { resolve } from "$app/paths";
+  import { appHref } from "#web/app-route.ts";
   import { app } from "#web/app.svelte.ts";
   import { diagnostics } from "#web/diagnostics.svelte.ts";
   import { connectEstimate } from "#web/progress.ts";
@@ -93,7 +94,7 @@
               : "Connect & run scan"}
         </button>
       {/if}
-      <a class="small" href={resolve("/app")}>Back to app</a>
+      <a class="small" href={appHref()}>Back to app</a>
     </div>
 
     {#if diagnostics.running}

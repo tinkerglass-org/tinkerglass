@@ -6,8 +6,10 @@
   import type { InstalledMods } from "#core/mod/installed.ts";
   import ExternalPanel from "./ExternalPanel.svelte";
   import ModIcon from "./ModIcon.svelte";
+  import ConfigRow from "./ConfigRow.svelte";
+  import SettingRow from "./SettingRow.svelte";
   
-  let { id, version, manifest: shown, snapshot, active = true, ondirty, onsee }: { id: string; version: string; manifest?: Manifest; snapshot: InstalledMods | null; active?: boolean; ondirty?: (dirty: boolean) => void; /** shows it on the Mods page */ onsee?: () => void } = $props();
+  let { id, version, manifest: shown, snapshot, active = true, ondirty, detailsHref }: { id: string; version: string; manifest?: Manifest; snapshot: InstalledMods | null; active?: boolean; ondirty?: (dirty: boolean) => void; /** the page with its details */ detailsHref?: string } = $props();
 
   const installed = $derived(snapshot?.mods.find((item) => item.id === id));
   // an incompatible mod offers no settings or panel: the manifest that would describe them is not this host's
@@ -102,7 +104,7 @@
           : saveMode === "auto" ? "Changes here take effect right away" : saveMode === "manual" ? "Changes take effect when you save them" : "Nothing to set here"}</p>
       {/if}
     </div>
-    {#if onsee}<button type="button" class="ghost" aria-label="See {shown?.name ?? id} in Mods" onclick={onsee} disabled={!!app.busy}>See in Mods</button>{/if}
+    {#if detailsHref}<a class="btn ghost" href={detailsHref} aria-label="Details of {shown?.name ?? id}">Details</a>{/if}
   </header>
 
   {#if !incompatible && !hasPanel && hasConfig && app.status && !app.status.session.running}
@@ -134,28 +136,7 @@
   {#if !hasPanel && !loadingPanel && manifest && fields.length}
     <form onsubmit={(e) => { e.preventDefault(); save(); }}>
       {#each fields.filter(([, f]) => settingShown(manifest.config!, f, values)) as [key, f] (key)}
-        <div class="setting">
-          <div class="text">
-            <label for="{id}-{key}">{f.label}</label>
-            {#if f.help}<p>{f.help}</p>{/if}
-          </div>
-          {#if f.type === "bool"}
-            <span class="switch"><input type="checkbox" role="switch" id="{id}-{key}" checked={!!values[key]} onchange={(e) => edit(key, e.currentTarget.checked)} /></span>
-          {:else if f.type === "enum"}
-            <select id="{id}-{key}" value={String(values[key] ?? f.default)} onchange={(e) => edit(key, e.currentTarget.value)}>
-              {#each f.options ?? [] as o (o)}<option>{o}</option>{/each}
-            </select>
-          {:else if f.type === "int"}
-            <span class="range">
-              <input id="{id}-{key}" type="range" min={f.min ?? 0} max={f.max ?? 100} step={f.step ?? 1}
-                value={Number(values[key] ?? f.default)} oninput={(e) => edit(key, Number(e.currentTarget.value), false)}
-                onchange={(e) => edit(key, Number(e.currentTarget.value))} />
-              <output for="{id}-{key}">{values[key] ?? f.default}{f.unit ?? ""}</output></span>
-          {:else}
-            <input id="{id}-{key}" type={f.secret ? "password" : "text"} autocomplete="off" value={String(values[key] ?? f.default)} oninput={(e) => edit(key, e.currentTarget.value, false)}
-              onchange={(e) => edit(key, e.currentTarget.value)} />
-          {/if}
-        </div>
+        <ConfigRow id="{id}-{key}" field={f} value={values[key]} onedit={(v, commit) => edit(key, v, commit)} />
       {/each}
 
       {#if dirty}
@@ -172,10 +153,9 @@
 
   {#if !hasPanel && !loadingPanel && manifest?.data}
     {#each Object.entries(manifest.data) as [key, slot] (key)}
-      <div class="setting">
-        <div class="text"><label for="{id}-data-{key}">{slot.label}</label></div>
+      <SettingRow title={slot.label} labelFor="{id}-data-{key}">
         <input id="{id}-data-{key}" type="file" accept={slot.accept} onchange={(e) => upload(slot, e.currentTarget)} />
-      </div>
+      </SettingRow>
     {/each}
   {/if}
 </section>
@@ -187,12 +167,9 @@
   h2 { display: flex; align-items: center; gap: 10px; font-size: 24px; font-weight: 730; line-height: 1.2; letter-spacing: -0.02em; }
   header p { margin-top: 4px; color: var(--muted); font-size: 14px; }
   header p.ok { color: var(--ok); }
-  header button { flex: none; white-space: nowrap; }
+  header :is(button, a) { flex: none; white-space: nowrap; }
   .mod > p { padding-bottom: 14px; }
   .mod > .stopped { margin-bottom: 16px; padding: 12px 14px; border-radius: 12px; background: var(--warn-soft); font-size: 14.5px; }
-  .range { display: flex; align-items: center; gap: 12px; }
-  .range input { flex: 1; min-width: 0; height: 44px; }
-  output { flex: none; min-width: 48px; text-align: right; font-weight: 650; font-variant-numeric: tabular-nums; }
   .save-bar { position: sticky; bottom: 0; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 20px;
     margin: 10px -10px 0; padding: 12px 10px; border-top: 1px solid var(--line-strong); background: var(--surface); }
   @media (max-width: 760px) { .mod { padding: 18px 16px 6px; } }

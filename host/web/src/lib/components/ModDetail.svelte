@@ -1,6 +1,7 @@
 <script lang="ts">
   import { untrack } from "svelte";
   import { resolve } from "$app/paths";
+  import { appHref } from "#web/app-route.ts";
   import { goto } from "$app/navigation";
   import AuthorLinks from "./AuthorLinks.svelte";
   import { platformName, targetPlatform } from "#core/contract.ts";
@@ -14,29 +15,19 @@
   import ModFacts from "#web/components/ModFacts.svelte";
   import VersionSelect from "#web/components/VersionSelect.svelte";
   import ModAttestations from "#web/components/ModAttestations.svelte";
-  import { isCore, type Manifest } from "#core/mod/manifest.ts";
+  import { isCore } from "#core/mod/manifest.ts";
   import { highlightJson } from "#web/json-highlight.ts";
 
-  // `ontarget`: shown in a dialog over the page: another release replaces the target there instead of
-  // opening its page, and the dialog has no back link or page title. `picker` false: the dialog has its own choice
-  // of versions
-  let { target, ontarget, picker = true, onmanifest, pictures = [] }: {
-    target: ModDetailsTarget; ontarget?: (target: ModDetailsTarget) => void; picker?: boolean;
-    /** the dialog names the mod in its header */
-    onmanifest?: (manifest: Manifest) => void;
-    /** in a dialog, where this version has none */
-    pictures?: string[];
-  } = $props();
+  let { target }: { target: ModDetailsTarget } = $props();
 
   let detail = $state<ModDetails | null>(null);
   let loading = $state(true);
   let error = $state("");
   let retry = $state(0);
   const installed = $derived(target.kind === "installed");
-  /** Another release of this mod: in place in a dialog, else its own page instead of this one in the history. */
+  /** Another release of this mod: its own page instead of this one in the history. */
   const showRelease = (source: NonNullable<ModDetails["source"]>, id: string, tag: string, sha256: string) => {
-    if (ontarget) ontarget({ kind: "remote", source: source.url, tag, id, sha256 });
-    else void goto(releaseHref({ source: source.url, tag, id, sha256 }), { replace: true });
+    void goto(releaseHref({ source: source.url, tag, id, sha256 }), { replace: true });
   };
   const manifest = $derived(detail?.manifest);
   const licenseUrl = $derived(
@@ -85,7 +76,6 @@
         (value) => {
           if (!active) return;
           detail = value;
-          onmanifest?.(value.manifest);
           if (current.kind === "remote" && !current.tag && value.source && value.tag && value.digest)
             showRelease(value.source, value.id ?? value.manifest.id, value.tag, value.digest);
         },
@@ -103,15 +93,15 @@
 </script>
 
 <svelte:head>
-  {#if !ontarget}<title
+  <title
     >{manifest
       ? `${manifest.name} — tinkerglass`
       : "Mod details — tinkerglass"}</title
-  >{/if}
+  >
 </svelte:head>
 
 {#snippet versionPicker()}
-  {#if picker && detail?.source && detail.tag && detail.digest && detail.versions?.length}
+  {#if detail?.source && detail.tag && detail.digest && detail.versions?.length}
         <div class="version-box"><VersionSelect options={versionChoices} value={modVariantKey({ tag: detail.tag, sha256: detail.digest })} onchange={(value) => {
           if (!detail?.source) return;
           const selected = detail.versions?.find((version) => modVariantKey(version) === value);
@@ -137,59 +127,16 @@
     {/if}
 {/snippet}
 
-<section class:stack={!ontarget} class:wrap={!ontarget} class:page={!ontarget}>
-  {#if !ontarget}<div>
-    <a href={installed ? resolve("/app") : resolve("/mods")}>
+<section class="wrap stack doc-page">
+  <div>
+    <a href={target.kind === "installed" ? appHref(`mod/${encodeURIComponent(target.id)}`) : resolve("/mods")}>
       ← {installed ? "Back to app" : "All mods"}
     </a>
-  </div>{/if}
+  </div>
   {#if loading}
-    <p role="status" class="muted" class:wait={!!ontarget}>Loading mod details…</p>
+    <p role="status" class="muted">Loading mod details…</p>
   {:else if error}
-    <div class:wait={!!ontarget}><ErrorNote title="Could not load the mod" text={error} onretry={() => retry++} /></div>
-  {:else if ontarget && detail && manifest}
-    <div class="sheet">
-      {#if detail.source && detail.tag && detail.digest && manifest.images?.length}
-        <ImageCarousel name={manifest.name} thumbs
-          images={proxiedImageUrls(detail.source, detail.tag, manifest.id, detail.digest, manifest.images)} />
-      {:else if pictures.length}
-        <ImageCarousel name={manifest.name} thumbs images={pictures} />
-      {/if}
-      <div class="body">
-        <div class="about">
-          <ModFacts {manifest} source={detail.source} tag={detail.tag} stars={detail.stars} downloads={detail.downloads} attestations={detail.attestations} trust={detail.trust} local={detail.local} plain />
-          <p class="lead">{manifest.summary}</p>
-          {@render versionPicker()}
-          {#if detail.yanked !== undefined}<p class="note warn" role="alert">Yanked{detail.yanked ? `: ${detail.yanked}` : ""}</p>{/if}
-        </div>
-        {#if settings}<section><h3>What you can set</h3><p class="muted">{settings}</p></section>{/if}
-        {#if manifest.description}<section><h3>About</h3><p class="description">{manifest.description}</p></section>{/if}
-        {#if manifest.capabilities?.length}<section><h3>What it does on the goggles</h3>
-          <ul>{#each manifest.capabilities as capability}<li>{capability}</li>{/each}</ul></section>{/if}
-        <section>
-          <h3>Details</h3>
-          <dl>
-            <div><dt>Version</dt><dd>{detail.tag ?? manifest.version}</dd></div>
-            {#if manifest.schema === 3}
-              <div><dt>Works with</dt><dd>{Object.entries(manifest.platforms).map(([platform, range]) => `${platformName(platform)}, firmware ${range}`).join("; ")}; tinkerglass SDK {manifest.sdk}</dd></div>
-            {:else if manifest.firmware?.length}<div><dt>Works with</dt><dd>Firmware {manifest.firmware.join(", ")}</dd></div>{/if}
-            {#each relations as { title, text } (title)}<div><dt>{title}</dt><dd>{text}</dd></div>{/each}
-            {#if detail.source || homepage || issues || manifest.links?.companions?.length}<div><dt>Links</dt><dd class="links">
-              {#if detail.source}<a href={detail.source.url}>Source on {new URL(detail.source.url).hostname === "github.com" ? "GitHub" : new URL(detail.source.url).hostname}</a>{/if}
-              {#if issues}<a href={issues}>Report an issue</a>{/if}
-              {#if homepage}<a href={homepage}>Homepage</a>{/if}
-              {#each manifest.links?.companions ?? [] as { label, url }}{#if safeModLink(url)}<a href={safeModLink(url)}>{label}</a>{:else}<span>{label}</span>{/if}{/each}
-            </dd></div>{/if}
-            {#if manifest.authors?.length}<div><dt>Authors</dt><dd><AuthorLinks authors={manifest.authors} /></dd></div>{/if}
-            {#if manifest.license}<div><dt>License</dt><dd>{#if licenseUrl}<a href={licenseUrl}>{manifest.license}</a>{:else}{manifest.license}{/if}</dd></div>{/if}
-            <div><dt>Mod ID</dt><dd><code>{manifest.id}</code></dd></div>
-            {#if detail.digest}<div><dt>Archive SHA-256</dt><dd><code>{detail.digest}</code></dd></div>{/if}
-          </dl>
-          {@render completeManifest()}
-        </section>
-        {@render proofs()}
-      </div>
-    </div>
+    <ErrorNote title="Could not load the mod" text={error} onretry={() => retry++} />
   {:else if detail && manifest}
     <header class="card hero">
       {#if detail.source && detail.tag && detail.digest && manifest.images?.length}
@@ -320,26 +267,6 @@
 </section>
 
 <style>
-  .wait { padding: 24px; }
-  .sheet { line-height: 1.5; }
-  .body { display: grid; grid-template-columns: minmax(0, 1fr); gap: 22px; padding: 18px 24px 26px; }
-  .about { display: grid; gap: 10px; }
-  .sheet .lead { font-size: 17px; }
-  .sheet h3 { margin-bottom: 6px; font-weight: 700; letter-spacing: normal; line-height: 1.5; }
-  .sheet section > p { max-width: 72ch; line-height: 1.6; }
-  .sheet ul { max-width: 72ch; padding-left: 20px; color: var(--muted); }
-  .sheet li { margin: 4px 0; }
-  .sheet dl { gap: 0; font-size: 14.5px; }
-  .sheet dl div { display: flex; flex-wrap: wrap; gap: 2px 16px; padding: 8px 0; border-top: 1px solid var(--line); }
-  .sheet dt { flex: 0 0 130px; }
-  .sheet dd { flex: 1 1 220px; min-width: 0; }
-  .sheet .links { display: flex; flex-wrap: wrap; gap: 4px 16px; }
-  .sheet .manifest { padding-top: 8px; border-top: 1px solid var(--line); }
-  .sheet :global(.card) { padding: 0; border: 0; box-shadow: none; background: none; }
-  .page {
-    max-width: 880px;
-    padding-block: 32px 40px;
-  }
   .hero,
   .section {
     grid-template-columns: minmax(0, 1fr);

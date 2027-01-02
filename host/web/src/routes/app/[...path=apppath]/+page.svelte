@@ -21,6 +21,7 @@
   import ErrorNote from "#web/components/ErrorNote.svelte";
   import { WRITE_UNKNOWN } from "#web/app.svelte.ts";
   import { desktopBridge } from "#web/desktop.ts";
+  import { APP_ROUTE } from "#web/app-route.ts";
   import { isIos } from "#web/ios.ts";
 
   onMount(() => {
@@ -61,7 +62,7 @@
   };
   // before the first render, which would open the Mods page once more; afterNavigate: a link to the page that is open
   if (!demo) toOverview();
-  afterNavigate((nav) => { if (!isDemo(nav.to?.url) && nav.to?.route.id === "/app") toOverview(); });
+  afterNavigate((nav) => { if (!isDemo(nav.to?.url) && nav.to?.route.id === APP_ROUTE) toOverview(); });
 </script>
 
 <svelte:head><title>tinkerglass — app</title></svelte:head>

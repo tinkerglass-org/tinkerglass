@@ -1,6 +1,7 @@
 <script lang="ts">
   // Memory (RAM) and per-partition storage of the goggles, compact, with tinkerglass' share as a
   // part of its own; read-only (/proc/meminfo, df, du), by the overview.
+  import SettingRow from "./SettingRow.svelte";
   import { formatKb, sdCard, storagePurpose, type SystemInfo } from "#core/sysinfo.ts";
 
   let { info }: { info: SystemInfo | null } = $props();
@@ -38,18 +39,18 @@
 {/snippet}
 
 {#if rows.length}
-  <div class="setting sys">
-    <h3>Memory and storage</h3>
-    {#each rows.filter((r) => r.main) as r (r.label)}{@render meter(r)}{/each}
-    {#if rows.some((r) => !r.main)}<details><summary>The goggles' other storage</summary>
-      <div class="rest">{#each rows.filter((r) => !r.main) as r (r.label)}{@render meter(r)}{/each}</div></details>{/if}
-  </div>
+  <SettingRow title="Memory and storage" stacked>
+    <div class="sys">
+      {#each rows.filter((r) => r.main) as r (r.label)}{@render meter(r)}{/each}
+      {#if rows.some((r) => !r.main)}<details><summary>The goggles' other storage</summary>
+        <div class="rest">{#each rows.filter((r) => !r.main) as r (r.label)}{@render meter(r)}{/each}</div></details>{/if}
+    </div>
+  </SettingRow>
 {/if}
 
 <style>
   .sys { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; }
   .rest { display: grid; gap: 16px; padding-top: 10px; }
-  h3 { margin-bottom: -4px; }
   .head { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0 12px; font-size: 14.5px; font-variant-numeric: tabular-nums; }
   .name { font-weight: 620; }
   summary { color: var(--muted); font-size: 13.5px; }

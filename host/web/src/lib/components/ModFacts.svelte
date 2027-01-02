@@ -32,7 +32,7 @@
   <ModStats {stars} {downloads} {attestations} {trust} {plain} />
   {#each platforms ? releasePlatforms(manifest) : [] as id (id)}<span class="fact"><Icon name="chip" size={14} /> {platformShortName(id)}</span>{/each}
   {#if sourceUrl}<a class="fact link" href={source && tag ? modReleaseUrl(source, tag) : sourceUrl}
-    target={github ? "_blank" : undefined} rel={github ? "noopener noreferrer" : undefined}>{#if github}<Icon name="github" size={14} />{/if} {github ? "GitHub" : "Source"} ↗</a>{/if}
+    target={github ? "_blank" : undefined} rel={github ? "noopener noreferrer" : undefined}>{#if github}<Icon name="github" size={14} />{/if} {github ? "GitHub" : "Source"}</a>{/if}
   {#if local}<span class="fact" title="Installed from a local build">Local</span>{/if}
   {#if maturity !== "stable"}<span class="fact warn"><Icon name="flag" size={14} /> {maturityLabel(maturity)}</span>{/if}
   {#if trust && !isTrusted(trust)}<span class="fact bad" title={trustReason(trust, attestations)}>{plain ? "Not from a maintainer" : "Untrusted"}</span>{/if}

@@ -13,7 +13,7 @@
   import ImageCarousel from "./ImageCarousel.svelte";
   import VersionSelect from "./VersionSelect.svelte";
 
-  let { id, manifest, iconSource, version, source, tag, versions = [], versionValue = "", onversion, repositories = [], repository = "", onrepository, stars = null, downloads = null, attestations = null, trust, origin, replaces, places = 1, yanked, local = false, on = false, outcome, note, disabled = false, locked = false, builtIn = false, onselect, onopen, detailHref, ondetails, children, platforms = [], platform = "", onplatform, platformBadges = false, images }: {
+  let { id, manifest, iconSource, version, source, tag, versions = [], versionValue = "", onversion, repositories = [], repository = "", onrepository, stars = null, downloads = null, attestations = null, trust, origin, replaces, yanked, local = false, on = false, outcome, note, disabled = false, locked = false, builtIn = false, onselect, onopen, detailHref, children, platforms = [], platform = "", onplatform, platformBadges = false, images }: {
     iconSource?: IconSource | null;
     /** screenshot URLs: a catalogue card, with a picture on top */
     images?: string[];
@@ -41,8 +41,6 @@
     origin?: string;
     /** the owner of the repository of an installed mod with this ID that installing this replaces */
     replaces?: string;
-    /** how many repositories offer it, on a card of the installer */
-    places?: number;
     yanked?: string;
     local?: boolean;
     /** the switch: the mod is on the goggles after Apply */
@@ -60,21 +58,19 @@
     /** shows the installed mod's page */
     onopen?: () => void;
     detailHref?: string;
-    /** a plain click on the name shows the details in a dialog; a new tab or window opens `detailHref` */
-    ondetails?: () => void;
     children?: Snippet;
   } = $props();
 
   const uid = $props.id();
   const name = $derived(manifest?.name ?? id);
   const authors = $derived(manifest ? authorNames(manifest).join(", ") : "");
-  const byline = $derived([version, authors && `by ${authors}`, places > 1 && `in ${places} places`].filter(Boolean).join(" · "));
+  const byline = $derived([version, authors && `by ${authors}`].filter(Boolean).join(" · "));
 </script>
 
 <article class="available {outcome?.tone ?? ""}" class:pictured={!!images} class:chosen={!!onselect}>
   {#if images}
     <div class="picture">
-      <ImageCarousel {images} {name} controls={!onselect} onopen={ondetails}>
+      <ImageCarousel {images} {name} controls={!onselect} href={detailHref}>
         {#snippet icon()}
           {#if images.length}<Icon name="puzzle" size={56} />
           {:else}<ModIcon {manifest} source={iconSource} size={56} />{/if}
@@ -87,11 +83,7 @@
   <div class="top">
     {#if !images || images.length}<span class="mod-icon"><ModIcon {manifest} source={iconSource} /></span>{/if}
     <div class="heading">
-      <h3>{#if detailHref}<a href={detailHref} onclick={(e) => {
-        if (!ondetails || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
-        e.preventDefault();
-        ondetails();
-      }}>{name}</a>{:else}{name}{/if}</h3>
+      <h3>{#if detailHref}<a href={detailHref}>{name}</a>{:else}{name}{/if}</h3>
       {#if onselect}{#if byline}<p class="byline short" title={byline}>{byline}</p>{/if}
       {:else if manifest?.authors?.length}<p class="byline">by <AuthorLinks authors={manifest.authors} /></p>{/if}
       {#if origin}<p class="origin" class:untrusted={!!trust && !isTrusted(trust)}>from {#if source}<a href={source.url} title={source.url}
