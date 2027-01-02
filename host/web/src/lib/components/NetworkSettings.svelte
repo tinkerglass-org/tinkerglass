@@ -97,14 +97,15 @@
   };
 </script>
 
-<div class="card">
-  <div class="stack tight">
-    <h3>Network</h3>
-    <p class="muted small">
-      The goggles' own Wi-Fi hotspot, or a Wi-Fi network they join, and the name they answer to (mDNS).
-      Setting changes apply and save to the goggles at once; the switches work as More → Network does on the goggles.
-    </p>
-  </div>
+<div class="card net">
+  <header>
+    <h2>Network</h2>
+    <p class="muted">The goggles' hotspot, Wi-Fi and mDNS name</p>
+  </header>
+  <p class="muted small">
+    The goggles host a Wi-Fi hotspot or join a Wi-Fi network, and answer to a name (mDNS).
+    Setting changes apply and save to the goggles at once; the switches work as More → Network does on the goggles.
+  </p>
 
   <div class="facts" aria-live="polite">
     <div><span class="k">Wi-Fi</span><span class="v"><span class="pill {reading.tone}">{reading.text}</span>
@@ -163,6 +164,11 @@
 </div>
 
 <style>
+  .net { padding: 22px 24px 20px; }
+  .net header h2 { font-size: 24px; font-weight: 730; line-height: 1.2; letter-spacing: -0.02em; }
+  .net header p { margin-top: 4px; font-size: 14px; }
+  .net header { padding-bottom: 18px; border-bottom: 1px solid var(--line-strong); }
+  @media (max-width: 760px) { .net { padding: 18px 16px 16px; } }
   .tight { gap: 4px; }
   .fields { gap: 14px; }
   .field { display: grid; gap: 4px; max-width: 460px; }

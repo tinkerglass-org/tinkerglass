@@ -17,6 +17,8 @@ Newest first.
 
 ### Changed
 
+- The web app's More tab in My goggles is split into System (restart, reboot and power off, clock, uninstall), Network,
+  Developer and Info (memory and storage, Diagnostics).
 - The website has a new start page with the marketplace on it, and one top bar on every page: My goggles and Mods stay in
   place whether goggles are connected or not. The theme switch moved to the footer.
 - Every install is permanent, for users and developers alike: temporary installs into RAM are gone.

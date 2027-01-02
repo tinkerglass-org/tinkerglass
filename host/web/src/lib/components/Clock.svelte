@@ -30,5 +30,5 @@
           {c.zoneMin === wholeHours(zone) ? "The goggles keep whole hours only." : "A sync sets the zone too."}</p>
       {/if}
     </div>
-    <button onclick={app.syncClock} disabled={!!app.busy || app.lost || !app.g}><Icon name="clock" size={16} /> Sync clock</button>
+    <button onclick={app.syncClock} disabled={!!app.busy || app.lost || !app.g}><Icon name="clock" size={16} /> Sync</button>
 </div>

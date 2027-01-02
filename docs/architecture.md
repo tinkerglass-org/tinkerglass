@@ -690,7 +690,7 @@ operation runs, the web app connects again in the default order — the link onc
 its own server — and keeps whichever answers; without ADB it keeps looking for the link (the mods
 restarting). Reconnect does the same. One case skips the link: a session this page stopped took
 its link server with it, so there is nothing to Hello at; the page goes straight to ADB, which
-reads the stopped state (and the Logs and More tabs keep working). An operation that runs (install, start, stop) reconnects
+reads the stopped state (and the Logs, System, Developer and Info tabs keep working). An operation that runs (install, start, stop) reconnects
 itself in both the web app and `tg`: it tries the USB link three times, then falls back to ADB.
 Goggles 3 that stay enforcing (the host's server could not switch SELinux, below) are refused at
 once with the reason, and nothing retries.
@@ -1089,7 +1089,7 @@ One primary action per screen ([routes/app](../host/web/src/routes/app/+page.sve
    locked until the check, finalize and arming are done — and looks locked; pressing a locked
    control flashes that box (and the progress card of a restart).
 4. **Overview.** Status and chips (connection, firmware, version, power-on start), Stop or Start
-   (Restart is under More), then **Start automatically at power-on**: the switch arms or disarms boot start
+   (Restart is under System), then **Start automatically at power-on**: the switch arms or disarms boot start
    (`setBootStart`: the `/cache` trigger and state, no restart), with the rules when it steps
    aside by itself ([bootstart.ts](../host/core/src/bootstart.ts), the same text `tg boot on`
    prints), the last boot and the failed-start counter. Tabs: Mods (settings, uploads), Logs

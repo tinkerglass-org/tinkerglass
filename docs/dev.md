@@ -206,7 +206,7 @@ platform requirements. PC Display's bridge and hub integration tests require Lin
   it, where Connect and Install install it too. Without goggles, `/app/?demo=<screen>` on the dev server shows
   each screen with made-up state (`install`, `upload`, `writing`, `settle`, `health`, `final`, `overview`,
   `boot-on`, `boot-paused`, `crash`, `update`, `error`, `fwdialog`, `devicedialog`, `connecting`,
-  `needclick`, `nonechosen`, `disconnected`). Append `-untested` for the firmware warning, `-oldfw` for the note on an older supported one, `#logs`/`#more`
+  `needclick`, `nonechosen`, `disconnected`). Append `-untested` for the firmware warning, `-oldfw` for the note on an older supported one, `#logs`/`#system`/`#network`/`#developer`/`#info`
   for these parts of My goggles.
 - Someone's PR, no checkout: `tg dev push --pr=<n> --no-boot-start` installs its bundle; a
   restart brings back the stock goggles. Installing the release again and `tg boot on` bring back

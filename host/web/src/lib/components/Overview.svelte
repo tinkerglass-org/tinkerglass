@@ -8,6 +8,8 @@
   import ApplyWithout from "./ApplyWithout.svelte";
   import BootStart from "./BootStart.svelte";
   import Developer from "./Developer.svelte";
+  import Power from "./Power.svelte";
+  import SectionTitle from "./SectionTitle.svelte";
   import Icon from "./Icon.svelte";
   import ModIcon from "./ModIcon.svelte";
   import Logs from "./Logs.svelte";
@@ -49,7 +51,7 @@
         app.bundle?.meta.mods.find((b) => b.manifest.id === m.id)?.manifest,
     })).sort((a, b) => (a.manifest?.name ?? a.id).localeCompare(b.manifest?.name ?? b.id)),
   );
-  // #logs, #more and #mod-<ID> open that entry (links, screenshots)
+  // #logs, #system, #network, #developer, #info and #mod-<ID> open that entry (links, screenshots); #more is the old name of System
   const hash = typeof location !== "undefined" ? location.hash.slice(1) : "";
   let selectedId = $state<string | null>(hash.startsWith("mod-") ? hash.slice(4) : null);
   let dirtyMods = $state<Record<string, boolean>>({});
@@ -57,8 +59,14 @@
     if (!installedMods.length) { selectedId = null; return; }
     if (!selectedId || !installedMods.some((m) => m.id === selectedId)) selectedId = installedMods[0].id;
   });
-  let view = $state<"mods" | "logs" | "more">(hash === "logs" || hash === "more" ? hash : "mods");
-  const PLACES = [["logs", "log", "Logs"], ["more", "more", "More"]] as const;
+  type View = "mods" | "logs" | "system" | "network" | "developer" | "info";
+  const PLACE_IDS: View[] = ["info", "logs", "system", "network", "developer"];
+  let view = $state<View>(hash === "more" ? "system" : PLACE_IDS.includes(hash as View) ? hash as View : "mods");
+  const hasNetwork = $derived(!!s?.mods?.some((m) => m.id === NETWORK_ID));
+  const PLACES = $derived(([
+    ["info", "info", "Info"], ["logs", "log", "Logs"], ["system", "chip", "System"], ["network", "wifi", "Network"], ["developer", "terminal", "Developer"],
+  ] as const).filter(([entry]) => entry !== "network" || hasNetwork));
+  $effect(() => { if (view === "network" && !hasNetwork) view = "system"; });
   let confirmRemove = $state(false);
   // Restart is below the mods' list, on a phone a screen away from its progress
   let opBox = $state<HTMLElement>();
@@ -90,7 +98,7 @@
   const dismissedKey = "tg.crash.dismissed";
   let dismissed = $state((() => { try { return localStorage.getItem(dismissedKey); } catch { return null; } })());
   const dismissCrash = () => { dismissed = s?.last_crash ?? null; try { localStorage.setItem(dismissedKey, dismissed ?? ""); } catch { /* private window */ } };
-  // memory and storage (More), the SD card's free space (here); read again with every status
+  // memory and storage (Info), the SD card's free space (here); read again with every status
   let info = $state<SystemInfo | null>(null);
   $effect(() => {
     void app.status;
@@ -249,12 +257,12 @@
         {#if installedMods.length}<hr />{/if}
         {#each PLACES as [entry, icon, label] (entry)}
           <button type="button" aria-current={view === entry || undefined} onclick={() => (view = entry)}>
-            <Icon name={icon} size={18} stroke={icon === "more" ? 3 : 2} /><span class="mod-name">{label}</span></button>
+            <Icon name={icon} size={18} /><span class="mod-name">{label}</span></button>
         {/each}
       </nav>
     </div>
     <div class="mods-detail">
-      <!-- the settings stay mounted behind Logs and More: what is not saved yet stays -->
+      <!-- the settings stay mounted behind the other tabs: what is not saved yet stays -->
       {#each installedMods as m (m.id)}
         {@const active = view === "mods" && m.id === selectedId}
         <div class="mods-pane" class:hidden={!active}>
@@ -264,32 +272,26 @@
       {/each}
       {#if view === "logs"}
         <Logs />
-      {:else if view === "more"}
-        <section class="card more-card" aria-labelledby="more-title">
-          <header><h2 id="more-title">More</h2><p class="muted">For the whole of tinkerglass, not one mod</p></header>
+      {:else if view === "system"}
+        <section class="card tab-card" aria-labelledby="tab-title">
+          <header><h2 id="tab-title">System</h2><p class="muted">For the whole of tinkerglass, not one mod</p></header>
+          <SectionTitle>tinkerglass</SectionTitle>
           <div class="setting">
-            <div class="text"><h3>Restart tinkerglass</h3>
-              <p>Use it if a mod misbehaves. Applying changes already restarts it for you. The goggles' screen goes dark for a moment.</p></div>
-            <button onclick={app.restart} disabled={!!app.busy || phase === "stopped" || phase === "lost"}><Icon name="refresh" size={16} /> Restart tinkerglass</button>
+            <div class="text"><h3>Session</h3>
+              <p>Stop or start tinkerglass, or restart it if a mod misbehaves. Applying changes already restarts it for you. The goggles' screen goes dark for a moment.</p></div>
+            <div class="row">
+              <button onclick={app.restart} disabled={!!app.busy || phase === "stopped" || phase === "lost"}><Icon name="refresh" size={16} /> Restart</button>
+              {#if phase === "stopped"}
+                <button onclick={app.start} disabled={!!app.busy}><Icon name="play" size={16} /> Start</button>
+              {:else}
+                <button onclick={app.stop} disabled={!!app.busy || phase === "lost"}><Icon name="stop" size={16} /> Stop</button>
+              {/if}
+            </div>
           </div>
-          <Clock />
-          {#if s?.mods?.some((m) => m.id === NETWORK_ID)}<NetworkSettings />{/if}
-          <SystemStats {info} />
           <div class="setting">
-            <div class="text"><h3>Diagnostics</h3>
-              <p>Collects logs and looks for other mod tools, to find out why something doesn't work. It changes nothing on the goggles.</p></div>
-            <a class="btn" href={resolve("/app/diagnostics")}><Icon name="stethoscope" size={16} /> Open Diagnostics</a>
-          </div>
-          <div class="setting">
-            <div class="text"><h3 id="dev-title">Developer mode</h3>
-              <p>Tools for people who make mods: a root terminal, the goggles' screen with remote buttons, raw status, and early mods.</p></div>
-            <span class="switch"><input type="checkbox" role="switch" aria-labelledby="dev-title" checked={app.devMode} disabled={!!app.busy} onchange={(e) => app.setDevMode(e.currentTarget.checked)} /></span>
-          </div>
-          {#if app.devMode}<Developer />{/if}
-          <div class="setting">
-            <div class="text"><h3>Uninstall tinkerglass</h3>
+            <div class="text"><h3>Uninstall</h3>
               <p>Removes it with all its mods and brings back the goggles' normal menu.</p></div>
-            {#if !confirmRemove}<button class="danger" onclick={() => (confirmRemove = true)} disabled={!!app.busy}>Uninstall…</button>{/if}
+            {#if !confirmRemove}<button class="danger" onclick={() => (confirmRemove = true)} disabled={!!app.busy}><Icon name="trash" size={16} /> Uninstall…</button>{/if}
           </div>
           {#if confirmRemove}
             <div class="note bad" role="alert">
@@ -301,6 +303,46 @@
               </div>
             </div>
           {/if}
+          <SectionTitle>Goggles</SectionTitle>
+          <Power />
+          <Clock />
+        </section>
+      {:else if view === "network"}
+        <NetworkSettings />
+      {:else if view === "developer"}
+        <section class="card tab-card" aria-labelledby="tab-title">
+          <header class="with-action">
+            <div><h2 id="tab-title">Developer</h2><p class="muted">Tools for people who make mods: a root terminal, the goggles' screen with remote buttons, raw status, and early mods</p></div>
+            {#if app.devMode}<button type="button" class="ghost" onclick={() => app.setDevMode(false)} disabled={!!app.busy}>Disable developer mode</button>{/if}
+          </header>
+          {#if app.devMode}<Developer />
+          {:else}
+            <div class="note bad dev-warn" role="alert">
+              <Icon name="alert" />
+              <strong>Developer mode can damage the goggles.</strong>
+              <span>It is for people who make mods, and it switches on tools that can do harm:</span>
+              <ul>
+                <li>The <strong>root terminal</strong> runs every command as root. A wrong command can brick the goggles for good, with no known way to repair them.</li>
+                <li><strong>Early mods</strong> are unfinished and unreviewed. They can crash tinkerglass or hang the goggles.</li>
+                <li><strong>Downgrades</strong> install an older tinkerglass than the one on the goggles.</li>
+                <li>On untested firmware, ADB can try <strong>DJI commands</strong> whose effect is unknown.</li>
+              </ul>
+              <span>Enable it only if you know what each of these does.</span>
+              <div><button class="danger" onclick={() => app.setDevMode(true)} disabled={!!app.busy}>Enable developer mode</button></div>
+            </div>
+          {/if}
+        </section>
+      {:else if view === "info"}
+        <section class="card tab-card" aria-labelledby="tab-title">
+          <header><h2 id="tab-title">Info</h2><p class="muted">What the goggles are doing, and what to check when something doesn't work</p></header>
+          {#if info}<SectionTitle>Memory and storage</SectionTitle>{/if}
+          <SystemStats {info} />
+          <SectionTitle>Diagnostics</SectionTitle>
+          <div class="setting">
+            <div class="text">
+              <p>Collects logs and looks for other mod tools, to find out why something doesn't work. It changes nothing on the goggles.</p></div>
+            <a class="btn" href={resolve("/app/diagnostics")}><Icon name="stethoscope" size={16} /> Open Diagnostics</a>
+          </div>
         </section>
       {:else if !installedMods.length}
         <div class="card empty">
@@ -349,19 +391,25 @@
   .phone-nav button[aria-current] { background: var(--accent-soft); color: var(--accent); }
   .mods-detail { min-width: 0; }
   .mods-pane.hidden { display: none; }
-  .more-card { gap: 0; padding: 22px 24px 10px; }
-  .more-card header { padding-bottom: 18px; }
-  .more-card header h2 { font-size: 24px; font-weight: 730; line-height: 1.2; letter-spacing: -0.02em; }
-  .more-card header p { margin-top: 4px; font-size: 14px; }
-  .more-card > :global(.setting) { padding: 20px 0; }
-  .more-card > header + .setting { border-top-color: var(--line-strong); }
-  .more-card :global(.setting h3) { font-size: 16px; font-weight: 700; }
-  .more-card > .note { margin-bottom: 20px; }
+  .tab-card { gap: 0; padding: 22px 24px 10px; }
+  .tab-card header { padding-bottom: 18px; }
+  .tab-card header h2 { font-size: 24px; font-weight: 730; line-height: 1.2; letter-spacing: -0.02em; }
+  .tab-card header p { margin-top: 4px; font-size: 14px; }
+  .tab-card header.with-action { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px 24px; }
+  .tab-card header.with-action > div { min-width: 0; }
+  .tab-card header.with-action > button { flex: none; }
+  .dev-warn ul { margin: 4px 0; padding-left: 20px; display: grid; gap: 4px; }
+  .tab-card > :global(.setting) { padding: 20px 0; }
+  .tab-card > header + .setting { border-top-color: var(--line-strong); }
+  .tab-card :global(.setting h3) { font-size: 16px; font-weight: 700; }
+  .tab-card > :global(.note) { margin-bottom: 20px; }
+  .tab-card > :global(.section-title) { margin-top: 28px; padding-bottom: 10px; }
+  .tab-card > :global(.section-title:first-of-type) { margin-top: 0; }
   @media (max-width: 760px) {
     .mods-layout { grid-template-columns: minmax(0, 1fr); gap: 14px; }
     .rail { display: none; }
-    .phone-nav { display: flex; align-items: center; gap: 4px; }
-    .more-card { padding: 18px 16px 6px; }
+    .phone-nav { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+    .tab-card { padding: 18px 16px 6px; }
   }
   .empty { justify-items: center; text-align: center; padding: 32px; }
   .empty .ico { display: inline-grid; place-items: center; width: 48px; height: 48px; border-radius: 14px; background: var(--surface-2); color: var(--muted); }
