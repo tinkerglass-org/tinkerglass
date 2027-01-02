@@ -32,6 +32,10 @@ int tgd_load_current(idx_t *x, char *err, int errlen);
 int tgd_current_dir(char *out, int n);
 /* The installed version's directory as a real path; -1 when nothing is installed. */
 int tgd_version_path(char *out, size_t n);
+/* 1 when an install in the older flat layout (or a part of it) is on these goggles. */
+int tgd_flat_install(void);
+/* 1 for a file of that layout in /vendor (`dir`): tg_*, or the .tg_<hex> a cut-off write left. */
+int tgd_flat_file(const char *dir, const char *name);
 /* 0.4.0 and earlier could run a temporary install in a tmpfs over the vendor root. It lasts until
  * the goggles restart, and a change made in it is lost with it. Can go once nobody updates from
  * those versions. */
@@ -86,6 +90,7 @@ void cores_finish(tgd_cores *s);  /* wait, kill what is left, run the IMU stoppe
 int cores_is_core(const char *base);  /* a core process' binary name (not an app of the menu) */
 
 int cmd_session(int boot, int detach, int handover);
+int cmd_check(void);
 /* selinux.c: clear the kernel's enforce flag (`tgd boot`, the host's server over ADB); `who` names
  * the caller in the log (component and prefix). 0 when the write was done, -1 (logged) when no known address matched. */
 int selinux_permissive(const char *comp, const char *who);

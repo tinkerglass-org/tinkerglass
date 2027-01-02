@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { installedNetwork, networkChanges, networkJson, networkText } from "../src/network.ts";
-import { DEFAULTS } from "../../../mods/network/web/settings.ts";
+import { installedNetwork, missingNetwork, networkChanges, networkJson, networkText } from "../src/network.ts";
+import { ConfigRefused } from "../src/config-cmd.ts";
+import { Code, LinkError } from "../../core/src/link.ts";
+import { DEFAULTS } from "../../core/src/network-settings.ts";
 import { main } from "../src/cli.ts";
 
 const flags = (o: Record<string, string>) => o;
@@ -30,8 +32,9 @@ test("tg network turns flags into checked settings", () => {
   assert.throws(() => networkChanges(flags({ mode: "ap" })), /--mode must be hotspot or join/);
   assert.throws(() => networkChanges(flags({ psk: "short" })), /--psk must be empty .* or 8 to 63/);
   assert.throws(() => networkChanges(flags({ ssid: "a".repeat(33) })), /--ssid must be 1 to 32 bytes/);
-  assert.throws(() => networkChanges(flags({ channel: "14" })), /--channel must be 1 to 13/);
-  assert.throws(() => networkChanges(flags({ channel: "36" })), /--channel must be 1 to 13/);
+  assert.throws(() => networkChanges(flags({ channel: "14" })), /--channel must be auto, or 1 to 13/);
+  assert.throws(() => networkChanges(flags({ channel: "36" })), /--channel must be auto, or 1 to 13/);
+  assert.deepEqual(networkChanges(flags({ channel: "auto" })), { channel: "auto" });
   assert.deepEqual(networkChanges(flags({ channel_5g: "36", band: "5low", country: "DE" })), { hotspot_5g: true, channel_5g: "36", band: "5low", country: "DE" });
   assert.deepEqual(networkChanges(flags({channel_5g: "off"})), {hotspot_5g: false});
   assert.throws(() => networkChanges(flags({ channel_5g: "52" })), /--channel_5g must be 36, 40, 44, 48/);
@@ -54,17 +57,18 @@ test("the password is shown only when asked for", () => {
 });
 
 test("the join band and default hotspot country show", () => {
-  const n = { ...DEFAULTS, mode: "hotspot" as const, channel_5g: "36", band: "5low" as const };
+  const n = { ...DEFAULTS, mode: "hotspot" as const, hotspot_5g: true, channel_5g: "36", band: "5low" as const };
   const text = networkText(n, false);
   assert.match(text, /channel: {3}36 \(5 GHz, --channel_5g, hotspot only\)/);
   assert.match(text, /band: {6}5low: 5 GHz channels 36 to 48 only/);
   assert.match(text, /country: +US \(5 GHz hotspot/);
   assert.doesNotMatch(networkText({ ...n, country: "US" }, false), /warning/);
-  assert.match(networkText({ ...n, hotspot_5g: false }, false), /channel: {3}6 \(2\.4 GHz, --channel, hotspot only\)/);
+  assert.match(networkText({ ...n, hotspot_5g: false }, false), /channel: {3}auto \(2\.4 GHz, --channel, hotspot only\)/);
+  assert.match(networkText({ ...n, hotspot_5g: false, channel: 6 }, false), /channel: {3}6 \(2\.4 GHz, --channel, hotspot only\)/);
   assert.doesNotMatch(networkText({ ...n, country: "US", band: "24" }, false), /refuses/);
 });
 
-test("tg network refuses unknown and incomplete options without repeating a password, and goggles without the network mod", async () => {
+test("tg network refuses unknown and incomplete options without repeating a password, and goggles without core.network", async () => {
   for (const [argv, why] of [
     [["--password=sentinel-passphrase"], /unknown option '--password'/],
     [["--password=prefix'sentinel-passphrase"], /unknown option '--password'/],
@@ -77,7 +81,16 @@ test("tg network refuses unknown and incomplete options without repeating a pass
     assert.match(said.join("\n"), why);
     assert.doesNotMatch(said.join("\n"), /sentinel-passphrase/, argv.join(" "));
   }
-  assert.throws(() => installedNetwork({}), /no network mod/);
+  assert.throws(() => installedNetwork({}), /no Network module/);
   assert.equal(installedNetwork({ mode: "hotspot" }).mode, "hotspot");
 });
 
+
+test("goggles without core.network get one explanation, from either way they say so", () => {
+  const fromLink = missingNetwork(new LinkError("core.network has no settings in the installed version", Code.NOT_FOUND));
+  const fromSchema = missingNetwork(new ConfigRefused("core.network", [{ key: "mode", value: "join", reason: "is not a setting: core.network has none" }]));
+  for (const e of [fromLink, fromSchema]) assert.match(String(e?.message), /no Network module \(core\.network\).*Goggles 3.*replaces the Network mod/);
+  assert.throws(() => installedNetwork({}), /no Network module/);
+  assert.equal(missingNetwork(new LinkError("timed out", Code.NOT_FOUND)), null);
+  assert.equal(missingNetwork(new ConfigRefused("core.network", [{ key: "x", reason: "is not a setting of core.network (settings: mode)" }])), null);
+});

@@ -61,7 +61,8 @@ class DiagnosticsState {
   readonly supportsFilePicker = getSavePicker() !== null;
   private scanUsb = $state.raw<USBDevice | null>(null);
   get cleanupNotice() {
-    return app.cleanupNoticeFor(app.usb ?? this.scanUsb);
+    if (app.dev || (app.g && !app.g.link.lost)) return app.cleanupNotice;
+    return app.cleanupNoticeFor(this.scanUsb);
   }
 
   private platformHint: string | undefined;
@@ -88,7 +89,7 @@ class DiagnosticsState {
   }
 
   private async runWithDevice(dev: Device, owned: WebAdbDevice | null) {
-    this.scanUsb = owned?.usb ?? null;
+    this.scanUsb = owned?.usb ?? app.usb;
     let writable: SaveWritable | null = null;
     const handle = this.pendingHandle;
     try {
@@ -152,7 +153,6 @@ class DiagnosticsState {
     this.claimError = null;
     this.needClick = false;
     this.result = null;
-    this.scanUsb = null;
     this.savedFileName = null;
     this.removed = this.removeFailed = false;
     this.pendingHandle = null;

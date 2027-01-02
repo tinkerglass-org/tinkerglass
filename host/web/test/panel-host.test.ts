@@ -314,7 +314,7 @@ function captureSource(calls: string[], produce?: (enqueue: (frame: VideoFrame) 
 }
 
 // a transferable stand-in for a VideoFrame
-const fakeFrame = (closed: number[], n: number) => Object.assign(new ArrayBuffer(8), { close: () => { closed.push(n); } }) as unknown as VideoFrame;
+const fakeFrame = (closed: number[], n: number) => Object.assign(new ArrayBuffer(8), { close: () => { closed.push(n); }, clone: () => fakeFrame([], n) }) as unknown as VideoFrame;
 const settle = (ms = 20) => new Promise((resolve) => setTimeout(resolve, ms));
 const start = (id = 1) => ({ fps: 60, width: 1920, height: 1080, capture: id });
 
@@ -385,6 +385,78 @@ test("a panel that does not acknowledge frames gets a bounded number of them", a
     await settle();
     assert.equal(f.events.length, 5);
     assert.deepEqual(closed, [4, 5, 7]);
+  } finally { await f.host.close(); f.port.close(); }
+});
+
+test("after the panel asks for bitmaps, frames go as bitmaps with their timestamps", async () => {
+  const closed: number[] = [];
+  let send!: (frame: VideoFrame) => void;
+  const made: unknown[] = [];
+  const original = globalThis.createImageBitmap;
+  globalThis.createImageBitmap = (async (frame: VideoFrame) => { const bitmap = new ArrayBuffer(8); made.push(frame); return bitmap; }) as unknown as typeof createImageBitmap;
+  const f = fixture(undefined, undefined, undefined, false, undefined, async () => captureSource([], (enqueue) => { send = enqueue; }));
+  try {
+    assert.equal((await f.request("capture.start", start(3))).ok, true);
+    send(fakeFrame(closed, 0));
+    await settle();
+    // a request for another capture changes nothing
+    f.port.postMessage({ version: 1, event: "capture.bitmap", capture: 9 });
+    await settle();
+    assert.equal(made.length, 0);
+    // a still screen gives no second frame: the refused one goes again, once
+    const before = f.events.length;
+    f.port.postMessage({ version: 1, event: "capture.bitmap", capture: 3 });
+    f.port.postMessage({ version: 1, event: "capture.bitmap", capture: 3 });
+    await settle();
+    assert.equal(f.events.length, before + 1);
+    assert.ok(f.events.at(-1)!.frame instanceof ArrayBuffer);
+    made.length = 0;
+    send(Object.assign(fakeFrame(closed, 1), { timestamp: 42, duration: null }));
+    await settle();
+    assert.equal(made.length, 1);
+    assert.deepEqual(closed, [1]);
+    const last = f.events.at(-1)!;
+    assert.deepEqual([last.event, last.capture, last.timestamp, last.duration], ["capture.frame", 3, 42, null]);
+    assert.ok(last.frame instanceof ArrayBuffer);
+  } finally { globalThis.createImageBitmap = original; await f.host.close(); f.port.close(); }
+});
+
+test("a bitmap request gives back the refused frame's place only", async () => {
+  let send!: (frame: VideoFrame) => void;
+  const original = globalThis.createImageBitmap;
+  globalThis.createImageBitmap = (async () => new ArrayBuffer(8)) as unknown as typeof createImageBitmap;
+  const f = fixture(undefined, undefined, undefined, false, undefined, async () => captureSource([], (enqueue) => { send = enqueue; }));
+  const frames = () => f.events.filter((e) => e.event === "capture.frame").length;
+  try {
+    assert.equal((await f.request("capture.start", start(3))).ok, true);
+    for (let i = 0; i < 2; i++) { send(fakeFrame([], i)); await settle(); }
+    f.port.postMessage({ version: 1, event: "capture.bitmap", capture: 3 });
+    await settle();
+    for (let i = 0; i < 2; i++) { send(Object.assign(fakeFrame([], i), { timestamp: i, duration: null })); await settle(); }
+    // the second refusal arrives after bitmaps were sent: they still count
+    f.port.postMessage({ version: 1, event: "capture.bitmap", capture: 3 });
+    await settle();
+    const before = frames();
+    for (let i = 0; i < 6; i++) { send(Object.assign(fakeFrame([], i), { timestamp: i, duration: null })); await settle(); }
+    assert.equal(frames() - before, 1);
+  } finally { globalThis.createImageBitmap = original; await f.host.close(); f.port.close(); }
+});
+
+test("a panel that takes the frames as they are gets no copies", async () => {
+  let send!: (frame: VideoFrame) => void;
+  let copies = 0, open = 0;
+  const frame = () => Object.assign(fakeFrame([], 0), { clone: () => { copies++; open++; return Object.assign(fakeFrame([], 0), { close: () => { open--; } }); } });
+  const f = fixture(undefined, undefined, undefined, false, undefined, async () => captureSource([], (enqueue) => { send = enqueue; }));
+  try {
+    assert.equal((await f.request("capture.start", start(3))).ok, true);
+    send(frame());
+    await settle();
+    assert.deepEqual([copies, open], [1, 1]);
+    f.port.postMessage({ version: 1, event: "capture.received", capture: 3 });
+    await settle();
+    send(frame());
+    await settle();
+    assert.deepEqual([copies, open], [1, 0]);
   } finally { await f.host.close(); f.port.close(); }
 });
 

@@ -5,7 +5,7 @@ import { test } from "node:test";
 import { device, firmwareFromBuild, firmwareInfo } from "../../core/src/contract.ts";
 import type { SessionProgress } from "../../core/src/session.ts";
 import { firmwareWarning } from "../src/lib/firmware.ts";
-import { SLOW_S, TYPICAL, bytes, connectEstimate, estimate, formatRemaining, timeline, updateConnectWait, uploadRate } from "../src/lib/progress.ts";
+import { SLOW_S, TYPICAL, bytes, connectEstimate, estimate, formatRemaining, installFailure, timeline, updateConnectWait, uploadRate } from "../src/lib/progress.ts";
 
 const ALL = ["check", "prepare", "upload", "commit", "start", "health"] as const;
 const H = device.limits.health_check_s, SETTLE = device.limits.ui_settle_s;
@@ -96,7 +96,12 @@ test("firmware warning: whenever connected goggles run anything but the tested f
   const n3Old = firmwareWarning(firmwareInfo("01.00.1300", "zv300"), true)!;
   assert.match(n3Old.title, /Untested firmware 01\.00\.1300/);
   assert.match(n3Old.body, /supports firmware 01\.00\.0900 and 01\.00\.1500/);
-  assert.equal(firmwareWarning(firmwareInfo("01.00.0900", "zv300"), true), null, "0900 stays supported");
+  assert.equal(n3Old.kind, "untested");
+  const n3Previous = firmwareWarning(firmwareInfo("01.00.0900", "zv300"), true)!;
+  assert.equal(n3Previous.kind, "old");
+  assert.match(n3Previous.title, /New tinkerglass updates will focus on firmware 01\.00\.1500/);
+  assert.match(n3Previous.body, /01\.00\.0900 still works .* will focus on firmware 01\.00\.1500/);
+  assert.equal(firmwareWarning(firmwareInfo("01.00.0900", "zv300"), false), null, "not connected: no note");
   assert.equal(firmwareWarning(firmwareInfo("01.00.1500", "zv300"), true), null, "the latest is supported");
   const n3Unknown = firmwareWarning(firmwareInfo("01.00.9999", "zv300"), true)!;
   assert.match(n3Unknown.body, /supports firmware 01\.00\.0900/);
@@ -180,4 +185,15 @@ test("connect wait: tracks upload progress, counts down up to expected max, then
   assert.equal(at75_3.slow, true);
   assert.equal(at75_3.fraction, 0.95);
   assert.equal(at75_3.detail, "Taking longer than usual (1 min 15 s elapsed) — still waiting");
+});
+
+test("a failed install says what happened and what is left to do", () => {
+  const after = { error: "the new version did not become healthy", suspect: "alpha", rolledBack: true };
+  assert.equal(installFailure(after, true), "tinkerglass started, but stopped before its final check (most likely alpha). The previous version is back.");
+  assert.equal(installFailure({ ...after, suspect: null, todo: "v1 is back but was not started (x): type `tg start` (in the app: Start)" }, true),
+    "tinkerglass started, but stopped before its final check. The previous version is back. v1 is back but was not started (x): type `tg start` (in the app: Start).");
+  assert.equal(installFailure({ ...after, rolledBack: false, rollbackError: "rollback: no answer", todo: "type it" }, true),
+    "tinkerglass started, but stopped before its final check (most likely alpha). rollback: no answer. type it.");
+  assert.equal(installFailure(after, false), "the new version did not become healthy. The previous version is back.");
+  assert.equal(installFailure({ error: "stop: no ADB device; type it", rolledBack: false }, true), "stop: no ADB device; type it");
 });

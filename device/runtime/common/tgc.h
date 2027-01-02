@@ -58,6 +58,8 @@ int tgc_copy_file(const char *src, const char *dst, mode_t mode);
  * only ever added at the end: an older tgd reads a newer line. */
 #define TGC_SESSION_FMT "mode=%s tgd=%d ui=%d started=%lld healthy=%d dir=%s version=%s"
 #define TGC_HEALTH_FMT "pid=%d loaded=%d expected=%d frames=%ld t=%d"
+/* How the loader's record in run/crash begins: the process that crashed, and when (tgc_mono_ms). */
+#define TGC_CRASH_FMT "pid=%d at=%lld "
 
 /* TEMPORARY, remove in 0.6.0: v0.4.0 could set start at power-on to "never" (state/disabled, next to
  * an `armed` that stayed). It is off now. A trigger left in /cache is removed by the next tgd boot.
@@ -119,10 +121,13 @@ typedef struct {
     char key[TGC_CFG_KEY];
     char def[TGC_CFG_VALUE];
     char label[64];
-    char opts[1024];                     /* enum: "a|b|c" (16 options of 60 characters); int: "min|max|step[|unit]" */
+    char opts[1536];                     /* enum: "a|b|c" (24 options of 60 characters); int: "min|max|step[|unit]" */
     int live;
 } tgc_cfg_field;
 
+/* A mod's settings file. core.network keeps the Network mod's: that mod, in a version a rollback returns to, and the
+ * mods that start core.network's program with it (TG_CONFIG_FILE) read the same settings and passwords. */
+void tgc_cfg_path(const char *mod, char *out, size_t n);
 /* The fields of one mod (of every mod with NULL), in schema order; how many (at most max), -1
  * without a schema. */
 int tgc_cfg_fields(const char *mod, tgc_cfg_field *out, int max);

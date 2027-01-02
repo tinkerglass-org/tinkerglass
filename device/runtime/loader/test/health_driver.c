@@ -1,10 +1,12 @@
 /* Host driver for the loader's health reports on a fake clock: argv[1] is the second at which
  * the UI draws its first frame. Prints every report the loader wrote, as "<second> <report>",
- * then "done <second>" when the health thread ends (or "gone on" past 120 s).
+ * then "done <second>" when the health thread ends (or "gone on" past 120 s). "crash": a fault in a child of
+ * this process, which has the loader's handler too; prints "<pid> <child's pid> <ms>" and the record.
  * SPDX-License-Identifier: AGPL-3.0-or-later */
 #define _GNU_SOURCE
 #include <stdio.h>
 #include <stdlib.h>
+#include <sys/wait.h>
 
 void fake_sleep(int ms);
 #define tgc_sleep_ms fake_sleep
@@ -30,8 +32,21 @@ void fake_sleep(int ms) {
     if (g_now > 120) { printf("gone on\n"); exit(0); }
 }
 
+static int child_crash(void) {
+    char line[600];
+    tgc_join(g_crash_path, sizeof g_crash_path, TG_PATH_RUN, TG_FILE_CRASH);
+    install_crash_handler();
+    const pid_t pid = fork();
+    if (pid == 0) { raise(SIGSEGV); _exit(0); }
+    waitpid(pid, NULL, 0);
+    if (tgc_read(g_crash_path, line, sizeof line) <= 0) return 1;
+    printf("%d %d %lld\n%s", (int)getpid(), (int)pid, (long long)tgc_mono_ms(), line);
+    return 0;
+}
+
 int main(int argc, char **argv) {
     if (argc != 2) return 2;
+    if (!strcmp(argv[1], "crash")) return child_crash();
     g_drawn_at = atoi(argv[1]);
     static const tg_display_api display = { .frames = fake_frames };
     svc_register(TG_SERVICE_DISPLAY, TG_DISPLAY_VERSION, &display);

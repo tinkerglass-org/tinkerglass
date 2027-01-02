@@ -4,9 +4,9 @@
  * Initialises every other preloaded module in order (tg_mod_init), provides
  * the tg_host table (log, config, paths, service registry), tells modules
  * that export tg_mod_changed about new settings and data files, leaves a
- * breadcrumb before each init and a crash record on fatal signals (so tgd can
- * name the most likely culprit), and reports health at 10/20/30 s and once
- * more when the mods run and the UI has drawn (the hosts' "running", tgd's
+ * breadcrumb before each init, one for the first module that did not start and
+ * a crash record on fatal signals (so tgd can name the most likely culprit),
+ * and reports health at 10/20/30 s and once more when the mods run and the UI has drawn (the hosts' "running", tgd's
  * hand-over of apps after a reload).
  *
  * Does nothing in any process other than dji_glasses. Interposes no symbols.
@@ -63,7 +63,7 @@ static int host_path_for(const char *mod_id, int kind, const char *mod, char *ou
     switch (kind) {
     case TG_PATH_KIND_RUN: snprintf(abs, sizeof abs, "%s/%s", TG_PATH_RUN, dir_name(m)); break;
     case TG_PATH_KIND_DATA: snprintf(abs, sizeof abs, "%s/%s", TG_PATH_DATA, dir_name(m)); break;
-    case TG_PATH_KIND_CONFIG: snprintf(abs, sizeof abs, "%s/%s.conf", TG_PATH_CONFIG, m); break;
+    case TG_PATH_KIND_CONFIG: tgc_cfg_path(m, out, (size_t)outlen); return (int)strlen(out);
     case TG_PATH_KIND_FILES:
         if (!strncmp(m, "core.", 5)) snprintf(abs, sizeof abs, "%s/core", current_dir());
         else snprintf(abs, sizeof abs, "%s/mods/%s", current_dir(), m);
@@ -147,7 +147,8 @@ static void on_crash(int sig, siginfo_t *si, void *ucv) {
     memset(&di, 0, sizeof di);
     if (pc && dladdr((void *)pc, &di) && di.dli_fname) lib = di.dli_fname;   /* best effort */
     char line[512];
-    snprintf(line, sizeof line, "sig=%d pc=0x%lx addr=0x%lx lib=%s\n", sig, pc,
+    /* a child the UI forked has this handler too: the record says whose it is, and when (tgd's ui_dying) */
+    snprintf(line, sizeof line, TGC_CRASH_FMT "sig=%d pc=0x%lx addr=0x%lx lib=%s\n", (int)getpid(), (long long)tgc_mono_ms(), sig, pc,
              (unsigned long)(si ? si->si_addr : 0), lib);
     write_small(g_crash_path, line);
     sigaction(sig, &g_old[sig], NULL);       /* hand over to the previous handler */
@@ -159,7 +160,7 @@ static void install_crash_handler(void) {
     struct sigaction sa;
     memset(&sa, 0, sizeof sa);
     sa.sa_sigaction = on_crash;
-    sa.sa_flags = SA_SIGINFO;
+    sa.sa_flags = SA_SIGINFO | SA_ONSTACK;  /* bionic gives every thread a signal stack; a hook that calls itself has used up its own */
     sigemptyset(&sa.sa_mask);
     for (size_t i = 0; i < sizeof sigs / sizeof sigs[0]; i++) sigaction(sigs[i], &sa, &g_old[sigs[i]]);
 }
@@ -254,14 +255,15 @@ static int is_ui_process(void) {
     return strcmp(base, "dji_glasses") == 0;
 }
 
-static void init_module(const char *path, int idx) {
+/* -1: this module does not run, so the start will not be healthy. */
+static int init_module(const char *path, int idx) {
     char bc[TGC_PATH_MAX + 8];
     snprintf(bc, sizeof bc, "init %s\n", path);
     write_small(g_bc_path, bc);
 
     void *h = dlopen(path, RTLD_NOW | RTLD_NOLOAD);
     if (!h) h = dlopen(path, RTLD_NOW | RTLD_GLOBAL);
-    if (!h) { tgc_log('E', "loader", "dlopen %s: %s", path, dlerror()); return; }
+    if (!h) { tgc_log('E', "loader", "dlopen %s: %s", path, dlerror()); return -1; }
     const char *id = dlsym(h, "tg_mod_id");
     const int *sdk_major = dlsym(h, "tg_mod_sdk_major");
     const int *sdk_minor = dlsym(h, "tg_mod_sdk_minor");
@@ -269,13 +271,13 @@ static void init_module(const char *path, int idx) {
     int (*init)(const tg_host *) = (int (*)(const tg_host *))dlsym(h, "tg_mod_init");
     if (!id || !sdk_major || !sdk_minor || !sdk_patch || !init) {
         tgc_log('E', "loader", "%s is not a tinkerglass module", path);
-        return;
+        return -1;
     }
     if (*sdk_major < 0 || *sdk_minor < 0 || *sdk_patch < 0 ||
         *sdk_major != TG_SDK_MAJOR || *sdk_minor > TG_SDK_MINOR ||
         (*sdk_minor == TG_SDK_MINOR && *sdk_patch > TG_SDK_PATCH)) {
         tgc_log('E', "loader", "%s: SDK %d.%d.%d, loader SDK %s", id, *sdk_major, *sdk_minor, *sdk_patch, TG_SDK_VERSION);
-        return;
+        return -1;
     }
 
     snprintf(g_ids[idx], sizeof g_ids[0], "%s", id);
@@ -297,9 +299,10 @@ static void init_module(const char *path, int idx) {
         g_init_data[idx] = stamp_of(p);
     }
     int rc = init(hh);
-    if (rc < 0) { tgc_log('E', "loader", "%s: init failed (%d)", id, rc); g_changed[idx] = NULL; return; }
+    if (rc < 0) { tgc_log('E', "loader", "%s: init failed (%d)", id, rc); g_changed[idx] = NULL; return -1; }
     g_loaded++;
     tgc_log('I', "loader", "%s initialised", id);
+    return 0;
 }
 
 __attribute__((constructor)) static void tg_loader_init(void) {
@@ -322,7 +325,7 @@ __attribute__((constructor)) static void tg_loader_init(void) {
     int have_self = dladdr((void *)&tg_loader_init, &self) && self.dli_fname;
 
     int idx = 0;
-    char *save = NULL;
+    char *save = NULL, *refused = NULL;
     for (char *p = strtok_r(list, ": ", &save); p; p = strtok_r(NULL, ": ", &save)) {
         if (strstr(p, TG_FILE_LOADER)) continue;
         if (have_self) {
@@ -331,9 +334,11 @@ __attribute__((constructor)) static void tg_loader_init(void) {
             if (!strcmp(a, b)) continue;
         }
         if (idx >= MAX_MODS) { tgc_log('E', "loader", "too many modules"); break; }
-        init_module(p, idx++);
+        if (init_module(p, idx++) < 0 && !refused) refused = p;
     }
-    write_small(g_bc_path, "done\n");
+    char bc[TGC_PATH_MAX + 16] = "done\n";
+    if (refused) snprintf(bc, sizeof bc, "refused %s\n", refused);
+    write_small(g_bc_path, bc);
     install_crash_handler();
 
     pthread_t t;

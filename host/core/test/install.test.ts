@@ -2,23 +2,24 @@
 // over a fake ADB, running the host tgd for every change, and a fake dji_glasses.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readlinkSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readlinkSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { linuxC } from "../../testing.ts";
 import { fileURLToPath } from "node:url";
-import { MEM_B, buildHostLink, buildHostTgd, fakeEnv, makeFakeRoot } from "../../../device/runtime/tgd/test/hostbuild.ts";
+import { MEM_B, buildDying, buildHostLink, buildHostTgd, dying, fakeEnv, makeFakeRoot } from "../../../device/runtime/tgd/test/hostbuild.ts";
 import { readBundle, sha256Hex, writeBundle, type BundleMeta, type FileEntry } from "../src/bundle.ts";
 import { device, firmwareInfo } from "../src/contract.ts";
 import { connectAdb } from "../src/adblink.ts";
 import { LinkGoggles } from "../src/goggles.ts";
 import { Code, Role, Topic, type LinkEvent } from "../src/link.ts";
+import { install, reloadSession, setBootMode, startSession, stopSession, uninstall, type InstallOpts, type Step } from "../src/install.ts";
 import { uninstallNotice } from "../src/uninstall-notice.ts";
-import { install, reloadSession, setBootMode, startSession, uninstall, type InstallOpts, type Step } from "../src/install.ts";
 import { OtherModInstalledError } from "../src/other-mods.ts";
-import { isRunning, sessionView, watchTiming } from "../src/session.ts";
+import { isRunning, sessionView, waitHealthy, watchTiming } from "../src/session.ts";
 import { validateManifest } from "../src/mod/manifest.ts";
 import { makePlan } from "../src/plan.ts";
 import { StaysEnforcing, connected } from "../src/selinux.ts";
+import { UsbHeld } from "../src/usb.ts";
 import { FakeGoggles } from "./fake.ts";
 import { changeConfig, ConfigRefused, installedSchema } from "../../cli/src/config-cmd.ts";
 import { killAll, tmpDir } from "../../leftovers.ts";
@@ -424,6 +425,34 @@ test("an update whose tgd changed: the supervisor hands over to the new tgd, sam
   assert.equal(stockStarts(), n, "the stock UI did not come back");
 });
 
+test("a switch the running tgd takes but refuses: the session restarts into the new version, without waiting for a health check first", async () => {
+  const f = await goggles();
+  const first = await install(f.g, await bundle("0.1.0"), { mods: [], bootStart: false }, f.opts());
+  f.g.link.switchVersion = async () => {};   // the request is answered, the old session stays
+  const lines: string[] = [];
+  const res = await install(f.g, await bundle("0.2.0"), { mods: [], bootStart: false }, f.opts({ switchTimeoutMs: 300, log: (s) => lines.push(s) }));
+  assert.equal(res.ok, true, res.error);
+  assert.ok(lines.includes("the running session kept its version; restarting it"), lines.join("\n"));
+  assert.equal(lines.filter((l) => l.startsWith("waiting for the health check")).length, 1, lines.join("\n"));
+  const s = await status(f);
+  assert.equal(s?.version, "0.2.0");
+  assert.equal(s?.session.info?.dir, res.plan.dir);
+  assert.notEqual(s?.session.info?.tgdPid, first.status?.session.info?.tgdPid, "a new supervisor");
+});
+
+test("reloadSession restarts a session that takes the switch but keeps its version", async () => {
+  const f = await goggles();
+  const first = await install(f.g, await bundle("0.1.0"), { mods: [], bootStart: false }, f.opts());
+  const c = await commitOnly(f, "0.2.0");
+  f.g.link.switchVersion = async () => {};
+  const lines: string[] = [];
+  const r = await reloadSession(f.g, { switchTimeoutMs: 300, log: (s) => lines.push(s) });
+  assert.equal(r.ok, true, lines.join("\n"));
+  assert.ok(lines.includes("the running session kept its version; restarting it"), lines.join("\n"));
+  assert.equal(r.status?.session.info?.dir, c.dir);
+  assert.notEqual(r.status?.session.info?.tgdPid, first.status?.session.info?.tgdPid, "a new supervisor");
+});
+
 test("an update that never gets healthy is rolled back", async () => {
   const f = await goggles();
   const first = await install(f.g, await bundle("0.1.0"), { mods: [], bootStart: false }, f.opts());
@@ -439,6 +468,180 @@ test("an update that never gets healthy is rolled back", async () => {
   assert.match(readFileSync(join(f.root, "data/tinkerglass/state/last_crash"), "utf8"), /not healthy/);
 });
 
+test("an update whose start fails after the old session was stopped is rolled back", async () => {
+  const f = await goggles();
+  const first = await install(f.g, await bundle("0.1.0"), { mods: [], bootStart: false }, f.opts());
+  f.g.link.switchVersion = async () => {};
+  const start = f.g.link.start.bind(f.g.link);
+  let starts = 0;
+  f.g.link.start = (...a) => starts++ ? start(...a) : Promise.reject(new Error("tgd: cannot start"));
+  const res = await install(f.g, await bundle("0.2.0"), { mods: [], bootStart: false }, f.opts({ switchTimeoutMs: 300 }));
+  assert.equal(res.ok, false);
+  assert.match(String(res.error), /did not become healthy.*; start: tgd: cannot start/);
+  assert.equal(res.rolledBack, true, res.rollbackError);
+  assert.equal(readlinkSync(join(f.root, "vendor/tinkerglass/current")), first.plan.dir);
+  assert.equal(starts, 2, "the previous version was started again");
+});
+
+test("an update whose stop of the old session reports a failure is rolled back", async () => {
+  const f = await goggles();
+  const first = await install(f.g, await bundle("0.1.0"), { mods: [], bootStart: false }, f.opts());
+  f.g.link.switchVersion = async () => {};
+  const stop = f.g.link.stop.bind(f.g.link);
+  let stops = 0;
+  f.g.link.stop = async (...a) => {
+    const said = await stop(...a);
+    if (!stops++) throw new Error("the link did not come back");
+    return said;
+  };
+  let told = 0;
+  const res = await install(f.g, await bundle("0.2.0"), { mods: [], bootStart: false }, f.opts({ switchTimeoutMs: 300, stopped: () => { told++; } }));
+  assert.equal(res.ok, false);
+  assert.match(String(res.error), /did not become healthy.*; stop: the link did not come back/);
+  assert.equal(told, 1, "the stop was asked for, so the stock UI may be back");
+  assert.equal(res.rolledBack, true, res.rollbackError);
+  assert.equal(readlinkSync(join(f.root, "vendor/tinkerglass/current")), first.plan.dir);
+  assert.equal(res.status?.session.info?.dir, first.plan.dir, "the result says that the previous version runs again");
+});
+
+/** The link in use goes, with the answer to what it just carried. */
+async function loseLink(f: Fake): Promise<never> {
+  f.dev.servers.at(-1)!.kill();
+  await new Promise((r) => setTimeout(r, 300));
+  throw new Error("the control link is gone");
+}
+
+/** An installed 0.1.0 on goggles that refuse the switch in place, whose link ends with the session as the USB link does, and then
+ *  `reconnect` for a new one. */
+async function linkEndsWithTheSession() {
+  const f = await goggles();
+  const first = await install(f.g, await bundle("0.1.0"), { mods: [], bootStart: false }, f.opts());
+  const { link } = f.g, stop = link.stop.bind(link);
+  link.switchVersion = async () => {};
+  link.stop = async (...a) => {
+    const said = await stop(...a);
+    f.dev.servers.at(-1)!.kill();
+    return { ...said, ending: true };
+  };
+  return { f, first };
+}
+
+test("a stop comes back when the session has stopped, so that a start right after it works", async () => {
+  const { f } = await linkEndsWithTheSession();
+  assert.match(await stopSession(f.g, f.opts()), /^stopped/);
+  assert.equal((await status(f))?.session.running, false);
+  assert.equal((await reloadSession(f.g, f.opts())).ok, true);
+});
+
+test("a stop over USB without ADB: the end of the link is the sign, and a start right after it works", async () => {
+  const { f } = await linkEndsWithTheSession();
+  const t0 = Date.now(), noAdb = f.opts({ reconnect: () => Promise.reject(new Error("no ADB device")) });
+  assert.match(await stopSession(f.g, noAdb), /^stopped/);
+  assert.ok(Date.now() - t0 < 8000, "not looked for long");
+  await assert.rejects(stopSession(f.g, noAdb), /no ADB device/, "but not when nothing took the stop");
+  f.g = await link(f.dev);
+  assert.equal((await reloadSession(f.g, f.opts())).ok, true);
+});
+
+test("a stop over USB whose link stays is not called stopped because it was closed here", async () => {
+  const f = await goggles();
+  await install(f.g, await bundle("0.1.0"), { mods: [], bootStart: false }, f.opts());
+  const open = f.g.link;
+  open.stop = async () => ({ code: 0, message: "", ending: true }) as Awaited<ReturnType<typeof open.stop>>;   // accepted, and then nothing comes of it
+  await assert.rejects(stopSession(f.g, f.opts({ linkEndTimeoutMs: 300, reconnect: () => Promise.reject(new Error("no ADB device")) })), /no ADB device/);
+  f.g = await link(f.dev);
+  assert.equal((await status(f))?.session.running, true, "it was never stopped");
+});
+
+test("an update whose link ends with the old session goes on looking for the goggles, and starts the new version", async () => {
+  const { f } = await linkEndsWithTheSession();
+  const lines: string[] = [], said = "several ADB devices (one, two): use --serial";
+  let tries = 0;
+  const res = await install(f.g, await bundle("0.2.0"), { mods: [], bootStart: false }, f.opts({
+    switchTimeoutMs: 300, log: (s) => lines.push(s), reconnect: () => tries++ < 2 ? Promise.reject(new Error(said)) : link(f.dev),
+  }));
+  assert.equal(res.ok, true, lines.join("\n"));
+  assert.equal(res.status?.session.info?.dir, res.plan.dir);
+  assert.equal(lines.filter((l) => l === `no link to the goggles yet: ${said}`).length, 1, "said once");
+});
+
+test("an update that finds no link again says what to type, soon and not as a failed health check", async () => {
+  const { f, first } = await linkEndsWithTheSession();
+  const lines: string[] = [];
+  const res = await install(f.g, await bundle("0.2.0"), { mods: [], bootStart: false },
+    f.opts({ switchTimeoutMs: 300, relinkTimeoutMs: 300, log: (s) => lines.push(s), reconnect: () => Promise.reject(new Error("no ADB device")) }));
+  assert.equal(res.ok, false);
+  assert.equal(lines.filter((l) => l === "stop: no ADB device").length, 1, "looked for once: nothing came back that could go again");
+  assert.equal(res.rolledBack, false);
+  assert.ok(res.error?.startsWith(`stop: no ADB device; no link to the goggles, so ${res.plan.dir} is installed but may not run`), res.error);
+  assert.ok(res.error?.includes(`\`tg start\`, or \`tg rollback\` and \`tg start\` for ${first.plan.dir}`), res.error);
+  f.g = await link(f.dev);
+  assert.equal((await startSession(f.g, f.opts())).status?.session.info?.dir, res.plan.dir, "and that does it");
+});
+
+test("an update whose goggles another program took says so as that, with what to type", async () => {
+  const { f } = await linkEndsWithTheSession();
+  await assert.rejects(install(f.g, await bundle("0.2.0"), { mods: [], bootStart: false },
+    f.opts({ switchTimeoutMs: 300, relinkTimeoutMs: 300, reconnect: () => Promise.reject(new UsbHeld("in use by another program")) })),
+  (e: Error) => e instanceof UsbHeld && /in use by another program.*`tg start`/.test(e.message));
+});
+
+test("a journal line that cannot be written after the commit does not stop the update", async () => {
+  const f = await goggles();
+  f.g.link.journal = () => Promise.reject(new Error("no answer"));
+  const res = await install(f.g, await bundle("0.1.0"), { mods: [], bootStart: false }, f.opts());
+  assert.equal(res.ok, true, res.error);
+});
+
+test("a link that goes while the new version starts: it is found running, not started again", async () => {
+  const f = await goggles();
+  await install(f.g, await bundle("0.1.0"), { mods: [], bootStart: false }, f.opts());
+  await f.g.link.stop();
+  let starts = 0;
+  /** counts on every link, and loses the answer of the first */
+  const counted = (g: LinkGoggles) => {
+    const start = g.link.start.bind(g.link);
+    g.link.start = async (...a) => { const said = await start(...a); if (!starts++) await loseLink(f); return said; };
+    return g;
+  };
+  counted(f.g);
+  const res = await install(f.g, await bundle("0.2.0"), { mods: [], bootStart: false }, f.opts({ reconnect: async () => counted(await link(f.dev)) }));
+  assert.equal(res.ok, true, res.error);
+  assert.equal(starts, 1);
+});
+
+test("a rollback whose start loses its answer: the version runs, and the result does not say otherwise", async () => {
+  const f = await goggles();
+  const first = await install(f.g, await bundle("0.1.0"), { mods: [], bootStart: false }, f.opts());
+  writeFileSync(join(f.root, "ui.mode"), "silent");
+  const start = f.g.link.start.bind(f.g.link);
+  f.g.link.start = async (...a) => { rmSync(join(f.root, "ui.mode")); const said = await start(...a); await loseLink(f); return said; };
+  const res = await install(f.g, await bundle("0.2.0"), { mods: [], bootStart: false }, f.opts({ healthTimeoutMs: 15000 }));
+  assert.equal(res.rolledBack, true);
+  assert.equal(res.status?.session.info?.dir, first.plan.dir);
+  assert.equal(res.todo, undefined, res.error);
+});
+
+test("a rollback whose start loses its answer and the goggles: not known", async () => {
+  const f = await goggles();
+  const first = await install(f.g, await bundle("0.1.0"), { mods: [], bootStart: false }, f.opts());
+  writeFileSync(join(f.root, "ui.mode"), "silent");
+  f.g.link.start = () => loseLink(f);
+  const res = await install(f.g, await bundle("0.2.0"), { mods: [], bootStart: false },
+    f.opts({ healthTimeoutMs: 15000, relinkTimeoutMs: 300, reconnect: () => Promise.reject(new Error("no ADB device")) }));
+  assert.equal(res.todo, `${first.plan.dir} is back but whether it runs is not known (the control link is gone): type \`tg start\` (in the app: Start)`);
+});
+
+test("a rollback whose start fails says that the previous version is back but does not run", async () => {
+  const f = await goggles();
+  const first = await install(f.g, await bundle("0.1.0"), { mods: [], bootStart: false }, f.opts());
+  writeFileSync(join(f.root, "ui.mode"), "silent");
+  f.g.link.start = () => Promise.reject(new Error("tgd: cannot start"));
+  const res = await install(f.g, await bundle("0.2.0"), { mods: [], bootStart: false }, f.opts({ healthTimeoutMs: 15000 }));
+  assert.equal(res.rolledBack, true);
+  assert.ok(res.error?.endsWith(`${first.plan.dir} is back but was not started (tgd: cannot start): type \`tg start\` (in the app: Start)`), res.error);
+});
+
 test("a rollback that throws is still a result: rollbackError, suspect kept", async () => {
   const f = await goggles();
   await install(f.g, await bundle("0.1.0"), { mods: [], bootStart: false }, f.opts());
@@ -448,7 +651,7 @@ test("a rollback that throws is still a result: rollbackError, suspect kept", as
   assert.equal(res.ok, false);
   assert.equal(res.rolledBack, false);
   assert.equal(res.rollbackError, "rollback: revert: no answer within 90 s");
-  assert.match(String(res.error), /did not become healthy.*; rollback: revert: no answer/);
+  assert.match(String(res.error), /did not become healthy.*; rollback: revert: no answer within 90 s; type `tg rollback` and `tg start` to go back to v0\.1\.0-/);
 });
 
 test("a healthy update whose settle leaves /vendor writable fails, and nothing after it runs", async () => {
@@ -657,17 +860,25 @@ test("the mods count as running at the loader's early report; settle still waits
   assert.equal(phases.at(-1), "healthy");
 });
 
-test("a start that looks fine early but never gets healthy is still rolled back", async () => {
+// the crash comes before the health check and the process is still there at it: 4.8 s on the goggles, a second with Ubuntu's apport
+for (const how of ["handler", "kernel", "old"] as const) test(`a start that looks fine early but never gets healthy is still rolled back (held by the ${how})`, async () => {
   const f = await goggles();
-  const first = await install(f.g, await bundle("0.1.0"), { mods: [], bootStart: false }, f.opts());
-  writeFileSync(join(f.root, "ui.mode"), "late-crash");
+  buildDying(REPO, f.root);
+  const first = await install(f.g, await bundle("0.1.0"), { mods: [], bootStart: true }, f.opts());
+  writeFileSync(join(f.root, "ui.mode"), "report-then-crash");
   let early = false;
-  const res = await install(f.g, await bundle("0.2.0"), { mods: [], bootStart: false }, f.opts({ healthTimeoutMs: 15000, running: () => { early = true; } }));
+  const res = await install(f.g, await bundle("0.2.0"), { mods: [], bootStart: true }, f.opts({
+    healthTimeoutMs: 25000,
+    running: () => { early = true; writeFileSync(join(f.root, "ui.crash.part"), dying(f.root, how)); renameSync(join(f.root, "ui.crash.part"), join(f.root, "ui.crash")); },
+  }));
   assert.equal(early, true, "the early report was seen");
   assert.equal(res.ok, false);
   assert.equal(res.rolledBack, true);
   assert.equal(readlinkSync(join(f.root, "vendor/tinkerglass/current")), first.plan.dir);
+  assert.match(tgLog(f), /is crashing at the health check, waiting for its end\n.*dji_glasses killed by signal 11/);
+  assert.doesNotMatch(tgLog(f).slice(tgLog(f).indexOf("switching to")).split("starting the stock UI")[0], /: healthy/);
 });
+
 
 test("settings: a running session reloads its UI, without the stock UI in between", async () => {
   const f = await goggles();
@@ -680,6 +891,22 @@ test("settings: a running session reloads its UI, without the stock UI in betwee
   const after = sessionView(r.status);
   assert.ok(after.ui && after.ui !== before, "a new UI");
   assert.equal(stockStarts(), n, "the stock UI did not come back");
+});
+
+test("reloadSession switches versions when current changed after rollback", async () => {
+  const f = await goggles();
+  const first = await install(f.g, await bundle("0.1.0"), { mods: [], bootStart: false }, f.opts());
+  // commit 0.2.0 and switch to it without settling, leaving first as the rollback target
+  const c = await commitOnly(f, "0.2.0");
+  await f.g.link.switchVersion();
+  await waitHealthy(f.g, { log: quiet, dir: c.dir });
+  const rb = await f.g.link.rollback();
+  assert.equal(rb.code, Code.OK, rb.message);
+  assert.equal((await status(f))?.dir, first.plan.dir);
+  assert.equal((await status(f))?.session.info?.dir, c.dir);
+  const r = await reloadSession(f.g, { log: quiet });
+  assert.equal(r.ok, true);
+  assert.equal(r.status?.session.info?.dir, first.plan.dir);
 });
 
 test("the log subscription: new lines as they are written, from the subscription on", async () => {

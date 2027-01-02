@@ -26,12 +26,18 @@
   let showLog = $state(false);
   /** the write warning sits in the line that is always there: the card keeps its height */
   const WRITE_WARN = "Do not unplug them or switch them off until this step ends.";
-  const verb = $derived(({ update: "Updating", downgrade: "Downgrading", install: "Installing", restart: "Restarting", save: "Applying" } as const)[app.op?.kind ?? "install"]);
+  const verb = $derived(({ update: "Updating", downgrade: "Downgrading", install: "Installing", start: "Starting", restart: "Restarting", save: "Applying" } as const)[app.op?.kind ?? "install"]);
 
   // a press on a control this operation disabled (app.nudges): the progress and its time left
   // flash twice
   let card = $state<HTMLElement>(), box = $state<HTMLElement>(), time = $state<HTMLElement>();
   let nudged = app.nudges;
+  // it takes the place of a page that may be scrolled down (compact, slim: the overview does it where it is needed)
+  $effect(() => {
+    if (!card || compact) return;
+    const { top, bottom } = card.getBoundingClientRect();
+    if (top < 0 || bottom > innerHeight) card.scrollIntoView({ block: "start" });
+  });
   $effect(() => {
     if (app.nudges === nudged) return;
     nudged = app.nudges;
@@ -117,7 +123,8 @@
 {/if}
 
 <style>
-  .working { grid-template-columns: 220px 1fr; gap: 40px; align-items: center; padding: 34px; max-width: 860px; margin-inline: auto; width: 100%; }
+  .working { grid-template-columns: 220px 1fr; gap: 40px; align-items: center; padding: 34px; max-width: 860px; margin-inline: auto; width: 100%;
+    scroll-margin-top: calc(var(--banners, 0px) + 16px); }
   .ring { position: relative; width: 220px; aspect-ratio: 1; }
   .ring svg { transform: rotate(-90deg); display: block; overflow: visible; }
   .track { fill: none; stroke: var(--surface-2); stroke-width: 9; }

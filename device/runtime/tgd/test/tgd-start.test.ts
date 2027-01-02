@@ -2,9 +2,10 @@
 // Run: pnpm test (or tsx --test device/runtime/tgd/test/tgd-start.test.ts)
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { TGD, makeRoot, stage, tgd, healthyNow, read, ctl, sleep, until, session, killUi, exited, installArmed, describe, test } from "./tgd.fixture.ts";
+import { buildAsks } from "./hostbuild.ts";
+import { CACHE, REPO, TGD, type Root, makeRoot, stage, tgd, healthyNow, read, ctl, sleep, until, session, killUi, exited, installArmed, triggerPresent, withEnv, withHealthy, describe, test } from "./tgd.fixture.ts";
 
 describe("start", () => {
   test("a UI is never stopped in its first seconds", async () => {
@@ -149,6 +150,97 @@ describe("start", () => {
     await exited(c);
   });
 
+  /** Runs `body` while asks.c (`how`) asks for a session of `r`; it asks or has asked once `said` is there. */
+  async function asked(r: Root, how: string[], said: string, body: () => Promise<void>) {
+    const bin = join(r.dir, "asks");
+    buildAsks(REPO, bin);
+    mkdirSync(join(r.dir, "data/tinkerglass/run"), { recursive: true });
+    const c = spawn(bin, how, { env: r.env, stdio: ["ignore", "pipe", "inherit"] });
+    let out = "";
+    c.stdout!.on("data", (d) => { out += d; });
+    try { await until(() => out.includes(said)); await body(); }
+    finally { c.kill("SIGKILL"); await exited(c); }
+  }
+  const log = (r: Root) => read(r, "data/tinkerglass/log/tinkerglass.log");
+  const PAUSED = /boot start paused/;   // the first thing a boot with its attempts used up says once it has the lock
+
+  for (const mode of ["start", "boot"] as const) test(`a question whether a session runs does not refuse a ${mode}`, async () => {
+    const r = withEnv(makeRoot(), { TG_TEST_LOCK_MS: "5000" });
+    installArmed(r);
+    await asked(r, ["slow", "400"], "asked", async () => {
+      const c = session(r, mode);
+      await until(() => healthyNow(r));
+      assert.equal(tgd(r, "stop").ok, true);
+      await exited(c);
+    });
+  });
+
+  test("a question at the moment of a handover does not cost the session", async () => {
+    const r = withEnv(makeRoot(), { TG_TEST_LOCK_MS: "5000" }), own = readFileSync(TGD);
+    tgd(r, "commit", stage(r, { binaries: { "bin/tgd": own } }));
+    const worker = spawn(join(r.dir, "vendor/tinkerglass", String(tgd(r, "status").dir), "bin/tgd"), ["start"], { env: r.env, stdio: "ignore" });
+    try {
+      await until(() => healthyNow(r));
+      const v2 = String(tgd(r, "commit", stage(r, { version: "0.2.0", binaries: { "bin/tgd": Buffer.concat([own, Buffer.from("\0handover")]) } })).dir);
+      await asked(r, ["slow", "400"], "asking", async () => {
+        writeFileSync(join(r.dir, "data/tinkerglass/run/switch.req"), "");
+        await until(() => healthyNow(r) && read(r, "data/tinkerglass/run/session").includes(`dir=${v2} `));
+      });
+    } finally { tgd(r, "stop"); await exited(worker); }
+  });
+
+  test("a handover that cannot get the lock though no session has it brings the stock UI back", async () => {
+    const r = withEnv(makeRoot(), { TG_TEST_LOCK_MS: "200" });
+    tgd(r, "commit", stage(r));
+    await asked(r, ["slow", "60000"], "asked", async () => {
+      const res = tgd(r, "start", "--handover");
+      assert.equal(res.ok, false);
+      assert.match(String(res.error), /cannot take the session lock/);
+      assert.match(ctl(r), /ctl\.start dji_glasses\n$/);
+    });
+  });
+
+  test("starts beside two programs that ask all the time", async () => {
+    const r = makeRoot();   // as long as on the goggles
+    installArmed(r);
+    writeFileSync(join(r.dir, "data/tinkerglass/state/attempts"), "9\n");
+    await asked(r, ["loop"], "", () => asked(r, ["loop"], "", async () => {
+      for (let i = 0; i < 40; i++) assert.equal(await exited(session(r, "boot")), 0);
+    }));
+    assert.equal(log(r).split("\n").filter((l) => PAUSED.test(l)).length, 40, "each got the lock");
+  });
+
+  test("the lock never free though no session has it: a boot leaves the stock UI and says so, a detached start fails", async () => {
+    const r = withEnv(makeRoot(), { TG_TEST_LOCK_MS: "200" });
+    installArmed(r);
+    const ctlBefore = ctl(r);
+    await asked(r, ["slow", "60000"], "asked", async () => {
+      rmSync(join(r.dir, CACHE), { recursive: true });   // a boot uses the trigger up
+      assert.equal(await exited(session(r, "boot")), 0);
+      assert.match(log(r), / E\W.*boot: cannot take the session lock/);
+      assert.ok(triggerPresent(r), "the next boot starts");
+      assert.equal(read(r, "data/tinkerglass/state/attempts").trim(), "0", "not an attempt");
+      const res = tgd(r, "start", "--detach");
+      assert.equal(res.ok, false);
+      assert.match(String(res.error), /cannot take the session lock/);
+    });
+    assert.equal(ctl(r), ctlBefore, "the stock UI was not touched");
+  });
+
+  test("a second session is refused at once, at a boot too, which the log says", async () => {
+    const r = withEnv(makeRoot(), { TG_TEST_LOCK_MS: "60000" });
+    installArmed(r);
+    await withHealthy(r, () => {
+      assert.match(String(tgd(r, "start").error), /already running/);
+      assert.equal(tgd(r, "start", "--detach").detached, true, "asked for twice: it runs");
+      rmSync(join(r.dir, CACHE), { recursive: true });   // a boot uses the trigger up
+      assert.equal(tgd(r, "boot").ok, true);
+      assert.match(read(r, "data/tinkerglass/log/tinkerglass.log"), /boot: a session is already running/);
+      assert.ok(triggerPresent(r), "the next boot starts");
+      assert.equal(read(r, "data/tinkerglass/state/attempts").trim(), "0", "not an attempt");
+    });
+  });
+
   test("--detach returns at once and the session keeps running", async () => {
     const r = makeRoot();
     tgd(r, "commit", stage(r));
@@ -243,6 +335,60 @@ describe("start", () => {
       assert.equal(read(r, "data/tinkerglass/log/tinkerglass.log").match(/handing the session over/g)?.length, 1);
       assert.equal(readlinkSync(`/proc/${worker.pid}/exe`), join(vendor, v2, "bin/tgd") , "still the tgd it handed over to");
     } finally { tgd(r, "stop"); await exited(worker); }
+  });
+
+  test("a new version whose tgd refuses it or cannot run keeps the old session, with its UI", async () => {
+    const own = readFileSync(TGD);
+    const cases: [Buffer, string | null, RegExp][] = [
+      [Buffer.concat([own, Buffer.from("\0other")]), "sdk 99.0.0", /its tgd refuses it\); this one keeps running/],
+      [Buffer.from("not a program\n"), null, /its tgd cannot run here\); this one keeps running/],
+    ];
+    for (const [next, sdk, said] of cases) {
+      const r = makeRoot();
+      tgd(r, "commit", stage(r, { binaries: { "bin/tgd": own } }));
+      const vendor = join(r.dir, "vendor/tinkerglass");
+      const worker = spawn(join(vendor, String(tgd(r, "status").dir), "bin/tgd"), ["start"], { env: r.env, stdio: "ignore" });
+      const log = () => read(r, "data/tinkerglass/log/tinkerglass.log");
+      try {
+        await until(() => healthyNow(r));
+        const v2 = String(tgd(r, "commit", stage(r, { version: "0.2.0", binaries: { "bin/tgd": next } })).dir);
+        const index = join(vendor, v2, "index");
+        if (sdk) writeFileSync(index, readFileSync(index, "utf8").replace(/^sdk .*$/m, sdk));
+        writeFileSync(join(r.dir, "data/tinkerglass/run/switch.req"), "");
+        await until(() => said.test(log()));
+        assert.equal(worker.exitCode, null, "the old session keeps running");
+        assert.equal(read(r, "ui.log").split("\n").filter((l) => l.startsWith("start")).length, 1, "the UI was not touched");
+        assert.doesNotMatch(log(), /starting the stock UI/);
+      } finally { if (worker.exitCode === null) { tgd(r, "stop"); await exited(worker); } }
+    }
+  });
+
+  test("a switch to another SDK hands over to that version's tgd; with the same tgd it is refused", async () => {
+    for (const newTgd of [true, false]) {
+      const r = makeRoot();
+      const own = readFileSync(TGD);
+      tgd(r, "commit", stage(r, { binaries: { "bin/tgd": own } }));
+      const vendor = join(r.dir, "vendor/tinkerglass");
+      const v1 = String(tgd(r, "status").dir);
+      const worker = spawn(join(vendor, v1, "bin/tgd"), ["start"], { env: r.env, stdio: "ignore" });
+      const log = () => read(r, "data/tinkerglass/log/tinkerglass.log");
+      try {
+        await until(() => healthyNow(r));
+        // stands in for a tgd built for the newer SDK, from before `tgd check`
+        const next = newTgd ? Buffer.from(`#!/bin/sh\n[ "$1" = check ] && exit 2\necho "$$ $*" > "${join(r.dir, "handover")}"\n`) : own;
+        const v2 = String(tgd(r, "commit", stage(r, { version: "0.2.0", binaries: { "bin/tgd": next } })).dir);
+        const index = join(vendor, v2, "index");
+        writeFileSync(index, readFileSync(index, "utf8").replace(/^sdk .*$/m, "sdk 99.0.0"));
+        writeFileSync(join(r.dir, "data/tinkerglass/run/switch.req"), "");
+        if (newTgd) {
+          await until(() => read(r, "handover").includes("\n"));
+          assert.equal(read(r, "handover"), `${worker.pid} start --handover\n`);
+        } else {
+          await until(() => /cannot load the installed version \(index SDK 99\.0\.0/.test(log()));
+          assert.equal(worker.exitCode, null, "the old session keeps running");
+        }
+      } finally { if (worker.exitCode === null) { tgd(r, "stop"); await exited(worker); } }
+    }
   });
 
   test("a stop during a handover brings the stock UI back, no new UI", async () => {

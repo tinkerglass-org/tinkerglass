@@ -47,3 +47,14 @@ test("a UI that draws its first frame after the last scheduled report is still r
 test("a UI that never draws: the scheduled reports only, however long it runs", () => {
   assert.deepEqual(reports(1000), { seen: SCHEDULE.map((s) => [s, 0]), end: "gone on" });
 });
+
+test("a crash record names its process and the time: a child of the UI has the handler too", () => {
+  const root = mkdtempSync(join(TMP, "root-"));
+  mkdirSync(join(root, "data/tinkerglass/run"), { recursive: true });
+  const [ids, record] = execFileSync(BIN, ["crash"], { env: { ...process.env, TG_ROOT: root } }).toString().split("\n");
+  const [ui, child, now] = ids.split(" ").map(Number), m = /^pid=(\d+) at=(\d+) sig=11 pc=0x/.exec(record);
+  assert.ok(m, record);
+  assert.notEqual(child, ui);
+  assert.equal(Number(m[1]), child);
+  assert.ok(now - Number(m[2]) >= 0 && now - Number(m[2]) < 5000, record);
+});

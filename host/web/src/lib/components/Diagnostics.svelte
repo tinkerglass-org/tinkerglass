@@ -130,7 +130,7 @@
   {#if diagnostics.cleanupNotice}
     <div class="note warn" role="status">
       <Icon name="alert" />
-      <span>{diagnostics.cleanupNotice} In this app, run Uninstall again from Overview or Diagnostics.</span>
+      <span>{diagnostics.cleanupNotice} You can also find Uninstall in Diagnostics.</span>
     </div>
   {/if}
   {#if res && summary}

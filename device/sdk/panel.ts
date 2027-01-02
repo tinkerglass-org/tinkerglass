@@ -181,6 +181,7 @@ export function connectPanel(): Promise<PanelClient> {
       const close = () => {
         if (closed) return;
         closed = true;
+        answered();
         try { port.postMessage({ version: 1, id: next++, method: "panel.close", params: {} }); }
         catch (error) { console.error("panel close notification failed", error); }
         port.close();
@@ -189,14 +190,39 @@ export function connectPanel(): Promise<PanelClient> {
         pending.clear();
         void capture?.end(false, false);
       };
-      port.onmessageerror = close;
+      // The browser may refuse a captured frame across the sandbox; the app then sends bitmaps. Only a capture's frames carry
+      // such objects, and a few may already be on their way.
+      let refused = 0, refusedCapture = 0;
+      // an older app does not know the request: without an answer the capture would stay on with no picture and no error
+      let unanswered: ReturnType<typeof setTimeout> | undefined;
+      const answered = () => { clearTimeout(unanswered); unanswered = undefined; };
+      port.onmessageerror = () => {
+        if (capture) {
+          if (refusedCapture !== capture.id) { refusedCapture = capture.id; refused = 0; answered(); }
+          if (++refused <= 8) {
+            try {
+              port.postMessage({ version: 1, event: "capture.bitmap", capture: capture.id });
+              const { id } = capture;
+              unanswered ??= setTimeout(() => { answered(); if (capture?.id === id) close(); }, 5000);
+              return;
+            } catch { /* closed */ }
+          }
+        }
+        close();
+      };
       port.onmessage = (reply: MessageEvent<unknown>) => {
         const data = reply.data;
         if (record(data) && data.version === 1 && typeof data.event === "string") {
           // events carry their capture: one from an earlier capture must not reach its successor
-          if (data.event === "capture.frame" && typeof VideoFrame !== "undefined" && data.frame instanceof VideoFrame) {
-            if (capture && capture.id === data.capture) capture.push(data.frame);
-            else data.frame.close();
+          if (data.event === "capture.frame" && typeof VideoFrame !== "undefined" && (data.frame instanceof VideoFrame || data.frame instanceof ImageBitmap)) {
+            let frame = data.frame;
+            if (frame instanceof ImageBitmap) {
+              const bitmap = frame;
+              frame = new VideoFrame(bitmap, { timestamp: data.timestamp as number, duration: (data.duration as number | null) ?? undefined });
+              bitmap.close();
+            }
+            if (capture && capture.id === data.capture) { answered(); capture.push(frame); }
+            else frame.close();
             // the app sends only so many frames before it hears one was received
             try { port.postMessage({ version: 1, event: "capture.received", capture: data.capture }); } catch { /* closed */ }
           } else if (data.event === "capture.end" && capture && capture.id === data.capture) void capture.end(false, false);

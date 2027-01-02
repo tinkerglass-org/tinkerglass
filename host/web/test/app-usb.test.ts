@@ -5,7 +5,8 @@ import { test } from "node:test";
 import { compileModule } from "svelte/compiler";
 import ts from "typescript";
 import type { Bundle } from "#core/bundle.ts";
-import { FIRST_LINK_BUSY, InterfaceBusy, LinkError, USB_CLASS, USB_LINK_PROTOCOL, USB_SUBCLASS, type LinkEvent } from "#core/link.ts";
+import { backendOf } from "#core/backend.ts";
+import { CommitUnconfirmed, FIRST_LINK_BUSY, InterfaceBusy, LinkError, USB_CLASS, USB_LINK_PROTOCOL, USB_SUBCLASS, type LinkEvent } from "#core/link.ts";
 import { StaysEnforcing } from "#core/selinux.ts";
 import type { WebAdbDevice } from "../src/lib/webadb.ts";
 
@@ -19,13 +20,17 @@ const fx = globalThis as unknown as {
 
 test("the web app uses one transport at a time, and only the goggles it is connected to", async (t) => {
   const appUrl = new URL("../src/lib/app.svelte.ts", import.meta.url);
+  const diagnosticsUrl = new URL("../src/lib/diagnostics.svelte.ts", import.meta.url);
+  const draftUrl = new URL("../src/lib/mod-draft.svelte.ts", import.meta.url);
   const linkUrl = new URL("../../core/src/link.ts", import.meta.url);
   const moduleUrl = (source: string) => ({ url: `data:text/javascript,${encodeURIComponent(source)}`, shortCircuit: true });
   const hook = registerHooks({
     resolve(specifier, context, next) {
-      if (context.parentURL === appUrl.href) {
+      if (context.parentURL === appUrl.href || context.parentURL === diagnosticsUrl.href) {
         if (specifier === "$app/paths") return moduleUrl("export const asset = (p) => p;");
-        if (specifier === "./site.ts") return moduleUrl('export const SOURCE = "official", BUNDLES = {}, PREVIEW_PR = undefined;');
+        if (specifier === "./site.ts") return moduleUrl('export const SOURCE = "official", BUNDLES = {}, PREVIEW_PR = undefined, VERSION = "test";');
+        if (specifier === "#core/diagnostics.ts") return moduleUrl(`export const formatDiagnosticsFilename = () => "test.zip";
+          export const collectDiagnostics = async () => ({ summary: { collected: [], otherMods: { blocking: [], warnings: [] } } });`);
         if (specifier === "./update.svelte.ts") return moduleUrl('export const BUSY_LOCK = "test";');
         if (specifier === "./connection.svelte.ts") return moduleUrl("export const connection = {};");
         if (specifier === "./webadb.ts") return moduleUrl(`export const sameGoggles = ([d]) => d;
@@ -46,8 +51,8 @@ test("the web app uses one transport at a time, and only the goggles it is conne
       // chain then refuses; a .js file whose package names no type is CommonJS
       if (url.startsWith("file:") && /\.c?js$/.test(url) && (context.format ?? "commonjs") === "commonjs")
         return { format: "commonjs", source: readFileSync(new URL(url)), shortCircuit: true };
-      if (url !== appUrl.href) return next(url, context);
-      const plain = ts.transpileModule(readFileSync(appUrl, "utf8"), {
+      if (url !== appUrl.href && url !== draftUrl.href && url !== diagnosticsUrl.href) return next(url, context);
+      const plain = ts.transpileModule(readFileSync(new URL(url), "utf8"), {
         compilerOptions: { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.ESNext },
       }).outputText;
       return { source: compileModule(plain, { generate: "client" }).js.code, format: "module", shortCircuit: true };
@@ -70,7 +75,7 @@ test("the web app uses one transport at a time, and only the goggles it is conne
     async subscribe() {}
     async close() { if (this.transport && !this.closed) open--; this.closed = true; }
     async status() { return { tgdStatus: tgdStatus() }; }
-    async getConfig() { return { mods: [{ mod: "network", values: [{ key: "ap_psk", value: this.password }] }] }; }
+    async getConfig() { return { mods: [{ mod: "core.network", values: [{ key: "ap_psk", value: this.password }] }] }; }
   }
   class Usb {
     vendorId = 1;
@@ -91,6 +96,7 @@ test("the web app uses one transport at a time, and only the goggles it is conne
     }
   }
   class AdbFixture {
+    label = "test goggles";
     closes = 0;
     claimed = true;
     constructor(readonly usb: Usb, counted = true) { if (counted) opened(); else this.claimed = false; }
@@ -111,7 +117,7 @@ test("the web app uses one transport at a time, and only the goggles it is conne
   const { app } = await import("../src/lib/app.svelte.ts");
   app.bundle = {} as Bundle;
   Object.assign(app, { bundlePlatform: "zv902" });
-  const password = async () => (await app.g?.getConfig("network"))?.ap_psk;
+  const password = async () => (await app.g?.getConfig("core.network"))?.ap_psk;
   const grant = (...devices: unknown[]) =>
     Object.defineProperty(navigator, "usb", { configurable: true, value: { async getDevices() { return devices; }, addEventListener() {} } });
   const loseLink = () => {
@@ -572,6 +578,9 @@ test("the web app uses one transport at a time, and only the goggles it is conne
   await t.test("cleanup advice follows its goggles through disconnects and cancelled installs", async () => {
     const page = app as unknown as { askFirmware: () => Promise<boolean> };
     const ask = page.askFirmware;
+    const { diagnostics } = await import("../src/lib/diagnostics.svelte.ts");
+    const { adbConnect, adbGranted } = fx;
+    const backend = backendOf(null), { install } = backend;
     let left: number | null = 2;
     Object.defineProperty(app, "backend", { configurable: true, value: {
       uninstall: async () => ({ left, status: null }),
@@ -587,20 +596,46 @@ test("the web app uses one transport at a time, and only the goggles it is conne
       assert.equal(app.cleanupNotice, null);
       assert.match(app.cleanupNoticeFor(new Usb("a") as unknown as USBDevice) ?? "", /2 old versions/);
       assert.equal(app.cleanupNoticeFor(b as unknown as USBDevice), null);
+      // The app remembers A for reconnect. Diagnostics can open B independently.
+      app.usb = a as unknown as USBDevice;
+      fx.adbGranted = () => b;
+      fx.adbConnect = async () => new AdbFixture(b);
+      await diagnostics.run();
+      assert.equal(diagnostics.stage, "done", diagnostics.error ?? "");
+      assert.equal(diagnostics.cleanupNotice, null);
+      app.usb = null;
+      fx.adbGranted = () => a;
+      fx.adbConnect = async () => new AdbFixture(a);
+      await diagnostics.run();
+      assert.match(diagnostics.cleanupNotice ?? "", /2 old versions/);
+      Object.defineProperty(globalThis, "window", { configurable: true, value: {
+        showSaveFilePicker: async () => { throw new DOMException("cancelled", "AbortError"); },
+      } });
+      await diagnostics.run();
+      Reflect.deleteProperty(globalThis, "window");
+      assert.equal(diagnostics.stage, "idle");
+      assert.match(diagnostics.cleanupNotice ?? "", /2 old versions/);
+      fx.adbConnect = adbConnect;
+      fx.adbGranted = adbGranted;
       grant(b);
       app.disconnected = false;
       await app.reconnect();
       assert.equal(app.usb, b);
       assert.equal(app.cleanupNotice, null);
+      assert.equal(diagnostics.cleanupNotice, null, "the live connection takes priority over an old scan");
+      diagnostics.reset();
+      assert.equal(diagnostics.cleanupNotice, null);
       await app.disconnect();
       grant(new Usb("a"));
       app.disconnected = false;
       await app.reconnect();
+      assert.equal(app.cleanupNotice, null, "do not recommend uninstall while the goggles report an install");
+      app.status = null;
       assert.match(app.cleanupNotice ?? "", /2 old versions/);
       let asked = false;
       page.askFirmware = async () => { asked = true; return false; };
       app.fw = null;
-      await app.install([], { ram: false });
+      await app.install([]);
       assert.ok(asked);
       assert.equal(app.error, null);
       assert.match(app.cleanupNotice ?? "", /2 old versions/);
@@ -610,9 +645,103 @@ test("the web app uses one transport at a time, and only the goggles it is conne
       left = 0;
       await app.remove(false);
       assert.equal(app.cleanupNotice, null);
+      left = 1;
+      await app.remove(false);
+      assert.match(app.cleanupNotice ?? "", /One old version/);
+      page.askFirmware = async () => true;
+      Object.assign(page, { previewSnapshot: async () => null,
+        loadBundle: async () => ({ meta: { version: "1.0.0", runtime: { files: [] }, mods: [] } }) });
+      backend.install = async () => { throw new Error("upload failed"); };
+      await app.install([]);
+      assert.match(app.error ?? "", /upload failed/);
+      assert.match(app.cleanupNoticeFor(a as unknown as USBDevice) ?? "", /One old version/);
+      backend.install = async () => ({ ok: true, rolledBack: false, status: null }) as never;
+      await app.install([]);
+      assert.equal(app.error, null);
+      assert.equal(app.cleanupNoticeFor(a as unknown as USBDevice), null, "a successful install retires the uninstall advice");
     } finally {
       page.askFirmware = ask;
+      fx.adbConnect = adbConnect;
+      fx.adbGranted = adbGranted;
+      backend.install = install;
+      diagnostics.reset();
+      Reflect.deleteProperty(globalThis, "window");
+      for (const name of ["previewSnapshot", "loadBundle"]) Reflect.deleteProperty(page, name);
       Reflect.deleteProperty(app, "backend");
+      await app.disconnect();
+    }
+  });
+
+  await t.test("pending mod changes are dropped with the goggles and by an install that succeeds, not by one that is declined or fails", { timeout: 5000 }, async () => {
+    const { draft } = await import("../src/lib/mod-draft.svelte.ts");
+    // a flat install (Goggles N3) has the same directory whatever is in it
+    const flat = (version: string) => ({ dir: "/data/tinkerglass", version: "1.0.0", mods: [{ id: "alpha", version }] });
+    const choose = (on: Parameters<typeof draft.startFrom>[0] = flat("1.0.0")) => { draft.drop(); draft.startFrom(on); draft.remove = ["alpha"]; draft.seen.updates.add("beta"); draft.count = 1; };
+    const dropped = () => draft.remove.length === 0 && draft.seen.updates.size === 0 && draft.count === null && draft.on === undefined;
+    choose();
+    draft.startFrom(flat("1.0.0"));
+    assert.equal(dropped(), false, "the same mods are installed");
+    draft.startFrom(flat("1.1.0"));
+    assert.deepEqual([draft.remove.length, draft.seen.updates.size], [0, 0]);
+    const status = { ...flat("1.1.0"), mods: [{ id: "core.menu", version: "1.0.0" }, ...flat("1.1.0").mods] };
+    assert.deepEqual([draft.fits(status), draft.fits(flat("1.0.0")), draft.fits(null)], [true, false, false], "the status names the core modules too");
+
+    choose();
+    await app.disconnect();
+    assert.equal(dropped(), true, "other goggles may come next");
+
+    const page = app as unknown as Record<"changing" | "previewSnapshot" | "loadBundle", unknown>;
+    Object.assign(page, { changing: (_link: boolean, fn: (g: unknown) => unknown) => fn({ via: "usb" }), previewSnapshot: async () => null,
+      loadBundle: async () => ({ meta: { version: "1.0.0", runtime: { files: [] }, mods: [] } }) });
+    const backend = backendOf(null), { install } = backend;
+    try {
+      choose();
+      const declined = app.install([]);
+      while (!app.fwQuestion) await new Promise((r) => setTimeout(r, 1));
+      app.answerFirmware(false);
+      await declined;
+      assert.deepEqual([dropped(), [...draft.remove]], [false, ["alpha"]], "nothing was installed");
+      const ran = app.install([]);
+      while (!app.fwQuestion) await new Promise((r) => setTimeout(r, 1));
+      app.answerFirmware(true);
+      await ran;
+      assert.ok(app.error, "the fixture cannot be installed on");
+      assert.deepEqual([dropped(), [...draft.remove]], [false, ["alpha"]], "nothing was written: they can be applied again");
+      assert.deepEqual([app.failed, app.canLeaveOut("alpha")], [{ mods: [], suspect: null }, false]);
+
+      const alpha = { manifest: { id: "alpha", name: "Alpha" }, files: [] }, dir = "v1-aaaaaaaa";
+      const status = (mods: string[], more = {}) => ({ installed: true, dir, mods: mods.map((id) => ({ id, version: "1.0.0", kind: "mod" })), session: { running: false, info: null, health: null }, ...more }) as unknown as typeof app.status;
+      page.loadBundle = async () => ({ meta: { version: "1.0.0", runtime: { files: [] }, mods: [alpha] } });
+      const ends = async (result: object | Error, before = status([])) => {
+        choose(before);
+        app.status = before;
+        backend.install = async () => { if (result instanceof Error) throw result; return result as never; };
+        await app.install(["alpha"]);
+      };
+      // rolled back: whether Alpha was only to be added or was there before
+      for (const mods of [[], ["alpha"]]) {
+        await ends({ ok: false, error: "crashed", suspect: "alpha", rolledBack: true, status: status(mods) }, status(mods));
+        assert.deepEqual([dropped(), [...draft.remove]], [false, ["alpha"]], "the old set is back");
+        assert.deepEqual([app.failed?.suspect, app.canLeaveOut("alpha"), draft.count], [{ id: "alpha", name: "Alpha" }, true, 1]);
+      }
+      // it could not go back: the changes no longer fit, but Alpha is installed
+      await ends({ ok: false, error: "crashed", suspect: "alpha", rolledBack: false, status: status(["alpha"], { dir: "v1-bbbbbbbb" }) });
+      assert.deepEqual([draft.fits(app.status), app.canLeaveOut("alpha")], [false, true]);
+      for (const suspect of [null, "loader", "core.menu"]) {
+        await ends({ ok: false, error: "crashed", suspect, rolledBack: true, status: status([]) });
+        assert.deepEqual([app.failed?.suspect, dropped(), [...draft.remove]], [null, false, ["alpha"]], `${suspect}`);
+      }
+      await ends(new CommitUnconfirmed("no answer"));
+      assert.deepEqual([app.writeUnknown, app.failed, dropped(), app.canLeaveOut("alpha")], [true, null, true, false]);
+      app.writeUnknown = false;
+      await ends({ ok: true, rolledBack: false, status: status(["alpha"], { dir: "v1-bbbbbbbb" }) });
+      assert.deepEqual([app.error, app.failed, dropped()], [null, null, true]);
+      // later, in use
+      app.status = status(["alpha"], { last_crash: "SIGSEGV; suspect=alpha; init" });
+      assert.deepEqual([app.suspect, app.canLeaveOut(app.suspect)], ["alpha", true]);
+    } finally {
+      backend.install = install;
+      for (const name of ["changing", "previewSnapshot", "loadBundle"]) Reflect.deleteProperty(page, name);
       await app.disconnect();
     }
   });
