@@ -82,6 +82,7 @@ class Page {
 interface Card { repository: string; checked: boolean; outcome: string; text: string }
 /** what the details dialog offers: the repositories and versions, and the chosen ones */
 interface Choices { repository: string; repositories: string[]; version: string; versions: string[] }
+const ADDRESS = "location.pathname + location.search";
 const CARD = `document.querySelector('li[data-card="remote%3Aalpha"]')`;
 
 async function withCatalog(scenario: string, body: (page: Page) => Promise<void>) {
@@ -318,7 +319,8 @@ test("a mod's details open in a dialog over the installer, which keeps its choic
     await chooseRepository(page, B);
     await page.eval(`${CARD}.querySelector("h3 a").click()`);
     await page.until("the details dialog", `document.querySelector("dialog[open]")`);
-    assert.equal(await page.eval<string>("location.search"), "?scenario=installed", "the installer page stays");
+    assert.equal(await page.eval(ADDRESS), `/mod/github.com/owner-b/alpha-mod/v1.0.0?mod=alpha&sha256=${"b".repeat(64)}`, "the release's permalink");
+    assert.ok(await page.eval(`!!${CARD}`), "the installer page stays");
     await page.eval(`document.querySelector("dialog[open] button[aria-label='Close']").click()`);
     await page.until("the dialog closed", `!document.querySelector("dialog")`);
     await page.until("its history entry gone", "window.shallow.entries === 0");
@@ -330,9 +332,35 @@ test("a mod's details open in a dialog over the installer, which keeps its choic
     await page.until("the dialog closed by Back", `!document.querySelector("dialog")`);
     assert.equal(await page.eval<string>("location.search"), "?scenario=installed", "Back stayed on the installer");
     assert.equal(await page.eval<number>("window.shallow.entries"), 0, "no entry was left behind");
+    await page.eval("history.forward()");
+    await page.until("the dialog reopened by Forward", `document.querySelector("dialog[open]")`);
+    assert.equal(await page.eval<number>("window.shallow.entries"), 1, "in the entry it had");
+    await page.eval(`document.querySelector("dialog[open] button[aria-label='Close']").click()`);
+    await page.until("closed for good", `!document.querySelector("dialog") && window.shallow.entries === 0`);
+    // Forward right after Back, before the dialog's close event
+    await page.eval(`${CARD}.querySelector("h3 a").click()`);
+    await page.until("the dialog once more", `document.querySelector("dialog[open]")`);
+    await page.eval(`new Promise((done) => { addEventListener("popstate", () => { history.forward(); done(); }, { once: true }); history.back(); })`);
+    await delay(300);
+    assert.deepEqual(await page.eval(`[!!document.querySelector("dialog[open]"), window.shallow.entries]`), [true, 1], "open, in its entry");
+    await page.eval(`document.querySelector("dialog[open] button[aria-label='Close']").click()`);
+    await page.until("closed again", `!document.querySelector("dialog") && window.shallow.entries === 0`);
     const shown = await card(page);
     assert.deepEqual([shown.repository, shown.checked], [B, true], "B's release is still chosen");
     assert.deepEqual(await preview(page), { selections: [`${B}@v1.0.0`], remove: [], local: [] });
+  });
+});
+
+test("the address follows the build chosen in the details dialog", { skip: !chrome && "needs Chrome or Chromium (CHROME)", timeout: 120000 }, async () => {
+  await withCatalog("local-update", async (page) => {
+    await page.until("the alpha card", `${CARD}?.querySelector("h3 a")`);
+    await inDetails(page, async () => {
+      assert.equal(await page.eval(ADDRESS), "/?scenario=local-update", "a local build has no permalink");
+      await page.eval(`${option("version", `v1.0.0:${"a".repeat(64)}`)}.click()`);
+      await page.until("the release's permalink", `${ADDRESS} === "/mod/github.com/owner-a/alpha-mod/v1.0.0?mod=alpha&sha256=${"a".repeat(64)}"`);
+      assert.equal(await page.eval<number>("window.shallow.entries"), 1, "in the same history entry");
+    });
+    assert.equal(await page.eval(ADDRESS), "/?scenario=local-update", "closing brings the page's address back");
   });
 });
 

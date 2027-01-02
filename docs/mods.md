@@ -370,7 +370,8 @@ select an update per mod; the review rejects incompatible dependencies instead o
 Same-tag variants are identified by their archive digests. The selected tag and digest are pinned for the review; mod dependencies and conflicts are checked
 when preparing it. A proxy caches releases when they are requested or explicitly announced, not by enumerating
 GitHub releases.
-Remote detail URLs identify the release as `/mod/<host>/<owner>/<repo>/<tag>?mod=<id>&sha256=<digest>`. Installed
+Remote detail URLs identify the release as `/mod/<host>/<owner>/<repo>/<tag>?mod=<id>&sha256=<digest>`; the address bar
+shows this permalink while a release's details are open over the catalog. Installed
 mod details require the goggles to remain connected in the app. The bundled proxy supports only github.com; the host-keyed
 proxy API can add other adapters later.
 On a local development server the catalogue also lists the local checkouts, and the app installs the

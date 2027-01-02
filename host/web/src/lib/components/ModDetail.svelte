@@ -6,6 +6,7 @@
   import { platformName, targetPlatform } from "#core/contract.ts";
   import { app, localMods } from "#web/app.svelte.ts";
   import { modVariantKey, safeModLink, spdxLicenseUrl, versionOptions } from "#web/mod-catalog.ts";
+  import { releaseHref } from "#web/mod-href.ts";
   import { loadModDetails, type ModDetails, type ModDetailsTarget } from "#web/mod-details.ts";
   import { listKnownMods, proxiedArchiveUrl, proxiedImageUrls, trustOf } from "#web/mod-proxy.ts";
   import ImageCarousel from "#web/components/ImageCarousel.svelte";
@@ -35,9 +36,7 @@
   /** Another release of this mod: in place in a dialog, else its own page instead of this one in the history. */
   const showRelease = (source: NonNullable<ModDetails["source"]>, id: string, tag: string, sha256: string) => {
     if (ontarget) ontarget({ kind: "remote", source: source.url, tag, id, sha256 });
-    else void goto(`${resolve("/mod/[host]/[owner]/[repo]/[tag]", {
-      host: new URL(source.url).hostname, owner: source.owner, repo: source.repo, tag,
-    })}?mod=${encodeURIComponent(id)}&sha256=${sha256}`, { replace: true });
+    else void goto(releaseHref({ source: source.url, tag, id, sha256 }), { replace: true });
   };
   const manifest = $derived(detail?.manifest);
   const licenseUrl = $derived(

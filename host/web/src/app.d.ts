@@ -2,8 +2,8 @@
 declare global {
   namespace App {
     interface PageState {
-      /** a mod's details show in a dialog over the page: Back closes it (ModDetailDialog) */
-      modDetails?: true;
+      /** the ID of the mod whose details show in a dialog over the page: Back closes it (ModDetailDialog) */
+      modDetails?: string;
     }
   }
 }
